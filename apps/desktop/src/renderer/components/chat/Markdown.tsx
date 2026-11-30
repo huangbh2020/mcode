@@ -20,9 +20,10 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import { copyText } from "@renderer/lib/clipboard.js";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { IconCheck, IconChevronDown, IconChevronUp, IconCopy, IconLoader2 } from "@renderer/lib/icons.js";
+import { IconArrowsMaximize, IconCheck, IconChevronDown, IconChevronUp, IconCopy, IconLoader2 } from "@renderer/lib/icons.js";
 import type { Components } from "react-markdown";
 import { codeCacheKey, getCodeHtml, setCodeHtml } from "@renderer/lib/markdownCache.js";
 import { fileHrefToPath, isAbsolutePath, isLocalFileHref, splitLocalHrefFragment, splitTextByPathTokens } from "@renderer/lib/fileLink.js";
@@ -36,6 +37,7 @@ import { FileLink, FILE_LINK_FACE_CLASS } from "./FileLink.js";
 import { ScheduledTaskApprovalCard } from "./ScheduledTaskApprovalCard.js";
 import { MermaidBlock } from "./MermaidBlock.js";
 import { ImageWithPreview } from "@renderer/components/ui/image-preview.js";
+import { Dialog } from "@renderer/components/ui/dialog.js";
 
 // ── Lazy highlighter singleton ────────────────────────────────────────
 // Initialised on first encounter of a fenced code block; kept alive for the
@@ -122,6 +124,32 @@ function currentTheme(): BundledTheme {
   return "github-dark-default";
 }
 
+export interface HighlightedCodeToken {
+  content: string;
+  color?: string;
+}
+
+/** Highlight raw source code into per-line Shiki tokens (reusing the shared
+ *  singleton highlighter). Used by the mobile FileViewer so files containing
+ *  triple backticks never break markdown code fences and render with true
+ *  line numbers. */
+export async function highlightCodeLines(
+  code: string,
+  lang: string,
+  isDark: boolean,
+): Promise<HighlightedCodeToken[][]> {
+  const hl = await ensureHighlighter();
+  const resolved = resolveLang(lang);
+  const theme: BundledTheme = isDark ? "github-dark-default" : "github-light";
+  const result = hl.codeToTokens(code, {
+    lang: resolved as BundledLanguage,
+    theme,
+  });
+  return result.tokens.map((line) =>
+    line.map((tok) => ({ content: tok.content, color: tok.color })),
+  );
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────
 
 function extractText(node: unknown): string {
@@ -160,7 +188,8 @@ function CopyButton({ text }: { text: string }) {
   return (
     <button
       onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
+        void copyText(text).then((ok) => {
+          if (!ok) return;
           setCopied(true);
           setTimeout(() => setCopied(false), 1200);
         });
@@ -681,6 +710,159 @@ function ShikiCodeBlock({
   );
 }
 
+/** True when rendering a markdown table inside the expanded modal dialog. */
+const TableModalContext = createContext(false);
+
+/** Serialize a rendered HTML table into TSV so it pastes cleanly into spreadsheets/docs. */
+function extractTableTsv(table: HTMLTableElement): string {
+  const rows = Array.from(table.querySelectorAll("tr"));
+  return rows
+    .map((row) =>
+      Array.from(row.querySelectorAll("th, td"))
+        .map((cell) => (cell.textContent ?? "").replace(/\s+/g, " ").trim())
+        .join("\t"),
+    )
+    .join("\n");
+}
+
+function measureTableDimensions(table: HTMLTableElement): { rows: number; cols: number } | null {
+  const bodyRows = table.querySelectorAll("tbody tr");
+  const allRows = table.querySelectorAll("tr");
+  const rows = bodyRows.length > 0 ? bodyRows.length : allRows.length;
+  const firstRow = allRows[0];
+  const cols = firstRow ? firstRow.querySelectorAll("th, td").length : 0;
+  return rows > 0 && cols > 0 ? { rows, cols } : null;
+}
+
+const TABLE_ACTION_BTN_CLASS = cn(
+  "inline-flex items-center gap-1 rounded border border-edge/60 bg-surface-muted/40 px-1.5 py-0.5 transition-colors",
+  "text-content-subtle hover:border-edge hover:bg-surface-hover/70 hover:text-content",
+);
+
+function MarkdownTable({ children }: { children?: React.ReactNode }) {
+  const { t } = useI18n();
+  const tableRef = useRef<HTMLTableElement>(null);
+  const copyTimerRef = useRef<number | undefined>(undefined);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [dims, setDims] = useState<{ rows: number; cols: number } | null>(null);
+
+  useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
+
+  const handleCopy = () => {
+    const el = tableRef.current;
+    if (!el) return;
+    const tsv = extractTableTsv(el);
+    if (!tsv) return;
+    void copyText(tsv).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1200);
+    });
+  };
+
+  const handleOpenModal = () => {
+    if (tableRef.current) {
+      setDims(measureTableDimensions(tableRef.current));
+    }
+    setModalOpen(true);
+  };
+
+  return (
+    <div className="my-[var(--chat-md-gap-md)]">
+      {/* Compact top-right action strip outside the horizontal scroll container
+          so controls never cover header cells or scroll out of view. */}
+      <div className="mb-1 flex items-center justify-end gap-1 [font-size:var(--chat-fs-xxs)]">
+        <button
+          type="button"
+          onClick={handleCopy}
+          className={TABLE_ACTION_BTN_CLASS}
+          title={t("chatStream.table.copy")}
+        >
+          {copied ? (
+            <>
+              <IconCheck size={11} />
+              {t("common.copied")}
+            </>
+          ) : (
+            <>
+              <IconCopy size={11} />
+              {t("chatStream.table.copy")}
+            </>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={handleOpenModal}
+          className={TABLE_ACTION_BTN_CLASS}
+          title={t("chatStream.table.expand")}
+        >
+          <IconArrowsMaximize size={11} />
+          {t("chatStream.table.expand")}
+        </button>
+      </div>
+
+      <div className="overflow-x-auto">
+        <table
+          ref={tableRef}
+          className="[width:max-content] [min-width:100%] border-collapse [font-size:var(--chat-fs-sm)]"
+        >
+          {children}
+        </table>
+      </div>
+
+      <Dialog.Root open={modalOpen} onOpenChange={setModalOpen}>
+        <Dialog.Portal>
+          <Dialog.Backdrop />
+          <Dialog.Popup className="top-[calc(50%+1.25rem)] flex max-h-[calc(100vh-5rem)] w-[min(92vw,1400px)] max-w-[92vw] flex-col overflow-hidden">
+            <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-edge/70 bg-surface-card-header px-4">
+              <div className="flex min-w-0 items-center gap-2">
+                <Dialog.Title className="truncate">{t("chatStream.table.dialogTitle")}</Dialog.Title>
+                {dims && (
+                  <span className="shrink-0 text-xs text-content-subtle tabular-nums">
+                    · {t("chatStream.table.dimensions", dims)}
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className={cn(TABLE_ACTION_BTN_CLASS, "px-2 py-1 text-xs")}
+                  title={t("chatStream.table.copy")}
+                >
+                  {copied ? (
+                    <>
+                      <IconCheck size={12} />
+                      {t("common.copied")}
+                    </>
+                  ) : (
+                    <>
+                      <IconCopy size={12} />
+                      {t("chatStream.table.copy")}
+                    </>
+                  )}
+                </button>
+                <Dialog.Close className="static" />
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto px-4 pb-4 pt-3">
+              <div className="chat-md [font-size:var(--chat-font-size)] [line-height:var(--chat-md-leading)] [font-weight:var(--chat-font-weight)]">
+                <TableModalContext.Provider value={true}>
+                  <table className="[width:max-content] [min-width:100%] border-collapse [font-size:var(--chat-fs-sm)]">
+                    {children}
+                  </table>
+                </TableModalContext.Provider>
+              </div>
+            </div>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </div>
+  );
+}
+
 /**
  * Build the react-markdown component overrides. Skill/command highlighting
  * is NOT done here — it's handled by the `rehypeSkillInline` rehype plugin
@@ -898,17 +1080,35 @@ function buildComponents(): Components {
   // measure instead of rendering one enormous unbroken line. The overflow-x-auto
   // wrapper scrolls whatever still exceeds the pane.
   table({ children }) {
-    return (
-      <div className="my-[var(--chat-md-gap-md)] overflow-x-auto">
-        <table className="[width:max-content] [min-width:100%] border-collapse [font-size:var(--chat-fs-sm)]">{children}</table>
-      </div>
-    );
+    return <MarkdownTable>{children}</MarkdownTable>;
   },
   th({ children }) {
-    return <th className="max-w-[32ch] border border-edge bg-surface-muted/50 px-2 py-1.5 text-left font-semibold text-content">{children}</th>;
+    const inModal = useContext(TableModalContext);
+    return (
+      <th
+        className={cn(
+          "border border-edge text-left font-semibold text-content",
+          inModal
+            ? "sticky top-0 z-10 max-w-[52ch] bg-surface-card-header px-3 py-2 shadow-[inset_0_-1px_0_0_rgb(var(--edge))]"
+            : "max-w-[32ch] bg-surface-muted/50 px-2 py-1.5",
+        )}
+      >
+        {children}
+      </th>
+    );
   },
   td({ children }) {
-    return <td className="max-w-[32ch] border border-edge px-2 py-1.5 text-content-muted">{children}</td>;
+    const inModal = useContext(TableModalContext);
+    return (
+      <td
+        className={cn(
+          "border border-edge text-content-muted",
+          inModal ? "max-w-[52ch] px-3 py-2 align-top" : "max-w-[32ch] px-2 py-1.5",
+        )}
+      >
+        {children}
+      </td>
+    );
   },
   h1({ children }) {
     return <h1 className="mb-[var(--chat-md-gap-md)] mt-[var(--chat-md-gap-lg)] font-bold text-content [font-size:var(--chat-fs-lg)]">{children}</h1>;

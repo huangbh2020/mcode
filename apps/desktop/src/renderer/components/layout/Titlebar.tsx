@@ -297,9 +297,10 @@ export function Titlebar({
 }
 
 /** Centered native-style window title: displays the owning project and active
- *  session title as plain non-interactive text (`project / session`). No pill
- *  border, no background fill, and stays inside the titlebar's drag region so
- *  it reads unambiguously as a read-only document title rather than a button. */
+ *  session title (`project / session`). Clicking the session title switches
+ *  back to that session's chat view (leaving editor/plan tabs, maximized right
+ *  panel, peek drawers, or wide-mode plan overlay); the project segment and
+ *  surrounding track stay in the titlebar's drag region. */
 function ActiveContextTitle() {
   const { t } = useI18n();
   const session = useSessionStore((s) => {
@@ -325,20 +326,33 @@ function ActiveContextTitle() {
   if (!project && !session) return null;
 
   const sessionTitle = session ? session.title?.trim() || t("lib.untitledSession") : null;
-  const fullTooltip =
-    project && sessionTitle
-      ? `${project.name} (${project.path}) / ${sessionTitle}`
-      : project
-        ? project.path
-        : sessionTitle ?? undefined;
+
+  const handleSwitchToSession = () => {
+    if (!session) return;
+    const st = useSessionStore.getState();
+    if (st.rightPanelMaximized) st.setRightPanelMaximized(false);
+    if (st.leftPeekOpen) st.setLeftPeekOpen(false);
+    if (st.rightPeekOpen) st.setRightPeekOpen(false);
+    if (st.widePanelOpen && st.planTabActiveBySession[session.id]) {
+      st.setPlanTabActive(session.id, false);
+    }
+    const inOpenTabOrSplit =
+      st.openTabs.includes(session.id) ||
+      Object.values(st.splitGroupsBySession).some((members) => members.includes(session.id));
+    if (inOpenTabOrSplit) {
+      void st.selectSession(session.id);
+    } else {
+      void st.openTab(session.id);
+    }
+  };
 
   return (
-    <div
-      className="flex min-w-0 max-w-full select-none items-center gap-1.5 text-xs"
-      title={fullTooltip}
-    >
+    <div className="flex min-w-0 max-w-full select-none items-center gap-1.5 text-xs">
       {project && (
-        <span className="flex min-w-0 max-w-[160px] shrink-0 items-center gap-1.5 font-medium text-content-muted">
+        <span
+          className="flex min-w-0 max-w-[160px] shrink-0 items-center gap-1.5 font-medium text-content-muted"
+          title={`${project.name} (${project.path})`}
+        >
           <ProjectAvatar
             name={project.name}
             color={projectDisplayColor(project, projectColors)}
@@ -351,10 +365,16 @@ function ActiveContextTitle() {
           /
         </span>
       )}
-      {sessionTitle && (
-        <span className="min-w-0 truncate font-normal text-content-subtle">
+      {session && sessionTitle && (
+        <button
+          type="button"
+          onClick={handleSwitchToSession}
+          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+          className="min-w-0 truncate rounded px-1.5 py-0.5 font-normal text-content-subtle transition-colors hover:bg-surface-hover/70 hover:text-content"
+          title={t("layout.switchToSession", { title: sessionTitle })}
+        >
           {sessionTitle}
-        </span>
+        </button>
       )}
     </div>
   );

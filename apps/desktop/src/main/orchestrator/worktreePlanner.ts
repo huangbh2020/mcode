@@ -1,25 +1,20 @@
 /**
- * worktree 决策表(docs/orchestration-plan.md §7)。
+ * worktree 决策表。
  *
- * 输入:run 策略 + 项目是否为 git 仓库(agent 角色的工作区偏好已随角色域
- *  退役;auto 策略现在默认本地检出,仅续作节点沿用既有 worktree)。
- * 输出:该 worker 会话的环境意图(envMode + wtStyle)。
- *
- * 决策规则(策略 × 偏好):
- *  - run.worktreePolicy = always_new  → 一律 new worktree(branch 形态)
- *  - run.worktreePolicy = active_only → 一律留在 active 检出
- *  - run.worktreePolicy = auto(默认) → 本地检出(打回续作节点沿用既有
- *    worktree;需要隔离时用户在画布上显式选 always_new)
- *
- * lineage(父/顶层)与 git base(基分支)是两个独立决策 —— 本实现里
- * base 恒为 HEAD(物化时由 worktreeOps 决定),lineage 由 envMode 表达。
- * 审查节点(reviewOf 非空)不越权:不建 worktree,在 active 检出上只读
- * 审查(简报里带实现节点的 worktree 路径供比对)。
+ * 规则：
+ *  - 审查节点（reviewOf 非空）不越权：始终在本地主检出上只读审查；
+ *  - 非 git 仓库项目：自动退化为本地，不硬失败；
+ *  - 打回重做的实现节点（已有 worktreePath）：继续绑定同一 worktree；
+ *  - run.worktreePolicy = always_new  → 独立 branch worktree；
+ *  - run.worktreePolicy = active_only → 共享本地检出；
+ *  - run.worktreePolicy = auto（默认）→ git 仓库且存在可并行非审查任务时
+ *    自动开启独立 branch worktree（防并发写码互踩），单任务/纯串行留在本地。
  */
 import type { OrchestrationRun, TaskNode } from "@contracts/orchestration";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { ProjectRepo } from "@main/store/repositories.js";
+import { hasParallelTasks } from "./taskStore.js";
 
 export interface WorktreeDecision {
   envMode: "local" | "worktree";
@@ -33,23 +28,23 @@ export function decideWorktree(
   run: OrchestrationRun,
   task: TaskNode,
 ): WorktreeDecision {
-  // 终端 worker 不进 git 环境。
-  if (task.runner === "terminal") return LOCAL;
+  // 审查者不越权：只读审查留在主检出（简报里带目标任务的 worktree 路径供比对）。
+  if (task.reviewOf) return LOCAL;
 
-  // run 级覆盖(用户在向导里显式选的策略)。
+  // 非 git 仓库项目无法创建 worktree，退化为本地检出。
+  if (!projectIsRepo(run.projectId)) return LOCAL;
+
+  // 打回重做的实现节点：沿用既有 worktree。
+  if (task.worktreePath) return NEW_BRANCH;
+
   if (run.worktreePolicy === "always_new") return NEW_BRANCH;
   if (run.worktreePolicy === "active_only") return LOCAL;
 
-  // 审查者不越权:只读审查留在 active 检出。
-  if (task.reviewOf) return LOCAL;
-
-  // 打回重做的实现节点:继续在它已有的 worktree 里干(绑定既有检出,
-  // 由 dispatcher 写入 worktreePath),这里只决定"意图"。
-  if (task.worktreePath) return { envMode: "worktree", wtStyle: "branch" };
-  return LOCAL;
+  // auto：存在可并行执行的非审查任务 → 独立 worktree 隔离写冲突。
+  return hasParallelTasks(run.tasks) ? NEW_BRANCH : LOCAL;
 }
 
-/** 项目根是否为 git 仓库(非 repo 项目退化为本地,不硬失败)。 */
+/** 项目根是否为 git 仓库（含 .git 目录或 worktree 的 .git 文件）。 */
 export function projectIsRepo(projectId: string): boolean {
   const project = ProjectRepo.get(projectId);
   if (!project) return false;

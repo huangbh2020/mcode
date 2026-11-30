@@ -82,6 +82,11 @@ export function invalidateAntigravityModelsCache(): void {
   cachedCatalog = undefined;
 }
 
+/** 非侵入式读取已缓存的 Antigravity 模型清单（绝不隐式拉起 agy acp 探测）。 */
+export function getCachedAntigravityModels(): AntigravityModelOption[] {
+  return cachedCatalog?.result.models ?? [];
+}
+
 /** Fold raw `{ modelId, name }` entries into grouped model options + effort map. */
 export function buildAntigravityModelCatalog(
   rawRows: ReadonlyArray<RawAntigravityModelEntry>,

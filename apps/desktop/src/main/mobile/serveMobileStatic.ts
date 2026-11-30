@@ -43,6 +43,7 @@ const MIME: Record<string, string> = {
   ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -245,15 +246,19 @@ function streamFile(
   acceptEncoding?: string,
 ): void {
   const mime = MIME[ext.toLowerCase()] ?? "application/octet-stream";
-  const isHtml = ext === ".html";
-  const compressed = isHtml ? null : pickPrecompressed(filePath, ext, acceptEncoding);
+  const lowerExt = ext.toLowerCase();
+  const isNoCache =
+    lowerExt === ".html" ||
+    lowerExt === ".webmanifest" ||
+    filePath.endsWith("sw.js");
+  const compressed = isNoCache ? null : pickPrecompressed(filePath, ext, acceptEncoding);
   const body = compressed ?? { path: filePath, size };
   // Asset filenames are content-hashed by Vite → immutable caching is safe;
-  // HTML is uncached so a fresh nonce / route always revalidates.
+  // HTML, PWA manifest, and the Service Worker always revalidate.
   res.writeHead(200, {
     "Content-Type": mime,
     "Content-Length": body.size,
-    "Cache-Control": isHtml ? "no-cache" : "public, max-age=31536000, immutable",
+    "Cache-Control": isNoCache ? "no-cache" : "public, max-age=31536000, immutable",
     ...(compressed
       ? { "Content-Encoding": compressed.encoding, Vary: "Accept-Encoding" }
       : {}),

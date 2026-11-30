@@ -265,23 +265,73 @@ function sendRpcResult(
     });
 }
 
+/** Active SSE streams indexed by deviceId so `pairingManager.revokeDevice()`
+ *  can terminate an open stream immediately instead of letting a revoked
+ *  phone keep reading events until TCP teardown. */
+const activeSseByDevice = new Map<string, Set<ServerResponse>>();
+const SSE_BACKPRESSURE_HIGH_WATER = 2 * 1024 * 1024;
+
+function trackSseStream(deviceId: string, res: ServerResponse): () => void {
+  let set = activeSseByDevice.get(deviceId);
+  if (!set) {
+    set = new Set();
+    activeSseByDevice.set(deviceId, set);
+  }
+  set.add(res);
+  return () => {
+    const cur = activeSseByDevice.get(deviceId);
+    if (!cur) return;
+    cur.delete(res);
+    if (cur.size === 0) activeSseByDevice.delete(deviceId);
+  };
+}
+
+function kickDeviceSseStreams(deviceId: string): void {
+  const streams = activeSseByDevice.get(deviceId);
+  if (!streams) return;
+  for (const res of [...streams]) {
+    try {
+      res.end();
+    } catch {
+      // already closed
+    }
+  }
+  activeSseByDevice.delete(deviceId);
+}
+
+/** Resolve the current LAN endpoint dynamically so switching Wi-Fi networks
+ *  doesn't leave `/api/health`, `/api/auth/check`, or pairing stuck on an old IP. */
+function resolveCurrentEndpoint(port: number): string {
+  const lanIp = detectLanIp();
+  return lanIp ? `http://${lanIp}:${port}` : `http://localhost:${port}`;
+}
+
 /** SSE event-stream handler. Subscribes to the bus, writes each RuntimeEvent
- *  framed as `event: message\ndata: <json>\n\n`, and emits heartbeats. */
-function handleEvents(req: IncomingMessage, res: ServerResponse): void {
+ *  framed as `data: <json>\n\n`, replays pending interactive prompts right
+ *  after `session.runningSnapshot`, and emits named `ping` heartbeat events
+ *  so clients can run a real watchdog timer. */
+function handleEvents(req: IncomingMessage, res: ServerResponse, device: PairedDevice): void {
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
     "X-Accel-Buffering": "no", // disable proxy buffering (nginx et al.)
   });
+  const writeFrame = (frame: string): boolean => {
+    if (res.writableEnded || res.destroyed) return false;
+    try {
+      return res.write(frame);
+    } catch {
+      return false;
+    }
+  };
   // Initial flush so the client sees headers immediately.
-  res.write(": connected\n\n");
+  writeFrame(": connected\n\n");
 
-  // Running-state snapshot as the first data frame of every (re)connect.
-  // The bus is unbuffered, so a phone that was backgrounded while a turn ran
-  // misses the terminal `turn.done` — without this frame its client-side
-  // running state stays stuck on forever (spinner, slash picker disabled).
-  res.write(
+  const untrack = trackSseStream(device.deviceId, res);
+
+  // 1. Running-state snapshot as the first data frame of every (re)connect.
+  writeFrame(
     `data: ${JSON.stringify({
       sessionId: "",
       event: {
@@ -292,18 +342,36 @@ function handleEvents(req: IncomingMessage, res: ServerResponse): void {
     })}\n\n`,
   );
 
+  // 2. Replay all currently-pending approval / question / plan-approval
+  //    prompts so a phone waking from sleep or reconnecting over a flaky link
+  //    never deadlocks on a missed prompt.
+  for (const pendingEvent of runtimeManager.listPendingEvents()) {
+    writeFrame(`data: ${JSON.stringify({ sessionId: pendingEvent.sessionId, event: pendingEvent })}\n\n`);
+  }
+
   const unsubscribe = mobileEventBus.subscribe((e) => {
-    // Filter is per-client in the future (sessionId subscription); for now we
-    // fan out everything and let the client drop irrelevant sessionIds — cheap
-    // on LAN, and keeps the server stateless.
-    res.write(`data: ${JSON.stringify({ sessionId: e.sessionId, event: e })}\n\n`);
+    if (res.writableEnded || res.destroyed) return;
+    // Backpressure guard: drop high-frequency streaming deltas when the
+    // socket buffer is severely backed up (e.g. half-open mobile link) so the
+    // main process never buffers unbounded memory. Control/state/approval
+    // frames are always delivered.
+    if (
+      res.writableLength > SSE_BACKPRESSURE_HIGH_WATER &&
+      (e.type === "text.delta" || e.type === "thinking")
+    ) {
+      return;
+    }
+    writeFrame(`data: ${JSON.stringify({ sessionId: e.sessionId, event: e })}\n\n`);
   });
 
+  // Named SSE `ping` event (unlike `: ping` comments, EventSource dispatches
+  // named events to client listeners so the phone can run a watchdog timer).
   const heartbeat = setInterval(() => {
-    res.write(": ping\n\n");
+    writeFrame(`event: ping\ndata: {"ts":${Date.now()}}\n\n`);
   }, SSE_HEARTBEAT_INTERVAL_MS);
 
-  req.on("close", () => {
+  const cleanup = () => {
+    untrack();
     unsubscribe();
     clearInterval(heartbeat);
     try {
@@ -311,7 +379,9 @@ function handleEvents(req: IncomingMessage, res: ServerResponse): void {
     } catch {
       // already ended
     }
-  });
+  };
+  req.on("close", cleanup);
+  res.on("close", cleanup);
 }
 
 /** POST /api/pair/verify — complete pairing. No auth required (nonce + code). */
@@ -398,8 +468,8 @@ export async function startMobileServer(): Promise<MobileServerHandle> {
   }
 
   const port = await resolvePort();
-  const lanIp = detectLanIp();
-  const endpoint = lanIp ? `http://${lanIp}:${port}` : `http://localhost:${port}`;
+  const initialLanIp = detectLanIp();
+  const offRevoked = pairingManager.onDeviceRevoked(kickDeviceSseStreams);
 
   const server: Server = createServer((req, res) => {
     // All API responses get a permissive CSP-free header set as needed. The
@@ -420,11 +490,11 @@ export async function startMobileServer(): Promise<MobileServerHandle> {
 
     // ── Unauthenticated routes ──────────────────────────────────────────
     if (path === "/api/health") {
-      sendJson(req, res, 200, { ok: true, endpoint, dbReady: !!getDb() });
+      sendJson(req, res, 200, { ok: true, endpoint: resolveCurrentEndpoint(port), dbReady: !!getDb() });
       return;
     }
     if (path === "/api/pair/verify" && req.method === "POST") {
-      handlePairVerify(req, res, endpoint).catch((err) => {
+      handlePairVerify(req, res, resolveCurrentEndpoint(port)).catch((err) => {
         log.error(`mobile: pair/verify failed: ${(err as Error).message}`);
         sendJson(req, res, 500, { error: "internal error" });
       });
@@ -452,7 +522,7 @@ export async function startMobileServer(): Promise<MobileServerHandle> {
               ok: true,
               deviceId: device.deviceId,
               name: device.name,
-              endpoint,
+              endpoint: resolveCurrentEndpoint(port),
             };
             sendJson(req, res, 200, body);
           })
@@ -469,7 +539,7 @@ export async function startMobileServer(): Promise<MobileServerHandle> {
             sendJson(req, res, 401, { error: "unauthorized" });
             return;
           }
-          handleEvents(req, res);
+          handleEvents(req, res, device);
         });
         return;
       }
@@ -526,13 +596,22 @@ export async function startMobileServer(): Promise<MobileServerHandle> {
     return makeIdleHandle();
   }
 
-  log.info(`mobile: server listening on 0.0.0.0:${port} (${endpoint})${lanIp ? "" : " [no LAN IP detected]"}`);
+  const initialEndpoint = resolveCurrentEndpoint(port);
+  log.info(
+    `mobile: server listening on 0.0.0.0:${port} (${initialEndpoint})${initialLanIp ? "" : " [no LAN IP detected]"}`,
+  );
 
   currentHandle = {
     running: true,
     port,
-    endpoint,
+    get endpoint() {
+      return resolveCurrentEndpoint(port);
+    },
     stop: () => {
+      offRevoked();
+      for (const deviceId of [...activeSseByDevice.keys()]) {
+        kickDeviceSseStreams(deviceId);
+      }
       server.close(() => log.info(`mobile: server stopped (${port})`));
       currentHandle = null;
     },

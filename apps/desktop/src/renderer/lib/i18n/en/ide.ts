@@ -59,6 +59,10 @@ export const en = {
   /* ── file viewer (mobile read-only viewer) ── */
   "ide.viewer.mdPreview": "Preview",
   "ide.viewer.mdSource": "Source",
+  "ide.viewer.cannotPreview": "Cannot preview this file",
+  "ide.viewer.plan": "Plan",
+  "ide.viewer.missingSnapshot": "This turn has no pre-edit snapshot (older session); showing current file content",
+  "ide.viewer.readFailed": "Unable to read file (it may have been deleted)",
   "ide.editor.modeTabsHint": "Current: tabs — click to switch to replace mode (single file)",
   "ide.editor.modeReplaceHint": "Current: replace — click to switch to tabs mode",
   "ide.editor.moreActions": "More actions",

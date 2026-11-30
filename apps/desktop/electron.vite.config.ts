@@ -146,6 +146,12 @@ export default defineConfig({
   renderer: {
     root: "src/renderer",
     build: {
+      // electron-vite defaults renderer.build.minify to `false`, shipping ~7MB
+      // of unminified source + comments to mobile browsers on first load.
+      // Enable esbuild JS/CSS minification so mobile cold-start download and
+      // main-thread parse time drop drastically without affecting sourcemaps.
+      minify: "esbuild",
+      cssMinify: true,
       // Standard app mode (NOT lib mode): the renderer is loaded via
       // `window.loadFile()` and runs as a normal web page, so Vite must emit
       // the entry as a hashed ESM asset (`assets/index-xxxx.js`) referenced by

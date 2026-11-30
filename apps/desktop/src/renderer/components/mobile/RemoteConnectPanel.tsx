@@ -56,9 +56,12 @@ export function RemoteConnectPanel() {
     sshPort: "22",
     username: "root",
     password: "",
+    privateKeyPath: "",
     publicPort: "7331",
+    publicUrl: "",
     forwarder: "auto" as RelayForwarderChoice,
   });
+  const formHydratedRef = useRef(false);
   const [pairingCode, setPairingCode] = useState<string | null>(null);
   const [pairingUrl, setPairingUrl] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
@@ -74,8 +77,9 @@ export function RemoteConnectPanel() {
     return unsub;
   }, []);
 
-  // Load initial state.
-  const refresh = useCallback(async () => {
+  // Load initial config + status ONCE; subsequent polls only refresh status so
+  // unsaved form edits are NEVER overwritten every 3 seconds.
+  const loadInitial = useCallback(async () => {
     try {
       const [s, c, as] = await Promise.all([
         api.relay.status(),
@@ -85,13 +89,16 @@ export function RemoteConnectPanel() {
       setStatus(s);
       setConfig(c.config);
       setAutoStart(as.value === "1");
-      if (c.config) {
+      if (c.config && !formHydratedRef.current) {
+        formHydratedRef.current = true;
         setForm({
           host: c.config.host,
           sshPort: String(c.config.sshPort),
           username: c.config.username,
           password: c.config.password,
+          privateKeyPath: c.config.privateKeyPath ?? "",
           publicPort: String(c.config.publicPort),
+          publicUrl: c.config.publicUrl ?? "",
           forwarder: c.config.forwarder ?? "auto",
         });
       }
@@ -100,9 +107,18 @@ export function RemoteConnectPanel() {
     }
   }, []);
 
+  const refreshStatusOnly = useCallback(async () => {
+    try {
+      const s = await api.relay.status();
+      setStatus(s);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    void loadInitial();
+  }, [loadInitial]);
 
   // Generate pairing when connected. `force` voids the pending pairing and
   // issues a fresh code — the manual refresh button passes it (without it,
@@ -135,17 +151,17 @@ export function RemoteConnectPanel() {
     }
   }, [status, pairingUrl, generatePairing]);
 
-  // Poll while not connected.
+  // Poll status while not connected (never touches the user's form inputs).
   useEffect(() => {
     if (status?.state === "connected") {
       if (pollTimer.current) clearInterval(pollTimer.current);
       return;
     }
-    pollTimer.current = setInterval(() => void refresh(), 3000);
+    pollTimer.current = setInterval(() => void refreshStatusOnly(), 3000);
     return () => {
       if (pollTimer.current) clearInterval(pollTimer.current);
     };
-  }, [status, refresh]);
+  }, [status, refreshStatusOnly]);
 
   const handleConnect = useCallback(async () => {
     if (busy) return;
@@ -157,7 +173,9 @@ export function RemoteConnectPanel() {
         sshPort: parseInt(form.sshPort, 10) || 22,
         username: form.username.trim() || "root",
         password: form.password,
+        privateKeyPath: form.privateKeyPath.trim() || undefined,
         publicPort: parseInt(form.publicPort, 10) || 7331,
+        publicUrl: form.publicUrl.trim() || undefined,
         forwarder: form.forwarder,
       });
       const result = await api.relay.connect();
@@ -270,8 +288,18 @@ export function RemoteConnectPanel() {
                 type="password"
                 value={form.password}
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
-                placeholder="SSH 登录密码"
+                placeholder="SSH 登录密码（或私钥口令）"
                 className="rounded-lg border border-input-edge bg-surface px-3 py-2 text-sm text-content outline-none focus:border-accent"
+                disabled={isBusy}
+              />
+            </label>
+            <label className="col-span-2 flex flex-col gap-1">
+              <span className="text-xs font-medium text-content-muted">{t("layout.mobile.relayKeyPath")}</span>
+              <input
+                value={form.privateKeyPath}
+                onChange={(e) => setForm({ ...form, privateKeyPath: e.target.value })}
+                placeholder={t("layout.mobile.relayKeyPathPlaceholder")}
+                className="rounded-lg border border-input-edge bg-surface px-3 py-2 font-mono text-sm text-content outline-none focus:border-accent"
                 disabled={isBusy}
               />
             </label>
@@ -283,6 +311,19 @@ export function RemoteConnectPanel() {
                 className="rounded-lg border border-input-edge bg-surface px-3 py-2 text-sm text-content outline-none focus:border-accent"
                 disabled={isBusy}
               />
+            </label>
+            <label className="col-span-2 flex flex-col gap-1">
+              <span className="text-xs font-medium text-content-muted">{t("layout.mobile.relayPublicUrl")}</span>
+              <input
+                value={form.publicUrl}
+                onChange={(e) => setForm({ ...form, publicUrl: e.target.value })}
+                placeholder={t("layout.mobile.relayPublicUrlPlaceholder")}
+                className="rounded-lg border border-input-edge bg-surface px-3 py-2 text-sm text-content outline-none focus:border-accent"
+                disabled={isBusy}
+              />
+              <span className="text-[11px] leading-relaxed text-content-subtle">
+                {t("layout.mobile.relayPublicUrlHint")}
+              </span>
             </label>
             <div className="col-span-2 flex flex-col gap-1">
               <span className="text-xs font-medium text-content-muted">{t("layout.relayForwarder")}</span>

@@ -17,6 +17,7 @@
  */
 import type { SkillInfo } from "@contracts/ipc";
 import { translate, type MessageId } from "@renderer/lib/i18n/core.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 
 /** Re-exported so UI code imports the skill shape from one place. */
@@ -38,7 +39,7 @@ export type { SkillSource } from "@contracts/ipc";
  *    prompt is inserted; the composer is left empty). Available even while a
  *    turn is running, which is the feature's core scenario: ask about the
  *    streaming output without interrupting it. */
-export type BuiltInCommandKind = "compact" | "init" | "browser" | "sidechat" | "schedule";
+export type BuiltInCommandKind = "compact" | "init" | "browser" | "sidechat" | "schedule" | "orch";
 
 export interface BuiltInCommand {
   /** Command name without the leading slash, e.g. "compact". */
@@ -81,6 +82,11 @@ const BUILT_IN_COMMAND_DEFS: Array<
     descriptionKey: "lib.slash.schedule",
     kind: "schedule",
   },
+  {
+    name: "orch",
+    descriptionKey: "lib.slash.orch",
+    kind: "orch",
+  },
 ];
 
 /** Fixed list of built-in `/` commands. Order is the display order.
@@ -100,12 +106,24 @@ export const BUILT_IN_COMMANDS: BuiltInCommand[] = BUILT_IN_COMMAND_DEFS.map(
   }),
 );
 
+/** Desktop-only built-ins (embedded browser / right-panel side chat / desktop
+ *  scheduler) have no surface on mobile — omit them from the phone `/` menu. */
+const DESKTOP_ONLY_BUILTIN_KINDS: ReadonlySet<BuiltInCommandKind> = new Set([
+  "browser",
+  "sidechat",
+  "schedule",
+  "orch",
+]);
+
 /** Case-insensitive match on built-in command name + description.
- *  Empty query = all built-in commands. */
+ *  Empty query = all built-in commands available on the current shell. */
 export function filterBuiltInCommands(query: string): BuiltInCommand[] {
+  const available = isElectron
+    ? BUILT_IN_COMMANDS
+    : BUILT_IN_COMMANDS.filter((c) => !DESKTOP_ONLY_BUILTIN_KINDS.has(c.kind));
   const q = query.trim().toLowerCase().replace(/^\//, "");
-  if (!q) return BUILT_IN_COMMANDS;
-  return BUILT_IN_COMMANDS.filter((c) => {
+  if (!q) return available;
+  return available.filter((c) => {
     if (c.name.toLowerCase().includes(q)) return true;
     return c.description.toLowerCase().includes(q);
   });

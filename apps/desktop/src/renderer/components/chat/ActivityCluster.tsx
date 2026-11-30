@@ -140,13 +140,16 @@ export function ActivityCluster({
   const panelRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  // Escape / outside-press dismissal (capture phase)
+  // Escape / outside-press dismissal (capture phase) — desktop inline popover
+  // ONLY. The mobile `ActivitySheet` portals to `document.body` (outside
+  // `rootRef` and `panelRef`) and manages its own backdrop/Escape/Back-button
+  // dismissal; running this listener while `sheetNode` is open caused ANY
+  // touch inside the sheet to close it immediately.
   useEffect(() => {
-    if (!openKind && !sheetNode) return;
+    if (!openKind) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setOpenKind(null);
-        setSheetNode(null);
       }
     };
     const onDown = (e: PointerEvent) => {
@@ -154,7 +157,6 @@ export function ActivityCluster({
       if (!target) return;
       if (panelRef.current?.contains(target) || rootRef.current?.contains(target)) return;
       setOpenKind(null);
-      setSheetNode(null);
     };
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("pointerdown", onDown, true);
@@ -162,7 +164,7 @@ export function ActivityCluster({
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("pointerdown", onDown, true);
     };
-  }, [openKind, sheetNode]);
+  }, [openKind]);
 
   const commands = bashTasks ?? [];
   const serviceList = services ?? [];
@@ -214,6 +216,12 @@ export function ActivityCluster({
 
   // Mobile / web shell: render a compact trigger row that opens the bottom sheet.
   if (!isElectron) {
+    const hasSpecificMobileChip =
+      attn ||
+      running.length > 0 ||
+      serviceList.length > 0 ||
+      runningCommands.length > 0 ||
+      todos.length > 0;
     return (
       <>
         <div ref={rootRef} className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
@@ -222,6 +230,19 @@ export function ActivityCluster({
               <TrayChip tone="warning" onClick={() => openConsole(waiting ? primary : "subagents")}>
                 <span className="apple-live-dot bg-warning" />
                 <span>{attnText}</span>
+              </TrayChip>
+            )}
+            {serviceList.length > 0 && (
+              <TrayChip tone="success" onClick={() => openConsole("services")}>
+                <IconServer size={12} className="shrink-0" />
+                <span className="font-mono font-semibold">:{serviceList[0].port}</span>
+                {serviceList.length > 1 && <span>+{serviceList.length - 1}</span>}
+              </TrayChip>
+            )}
+            {runningCommands.length > 0 && (
+              <TrayChip tone="accent" onClick={() => openConsole("commands")}>
+                <IconTerminal2 size={12} className="shrink-0" />
+                <span>{runningCommands.length}</span>
               </TrayChip>
             )}
             {running.length > 0 && (
@@ -236,7 +257,7 @@ export function ActivityCluster({
                 <span>{t("chatStream.activity.node.tasks")}</span>
               </TrayChip>
             )}
-            {!attn && running.length === 0 && todos.length === 0 && (
+            {!hasSpecificMobileChip && (
               <TrayChip onClick={() => openConsole(primary)}>
                 <span>{t("chatStream.activity.cluster.aria")}</span>
               </TrayChip>
@@ -267,6 +288,7 @@ export function ActivityCluster({
             onTabChange={setTab}
             onClose={() => setSheetNode(null)}
             onPickPlan={onPickPlan}
+            onPickBookmark={onPickBookmark}
             onRemoveBookmark={onRemoveBookmark}
           />
         )}

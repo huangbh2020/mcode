@@ -19,6 +19,8 @@ import {
   GitUnstageSchema,
   GitCommitSchema,
   GitDiffSchema,
+  GitLogSchema,
+  GitShowCommitSchema,
   GitGenerateCommitSchema,
   GitCancelGenerateCommitSchema,
   GitCheckoutSchema,
@@ -34,6 +36,8 @@ import {
   listBranchesForRepo,
   checkoutRef,
   pushRepo,
+  parseLogOutput,
+  loadCommitDetail,
   MAX_SCAN_DEPTH,
 } from "@main/ipc/git.js";
 import { registerMobileRpcHandlers, type RpcHandler } from "./mobileRpc.js";
@@ -223,6 +227,43 @@ const handlers: Record<string, RpcHandler> = {
     const input = GitCancelGenerateCommitSchema.parse(raw);
     cancelCommitMessageGeneration(input.requestId);
     return { ok: true };
+  },
+
+  "git:log": async (raw) => {
+    const input = GitLogSchema.parse(raw);
+    if (!findContainingProject(input.repoPath)) return { commits: [], hasMore: false };
+    const limit = input.limit ?? 30;
+    const skip = input.skip ?? 0;
+    try {
+      const git = (await loadSimpleGit())(input.repoPath);
+      const args = [
+        "log",
+        `--max-count=${limit + 1}`,
+        `--skip=${skip}`,
+        "--topo-order",
+        "--format=%H%x1f%h%x1f%s%x1f%b%x1f%an%x1f%aI%x1f%P%x1e",
+      ];
+      if (input.ref) args.push(input.ref);
+      const rawLog = await git.raw(args);
+      const commits = parseLogOutput(rawLog);
+      const hasMore = commits.length > limit;
+      return { commits: hasMore ? commits.slice(0, limit) : commits, hasMore };
+    } catch (err) {
+      log.warn(`mobile git.log failed for ${input.repoPath}: ${(err as Error).message}`);
+      return { commits: [], hasMore: false };
+    }
+  },
+
+  "git:showCommit": async (raw) => {
+    const input = GitShowCommitSchema.parse(raw);
+    if (!findContainingProject(input.repoPath)) return null;
+    try {
+      const git = (await loadSimpleGit())(input.repoPath);
+      return await loadCommitDetail(git, input.commitHash);
+    } catch (err) {
+      log.warn(`mobile git.showCommit failed for ${input.repoPath}@${input.commitHash}: ${(err as Error).message}`);
+      return null;
+    }
   },
 };
 

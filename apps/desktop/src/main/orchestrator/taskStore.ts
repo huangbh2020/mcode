@@ -1,5 +1,5 @@
 /**
- * 任务表纯函数:DAG 校验 / 就绪计算 / 深度与并发约束。
+ * 任务表纯函数:DAG 校验 / 就绪计算 / 深度与并发分析。
  *
  * 无副作用、无 IO —— 运行纪律(熔断/重试/波次派发)的状态机部分集中在
  * 这里,OrchestratorService 负责副作用(持久化/派发/事件)。
@@ -36,6 +36,39 @@ export function downstreamTasks(tasks: TaskNode[], taskId: string): TaskNode[] {
   return tasks.filter((t) => seen.has(t.id));
 }
 
+/** 任务图中是否存在可能并行执行的非审查任务对（任意两个非审查任务之间
+ *  既没有 A⇝B 也没有 B⇝A 的传递依赖关系）。供 worktreePlanner 的 auto
+ *  策略判定是否需要为写码 worker 开启独立 worktree 隔离。 */
+export function hasParallelTasks(tasks: Pick<TaskNode, "id" | "deps" | "reviewOf">[]): boolean {
+  const impl = tasks.filter((t) => !t.reviewOf);
+  if (impl.length < 2) return false;
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const ancestorsCache = new Map<string, Set<string>>();
+  const ancestorsOf = (id: string): Set<string> => {
+    const hit = ancestorsCache.get(id);
+    if (hit) return hit;
+    const out = new Set<string>();
+    const stack = [...(byId.get(id)?.deps ?? [])];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (out.has(cur)) continue;
+      out.add(cur);
+      for (const p of byId.get(cur)?.deps ?? []) {
+        if (!out.has(p)) stack.push(p);
+      }
+    }
+    ancestorsCache.set(id, out);
+    return out;
+  };
+  for (let i = 0; i < impl.length; i++) {
+    for (let j = i + 1; j < impl.length; j++) {
+      const a = impl[i]!.id;
+      const b = impl[j]!.id;
+      if (!ancestorsOf(a).has(b) && !ancestorsOf(b).has(a)) return true;
+    }
+  }
+  return false;
+}
 
 /** 终态集合:进入任一状态后不再被调度器触碰。 */
 const TERMINAL: ReadonlySet<TaskStatus> = new Set([
@@ -111,11 +144,6 @@ export function readyTasks(run: OrchestrationRun): TaskNode[] {
     if (t.status !== "pending") return false;
     return t.deps.every((d) => byId.get(d)?.status === "completed");
   });
-}
-
-/** 活跃任务数(dispatched/running)—— 并发上限的占用计数。 */
-export function activeCount(run: OrchestrationRun): number {
-  return run.tasks.filter((t) => t.status === "dispatched" || t.status === "running").length;
 }
 
 /** run 是否全部收尾(无活跃、无就绪、无 pending)。 */

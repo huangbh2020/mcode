@@ -30,6 +30,7 @@ import { SchedPanel } from "@renderer/components/automation/SchedPanel.js";
 import { BrowserPanel } from "@renderer/components/browser/BrowserPanel.js";
 import { SideChatPanel } from "@renderer/components/chat/SideChatPanel.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { isElectron } from "@renderer/lib/platform.js";
 
 /** Right panel: a horizontal icon rail docked at the top + a main panel
  *  area (IDE-style). The rail's fixed icons are the GLOBAL tabs — files /
@@ -88,8 +89,6 @@ export function RightPanel() {
   const bottomTerminalOpen = useSessionStore((s) => s.bottomTerminalOpen);
   const setBottomTerminalOpen = useSessionStore((s) => s.setBottomTerminalOpen);
   const orchRuns = useSessionStore((s) => (sessionId ? s.orchRunsBySession[sessionId] : undefined));
-  const orchAuto = useSessionStore((s) => (sessionId ? !!s.orchAutoBySession[sessionId] : false));
-  const messages = useSessionStore((s) => (sessionId ? s.messagesBySession[sessionId] : undefined));
   const loadOrchRuns = useSessionStore((s) => s.loadOrchRuns);
 
   // "+" menu state — opens the session-scoped tabs. Its popup can overlap the
@@ -128,26 +127,15 @@ export function RightPanel() {
     }
   }, [sessionId, orchRuns, loadOrchRuns]);
 
-  // 判断当前会话是否有编排:
-  // 1. 开启了自动编排开关
-  // 2. 本地已拉取且存在编排运行
-  // 3. 当前会话消息流中包含编排卡片(画布或结果整理卡)
-  const hasOrchestration = useMemo(() => {
-    if (!sessionId) return false;
-    if (orchAuto) return true;
-    if ((orchRuns?.length ?? 0) > 0) return true;
-    if (messages?.some((m) => m.blocks.some((b) => b.kind === "orch-canvas" || b.kind === "orch-synth"))) {
-      return true;
-    }
-    return false;
-  }, [sessionId, orchAuto, orchRuns, messages]);
-
-  // 当处于编排 tab 但当前会话数据拉取完毕后确认无编排时,自动回退到文件面板
-  useEffect(() => {
-    if (tab === "orch" && orchRuns !== undefined && !hasOrchestration) {
-      setTab("files");
-    }
-  }, [tab, orchRuns, hasOrchestration, setTab]);
+  // 桌面端编排 tab 常驻可见，方便随时新建手动编排或查看历史运行；
+  // 存在运行中 run 或待处理 gate 时在图标上显示提醒点。
+  const orchAttention = useMemo(
+    () =>
+      (orchRuns ?? []).some(
+        (r) => r.status === "running" || r.gates.some((g) => g.status === "open"),
+      ),
+    [orchRuns],
+  );
 
   // Append the effective shortcut for a command's tooltip (same pattern as the
   // Titlebar's hintFor; cheap - a handful of lookups per render).
@@ -201,11 +189,11 @@ export function RightPanel() {
           <IconWorld size={16} className="shrink-0" />
         </RailButton>
         {/* Orchestration DAG — runs scoped to the active (coordinator)
-            session: task graph, node controls, gates, worker reports.
-            仅有编排的会话才展示该 tab */}
-        {hasOrchestration && (
+            session: task graph, node controls, gates, worker reports. */}
+        {isElectron && (
           <RailButton
             active={tab === "orch"}
+            attention={orchAttention}
             onClick={() => setTab("orch")}
             title={t("layout.tabOrch")}
           >
@@ -361,7 +349,7 @@ export function RightPanel() {
         )}
         {tab === "turns" && <TurnFlowPanel />}
         {tab === "sidechat" && <SideChatPanel />}
-        {tab === "orch" && hasOrchestration && <OrchPanel />}
+        {tab === "orch" && isElectron && <OrchPanel />}
         {tab === "sched" && <SchedPanel />}
         <div className={cn("h-full w-full", tab === "browser" ? "" : "hidden")}>
           <BrowserPanel mode="sidebar" />

@@ -61,6 +61,10 @@ export const zh = {
   /* ── file viewer (mobile read-only viewer) ── */
   "ide.viewer.mdPreview": "预览",
   "ide.viewer.mdSource": "源码",
+  "ide.viewer.cannotPreview": "无法预览此文件",
+  "ide.viewer.plan": "计划",
+  "ide.viewer.missingSnapshot": "该轮次缺少修改前快照（旧版本会话），以下为文件当前内容",
+  "ide.viewer.readFailed": "无法读取文件（可能已被删除）",
   "ide.editor.modeTabsHint": "当前:多标签页 — 点击切到替换模式(单文件)",
   "ide.editor.modeReplaceHint": "当前:替换模式 — 点击切到多标签页",
   "ide.editor.moreActions": "更多操作",

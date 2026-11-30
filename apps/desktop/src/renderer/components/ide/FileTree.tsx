@@ -34,6 +34,21 @@ import { useI18n } from "@renderer/lib/i18n/index.js";
 /** Stable empty array for the expanded-dirs selector (Zustand Object.is). */
 const EMPTY_EXPANDED: string[] = [];
 
+/** Normalize a path for cross-platform tree lookup/comparison: collapse
+ *  backslashes to forward slashes, strip trailing slashes, and lowercase
+ *  Windows drive-letter paths so `d:/proj/a.ts` matches `D:\proj\a.ts`. */
+function normalizePathKey(p: string): string {
+  const norm = p.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^[A-Za-z]:(\/|$)/.test(norm) ? norm.toLowerCase() : norm;
+}
+
+/** Whether `targetPath` is equal to or nested inside `dirPath`. */
+function isPathUnderDir(targetPath: string, dirPath: string): boolean {
+  const targetKey = normalizePathKey(targetPath);
+  const dirKey = normalizePathKey(dirPath);
+  return targetKey === dirKey || targetKey.startsWith(dirKey + "/");
+}
+
 /** Stable empty set for the rename clash check when no sibling context exists
  *  (e.g. a node rendered at the project root with no parent container). */
 const EMPTY_NAMES: Set<string> = new Set();
@@ -509,6 +524,7 @@ export function FileTree({ projectPath }: { projectPath: string }) {
   );
   const setDirExpanded = useSessionStore((s) => s.setDirExpanded);
   const openFileInIde = useSessionStore((s) => s.openFileInIde);
+  const clearIdeTreeReveal = useSessionStore((s) => s.clearIdeTreeReveal);
 
   // Root-level listing. Refetched when the project root changes (different
   // active session -> different project) OR when `reloadSignal` bumps (a
@@ -582,8 +598,9 @@ export function FileTree({ projectPath }: { projectPath: string }) {
   // (key={projectPath} in FilesPanel).
   const nodeMap = useRef<Map<string, HTMLButtonElement>>(new Map());
   const registerNode = useCallback((path: string, el: HTMLButtonElement | null) => {
-    if (el) nodeMap.current.set(path, el);
-    else nodeMap.current.delete(path);
+    const key = normalizePathKey(path);
+    if (el) nodeMap.current.set(key, el);
+    else nodeMap.current.delete(key);
   }, []);
 
   // Reveal a file in the tree: expand its ancestor dirs (so the node
@@ -591,41 +608,49 @@ export function FileTree({ projectPath }: { projectPath: string }) {
   // view. Ancestor expansion is an async chain (setDirExpanded -> re-render ->
   // DirNode lazy-loads children -> child mounts), so we can't scroll
   // synchronously; we poll the node registry across rAF frames until the node
-  // appears (or give up after ~500ms). Shared by the active-file reveal
-  // effect and the store-driven ideTreeReveal effect (turn-files card's
-  // 定位到工作树 button). Returns a cancel fn for the caller's effect cleanup.
+  // appears (or give up after ~1.5s). Shared by the active-file reveal
+  // effect and the store-driven ideTreeReveal effect (turn-files card click
+  // and 定位到工作树 button). Returns a cancel fn for the caller's effect cleanup.
   const revealPath = useCallback(
-    (filePath: string): (() => void) => {
-      // Build the ancestor dir chain from the file's dir up to (excluding) the
-      // project root. E.g. "D:/proj/src/sub/a.ts" + root "D:/proj" ->
-      // ["D:/proj/src", "D:/proj/src/sub"] (shallow-to-deep). We expand
-      // shallow-first so each level's lazy load can kick off in mount order.
-      const ancestors: string[] = [];
-      let dir = dirname(filePath);
-      while (dir && dir !== projectPath) {
-        // Guard: if dirname stops making progress (filesystem root), stop.
-        ancestors.unshift(dir); // prepend -> shallowest first
-        const parent = dirname(dir);
-        if (parent === dir) break;
-        dir = parent;
-      }
-      for (const ancestor of ancestors) {
-        setDirExpanded(ancestor, true);
+    (
+      filePath: string,
+      block: ScrollLogicalPosition = "nearest",
+      onDone?: () => void,
+    ): (() => void) => {
+      // Build the ancestor dir chain from projectPath down to the file's parent
+      // dir using projectPath's native separator so expanded keys match the
+      // DirNode entry.path strings returned by listDir.
+      const sep = projectPath.includes("\\") ? "\\" : "/";
+      const rootTrimmed = projectPath.replace(/[\\/]+$/, "");
+      const rootParts = rootTrimmed.replace(/\\/g, "/").split("/").filter(Boolean);
+      const fileParts = filePath.trim().replace(/\\/g, "/").replace(/\/+$/, "").split("/").filter(Boolean);
+      const rootKey = normalizePathKey(projectPath);
+      const fileKey = normalizePathKey(filePath);
+      if (fileKey.startsWith(rootKey + "/") && fileParts.length > rootParts.length + 1) {
+        let acc = rootTrimmed;
+        for (let i = rootParts.length; i < fileParts.length - 1; i++) {
+          acc = `${acc}${sep}${fileParts[i]}`;
+          setDirExpanded(acc, true);
+        }
       }
 
+      const targetKey = fileKey;
       let frames = 0;
-      const MAX_FRAMES = 30; // ~500ms @60fps - enough for a few async dir loads
+      const MAX_FRAMES = 90; // ~1.5s @60fps - enough for nested async dir loads
       let raf = 0;
       const tryScroll = () => {
-        const node = nodeMap.current.get(filePath);
+        const node = nodeMap.current.get(targetKey);
         if (node) {
-          node.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          node.scrollIntoView({ block, behavior: "smooth" });
+          onDone?.();
           return;
         }
         if (++frames < MAX_FRAMES) {
           raf = requestAnimationFrame(tryScroll);
+        } else {
+          // Ancestors still loading after the budget - give up silently.
+          onDone?.();
         }
-        // else: ancestors still loading after the budget - give up silently.
       };
       raf = requestAnimationFrame(tryScroll);
       return () => cancelAnimationFrame(raf);
@@ -643,22 +668,25 @@ export function FileTree({ projectPath }: { projectPath: string }) {
   );
 
   // Reveal the currently-active editor file (classic "follow the editor").
+  // Wait until the root listing finishes loading so rAF frames aren't spent
+  // while the tree is still rendering the loading spinner.
   useEffect(() => {
-    if (!activeFile || !activeFile.startsWith(projectPath)) return;
+    if (loading || !activeFile || !isPathUnderDir(activeFile, projectPath)) return;
     if (activeFileIsDiff) return;
-    return revealPath(activeFile);
-  }, [activeFile, activeFileIsDiff, projectPath, revealPath]);
+    return revealPath(activeFile, "nearest");
+  }, [loading, activeFile, activeFileIsDiff, projectPath, revealPath]);
 
   // Reveal an explicitly-requested target (store action revealInFileTree,
-  // fired by the turn-files card's 定位到工作树 button). Identity-driven: the
-  // action always sets a fresh {filePath, nonce} object, so each request
-  // re-runs this effect even for the same path. Unlike the active-file
-  // reveal, this never opens anything in the editor.
+  // fired by clicking a turn-files card row or its 定位到工作树 button).
+  // Identity-driven: the action always sets a fresh {filePath, nonce} object,
+  // so each request re-runs this effect even for the same path. Wait until
+  // root loading finishes, center the target row, then clear the consumed
+  // request so later tab switches / tree refreshes don't re-scroll to it.
   const treeReveal = useSessionStore((s) => s.ideTreeReveal);
   useEffect(() => {
-    if (!treeReveal || !treeReveal.filePath.startsWith(projectPath)) return;
-    return revealPath(treeReveal.filePath);
-  }, [treeReveal, projectPath, revealPath]);
+    if (loading || !treeReveal || !isPathUnderDir(treeReveal.filePath, projectPath)) return;
+    return revealPath(treeReveal.filePath, "center", () => clearIdeTreeReveal(treeReveal.nonce));
+  }, [loading, treeReveal, projectPath, revealPath, clearIdeTreeReveal]);
 
   // Precompute lowercased sibling names for the root-level clash check so the
   // InlineNewEntryRow gets a stable Set (no per-render allocation in the row).
@@ -816,8 +844,9 @@ function TreeNode({
   // compares selector results with Object.is, EVERY node re-rendered whenever
   // ANY dir expanded/collapsed. A boolean only re-renders this node when its
   // own membership flips.
+  const entryKey = normalizePathKey(entry.path);
   const isOpen = useSessionStore((s) =>
-    pid ? (s.ideExpandedDirsByProject[pid] ?? EMPTY_EXPANDED).includes(entry.path) : false,
+    pid ? (s.ideExpandedDirsByProject[pid] ?? EMPTY_EXPANDED).some((d) => normalizePathKey(d) === entryKey) : false,
   );
   const toggleDirExpanded = useSessionStore((s) => s.toggleDirExpanded);
   const setDirExpanded = useSessionStore((s) => s.setDirExpanded);
@@ -826,7 +855,7 @@ function TreeNode({
     pid ? s.ideActiveFileByProject[pid] ?? null : null,
   );
 
-  const isActiveFile = activeFile === entry.path;
+  const isActiveFile = activeFile != null && normalizePathKey(activeFile) === entryKey;
 
   if (entry.isDir) {
     return (
@@ -952,7 +981,7 @@ function DirNode({
   });
   useEffect(() => {
     if (!activeFile) return;
-    if (endPath !== entry.path && activeFile.startsWith(endPath + "/")) {
+    if (endPath !== entry.path && isPathUnderDir(activeFile, endPath)) {
       setDirExpanded(endPath, true);
     }
   }, [activeFile, endPath, entry.path, setDirExpanded]);
@@ -1432,5 +1461,6 @@ function useAgentTouchedFile(path: string): TurnFileEntry | undefined {
     activeSessionId ? s.turnFilesBySession[activeSessionId] : undefined,
   );
   if (!turnFiles) return undefined;
-  return turnFiles.find((f) => f.filePath === path);
+  const key = normalizePathKey(path);
+  return turnFiles.find((f) => normalizePathKey(f.filePath) === key);
 }

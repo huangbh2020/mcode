@@ -93,7 +93,7 @@ const TODO_META: Record<
   TodoItem["status"],
   { ico: ComponentType<TablerIconProps>; cls: string; spin?: boolean }
 > = {
-  pending: { ico: IconCircle, cls: "text-white/40" },
+  pending: { ico: IconCircle, cls: "text-content-subtle" },
   in_progress: { ico: IconLoader2, cls: "text-warning", spin: true },
   completed: { ico: IconCheck, cls: "text-accent" },
 };
@@ -101,7 +101,7 @@ const TODO_META: Record<
 const PRIORITY_STRIPE: Record<TodoItem["priority"], string> = {
   high: "border-l-danger/60",
   medium: "border-l-warning/60",
-  low: "border-l-white/20",
+  low: "border-l-edge",
 };
 
 const PRIORITY_LABEL_KEY: Record<TodoItem["priority"], "chatStream.activity.priorityHigh" | "chatStream.activity.priorityMedium" | "chatStream.activity.priorityLow"> = {

@@ -32,6 +32,12 @@ export function unwrapV2Envelope<T>(body: unknown): T | undefined {
 }
 
 const modelContextCache = new Map<string, number>();
+let cachedOpenCodeModels: OpenCodeModelOption[] = [];
+
+/** 非侵入式读取已缓存的 OpenCode 模型清单（绝不隐式启动 OpenCode server）。 */
+export function getCachedOpenCodeModels(): OpenCodeModelOption[] {
+  return cachedOpenCodeModels;
+}
 
 /** Format a context-window token count as the picker's hint ("1M"/"400K"). */
 export function formatContextHint(context: number | undefined): string | undefined {
@@ -142,6 +148,7 @@ export async function listOpenCodeModels(
   ]);
   const rows = unwrapV2Envelope<Model[]>((modelsRes as { data?: unknown }).data) ?? [];
   const models = sortOpenCodeModels(rows.map(projectOpenCodeModel));
+  cachedOpenCodeModels = models;
   const loggedIn = projectIntegrations(
     unwrapV2Envelope<never[]>((integrations as { data?: unknown }).data) ?? [],
   ).some((i) => i.connected);

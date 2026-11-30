@@ -107,6 +107,7 @@ export class OpencodeProvider implements AgentProvider {
     // Conversation-level revision via the v2 server's native staged revert
     // (revert/stage → revert/commit) — see reviseConversation below.
     supportsConversationRevision: true,
+    supportsOrchestrationPlanning: false,
   };
 
   /**

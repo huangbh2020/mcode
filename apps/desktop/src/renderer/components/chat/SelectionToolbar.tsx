@@ -16,6 +16,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@renderer/lib/cn.js";
+import { copyText } from "@renderer/lib/clipboard.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { IconBookmark, IconCheck, IconCopy, IconMessages, IconQuote } from "@renderer/lib/icons.js";
 
@@ -91,11 +93,8 @@ export function SelectionToolbar({
   }, [copied]);
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(state.text);
+    if (await copyText(state.text)) {
       setCopied(true);
-    } catch {
-      // Clipboard denied (permissions / non-secure context) — leave idle.
     }
   };
 
@@ -155,15 +154,19 @@ export function SelectionToolbar({
           </button>
         </>
       )}
-      <span className="h-3 w-px bg-edge/60" />
-      <button
-        type="button"
-        onClick={() => onAskSideChat(state)}
-        title={t("chatStream.bookmark.askSideChat")}
-        className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-accent"
-      >
-        <IconMessages size={12} />
-      </button>
+      {isElectron && (
+        <>
+          <span className="h-3 w-px bg-edge/60" />
+          <button
+            type="button"
+            onClick={() => onAskSideChat(state)}
+            title={t("chatStream.bookmark.askSideChat")}
+            className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-accent"
+          >
+            <IconMessages size={12} />
+          </button>
+        </>
+      )}
     </div>,
     document.body,
   );

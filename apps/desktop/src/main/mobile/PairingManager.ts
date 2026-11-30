@@ -142,6 +142,16 @@ export function detectHostLabel(): string {
 
 export class PairingManager {
   private pending: PendingPairing | null = null;
+  private revokeListeners = new Set<(deviceId: string) => void>();
+
+  /** Subscribe to device-revocation notifications (used by MobileHttpServer to
+   *  immediately terminate any open SSE streams owned by the revoked device). */
+  onDeviceRevoked(cb: (deviceId: string) => void): () => void {
+    this.revokeListeners.add(cb);
+    return () => {
+      this.revokeListeners.delete(cb);
+    };
+  }
 
   /** Await DB readiness before any read/write of the device list. */
   private async ready(): Promise<void> {
@@ -286,12 +296,20 @@ export class PairingManager {
     return this.readDevicesRaw().map(({ deviceToken: _token, ...rest }) => rest);
   }
 
-  /** Forget a device — its token stops being accepted immediately. */
+  /** Forget a device — its token stops being accepted immediately and active
+   *  SSE streams for that device are terminated. */
   async revokeDevice(deviceId: string): Promise<void> {
     await this.ready();
     const devices = this.readDevicesRaw().filter((d) => d.deviceId !== deviceId);
     SettingRepo.set(MOBILE_PAIRED_DEVICES_SETTING_KEY, JSON.stringify(devices));
     log.info(`mobile: device revoked (${deviceId})`);
+    for (const cb of this.revokeListeners) {
+      try {
+        cb(deviceId);
+      } catch {
+        // listener failure must not block revocation
+      }
+    }
   }
 
   private readDevicesRaw(): StoredPairedDevice[] {

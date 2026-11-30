@@ -394,6 +394,10 @@ const MessageBlocks = memo(function MessageBlocks({
           <RenderErrorBoundary key={segKeys[i]}>
             <BashRunRow blocks={seg.blocks} />
           </RenderErrorBoundary>
+        ) : seg.kind === "toolRun" ? (
+          <RenderErrorBoundary key={segKeys[i]}>
+            <ToolRunRow blocks={seg.blocks} projectPath={projectPath} />
+          </RenderErrorBoundary>
         ) : seg.kind === "media" ? (
           <RenderErrorBoundary key={segKeys[i]}>
             <MediaGallery blocks={seg.blocks} toolMetaById={toolMetaById} />
@@ -433,6 +437,7 @@ type Segment =
   | { kind: "editRun"; blocks: ToolUseBlock[] }
   | { kind: "readRun"; blocks: ToolUseBlock[] }
   | { kind: "bashRun"; blocks: ToolUseBlock[] }
+  | { kind: "toolRun"; blocks: ToolUseBlock[] }
   | { kind: "media"; blocks: MediaBlock[] }
   | { kind: "attachments"; blocks: Extract<Block, { kind: "attachment" }>[] };
 
@@ -585,6 +590,58 @@ const STANDALONE_INTERACTIVE_TOOL_NAMES = new Set([
   "EnterPlanMode", "ExitPlanMode",
 ]);
 
+/** Normalize a tool name into a provider-agnostic grouping key so Claude/Pi
+ *  casing variants (e.g. Grep/grep, Glob/find) merge cleanly into one run. */
+function normalizeToolRunKey(toolName: string): string {
+  switch (toolName) {
+    case "Grep":
+    case "grep":
+      return "grep";
+    case "Glob":
+    case "find":
+      return "glob";
+    case "Bash":
+    case "bash":
+    case "PowerShell":
+      return "bash";
+    case "Read":
+    case "read":
+      return "read";
+    case "Edit":
+    case "edit":
+    case "MultiEdit":
+    case "multiedit":
+      return "edit";
+    case "Write":
+    case "write":
+      return "write";
+    case "NotebookEdit":
+    case "notebookedit":
+      return "notebookedit";
+    case "SlashCommand":
+    case "Skill":
+      return "skill";
+    default:
+      return toolName.toLowerCase();
+  }
+}
+
+/** Classify any other consecutive same-type tool call (Grep, Glob, WebSearch,
+ *  WebFetch, ls, Skill, MCP tools, etc.) so adjacent calls of the same tool
+ *  collapse into a single-line collapsible summary row (`toolRun`). Excludes
+ *  Edit/Write/Read/Bash (which have specialized run rows) and interactive/meta
+ *  tools that require standalone visibility. */
+export function genericToolRowInfo(
+  block: Block,
+): { block: ToolUseBlock; toolKey: string } | null {
+  if (block.kind !== "tool_use") return null;
+  if (STANDALONE_INTERACTIVE_TOOL_NAMES.has(block.toolName)) return null;
+  if (fileEditRowInfo(block) !== null) return null;
+  if (fileReadRowInfo(block) !== null) return null;
+  if (fileCommandRowInfo(block) !== null) return null;
+  return { block, toolKey: normalizeToolRunKey(block.toolName) };
+}
+
 /** A block that folds into a batch group capsule:
  *  - Thinking blocks: always fold into the capsule;
  *  - Tool calls: all tools EXCEPT write/edit and interactive/planning tools fold into the capsule
@@ -626,6 +683,8 @@ function groupBlocks(blocks: Block[]): Segment[] {
   let editRunOp: FileEditOpKind | null = null;
   let readRun: ToolUseBlock[] = [];
   let bashRun: ToolUseBlock[] = [];
+  let toolRun: ToolUseBlock[] = [];
+  let toolRunKey: string | null = null;
   let media: MediaBlock[] = [];
   let atts: Extract<Block, { kind: "attachment" }>[] = [];
   const flushTools = () => {
@@ -669,6 +728,17 @@ function groupBlocks(blocks: Block[]): Segment[] {
       bashRun = [];
     }
   };
+  const flushToolRun = () => {
+    if (toolRun.length > 0) {
+      if (toolRun.length === 1) {
+        out.push({ kind: "single", block: toolRun[0], defaultOpen: false });
+      } else {
+        out.push({ kind: "toolRun", blocks: toolRun });
+      }
+      toolRun = [];
+      toolRunKey = null;
+    }
+  };
   const flushMedia = () => {
     if (media.length > 0) {
       out.push({ kind: "media", blocks: media });
@@ -684,10 +754,12 @@ function groupBlocks(blocks: Block[]): Segment[] {
   for (const b of blocks) {
     // Classified BEFORE the foldable check on the un-narrowed Block —
     // isFoldableBlock's predicate excludes tool_use from its negative
-    // branch, so an edit/read/command test after it can't type-check.
+    // branch, so an edit/read/command/generic-tool test after it can't type-check.
     const editRow = fileEditRowInfo(b);
     const readRow = editRow === null ? fileReadRowInfo(b) : null;
     const cmdRow = editRow === null && readRow === null ? fileCommandRowInfo(b) : null;
+    const genericRow =
+      editRow === null && readRow === null && cmdRow === null ? genericToolRowInfo(b) : null;
     if (b.kind === "image" || b.kind === "video") {
       // Media blocks (screenshots / script-generated videos) share one
       // tile-row segment — a mixed run renders as one wrap row of uniform
@@ -696,12 +768,14 @@ function groupBlocks(blocks: Block[]): Segment[] {
       flushEditRun();
       flushReadRun();
       flushBashRun();
+      flushToolRun();
       media.push(b);
     } else if (b.kind === "attachment") {
       flushTools();
       flushEditRun();
       flushReadRun();
       flushBashRun();
+      flushToolRun();
       flushMedia();
       atts.push(b);
     } else if (editRow !== null) {
@@ -712,6 +786,7 @@ function groupBlocks(blocks: Block[]): Segment[] {
       flushTools();
       flushReadRun();
       flushBashRun();
+      flushToolRun();
       flushMedia();
       flushAttachments();
       if (editRun.length > 0 && editRunOp === editRow.opKind) {
@@ -727,22 +802,41 @@ function groupBlocks(blocks: Block[]): Segment[] {
       flushTools();
       flushEditRun();
       flushBashRun();
+      flushToolRun();
       flushMedia();
       flushAttachments();
       readRun.push(readRow.block);
     } else if (cmdRow !== null) {
       // Command row: extend the open bash run so consecutive shell commands
-      // display on one horizontal chip line, deduping repeated commands.
+      // display on one single-line summary row, deduping repeated commands.
       flushTools();
       flushEditRun();
       flushReadRun();
+      flushToolRun();
       flushMedia();
       flushAttachments();
       bashRun.push(cmdRow.block);
+    } else if (genericRow !== null) {
+      // Generic same-tool row (Grep, Glob, WebSearch, MCP, etc.): extend the
+      // open run when the normalized tool kind matches, or start a new run.
+      flushTools();
+      flushEditRun();
+      flushReadRun();
+      flushBashRun();
+      flushMedia();
+      flushAttachments();
+      if (toolRun.length > 0 && toolRunKey === genericRow.toolKey) {
+        toolRun.push(genericRow.block);
+      } else {
+        flushToolRun();
+        toolRun.push(genericRow.block);
+        toolRunKey = genericRow.toolKey;
+      }
     } else if (isFoldableBlock(b)) {
       flushEditRun();
       flushReadRun();
       flushBashRun();
+      flushToolRun();
       flushAttachments();
       flushMedia();
       run.push(b);
@@ -751,6 +845,7 @@ function groupBlocks(blocks: Block[]): Segment[] {
       flushEditRun();
       flushReadRun();
       flushBashRun();
+      flushToolRun();
       flushMedia();
       flushAttachments();
       out.push({ kind: "single", block: b, defaultOpen: false });
@@ -760,6 +855,7 @@ function groupBlocks(blocks: Block[]): Segment[] {
   flushEditRun();
   flushReadRun();
   flushBashRun();
+  flushToolRun();
   flushMedia();
   flushAttachments();
   return out;
@@ -1490,7 +1586,7 @@ export function TurnPanel({
                     ((seg.kind === "single" &&
                       (seg.block.kind === "thinking" ||
                         (seg.block.kind === "tool_use" && seg.block.status === "running"))) ||
-                      ((seg.kind === "batch" || seg.kind === "editRun" || seg.kind === "readRun" || seg.kind === "bashRun") &&
+                      ((seg.kind === "batch" || seg.kind === "editRun" || seg.kind === "readRun" || seg.kind === "bashRun" || seg.kind === "toolRun") &&
                         seg.blocks.some((b) => b.kind === "tool_use" && b.status === "running")));
                   const showDot = seg.kind !== "media" && seg.kind !== "attachments";
                   return (
@@ -1528,6 +1624,8 @@ export function TurnPanel({
                           <ReadRunRow blocks={seg.blocks} live={turnActive} projectPath={projectPath} />
                         ) : seg.kind === "bashRun" ? (
                           <BashRunRow blocks={seg.blocks} live={turnActive} />
+                        ) : seg.kind === "toolRun" ? (
+                          <ToolRunRow blocks={seg.blocks} live={turnActive} projectPath={projectPath} />
                         ) : seg.kind === "media" ? (
                           <MediaGallery blocks={seg.blocks} />
                         ) : seg.kind === "attachments" ? (
@@ -2324,16 +2422,24 @@ function ToolCard({
       );
     }
   }
-  if (block.toolName === ORCH_PLAN_TOOL_FULL) {
+  if (isOrchPlanToolBlock(block.toolName)) {
     return <OrchPlanToolCard block={block} defaultOpen={defaultOpen} live={liveTurn} />;
   }
   return <GenericToolCard block={block} defaultOpen={defaultOpen} live={liveTurn} projectPath={projectPath} />;
 }
 
-/** 会话内编排拆解的提交工具全名 —— main 侧 orchestrator/planTool.ts 的
- *  ORCH_PLAN_TOOL_FULL(`mcp__<server>__<tool>`),渲染层无法 import main
- *  模块,这里镜像字面量;改名时两处必须同步。 */
-const ORCH_PLAN_TOOL_FULL = "mcp__mcode-orchestrator__orch_submit_plan";
+/** 会话内编排拆解的提交工具名匹配：兼容 Claude HTTP MCP 全名与 Pi/Antigravity 裸名。 */
+const ORCH_PLAN_TOOL_BARE = "orch_submit_plan";
+const ORCH_PLAN_TOOL_FULL = `mcp__mcode-orchestrator__${ORCH_PLAN_TOOL_BARE}`;
+function isOrchPlanToolBlock(toolName: string): boolean {
+  return (
+    toolName === ORCH_PLAN_TOOL_FULL ||
+    toolName === ORCH_PLAN_TOOL_BARE ||
+    toolName.endsWith(`__${ORCH_PLAN_TOOL_BARE}`) ||
+    toolName.endsWith(`:${ORCH_PLAN_TOOL_BARE}`) ||
+    toolName.endsWith(`/${ORCH_PLAN_TOOL_BARE}`)
+  );
+}
 
 /** 编排规划工具卡:模型调 orch_submit_plan 提交任务图(会话内拆解回合)。
  *  折叠态 = 一行「提交编排任务图 · 目标摘要 · N 个任务」,展开态 = 目标 +
@@ -2932,8 +3038,7 @@ export function ReadRunRow({
 }
 
 /** A run of ≥2 consecutive shell command rows (Bash / bash / PowerShell)
- *  merged into ONE single-line chip bar. Duplicate commands collapse with ×N,
- *  and long commands truncate cleanly inside each chip. */
+ *  merged into ONE single-line collapsible summary row, matching Edit/Read. */
 export function BashRunRow({
   blocks,
   live,
@@ -2945,6 +3050,26 @@ export function BashRunRow({
     return <ToolCard block={blocks[0]} defaultOpen={false} liveTurn={live} />;
   }
   return <BashRunGroup blocks={blocks} live={live} />;
+}
+
+/** A run of ≥2 consecutive same-type generic tool rows (Grep, Glob, WebSearch,
+ *  WebFetch, ls, Skill, MCP tools, etc.) merged into ONE single-line
+ *  collapsible summary row, matching Edit/Read. */
+export function ToolRunRow({
+  blocks,
+  live,
+  projectPath,
+}: {
+  blocks: ToolUseBlock[];
+  live?: boolean;
+  projectPath?: string | null;
+}) {
+  if (blocks.length === 1) {
+    return (
+      <ToolCard block={blocks[0]} defaultOpen={false} liveTurn={live} projectPath={projectPath} />
+    );
+  }
+  return <ToolRunGroup blocks={blocks} live={live} />;
 }
 
 interface RunChipItem<TOp extends { block: ToolUseBlock }> {
@@ -3015,15 +3140,22 @@ function groupRunFiles<TOp extends { block: ToolUseBlock }>(
   );
 }
 
-/** Shared single-line chip bar + expandable detail drawer used by EditRunGroup,
- *  ReadRunGroup, and BashRunGroup. */
-function RunChipGroup<TItem extends RunChipItem<TOp>, TOp extends { block: ToolUseBlock }>({
+/** Truncate a single preview item so the collapsed summary row displays
+ *  multiple distinct operations instead of letting one long query fill it. */
+function truncateRunPreview(text: string, max = 28): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/** Shared single-line collapsible summary row + vertical item list + per-item
+ *  detail drawer used by BashRunGroup and ToolRunGroup (mirroring
+ *  FileRunChipGroup so every consecutive tool run shares one unified rhythm). */
+function CollapsibleRunGroup<TItem extends RunChipItem<TOp>, TOp extends { block: ToolUseBlock }>({
   headToolName,
   items,
+  totalCalls,
   sameKey,
   anyRunning,
   live,
-  chipMaxWidthClass,
   headerSummary,
   renderDrawerHeader,
   renderDrawerSummary,
@@ -3032,105 +3164,98 @@ function RunChipGroup<TItem extends RunChipItem<TOp>, TOp extends { block: ToolU
 }: {
   headToolName: string;
   items: TItem[];
+  totalCalls: number;
   sameKey: (a: string, b: string) => boolean;
   anyRunning: boolean;
   live?: boolean;
-  chipMaxWidthClass?: string;
   headerSummary?: ReactNode;
   renderDrawerHeader: (item: TItem) => ReactNode;
   renderDrawerSummary?: (item: TItem) => ReactNode;
   renderDrawerBody?: (item: TItem, defaultRender: () => ReactNode) => ReactNode;
   renderOp: (op: TOp, idx: number, totalOps: number) => ReactNode;
 }) {
+  const [listOpen, setListOpen] = useState(false);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const holdFold = useFoldHold();
   const { t } = useI18n();
 
-  const activeItem = expandedKey
-    ? items.find((f) => sameKey(f.key, expandedKey)) ?? null
-    : null;
+  const toggleList = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const next = !listOpen;
+    holdFold(next);
+    setListOpen(next);
+    if (!next) setExpandedKey(null);
+    holdPositionOnToggle(e.currentTarget);
+  };
 
   const toggleItem = (e: React.MouseEvent<HTMLButtonElement>, key: string) => {
-    const next = expandedKey && sameKey(expandedKey, key) ? null : key;
-    holdFold(next !== null);
+    const next = expandedKey !== null && sameKey(expandedKey, key) ? null : key;
+    holdFold(listOpen || next !== null);
     setExpandedKey(next);
     holdPositionOnToggle(e.currentTarget);
   };
 
+  const previewText = useMemo(() => {
+    if (items.length === 0) return "";
+    const sep = t("chatStream.fileGroup.previewSep");
+    const headLabels = items.slice(0, 2).map((item) => truncateRunPreview(item.label)).join(sep);
+    return items.length > 2 ? t("chatStream.fileGroup.previewMore", { names: headLabels }) : headLabels;
+  }, [items, t]);
+
+  const singleItem = items.length === 1 ? items[0] : null;
+
   return (
     <div className={TOOL_CARD_SHELL_CLASS}>
-      <div className="flex items-start gap-2 rounded-md px-1.5 py-1">
-        <span className="inline-flex shrink-0 items-center gap-1.5 border border-transparent py-0.5 leading-5">
-          <ToolIcon name={headToolName} className="shrink-0 text-content-subtle" />
-          <span className={cn("font-medium text-content-muted", anyRunning && !!live && "shimmer-text")}>
-            {toolDisplayName(t, headToolName)}
-          </span>
+      <button
+        type="button"
+        onClick={toggleList}
+        className={cn(TOOL_CARD_BTN_CLASS, listOpen && "bg-surface-muted/50")}
+      >
+        <ToolIcon name={headToolName} className="shrink-0 text-content-subtle" />
+        <span className={cn("shrink-0 font-medium text-content-muted", anyRunning && !!live && "shimmer-text")}>
+          {toolDisplayName(t, headToolName)}
         </span>
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-1 font-mono">
-          {items.map((item, idx) => {
-            const isActive = activeItem !== null && sameKey(activeItem.key, item.key);
-            return (
-              <span key={item.key} className="inline-flex max-w-full items-center gap-1">
-                <button
-                  type="button"
-                  title={item.title}
-                  onClick={(e) => toggleItem(e, item.key)}
-                  className={cn(
-                    "group/chip inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-left leading-5 transition-colors",
-                    chipMaxWidthClass,
-                    isActive
-                      ? "border-accent/40 bg-accent/15 text-accent-strong"
-                      : "border-transparent text-accent-strong hover:border-accent/25 hover:bg-accent/10",
-                    item.anyError && !isActive && "text-danger",
-                  )}
-                >
-                  <span className={cn("min-w-0 truncate font-medium", item.anyRunning && !!live && "shimmer-text")}>
-                    {item.label}
-                  </span>
-                  {item.ops.length > 1 && (
-                    <span
-                      className={cn(
-                        "shrink-0 rounded px-1 tabular-nums leading-[15px] [font-size:var(--chat-fs-xxs)]",
-                        isActive
-                          ? "bg-accent/20 text-accent-strong"
-                          : "bg-surface-muted/80 text-content-subtle",
-                      )}
-                    >
-                      {t("chatStream.editGroup.count", { n: item.ops.length })}
-                    </span>
-                  )}
-                  <IconChevronDown
-                    size={11}
-                    className={cn(
-                      "shrink-0 transition-transform",
-                      isActive
-                        ? "rotate-180 opacity-100"
-                        : "opacity-55 group-hover/chip:opacity-100",
-                    )}
-                  />
-                </button>
-                {idx < items.length - 1 && (
-                  <span className="select-none text-content-subtle/50">·</span>
-                )}
+        {singleItem ? (
+          <>
+            <span
+              className="min-w-0 truncate font-mono font-medium text-accent-strong"
+              title={singleItem.title}
+            >
+              {singleItem.label}
+            </span>
+            {singleItem.ops.length > 1 && (
+              <span className="shrink-0 rounded bg-surface-muted/80 px-1 font-mono tabular-nums leading-[15px] text-content-subtle [font-size:var(--chat-fs-xxs)]">
+                {t("chatStream.editGroup.count", { n: singleItem.ops.length })}
               </span>
-            );
-          })}
-        </div>
-        {headerSummary}
-      </div>
+            )}
+          </>
+        ) : (
+          <>
+            <span className="shrink-0 rounded-full border border-edge/60 bg-surface-muted/70 px-1.5 py-0 font-normal tabular-nums text-content-muted [font-size:var(--chat-fs-xxs)]">
+              {t("chatStream.toolGroup.callCount", { n: totalCalls })}
+            </span>
+            <span className="min-w-0 flex-1 truncate font-mono text-content-subtle/85">
+              {previewText}
+            </span>
+          </>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono [font-size:var(--chat-fs-xxs)]">
+          {headerSummary}
+          <Chevron open={listOpen} />
+        </span>
+      </button>
 
-      {activeItem && (
-        <div className="mt-1 ml-2.5 space-y-2 rounded-r-lg border-l-2 border-accent/40 bg-surface-card/70 py-2 pl-3 pr-2.5">
+      {listOpen && singleItem && (
+        <div className="mt-1 mb-1.5 ml-2.5 space-y-2 rounded-r-lg border-l-2 border-accent/40 bg-surface-card/70 py-2 pl-3 pr-2.5">
           <div className="flex items-start justify-between gap-2 border-b border-edge/60 pb-1.5">
             <div className="flex min-w-0 flex-1 items-start gap-1.5 font-mono">
               <ToolIcon name={headToolName} className="mt-0.5 shrink-0 text-content-subtle" />
-              {renderDrawerHeader(activeItem)}
+              {renderDrawerHeader(singleItem)}
             </div>
             <div className="flex shrink-0 items-center gap-2 [font-size:var(--chat-fs-xxs)]">
-              {renderDrawerSummary?.(activeItem)}
+              {renderDrawerSummary?.(singleItem)}
               <button
                 type="button"
-                onClick={(e) => toggleItem(e, activeItem.key)}
+                onClick={toggleList}
                 className="rounded border border-edge/70 bg-surface-card-item px-1.5 py-0.5 text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
               >
                 {t("chatStream.attachment.collapse")}
@@ -3141,10 +3266,88 @@ function RunChipGroup<TItem extends RunChipItem<TOp>, TOp extends { block: ToolU
           <div className="space-y-2">
             {(() => {
               const defaultRender = () =>
-                activeItem.ops.map((op, idx) => renderOp(op, idx, activeItem.ops.length));
-              return renderDrawerBody ? renderDrawerBody(activeItem, defaultRender) : defaultRender();
+                singleItem.ops.map((op, idx) => renderOp(op, idx, singleItem.ops.length));
+              return renderDrawerBody ? renderDrawerBody(singleItem, defaultRender) : defaultRender();
             })()}
           </div>
+        </div>
+      )}
+
+      {listOpen && !singleItem && (
+        <div className="mt-1 ml-2.5 space-y-0.5 border-l border-edge/70 pl-2.5">
+          {items.map((item) => {
+            const isActive = expandedKey !== null && sameKey(expandedKey, item.key);
+            return (
+              <div key={item.key}>
+                <button
+                  type="button"
+                  title={item.title}
+                  onClick={(e) => toggleItem(e, item.key)}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left transition-colors",
+                    isActive
+                      ? "bg-accent/12 text-accent-strong"
+                      : "hover:bg-surface-hover/70",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 truncate font-mono font-medium",
+                      item.anyError ? "text-danger" : "text-accent-strong",
+                      item.anyRunning && !!live && "shimmer-text",
+                    )}
+                  >
+                    {item.label}
+                  </span>
+                  {item.ops.length > 1 && (
+                    <span
+                      className={cn(
+                        "shrink-0 rounded px-1 font-mono tabular-nums leading-[15px] [font-size:var(--chat-fs-xxs)]",
+                        isActive
+                          ? "bg-accent/20 text-accent-strong"
+                          : "bg-surface-muted/80 text-content-subtle",
+                      )}
+                    >
+                      {t("chatStream.editGroup.count", { n: item.ops.length })}
+                    </span>
+                  )}
+                  <span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono [font-size:var(--chat-fs-xxs)]">
+                    {item.anyError && <span className="text-danger">{t("chatStream.opFailed")}</span>}
+                    <Chevron open={isActive} />
+                  </span>
+                </button>
+
+                {isActive && (
+                  <div className="mt-1 mb-1.5 ml-2 space-y-2 rounded-r-lg border-l-2 border-accent/40 bg-surface-card/70 py-2 pl-3 pr-2.5">
+                    <div className="flex items-start justify-between gap-2 border-b border-edge/60 pb-1.5">
+                      <div className="flex min-w-0 flex-1 items-start gap-1.5 font-mono">
+                        <ToolIcon name={headToolName} className="mt-0.5 shrink-0 text-content-subtle" />
+                        {renderDrawerHeader(item)}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2 [font-size:var(--chat-fs-xxs)]">
+                        {renderDrawerSummary?.(item)}
+                        <button
+                          type="button"
+                          onClick={(e) => toggleItem(e, item.key)}
+                          className="rounded border border-edge/70 bg-surface-card-item px-1.5 py-0.5 text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+                        >
+                          {t("chatStream.attachment.collapse")}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      {(() => {
+                        const defaultRender = () =>
+                          item.ops.map((op, idx) => renderOp(op, idx, item.ops.length));
+                        return renderDrawerBody ? renderDrawerBody(item, defaultRender) : defaultRender();
+                      })()}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
@@ -3711,19 +3914,15 @@ function BashRunGroup({
   const anyError = blocks.some((b) => b.status === "error");
 
   return (
-    <RunChipGroup<AggregatedBashItem, { block: ToolUseBlock; rawCommand: string }>
+    <CollapsibleRunGroup<AggregatedBashItem, { block: ToolUseBlock; rawCommand: string }>
       headToolName={head.toolName}
       items={items}
+      totalCalls={blocks.length}
       sameKey={sameExactKey}
       anyRunning={anyRunning}
       live={live}
-      chipMaxWidthClass="max-w-[260px]"
       headerSummary={
-        anyError ? (
-          <span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap border border-transparent py-0.5 font-mono leading-5 [font-size:var(--chat-fs-xxs)]">
-            <span className="text-danger">{t("chatStream.opFailed")}</span>
-          </span>
-        ) : undefined
+        anyError ? <span className="text-danger">{t("chatStream.opFailed")}</span> : undefined
       }
       renderDrawerHeader={(activeCmd) => (
         <pre className="max-h-24 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-all font-semibold text-content [font-size:var(--chat-fs-xs)]">
@@ -3735,6 +3934,101 @@ function BashRunGroup({
           {totalOps > 1 && (
             <div className="flex items-center justify-between font-mono text-content-subtle [font-size:var(--chat-fs-xxs)]">
               <span>{t("chatStream.bashGroup.runIndex", { n: idx + 1 })}</span>
+              {b.status === "error" && <span className="text-danger">{t("chatStream.opFailed")}</span>}
+            </div>
+          )}
+          <div>
+            <div className="mb-0.5 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">
+              {t("chatStream.tool.input")}
+            </div>
+            <pre className="max-h-40 overflow-auto rounded border border-edge/50 bg-surface-card p-2 text-content-muted [font-size:var(--chat-fs-xs)]">
+              {safeStringify(b.input)}
+            </pre>
+          </div>
+          {b.result !== undefined && (
+            <div>
+              <div className="mb-0.5 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">
+                {t("chatStream.tool.result")}
+              </div>
+              <pre className="max-h-60 overflow-auto rounded border border-edge/50 bg-surface-card p-2 text-content-muted [font-size:var(--chat-fs-xs)]">
+                {resultPreview(b.result)}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
+    />
+  );
+}
+
+interface AggregatedToolItem extends RunChipItem<{ block: ToolUseBlock }> {
+  fullSummary: string;
+}
+
+/** The ≥2-member group body for consecutive same-type generic tool calls
+ *  (Grep, Glob, WebSearch, WebFetch, ls, Skill, MCP tools, etc.). Mirrors
+ *  EditRunGroup/ReadRunGroup/BashRunGroup as a single-line collapsible row. */
+function ToolRunGroup({
+  blocks,
+  live,
+}: {
+  blocks: ToolUseBlock[];
+  live?: boolean;
+}) {
+  const { t } = useI18n();
+  const head = blocks[0];
+  const emptyLabel = t("chatStream.emptyPlaceholder");
+
+  const items = useMemo(
+    () =>
+      groupRunChips<AggregatedToolItem, { block: ToolUseBlock }>(
+        blocks,
+        (b) => {
+          const raw = toolSummary(b.toolName, b.input).trim();
+          const singleLine = raw ? raw.replace(/\s+/g, " ") : emptyLabel;
+          return {
+            key: singleLine,
+            op: { block: b },
+            init: () => ({
+              key: singleLine,
+              label: singleLine,
+              title: raw || emptyLabel,
+              fullSummary: raw || emptyLabel,
+              ops: [],
+              anyRunning: false,
+              anyError: false,
+            }),
+          };
+        },
+        sameExactKey,
+      ),
+    [blocks, emptyLabel],
+  );
+
+  const anyRunning = blocks.some((b) => b.status === "running");
+  const anyError = blocks.some((b) => b.status === "error");
+
+  return (
+    <CollapsibleRunGroup<AggregatedToolItem, { block: ToolUseBlock }>
+      headToolName={head.toolName}
+      items={items}
+      totalCalls={blocks.length}
+      sameKey={sameExactKey}
+      anyRunning={anyRunning}
+      live={live}
+      headerSummary={
+        anyError ? <span className="text-danger">{t("chatStream.opFailed")}</span> : undefined
+      }
+      renderDrawerHeader={(activeItem) => (
+        <pre className="max-h-24 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-all font-semibold text-content [font-size:var(--chat-fs-xs)]">
+          {activeItem.fullSummary}
+        </pre>
+      )}
+      renderOp={({ block: b }, idx, totalOps) => (
+        <div key={b.toolCallId} className="space-y-1">
+          {totalOps > 1 && (
+            <div className="flex items-center justify-between font-mono text-content-subtle [font-size:var(--chat-fs-xxs)]">
+              <span>{t("chatStream.toolGroup.callIndex", { n: idx + 1 })}</span>
               {b.status === "error" && <span className="text-danger">{t("chatStream.opFailed")}</span>}
             </div>
           )}
@@ -4024,9 +4318,15 @@ export function toolSummary(name: string, input: unknown): string {
     case "PowerShell":
       return String(obj.command ?? obj.description ?? "");
     case "Glob":
-      return String(obj.pattern ?? "");
+    case "find":
+      return String(obj.pattern ?? obj.path ?? "");
     case "Grep":
+    case "grep":
       return String(obj.pattern ?? "");
+    case "WebSearch":
+      return String(obj.query ?? "");
+    case "WebFetch":
+      return String(obj.url ?? "");
     case "TodoWrite":
       return "todos";
     case "Task":
@@ -4052,15 +4352,10 @@ export function toolSummary(name: string, input: unknown): string {
       }
       return "";
     }
-    // Pi (lowercase) tool names. read/write/edit share the cases at the top
-    // of this switch (the file_path ?? path ?? filePath lookup already covers
-    // Pi's `path` field). find = Pi's glob, ls = Pi-only.
+    // Pi (lowercase) tool names. read/write/edit/find/grep share the cases
+    // above; ls is Pi-only.
     case "bash":
       return String(obj.command ?? obj.description ?? "");
-    case "find":
-      return String(obj.pattern ?? "");
-    case "grep":
-      return String(obj.pattern ?? "");
     case "ls":
       return String(obj.path ?? "");
     default:

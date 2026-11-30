@@ -429,6 +429,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     // the model's context in sync with the GUI view. Pi/codex don't declare
     // this (yet) — their UI falls back to the legacy tail-only edit.
     supportsConversationRevision: true,
+    supportsOrchestrationPlanning: true,
   };
 
   /**

@@ -17,6 +17,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { IconCommand, IconSparkles } from "@renderer/lib/icons.js";
 import {
@@ -180,8 +181,9 @@ export function SlashCommandPicker({
   if (!open || !anchorRect) return null;
 
   const top = Math.max(8, anchorRect.top - 8);
-  const left = anchorRect.left;
-  const width = Math.min(Math.max(anchorRect.width, 280), 420);
+  const maxViewportWidth = Math.max(240, window.innerWidth - 16);
+  const width = Math.min(Math.max(anchorRect.width, 280), 420, maxViewportWidth);
+  const left = Math.min(Math.max(8, anchorRect.left), Math.max(8, window.innerWidth - width - 8));
 
   return (
     <div
@@ -280,19 +282,21 @@ export function SlashCommandPicker({
         )}
       </div>
 
-      <div className="flex items-center justify-between border-t border-edge px-2.5 py-1 text-[10px] text-content-subtle">
-        <span>
-          <kbd className="rounded border border-edge px-1">↑</kbd>
-          <kbd className="ml-0.5 rounded border border-edge px-1">↓</kbd>
-          {" "}{t("chat.kbd.navigate")}{" "}
-          <kbd className="ml-1 rounded border border-edge px-1">←</kbd>
-          <kbd className="ml-0.5 rounded border border-edge px-1">→</kbd>
-          {" "}{t("chat.slash.switchTab")}{" "}
-          <kbd className="ml-1 rounded border border-edge px-1">↵</kbd>
-          {" "}{t("chat.slash.insert")}
-        </span>
-        <span>{t("chat.slash.count", { n: commands.length })}</span>
-      </div>
+      {isElectron && (
+        <div className="flex items-center justify-between border-t border-edge px-2.5 py-1 text-[10px] text-content-subtle">
+          <span>
+            <kbd className="rounded border border-edge px-1">↑</kbd>
+            <kbd className="ml-0.5 rounded border border-edge px-1">↓</kbd>
+            {" "}{t("chat.kbd.navigate")}{" "}
+            <kbd className="ml-1 rounded border border-edge px-1">←</kbd>
+            <kbd className="ml-0.5 rounded border border-edge px-1">→</kbd>
+            {" "}{t("chat.slash.switchTab")}{" "}
+            <kbd className="ml-1 rounded border border-edge px-1">↵</kbd>
+            {" "}{t("chat.slash.insert")}
+          </span>
+          <span>{t("chat.slash.count", { n: commands.length })}</span>
+        </div>
+      )}
     </div>
   );
 }

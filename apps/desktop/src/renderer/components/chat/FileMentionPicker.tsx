@@ -7,6 +7,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { api } from "@renderer/lib/api.js";
 import { IconLoader2, IconPaperclip, IconSearch, IconUpload } from "@renderer/lib/icons.js";
@@ -226,8 +227,9 @@ export function FileMentionPicker({
   if (!open || !anchorRect) return null;
 
   const top = Math.max(8, anchorRect.top - 8);
-  const left = anchorRect.left;
-  const width = Math.min(Math.max(anchorRect.width, 280), 480);
+  const maxViewportWidth = Math.max(240, window.innerWidth - 16);
+  const width = Math.min(Math.max(anchorRect.width, 280), 480, maxViewportWidth);
+  const left = Math.min(Math.max(8, anchorRect.left), Math.max(8, window.innerWidth - width - 8));
 
   return (
     <div
@@ -276,7 +278,7 @@ export function FileMentionPicker({
         </div>
       )}
 
-      {mode === "attach" && (
+      {mode === "attach" && isElectron && (
         <button
           type="button"
           onClick={handlePickExternal}
@@ -361,17 +363,19 @@ export function FileMentionPicker({
         )}
       </div>
 
-      <div className="flex items-center justify-between border-t border-edge px-2.5 py-1 text-[10px] text-content-subtle">
-        <span>
-          <kbd className="rounded border border-edge px-1">↑</kbd>
-          <kbd className="ml-0.5 rounded border border-edge px-1">↓</kbd>
-          {" "}{t("chat.kbd.navigate")}{" "}
-          <kbd className="ml-1 rounded border border-edge px-1">↵</kbd>
-          {" "}
-          {mode === "attach" ? t("chat.mention.confirm") : t("chat.mention.select")}
-        </span>
-        <span>{t("chat.mention.count", { n: files.length })}</span>
-      </div>
+      {isElectron && (
+        <div className="flex items-center justify-between border-t border-edge px-2.5 py-1 text-[10px] text-content-subtle">
+          <span>
+            <kbd className="rounded border border-edge px-1">↑</kbd>
+            <kbd className="ml-0.5 rounded border border-edge px-1">↓</kbd>
+            {" "}{t("chat.kbd.navigate")}{" "}
+            <kbd className="ml-1 rounded border border-edge px-1">↵</kbd>
+            {" "}
+            {mode === "attach" ? t("chat.mention.confirm") : t("chat.mention.select")}
+          </span>
+          <span>{t("chat.mention.count", { n: files.length })}</span>
+        </div>
+      )}
     </div>
   );
 }

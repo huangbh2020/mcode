@@ -1,39 +1,39 @@
 /**
  * FileViewer — shared read-only file viewer for the mobile shell.
  *
- * Text files render through the shared Markdown fenced-code path (shiki
- * highlighting, zero new deps); markdown files default to the rendered
- * preview instead (same shared Markdown component, raw content) with a
- * floating pill to flip back to the highlighted source; images render
- * inline via the binary-read path. Extracted from MobileFilesScreen so the
- * chat-stream viewer overlay (MobileViewerOverlay) can reuse the exact same
- * rendering.
- *
- * Image gallery: when `onNavigate` is provided (hosts that can re-point
- * their viewer state), the image branch lists the containing directory via
- * the same guarded `file.listDir` the files screen uses and offers prev/
- * next stepping through sibling images — chevron buttons, a position
- * counter, and horizontal touch swipes. The HOST stays the source of truth:
- * each step calls `onNavigate` with the new file so headers/titles follow.
+ *  - Source files render via Shiki token lines (`highlightCodeLines`) with
+ *    sticky line numbers, word-wrap toggle, copy button, and zero markdown
+ *    code-fence corruption even when the file itself contains triple backticks.
+ *  - Markdown files default to rendered preview with a floating pill to flip
+ *    to the line-numbered source view.
+ *  - Images render inline with double-tap zoom + horizontal swipe gallery.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@renderer/lib/api.js";
-import { Markdown } from "@renderer/components/chat/Markdown.js";
+import {
+  Markdown,
+  highlightCodeLines,
+  type HighlightedCodeToken,
+} from "@renderer/components/chat/Markdown.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { useIsDarkTheme } from "@renderer/lib/theme.js";
+import { copyText } from "@renderer/lib/clipboard.js";
+import { cn } from "@renderer/lib/cn.js";
 import { basename, dirname, relativePath } from "@renderer/lib/path.js";
 import { useScrollMemory } from "@renderer/lib/scrollMemory.js";
+import { useMobileBackHandler } from "@renderer/hooks/useMobileBackStack.js";
 import { useSessionStore, selectActiveEnvPath } from "@renderer/stores/sessionStore.js";
 import {
-  IconArrowUp,
+  IconCheck,
   IconChevronLeft,
   IconChevronRight,
   IconCode,
+  IconCopy,
   IconEye,
   IconLoader2,
   IconPhoto,
 } from "@renderer/lib/icons.js";
 
-/** File extension → shiki language id for the fenced-code renderer. */
 export const LANG_BY_EXT: Record<string, string> = {
   ts: "typescript", tsx: "tsx", js: "javascript", jsx: "jsx", mjs: "javascript", cjs: "javascript",
   json: "json", md: "markdown", markdown: "markdown", py: "python", go: "go", rs: "rust", java: "java", c: "c",
@@ -43,12 +43,12 @@ export const LANG_BY_EXT: Record<string, string> = {
   swift: "swift", dockerfile: "docker", env: "ini", ini: "ini", txt: "text", log: "text",
 };
 
-/** Image extensions rendered inline via the binary-read path. */
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
-
-/** Markdown extensions that default to the rendered preview view (mirrors
- *  the desktop editor's isMarkdown gate). */
 const MARKDOWN_EXT = new Set(["md", "markdown"]);
+
+/** Cap Shiki token highlighting at large files so mobile browsers stay responsive;
+ *  files above the threshold render crisp plain monospace with line numbers. */
+const HIGHLIGHT_CHAR_LIMIT = 200_000;
 
 export function extOf(name: string): string {
   const i = name.lastIndexOf(".");
@@ -56,20 +56,10 @@ export function extOf(name: string): string {
   return name.slice(i + 1).toLowerCase();
 }
 
-/** Comparison key for matching a `file.listDir` entry path against the
- *  viewed file's path — producers differ in drive-letter casing and `\\` vs
- *  `/`, so compare normalized + case-insensitive (same trick as the desktop
- *  pane's imagePathKey). */
 function galleryKey(p: string): string {
   return p.replace(/\\/g, "/").toLowerCase();
 }
 
-/** Pick the workspace root (a project or the active session's worktree)
- *  that contains `filePath` — longest prefix wins. `file.listDir` only
- *  accepts known workspace roots, and a chat file link can point at the main
- *  checkout while the active session browses a worktree (or vice versa), so
- *  every candidate root is considered. Returns null when the file sits
- *  outside all of them (no gallery chrome). */
 function galleryRootFor(filePath: string, candidates: string[]): string | null {
   const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
   const key = norm(filePath);
@@ -88,8 +78,6 @@ function galleryRootFor(filePath: string, candidates: string[]): string | null {
   return best;
 }
 
-/** Full-screen read-only file viewer with its own header (used by the
- *  MobileFilesScreen browser). */
 export function FileViewerOverlay({
   name,
   path,
@@ -99,35 +87,31 @@ export function FileViewerOverlay({
   name: string;
   path: string;
   onClose: () => void;
-  /** Optional: enables prev/next sibling-image stepping (host re-points its
-   *  viewer state at the stepped file). Keep the identity stable — the
-   *  gallery effect keys on it. */
   onNavigate?: (entry: { name: string; path: string }) => void;
 }) {
+  const { t } = useI18n();
+  useMobileBackHandler(true, onClose);
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-surface">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-edge px-2">
+    <div className="pt-safe fixed inset-0 z-50 flex flex-col bg-surface">
+      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
         <button
           type="button"
           onClick={onClose}
-          className="flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-content-muted hover:bg-surface-muted"
+          className="flex h-10 shrink-0 items-center gap-0.5 rounded-xl px-2 text-sm text-content-muted active:bg-surface-hover"
         >
-          <IconArrowUp size={14} className="rotate-[-90deg]" />
-          返回
+          <IconChevronLeft size={19} />
+          <span>{t("layout.mobile.back")}</span>
         </button>
-        <div className="min-w-0 flex-1 truncate text-center font-mono text-xs text-content">
+        <div className="min-w-0 flex-1 truncate px-1 text-center font-mono text-xs font-medium text-content">
           {name}
         </div>
-        <span className="w-12" />
+        <span className="w-14 shrink-0" />
       </div>
       <FileViewerContent name={name} path={path} onNavigate={onNavigate} />
     </div>
   );
 }
 
-/** Body-only variant (loading / image / failed / text) — embedded by overlays
- *  that render their own header. Markdown files open in the rendered preview
- *  by default; the floating pill toggles to the shiki-highlighted source. */
 export function FileViewerContent({
   name,
   path,
@@ -135,23 +119,20 @@ export function FileViewerContent({
 }: {
   name: string;
   path: string;
-  /** Optional: enables prev/next sibling-image stepping. Absent → no gallery
-   *  chrome (e.g. the diff-fallback view, which has no file state to step). */
   onNavigate?: (entry: { name: string; path: string }) => void;
 }) {
   const { t } = useI18n();
+  const isDark = useIsDarkTheme();
   const [content, setContent] = useState<string | null>(null);
+  const [tokens, setTokens] = useState<HighlightedCodeToken[][] | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [zoomed, setZoomed] = useState(false);
   const [failed, setFailed] = useState(false);
   const [sourceView, setSourceView] = useState(false);
+  const [wrap, setWrap] = useState(false);
+  const [copied, setCopied] = useState(false);
   const ext = extOf(name);
   const isMd = MARKDOWN_EXT.has(ext);
-  // The overlay unmounts when the user taps 返回, so without a remembered
-  // offset tapping the same file again landed back at the top. Rendered
-  // preview and highlighted source are different renderings of the same file
-  // (and scroll by different amounts) — each keeps its own position, mirroring
-  // the desktop's preview/edit split. The image branch needs none: the image is
-  // scaled to fit, so its container cannot scroll.
   const scrollRef = useScrollMemory(
     `${isMd && !sourceView ? "mobile-md" : "mobile-source"}:${path}`,
   );
@@ -159,7 +140,9 @@ export function FileViewerContent({
   useEffect(() => {
     let cancelled = false;
     setContent(null);
+    setTokens(null);
     setImageUrl(null);
+    setZoomed(false);
     setFailed(false);
     setSourceView(false);
     if (IMAGE_EXT.has(ext)) {
@@ -177,10 +160,7 @@ export function FileViewerContent({
       void api.file
         .readFile({ filePath: path })
         .then((res) => {
-          if (cancelled) return;
-          // Empty content can be a legitimately empty file OR a binary/refused
-          // read — both degrade to the same "no content" hint.
-          setContent(res.content ?? "");
+          if (!cancelled) setContent(res.content ?? "");
         })
         .catch(() => {
           if (!cancelled) setFailed(true);
@@ -191,10 +171,36 @@ export function FileViewerContent({
     };
   }, [path, ext]);
 
-  /* ── sibling-image gallery (mirrors the desktop editor's pane) ── */
-  // null = listing unavailable; empty = no siblings → no chrome. Refetches on
-  // every step (the host re-points `path`), which also keeps the counter in
-  // sync with any on-disk changes.
+  const lang = LANG_BY_EXT[ext] ?? "text";
+  const showSource = !isMd || sourceView;
+
+  useEffect(() => {
+    if (!showSource || content === null || content.length > HIGHLIGHT_CHAR_LIMIT) {
+      setTokens(null);
+      return;
+    }
+    let cancelled = false;
+    void highlightCodeLines(content, lang, isDark)
+      .then((lines) => {
+        if (!cancelled) setTokens(lines);
+      })
+      .catch(() => {
+        if (!cancelled) setTokens(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [content, lang, isDark, showSource]);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  const rawLines = useMemo(() => (content === null ? [] : content.split("\n")), [content]);
+
+  /* ── sibling-image gallery ── */
   const envPath = useSessionStore(selectActiveEnvPath);
   const projects = useSessionStore((s) => s.projects);
   const [siblings, setSiblings] = useState<string[] | null>(null);
@@ -224,12 +230,8 @@ export function FileViewerContent({
     };
   }, [path, ext, onNavigate, envPath, projects]);
 
-  // Touch-swipe anchor for the gallery (horizontal fling = prev/next). Lives
-  // at the top level — hooks can't sit behind the image early-return below.
   const touchStart = useRef<{ x: number; y: number } | null>(null);
-
-  const lang = LANG_BY_EXT[ext] ?? "text";
-  const markdown = content === null ? "" : `\`\`\`${lang}\n${content}\n\`\`\``;
+  const lastTapRef = useRef<number>(0);
 
   if (imageUrl) {
     const gallery = siblings != null && siblings.length > 1 ? siblings : null;
@@ -240,61 +242,82 @@ export function FileViewerContent({
       if (!gallery || idx < 0 || !onNavigate) return;
       const next = gallery[idx + delta];
       if (!next) return;
+      setZoomed(false);
       onNavigate({ name: basename(next), path: next });
     };
     const prevLabel = t("ide.editor.imagePrev");
     const nextLabel = t("ide.editor.imageNext");
     return (
       <div
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto bg-black/30 p-4"
+        className="pb-safe relative flex min-h-0 flex-1 items-center justify-center overflow-auto bg-black/35 p-4"
         onTouchStart={
-          gallery && idx >= 0
+          !zoomed && gallery && idx >= 0
             ? (e) => {
+                if (e.touches.length !== 1) return;
                 const touch = e.touches[0];
                 touchStart.current = { x: touch.clientX, y: touch.clientY };
               }
             : undefined
         }
         onTouchEnd={
-          gallery && idx >= 0
+          !zoomed && gallery && idx >= 0
             ? (e) => {
                 const start = touchStart.current;
                 touchStart.current = null;
-                if (!start) return;
+                if (!start || e.changedTouches.length !== 1) return;
                 const touch = e.changedTouches[0];
                 const dx = touch.clientX - start.x;
                 const dy = touch.clientY - start.y;
-                // Horizontal-dominant fling only: the fit-scaled image never
-                // scrolls sideways, and requiring |dx| ≥ 2·|dy| keeps a
-                // vertical scroll gesture from ever paging the gallery.
                 if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 2) return;
                 step(dx < 0 ? 1 : -1);
               }
             : undefined
         }
+        onClick={() => {
+          const now = Date.now();
+          if (now - lastTapRef.current < 300) {
+            setZoomed((z) => !z);
+            lastTapRef.current = 0;
+          } else {
+            lastTapRef.current = now;
+          }
+        }}
       >
-        <img src={imageUrl} alt={name} className="max-h-full max-w-full object-contain" />
-        {gallery && idx >= 0 && (
+        <img
+          src={imageUrl}
+          alt={name}
+          className={cn(
+            "transition-transform duration-150",
+            zoomed ? "max-w-none scale-[2] cursor-zoom-out" : "max-h-full max-w-full object-contain",
+          )}
+        />
+        {gallery && idx >= 0 && !zoomed && (
           <>
             <button
               type="button"
-              onClick={() => step(-1)}
+              onClick={(e) => {
+                e.stopPropagation();
+                step(-1);
+              }}
               disabled={idx <= 0}
               aria-label={prevLabel}
-              className="absolute left-2 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-surface-muted/90 text-content-muted shadow-lg backdrop-blur active:bg-surface-hover disabled:pointer-events-none disabled:opacity-30"
+              className="absolute left-2 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-surface-muted/90 text-content-muted shadow-lg backdrop-blur active:bg-surface-hover disabled:pointer-events-none disabled:opacity-30"
             >
-              <IconChevronLeft size={17} />
+              <IconChevronLeft size={18} />
             </button>
             <button
               type="button"
-              onClick={() => step(1)}
+              onClick={(e) => {
+                e.stopPropagation();
+                step(1);
+              }}
               disabled={idx >= gallery.length - 1}
               aria-label={nextLabel}
-              className="absolute right-2 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-surface-muted/90 text-content-muted shadow-lg backdrop-blur active:bg-surface-hover disabled:pointer-events-none disabled:opacity-30"
+              className="absolute right-2 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-surface-muted/90 text-content-muted shadow-lg backdrop-blur active:bg-surface-hover disabled:pointer-events-none disabled:opacity-30"
             >
-              <IconChevronRight size={17} />
+              <IconChevronRight size={18} />
             </button>
-            <span className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-edge bg-surface-muted/90 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-content-muted shadow-lg backdrop-blur">
+            <span className="pointer-events-none absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full border border-edge bg-surface-muted/90 px-3 py-1 text-xs font-medium tabular-nums text-content-muted shadow-lg backdrop-blur">
               {idx + 1} / {gallery.length}
             </span>
           </>
@@ -302,36 +325,116 @@ export function FileViewerContent({
       </div>
     );
   }
+
   if (failed) {
     return (
-      <div className="flex flex-1 items-center justify-center gap-1.5 text-xs text-content-subtle">
-        <IconPhoto size={14} /> 无法预览此文件
+      <div className="flex flex-1 items-center justify-center gap-1.5 text-sm text-content-subtle">
+        <IconPhoto size={16} /> {t("ide.viewer.cannotPreview")}
       </div>
     );
   }
+
   if (content === null) {
     return (
       <div className="flex flex-1 items-center justify-center text-content-subtle">
-        <IconLoader2 size={16} className="animate-spin" />
+        <IconLoader2 size={18} className="animate-spin" />
       </div>
     );
   }
+
+  const handleCopy = () => {
+    void copyText(content).then((ok) => {
+      if (ok) setCopied(true);
+    });
+  };
+
   return (
-    <div className="relative min-h-0 flex-1">
-      <div ref={scrollRef} className="absolute inset-0 overflow-auto px-3 py-2">
-        <Markdown baseDir={dirname(path)}>{isMd && !sourceView ? content : markdown}</Markdown>
-      </div>
-      {isMd && (
-        <button
-          type="button"
-          onClick={() => setSourceView((v) => !v)}
-          title={sourceView ? t("ide.viewer.mdPreview") : t("ide.viewer.mdSource")}
-          className="absolute bottom-4 right-4 z-10 flex h-8 items-center gap-1.5 rounded-full border border-edge bg-surface-muted/90 px-3 text-xs text-content-muted shadow-lg backdrop-blur hover:bg-surface-hover active:bg-surface-hover"
-        >
-          {sourceView ? <IconEye size={14} /> : <IconCode size={14} />}
-          {sourceView ? t("ide.viewer.mdPreview") : t("ide.viewer.mdSource")}
-        </button>
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* Compact code toolbar (wrap + copy) when viewing source */}
+      {showSource && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge/60 bg-surface-muted/50 px-3 py-1 text-[11px] text-content-subtle">
+          <span className="font-mono uppercase">{lang} · {rawLines.length} L</span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setWrap((w) => !w)}
+              className={cn(
+                "rounded-md border px-2 py-1 text-[11px] font-medium active:bg-surface-hover",
+                wrap
+                  ? "border-accent/50 bg-accent/10 text-accent"
+                  : "border-edge bg-surface text-content-muted",
+              )}
+            >
+              {wrap ? t("layout.mobile.filesWrapOn") : t("layout.mobile.filesWrapOff")}
+            </button>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="flex items-center gap-1 rounded-md border border-edge bg-surface px-2 py-1 text-[11px] font-medium text-content-muted active:bg-surface-hover"
+            >
+              {copied ? <IconCheck size={12} className="text-success" /> : <IconCopy size={12} />}
+              {copied ? t("layout.mobile.filesCopied") : t("layout.mobile.filesCopyCode")}
+            </button>
+          </div>
+        </div>
       )}
+
+      <div className="relative min-h-0 flex-1">
+        {isMd && !sourceView ? (
+          <div ref={scrollRef} className="pb-safe-6 absolute inset-0 overflow-auto px-3.5 py-3">
+            <Markdown baseDir={dirname(path)}>{content}</Markdown>
+          </div>
+        ) : (
+          <div
+            ref={scrollRef}
+            className="pb-safe-6 absolute inset-0 overflow-auto bg-surface py-2 font-mono text-[12px] leading-[1.6]"
+          >
+            {rawLines.map((lineText, idx) => {
+              const lineTokens = tokens?.[idx];
+              return (
+                <div
+                  key={idx}
+                  className={cn(
+                    "flex items-start",
+                    wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
+                  )}
+                >
+                  <span className="sticky left-0 z-[1] w-11 shrink-0 select-none bg-surface pr-3 text-right tabular-nums text-content-subtle/60">
+                    {idx + 1}
+                  </span>
+                  <span className="min-w-0 flex-1 pr-3 text-content">
+                    {lineTokens ? (
+                      lineTokens.length > 0 ? (
+                        lineTokens.map((tok, ti) => (
+                          <span key={ti} style={tok.color ? { color: tok.color } : undefined}>
+                            {tok.content}
+                          </span>
+                        ))
+                      ) : (
+                        "\u00A0"
+                      )
+                    ) : (
+                      lineText || "\u00A0"
+                    )}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {isMd && (
+          <button
+            type="button"
+            onClick={() => setSourceView((v) => !v)}
+            title={sourceView ? t("ide.viewer.mdPreview") : t("ide.viewer.mdSource")}
+            className="absolute bottom-5 right-4 z-10 flex h-9 items-center gap-1.5 rounded-full border border-edge bg-surface-muted/95 px-3.5 text-xs font-medium text-content-muted shadow-lg backdrop-blur active:bg-surface-hover"
+          >
+            {sourceView ? <IconEye size={15} /> : <IconCode size={15} />}
+            {sourceView ? t("ide.viewer.mdPreview") : t("ide.viewer.mdSource")}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

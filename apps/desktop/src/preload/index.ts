@@ -731,6 +731,8 @@ const api = {
     getRun: ((input) => ipcRenderer.invoke(IPC.ORCH_GET_RUN, input)) as RpcMap["orch.getRun"],
     runControl: ((input) =>
       ipcRenderer.invoke(IPC.ORCH_RUN_CONTROL, input)) as RpcMap["orch.runControl"],
+    updateRun: ((input) =>
+      ipcRenderer.invoke(IPC.ORCH_UPDATE_RUN, input)) as RpcMap["orch.updateRun"],
     taskControl: ((input) =>
       ipcRenderer.invoke(IPC.ORCH_TASK_CONTROL, input)) as RpcMap["orch.taskControl"],
     updateTask: ((input) =>

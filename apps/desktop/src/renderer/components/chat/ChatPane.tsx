@@ -56,7 +56,7 @@ import {
   FILE_DRAG_MIME,
 } from "@renderer/lib/contentTag.js";
 import type { SkillInfo, BuiltInCommand } from "@renderer/lib/slashCommands.js";
-import { MessageBlocks, TurnPanel, BatchToolGroup, Chevron, isFoldableBlock, fileEditRowInfo, fileReadRowInfo, fileCommandRowInfo, EditRunRow, ReadRunRow, BashRunRow, TURN_FOLD_MS, type ProceduralBlock, type BeforeContentMap, type ToolUseBlock, type FileEditOpKind } from "./MessageBlocks.js";
+import { MessageBlocks, TurnPanel, BatchToolGroup, Chevron, isFoldableBlock, fileEditRowInfo, fileReadRowInfo, fileCommandRowInfo, genericToolRowInfo, EditRunRow, ReadRunRow, BashRunRow, ToolRunRow, TURN_FOLD_MS, type ProceduralBlock, type BeforeContentMap, type ToolUseBlock, type FileEditOpKind } from "./MessageBlocks.js";
 import { flattenFileCitations } from "@renderer/lib/fileCitation.js";
 import { MediaLightbox, MediaThumbImage, type MediaBlock, type MediaItem } from "./mediaGallery.js";
 import { CurrentOpTicker } from "./CurrentOpTicker.js";
@@ -546,9 +546,20 @@ type RenderItem =
     }
   | {
       // Live-turn cross-message command run: consecutive Bash/PowerShell rows
-      // merged ACROSS assistant messages into ONE single-line chip row while
+      // merged ACROSS assistant messages into ONE single-line summary row while
       // the turn streams.
       kind: "bashRun";
+      blocks: ToolUseBlock[];
+      anchorId: string;
+      liveKey?: string;
+      tightTop?: boolean;
+    }
+  | {
+      // Live-turn cross-message same-type generic tool run (Grep, Glob,
+      // WebSearch, WebFetch, ls, Skill, MCP tools, etc.): consecutive calls of
+      // the same tool merged ACROSS assistant messages into ONE single-line
+      // collapsible summary row while the turn streams.
+      kind: "toolRun";
       blocks: ToolUseBlock[];
       anchorId: string;
       liveKey?: string;
@@ -788,9 +799,17 @@ function groupMessagesForRender(
             key: string;
           }
         | {
-            // Consecutive command rows merged into ONE single-line chip group
+            // Consecutive command rows merged into ONE single-line summary group
             // (BashRunRow), mirroring editRun/readRun.
             kind: "bashRun";
+            blocks: ToolUseBlock[];
+            anchorId: string;
+            key: string;
+          }
+        | {
+            // Consecutive same-type generic tool rows (Grep, Glob, WebSearch,
+            // MCP, etc.) merged into ONE single-line summary group (ToolRunRow).
+            kind: "toolRun";
             blocks: ToolUseBlock[];
             anchorId: string;
             key: string;
@@ -806,6 +825,7 @@ function groupMessagesForRender(
       let openEdit: { blocks: ToolUseBlock[]; anchorId: string; opKind: FileEditOpKind } | null = null;
       let openRead: { blocks: ToolUseBlock[]; anchorId: string } | null = null;
       let openBash: { blocks: ToolUseBlock[]; anchorId: string } | null = null;
+      let openTool: { blocks: ToolUseBlock[]; anchorId: string; toolKey: string } | null = null;
       let curMsg: ChatMessage | null = null;
       let curBlocks: Block[] = [];
       // Occurrence counters for unique row keys. One message CAN split into
@@ -819,6 +839,7 @@ function groupMessagesForRender(
       const editSeq = new Map<string, number>();
       const readSeq = new Map<string, number>();
       const bashSeq = new Map<string, number>();
+      const toolSeq = new Map<string, number>();
       const msgSeq = new Map<string, number>();
       const flushOps = () => {
         if (openOps && (openOps.blocks.length > 0 || openOps.leading.length > 0)) {
@@ -873,6 +894,19 @@ function groupMessagesForRender(
         }
         openBash = null;
       };
+      const flushToolRun = () => {
+        if (openTool && openTool.blocks.length > 0) {
+          const n = toolSeq.get(openTool.anchorId) ?? 0;
+          toolSeq.set(openTool.anchorId, n + 1);
+          rows.push({
+            kind: "toolRun",
+            blocks: openTool.blocks,
+            anchorId: openTool.anchorId,
+            key: n === 0 ? `tool:${openTool.anchorId}` : `tool:${openTool.anchorId}#${n}`,
+          });
+        }
+        openTool = null;
+      };
       const flushMsg = (force = false) => {
         // `force` (end of turn): always emit the buffered display-only message
         // so a trailing segment isn't swallowed as an ops run's leading row.
@@ -892,10 +926,12 @@ function groupMessagesForRender(
       for (const { block, msg } of turnBlocks) {
         // Classified BEFORE the foldable check on the un-narrowed Block —
         // isFoldableBlock's predicate excludes tool_use from its negative
-        // branch, so an edit/read/command test after it can't type-check.
+        // branch, so an edit/read/command/generic-tool test after it can't type-check.
         const editRow = fileEditRowInfo(block);
         const readRow = editRow === null ? fileReadRowInfo(block) : null;
         const cmdRow = editRow === null && readRow === null ? fileCommandRowInfo(block) : null;
+        const genericRow =
+          editRow === null && readRow === null && cmdRow === null ? genericToolRowInfo(block) : null;
         if (editRow !== null) {
           // Same-operation Edit/Write row: extend the open run, or start a new one.
           // Runs only merge when ADJACENT — a different operation, a capsule
@@ -905,6 +941,7 @@ function groupMessagesForRender(
           flushOps();
           flushReadRun();
           flushBashRun();
+          flushToolRun();
           if (openEdit && openEdit.opKind === editRow.opKind) {
             if (curMsg && curMsg !== msg) flushMsg();
             openEdit.blocks.push(editRow.block);
@@ -922,6 +959,7 @@ function groupMessagesForRender(
           flushOps();
           flushEditRun();
           flushBashRun();
+          flushToolRun();
           if (openRead) {
             if (curMsg && curMsg !== msg) flushMsg();
             openRead.blocks.push(readRow.block);
@@ -935,6 +973,7 @@ function groupMessagesForRender(
           flushOps();
           flushEditRun();
           flushReadRun();
+          flushToolRun();
           if (openBash) {
             if (curMsg && curMsg !== msg) flushMsg();
             openBash.blocks.push(cmdRow.block);
@@ -942,12 +981,29 @@ function groupMessagesForRender(
             flushMsg();
             openBash = { blocks: [cmdRow.block], anchorId: msg.id };
           }
+        } else if (genericRow !== null) {
+          // Generic same-type tool row (Grep, Glob, WebSearch, MCP, etc.):
+          // extend the open run when the normalized tool kind matches, or
+          // flush prior buffered narration and start a new run.
+          flushOps();
+          flushEditRun();
+          flushReadRun();
+          flushBashRun();
+          if (openTool && openTool.toolKey === genericRow.toolKey) {
+            if (curMsg && curMsg !== msg) flushMsg();
+            openTool.blocks.push(genericRow.block);
+          } else {
+            flushToolRun();
+            flushMsg();
+            openTool = { blocks: [genericRow.block], anchorId: msg.id, toolKey: genericRow.toolKey };
+          }
         } else if (isFoldableBlock(block)) {
-          // A capsule row between two edit/read/bash rows breaks the run: only
+          // A capsule row between two edit/read/bash/tool rows breaks the run: only
           // truly adjacent rows merge (2026-11-18, user call).
           flushEditRun();
           flushReadRun();
           flushBashRun();
+          flushToolRun();
           // Foldable blocks merge ACROSS assistant messages: the agent loop
           // emits one message per think→act cycle, so per-message grouping
           // would spawn a tiny card per cycle. They also absorb any display
@@ -976,6 +1032,7 @@ function groupMessagesForRender(
           flushEditRun();
           flushReadRun();
           flushBashRun();
+          flushToolRun();
           if (curMsg !== msg) {
             flushMsg();
             curMsg = msg;
@@ -987,6 +1044,7 @@ function groupMessagesForRender(
       flushEditRun();
       flushReadRun();
       flushBashRun();
+      flushToolRun();
       flushMsg(true);
 
       // A turn whose opener is foldable-only (e.g. it starts with a glob or
@@ -1041,6 +1099,14 @@ function groupMessagesForRender(
         } else if (row.kind === "bashRun") {
           items.push({
             kind: "bashRun",
+            blocks: row.blocks,
+            anchorId: row.anchorId,
+            liveKey: row.key,
+            tightTop: true,
+          });
+        } else if (row.kind === "toolRun") {
+          items.push({
+            kind: "toolRun",
             blocks: row.blocks,
             anchorId: row.anchorId,
             liveKey: row.key,
@@ -3147,6 +3213,25 @@ function ChatPaneForSession({
         openSideChatPanel();
         return;
       }
+      if (cmd.kind === "orch") {
+        setPickerKind(null);
+        clearTriggerToken();
+        triggerStartRef.current = null;
+        const g = useSessionStore.getState();
+        const pid = g.activeSessionId === sessionId ? g.providerId : (g.getSessionById(sessionId)?.providerId ?? g.providerId);
+        const provider = g.providers.find((p) => p.id === pid);
+        const canPlan = provider ? Boolean(provider.capabilities.supportsOrchestrationPlanning) : true;
+        if (canPlan) {
+          g.setOrchAuto(sessionId, true);
+          useToastStore.getState().push({ kind: "info", title: t("orch.canvas.reviseReady") });
+          editorRef.current?.focus();
+        } else {
+          useToastStore.getState().push({ kind: "info", title: t("orch.composer.autoUnsupported") });
+          g.setRightOpen(true);
+          g.setRightPanelTab("orch");
+        }
+        return;
+      }
       if (cmd.kind === "browser") {
         // Fill the editor with a template the user edits before sending. Clear
         // the `/browser` trigger token first so it isn't left in the text.
@@ -3944,7 +4029,7 @@ function ChatPaneForSession({
     let lastRenderableIdx = -1;
     for (let i = items.length - 1; i >= 0; i--) {
       const k = items[i].kind;
-      if (k === "single" || k === "opsGroup" || k === "editRun" || k === "readRun" || k === "bashRun") {
+      if (k === "single" || k === "opsGroup" || k === "editRun" || k === "readRun" || k === "bashRun" || k === "toolRun") {
         lastRenderableIdx = i;
         break;
       }
@@ -3990,7 +4075,7 @@ function ChatPaneForSession({
         let laterRowExists = false;
         for (let j = i + 1; j < end; j++) {
           const nextItem = items[j];
-          if (nextItem.kind === "single" || nextItem.kind === "opsGroup" || nextItem.kind === "editRun" || nextItem.kind === "readRun" || nextItem.kind === "bashRun") {
+          if (nextItem.kind === "single" || nextItem.kind === "opsGroup" || nextItem.kind === "editRun" || nextItem.kind === "readRun" || nextItem.kind === "bashRun" || nextItem.kind === "toolRun") {
             laterRowExists = true;
           }
           if (
@@ -4062,12 +4147,16 @@ function ChatPaneForSession({
             ),
           });
         }
-      } else if (it.kind === "editRun" || it.kind === "readRun" || it.kind === "bashRun") {
-        // 同文件编辑/读取/命令组行：与 ops 卡同档的上边距；块照常喂给台头
+      } else if (it.kind === "editRun" || it.kind === "readRun" || it.kind === "bashRun" || it.kind === "toolRun") {
+        // 同文件编辑/读取/命令/同类工具组行：与 ops 卡同档的上边距；块照常喂给台头
         // （实时操作 ticker / N 步依赖 liveLedgerBlocks）。收拢态整行隐藏——
-        // 与单张 Edit/Write/Read/Bash 卡的 isProcessCollapsibleBlock 行为一致。
+        // 与单张过程工具卡的 isProcessCollapsibleBlock 行为一致。
         liveLedgerBlocks.push(...it.blocks);
-        const keyPrefix = it.kind === "editRun" ? "edit" : it.kind === "readRun" ? "read" : "bash";
+        const keyPrefix =
+          it.kind === "editRun" ? "edit" :
+          it.kind === "readRun" ? "read" :
+          it.kind === "bashRun" ? "bash" :
+          "tool";
         rows.push({
           key: it.liveKey ?? `${keyPrefix}:${it.anchorId}`,
           node: (
@@ -4077,8 +4166,10 @@ function ChatPaneForSession({
                   <EditRunRow blocks={it.blocks} beforeMap={beforeMap} live projectPath={projectPath} />
                 ) : it.kind === "readRun" ? (
                   <ReadRunRow blocks={it.blocks} live projectPath={projectPath} />
-                ) : (
+                ) : it.kind === "bashRun" ? (
                   <BashRunRow blocks={it.blocks} live />
+                ) : (
+                  <ToolRunRow blocks={it.blocks} live projectPath={projectPath} />
                 )}
               </RenderErrorBoundary>
             </div>
@@ -4286,8 +4377,8 @@ function ChatPaneForSession({
           </div>
         );
       }
-      if (item.kind === "editRun" || item.kind === "readRun" || item.kind === "bashRun") {
-        // Defensive fallback mirroring the opsGroup branch: live edit/read/bash
+      if (item.kind === "editRun" || item.kind === "readRun" || item.kind === "bashRun" || item.kind === "toolRun") {
+        // Defensive fallback mirroring the opsGroup branch: live edit/read/bash/tool
         // runs are consumed by wrapLiveSpine and never reach a standalone list
         // cell — this only renders if the spine extraction ever skips.
         return (
@@ -4305,8 +4396,10 @@ function ChatPaneForSession({
                   <EditRunRow blocks={item.blocks} beforeMap={beforeMap} live projectPath={projectPath} />
                 ) : item.kind === "readRun" ? (
                   <ReadRunRow blocks={item.blocks} live projectPath={projectPath} />
-                ) : (
+                ) : item.kind === "bashRun" ? (
                   <BashRunRow blocks={item.blocks} live />
+                ) : (
+                  <ToolRunRow blocks={item.blocks} live projectPath={projectPath} />
                 )}
               </RenderErrorBoundary>
             </div>
@@ -4595,8 +4688,9 @@ function ChatPaneForSession({
         onContextMenu={handleMessageContextMenu}
         className={cn("relative flex min-h-0", empty ? "h-0" : "flex-1")}
       >
-      {/* Left-edge timeline of user messages */}
-      {!empty && (
+      {/* Left-edge timeline of user messages (desktop only — on narrow phone
+          screens the 20px strip overlaps the message gutter and relies on hover). */}
+      {!empty && isElectron && (
         <MessageTimeline
           messages={messages}
           activeId={activeUserId}
@@ -4638,6 +4732,7 @@ function ChatPaneForSession({
                 if (item.kind === "editRun") return item.liveKey ?? `edit:${item.anchorId}`;
                 if (item.kind === "readRun") return item.liveKey ?? `read:${item.anchorId}`;
                 if (item.kind === "bashRun") return item.liveKey ?? `bash:${item.anchorId}`;
+                if (item.kind === "toolRun") return item.liveKey ?? `tool:${item.anchorId}`;
                 // Use turnMeta.startedAt as stable key — it's set once when the turn
                 // begins and never changes, so the TurnPanel (and expanded Edit cards
                 // inside it) survive LegendList recycling during streaming.
@@ -4846,7 +4941,7 @@ function ChatPaneForSession({
       {/* Input box — always docked at the bottom (both on empty threads and
           active streams) so sending the first message causes zero layout jump. */}
       <ComposerPortal target={composerPortalTarget}>
-      <div className={cn("relative shrink-0 px-[var(--chat-gutter)] pb-3", hideComposer && "hidden")}>
+      <div className={cn("relative shrink-0 px-[var(--chat-gutter)]", isElectron ? "pb-3" : "pb-safe-2 pt-1", hideComposer && "hidden")}>
         <div
           className={cn(
             "relative mx-auto w-full max-w-5xl",
@@ -5045,12 +5140,15 @@ function ChatPaneForSession({
                             }
                             title={expanded ? t("chat.queue.collapse") : t("chat.queue.expand")}
                             aria-label={expanded ? t("chat.queue.collapse") : t("chat.queue.expand")}
-                            className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-content-subtle transition-colors hover:bg-surface-muted hover:text-content"
+                            className={cn(
+                              "flex shrink-0 items-center justify-center rounded text-content-subtle transition-colors hover:bg-surface-muted hover:text-content",
+                              isElectron ? "h-3.5 w-3.5" : "h-7 w-7",
+                            )}
                           >
                             {expanded ? (
-                              <IconChevronDown size={11} />
+                              <IconChevronDown size={isElectron ? 11 : 14} />
                             ) : (
-                              <IconChevronRight size={11} />
+                              <IconChevronRight size={isElectron ? 11 : 14} />
                             )}
                           </button>
                           <span className="shrink-0 text-[10px] text-content-subtle">
@@ -5072,27 +5170,36 @@ function ChatPaneForSession({
                                 onClick={() => void sendQueuedPromptNow(sessionId, item.id)}
                                 title={t("chat.queue.sendNowTitle")}
                                 aria-label={t("chat.queue.sendNow")}
-                                className="flex h-3.5 w-3.5 items-center justify-center rounded text-content-subtle transition-colors hover:bg-accent/20 hover:text-accent"
+                                className={cn(
+                                  "flex items-center justify-center rounded text-content-subtle transition-colors hover:bg-accent/20 hover:text-accent",
+                                  isElectron ? "h-3.5 w-3.5" : "h-7 w-7",
+                                )}
                               >
-                                <IconBolt size={10} />
+                                <IconBolt size={isElectron ? 10 : 14} />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleEditQueuedPrompt(item)}
                                 title={t("common.edit")}
                                 aria-label={t("common.edit")}
-                                className="flex h-3.5 w-3.5 items-center justify-center rounded text-content-subtle transition-colors hover:bg-accent/20 hover:text-content"
+                                className={cn(
+                                  "flex items-center justify-center rounded text-content-subtle transition-colors hover:bg-accent/20 hover:text-content",
+                                  isElectron ? "h-3.5 w-3.5" : "h-7 w-7",
+                                )}
                               >
-                                <IconPencil size={10} />
+                                <IconPencil size={isElectron ? 10 : 14} />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => removeQueuedPrompt(sessionId, item.id)}
                                 title={t("chat.queue.removeTitle")}
                                 aria-label={t("chat.queue.removeTitle")}
-                                className="flex h-3.5 w-3.5 items-center justify-center rounded text-content-subtle transition-colors hover:bg-danger/20 hover:text-danger"
+                                className={cn(
+                                  "flex items-center justify-center rounded text-content-subtle transition-colors hover:bg-danger/20 hover:text-danger",
+                                  isElectron ? "h-3.5 w-3.5" : "h-7 w-7",
+                                )}
                               >
-                                <IconX size={10} />
+                                <IconX size={isElectron ? 10 : 14} />
                               </button>
                             </div>
                           )}
@@ -5180,7 +5287,10 @@ function ChatPaneForSession({
                       type="button"
                       onClick={() => removePendingImage(img.id)}
                       aria-label={t("chat.removeImageName", { name: img.name })}
-                      className="absolute right-0.5 top-0.5 hidden h-5 w-5 items-center justify-center rounded-full bg-black/60 text-white transition-colors hover:bg-black/80 group-hover:flex"
+                      className={cn(
+                        "absolute right-0.5 top-0.5 items-center justify-center rounded-full bg-black/70 text-white transition-colors hover:bg-black/85",
+                        isElectron ? "hidden h-5 w-5 group-hover:flex" : "flex h-6 w-6",
+                      )}
                     >
                       <IconX size={12} />
                     </button>
@@ -5292,8 +5402,10 @@ function ChatPaneForSession({
                   <button
                     onClick={() => {
                       if (sessionBusy) { void interrupt(); return; }
-                      // 编排运行中的停止 = 取消本会话所有执行中的 run。
-                      const active = (orchRunsHere ?? []).filter((r) => r.status === "running");
+                      // 编排运行/暂停中的停止 = 取消本会话所有未收尾的执行中或暂停中 run。
+                      const active = (orchRunsHere ?? []).filter(
+                        (r) => r.status === "running" || r.status === "paused",
+                      );
                       for (const r of active) void useSessionStore.getState().orchRunControl(r.id, "cancel");
                     }}
                     title={t(sessionBusy ? "chat.stopGenerating" : "orch.canvas.stop")}
@@ -5961,7 +6073,10 @@ const MessageRow = memo(function MessageRow({
         {(showCopy || showEdit || showRetract) && (
           <div
             className={cn(
-              "mt-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100",
+              "mt-1 flex items-center transition-opacity",
+              isElectron
+                ? "gap-0.5 opacity-0 group-hover:opacity-100"
+                : "gap-1.5 opacity-75",
               isUser ? "justify-end" : "justify-start",
             )}
           >
@@ -5972,9 +6087,12 @@ const MessageRow = memo(function MessageRow({
                 onClick={() => onFork(msg)}
                 title={t("chatStream.fork.buttonTooltip")}
                 aria-label={t("chatStream.fork.buttonTooltip")}
-                className="inline-flex items-center rounded px-1 py-0.5 text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted"
+                className={cn(
+                  "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted",
+                  isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-surface-hover",
+                )}
               >
-                <IconGitFork size={12} />
+                <IconGitFork size={isElectron ? 12 : 14} />
               </button>
             )}
             {showEdit && (
@@ -5983,9 +6101,12 @@ const MessageRow = memo(function MessageRow({
                 onClick={() => onStartEdit?.(msg)}
                 title={t("common.edit")}
                 aria-label={t("common.edit")}
-                className="inline-flex items-center rounded px-1 py-0.5 text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted"
+                className={cn(
+                  "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted",
+                  isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-surface-hover",
+                )}
               >
-                <IconPencil size={12} />
+                <IconPencil size={isElectron ? 12 : 14} />
               </button>
             )}
             {showRetract && (
@@ -5994,9 +6115,12 @@ const MessageRow = memo(function MessageRow({
                 onClick={() => onRetract?.(msg)}
                 title={t("chatStream.retract.button")}
                 aria-label={t("chatStream.retract.button")}
-                className="inline-flex items-center rounded px-1 py-0.5 text-[10px] text-content-subtle transition-colors hover:bg-danger/10 hover:text-danger"
+                className={cn(
+                  "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-danger/10 hover:text-danger",
+                  isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-danger/10",
+                )}
               >
-                <IconArrowBackUp size={12} />
+                <IconArrowBackUp size={isElectron ? 12 : 14} />
               </button>
             )}
           </div>
@@ -6214,7 +6338,10 @@ function UserMessageEditor({
                 type="button"
                 onClick={() => setImages((prev) => prev.filter((p) => p.id !== img.id))}
                 aria-label={t("chat.removeImageN", { n: i + 1 })}
-                className="absolute right-0.5 top-0.5 hidden h-5 w-5 items-center justify-center rounded-full bg-black/60 text-white transition-colors hover:bg-black/80 group-hover:flex"
+                className={cn(
+                  "absolute right-0.5 top-0.5 items-center justify-center rounded-full bg-black/70 text-white transition-colors hover:bg-black/85",
+                  isElectron ? "hidden h-5 w-5 group-hover:flex" : "flex h-6 w-6",
+                )}
               >
                 <IconX size={12} />
               </button>

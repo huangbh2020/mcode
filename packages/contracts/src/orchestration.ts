@@ -237,11 +237,13 @@ export const OrchTriggerModeSchema = z.enum(["off", "ask", "auto"]);
 export type OrchTriggerMode = z.infer<typeof OrchTriggerModeSchema>;
 
 export const OrchSettingsSchema = z.object({
-  /** 编排触发三档，默认"询问我"。 */
-  triggerMode: OrchTriggerModeSchema.default("ask"),
-  /** 默认并发上限。 */
+  /** 默认工作区隔离策略（新建编排 run 时的缺省值）。 */
+  defaultWorktreePolicy: WorktreePolicySchema.default("auto"),
+  /** @deprecated 保留兼容历史落盘设置，不再触发正则拦截。 */
+  triggerMode: OrchTriggerModeSchema.default("off"),
+  /** @deprecated 保留兼容历史落盘设置。 */
   concurrency: z.number().int().positive().default(4),
-  /** 默认预算（美元；0 = 不设限）。 */
+  /** @deprecated 保留兼容历史落盘设置。 */
   budgetUsd: z.number().nonnegative().default(0),
 });
 export type OrchSettings = z.infer<typeof OrchSettingsSchema>;
@@ -252,12 +254,13 @@ export type OrchSettings = z.infer<typeof OrchSettingsSchema>;
 
 export type OrchestratorEvent =
   | { kind: "run.updated"; run: OrchestrationRun }
+  | { kind: "run.deleted"; runId: string; parentSessionId: string }
   | { kind: "gate.created"; runId: string; gate: Gate }
   | { kind: "gate.resolved"; runId: string; gateId: string; resolution: string }
   | { kind: "worker_done"; payload: WorkerDonePayload }
   | { kind: "suggest"; sessionId: string; reason: string }
   /** 会话内拆解回合的产物:模型调 orch_submit_plan 工具提交任务图,main 侧
-   *  钳制后创建 paused run 并推此事件。渲染端把 run 进桶 + 画布块挂到当前
-   *  回合的尾随 assistant 消息上。run 冗余携带(run.updated 先到,但自带
-   *  免除对到达顺序的依赖)。 */
-  | { kind: "plan.proposed"; sessionId: string; run: OrchestrationRun };
+   *  钳制后创建或就地修订 planning run 并推此事件。渲染端把 run 进桶 +
+   *  首次创建时把画布块挂到当前回合的尾随 assistant 消息上,并自动复位
+   *  自动编排开关。 */
+  | { kind: "plan.proposed"; sessionId: string; run: OrchestrationRun; revised?: boolean };

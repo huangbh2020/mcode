@@ -4229,6 +4229,15 @@ export const OrchRunControlSchema = z.object({
 });
 export type OrchRunControlInput = z.infer<typeof OrchRunControlSchema>;
 
+/** 规划态 run 级配置编辑（工作区隔离策略 / 目标 / 标题）。 */
+export const OrchUpdateRunSchema = z.object({
+  runId: z.string(),
+  worktreePolicy: WorktreePolicySchema.optional(),
+  goal: z.string().optional(),
+  title: z.string().optional(),
+});
+export type OrchUpdateRunInput = z.infer<typeof OrchUpdateRunSchema>;
+
 export const OrchTaskControlSchema = z.object({
   runId: z.string(),
   taskId: z.string(),
@@ -5826,7 +5835,9 @@ export interface RpcMap {
   /** Fetch one run by id (orch-canvas hydration; null = archived/unknown). */
   "orch.getRun": (input: OrchGetRunInput) => Promise<{ run: OrchestrationRun | null }>;
   /** Run-level pause/resume/cancel/delete. */
-  "orch.runControl": (input: OrchRunControlInput) => Promise<{ run: OrchestrationRun }>;
+  "orch.runControl": (input: OrchRunControlInput) => Promise<{ run: OrchestrationRun | null }>;
+  /** Update planning run settings (worktreePolicy / goal / title). */
+  "orch.updateRun": (input: OrchUpdateRunInput) => Promise<{ run: OrchestrationRun }>;
   /** Node-level pause/resume/retry/cancel/rerun(换模型)/markCompleted. */
   "orch.taskControl": (input: OrchTaskControlInput) => Promise<{ run: OrchestrationRun }>;
   /** Canvas node config edit (pending/blocked/canceled tasks only). */
@@ -6200,6 +6211,7 @@ export const IPC = {
   ORCH_LIST_RUNS: "orch:listRuns",
   ORCH_GET_RUN: "orch:getRun",
   ORCH_RUN_CONTROL: "orch:runControl",
+  ORCH_UPDATE_RUN: "orch:updateRun",
   ORCH_TASK_CONTROL: "orch:taskControl",
   ORCH_UPDATE_TASK: "orch:updateTask",
   ORCH_ADD_TASKS: "orch:addTasks",

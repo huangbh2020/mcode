@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { toolDisplayName } from "@renderer/lib/toolNames.js";
 import { formatPathWithMaxDirsText } from "@renderer/lib/path.js";
@@ -84,11 +85,10 @@ export function ApprovalPrompt({
   // the tool is about without expanding.
   const summary = summarizeTool(toolName, input);
 
-  // Auto-focus the "允许" button on mount (and on every queue head shift),
-  // so Enter confirms without an extra click. Also bring the whole card
-  // into view in case the queue scrolled it out.
+  // Auto-focus the "允许" button on desktop so Enter confirms without an extra
+  // click. Skip auto-focus on mobile to avoid focus-ring jumps or keyboard churn.
   useEffect(() => {
-    allowRef.current?.focus();
+    if (isElectron) allowRef.current?.focus();
     cardRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [toolName, queuePosition]);
 
@@ -194,13 +194,23 @@ export function ApprovalPrompt({
       </div>
 
       {/* Footer: segmented allow-scope control + action buttons */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-edge/60 bg-surface-card/70 px-4 py-2.5">
+      <div
+        className={cn(
+          "border-t border-edge/60 bg-surface-card/70 px-4 py-2.5",
+          isElectron
+            ? "flex flex-wrap items-center justify-between gap-2"
+            : "flex flex-col gap-2.5",
+        )}
+      >
         <div className="flex min-w-0 items-center gap-2">
           <span className="shrink-0 text-[11px] text-content-subtle">
             {t("chat.approval.scopeLabel")}
           </span>
           <div
-            className="inline-flex items-center gap-0.5 rounded-lg border border-edge/60 bg-surface-muted p-0.5"
+            className={cn(
+              "inline-flex items-center gap-0.5 rounded-lg border border-edge/60 bg-surface-muted p-0.5",
+              !isElectron && "min-w-0 flex-1",
+            )}
             role="radiogroup"
             aria-label={t("chat.approval.scopeLabel")}
           >
@@ -241,7 +251,10 @@ export function ApprovalPrompt({
                   title={opt.title}
                   onClick={() => setScope(opt.id)}
                   className={cn(
-                    "max-w-[9rem] truncate rounded-md px-2 py-0.5 text-[11px] font-medium transition-all",
+                    "truncate rounded-md font-medium transition-all",
+                    isElectron
+                      ? "max-w-[9rem] px-2 py-0.5 text-[11px]"
+                      : "min-w-0 flex-1 px-2 py-1.5 text-[12px]",
                     active
                       ? cn(
                           "bg-surface shadow-sm font-semibold",
@@ -256,14 +269,15 @@ export function ApprovalPrompt({
             })}
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className={cn("flex items-center", isElectron ? "gap-1.5" : "grid grid-cols-2 gap-2.5")}>
           <Button
-            variant="ghost"
-            size="sm"
+            variant={isElectron ? "ghost" : "secondary"}
+            size={isElectron ? "sm" : "md"}
             onClick={() => decide(false)}
             title={t("chat.approval.denyTitle")}
+            className={cn(!isElectron && "h-10 w-full justify-center rounded-xl text-[13px]")}
           >
-            <IconX size={12} />
+            <IconX size={isElectron ? 12 : 15} />
             {t("chat.approval.deny")}
           </Button>
           <button
@@ -272,11 +286,14 @@ export function ApprovalPrompt({
             onClick={() => decide(true)}
             title={t("chat.approval.allowTitle")}
             className={cn(
-              "inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium transition-all",
-              "bg-warning text-surface hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-warning/50",
+              "inline-flex items-center justify-center gap-1.5 font-medium transition-all",
+              "bg-warning text-surface hover:brightness-110 active:opacity-85 focus:outline-none focus-visible:ring-2 focus-visible:ring-warning/50",
+              isElectron
+                ? "h-7 rounded-lg px-2.5 text-[12px]"
+                : "h-10 w-full rounded-xl px-3 text-[13px] font-semibold",
             )}
           >
-            <IconCheck size={12} />
+            <IconCheck size={isElectron ? 12 : 15} />
             {t("chat.approval.allow")}
           </button>
         </div>
@@ -287,9 +304,9 @@ export function ApprovalPrompt({
 
 /* ──────────────────────────── helpers ──────────────────────────── */
 
-/** One-line hint for common tools. Mirrors MessageBlocks.toolSummary but kept
- * local to avoid a cross-module import for a pure display helper. */
-function summarizeTool(name: string, input: unknown): string {
+/** One-line hint for common tools. Shared with OrchAttentionCard so worker
+ *  approval items show the same command/file-path context. */
+export function summarizeTool(name: string, input: unknown): string {
   if (!input || typeof input !== "object") return "";
   const obj = input as Record<string, unknown>;
   switch (name) {

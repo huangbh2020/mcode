@@ -56,6 +56,10 @@ export interface RelayVpsConfig {
   privateKeyPath?: string;
   /** Public port on the VPS that the phone connects to. Default 7331. */
   publicPort: number;
+  /** Optional public HTTPS URL when the user reverse-proxies `publicPort`
+   *  behind Caddy/Nginx (e.g. `https://mcode.example.com`). When set, QR and
+   *  share links use this origin instead of `http://<host>:<publicPort>`. */
+  publicUrl?: string;
   /** Forwarder program to deploy on the VPS. Absent (older saved configs)
    *  behaves as "auto". */
   forwarder?: RelayForwarderChoice;
@@ -86,6 +90,7 @@ export const RelayVpsConfigSchema = z.object({
   password: z.string().max(256).default(""),
   privateKeyPath: z.string().max(512).optional(),
   publicPort: z.number().int().min(1).max(65535).default(RELAY_DEFAULT_PUBLIC_PORT),
+  publicUrl: z.string().max(512).optional(),
   forwarder: z.enum(["auto", "socat", "python3"]).default("auto"),
 });
 

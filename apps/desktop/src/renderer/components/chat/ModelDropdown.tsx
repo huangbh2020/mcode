@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Menu } from "@base-ui/react/menu";
 import { cn } from "@renderer/lib/cn.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import {
   IconAlertTriangle,
@@ -726,10 +727,12 @@ export function ModelDropdown({
   const activeEntry = activeCustom?.models.find((e) => e.id === model);
   const activeClaudeMenuRole = useMemo((): ClaudeMenuRoleKey | undefined => {
     if (!activeCustom?.tierModels || !model || model === "default") return undefined;
-    if (activeClaudeRole && activeCustom.tierModels[activeClaudeRole]?.trim() === model) {
+    const matchRole = (raw: string | undefined): boolean =>
+      raw ? strip1mSuffix(raw) === model : false;
+    if (activeClaudeRole && matchRole(activeCustom.tierModels[activeClaudeRole])) {
       return activeClaudeRole;
     }
-    return CLAUDE_MENU_ROLES.find((r) => activeCustom.tierModels?.[r.key]?.trim() === model)?.key;
+    return CLAUDE_MENU_ROLES.find((r) => matchRole(activeCustom.tierModels?.[r.key]))?.key;
   }, [activeCustom, model, activeClaudeRole]);
   const activeRoleDisplayName = activeClaudeMenuRole
     ? activeCustom?.tierModels?.roleMeta?.[activeClaudeMenuRole]?.displayName?.trim()
@@ -1292,16 +1295,22 @@ export function ModelDropdown({
               {manageTarget && !controller && (
                 <>
                   <div className="my-1 border-t border-edge" />
-                  <Menu.Item
-                    onClick={() => setSettingsOpen(true, manageTarget)}
-                    className={cn(
-                      "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] outline-none select-none",
-                      "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
-                    )}
-                  >
-                    <IconPlus size={14} />
-                    <span>{t("chat.model.manage")}</span>
-                  </Menu.Item>
+                  {isElectron ? (
+                    <Menu.Item
+                      onClick={() => setSettingsOpen(true, manageTarget)}
+                      className={cn(
+                        "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] outline-none select-none",
+                        "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
+                      )}
+                    >
+                      <IconPlus size={14} />
+                      <span>{t("chat.model.manage")}</span>
+                    </Menu.Item>
+                  ) : (
+                    <div className="px-3 py-2 text-[11px] text-content-subtle">
+                      {t("layout.mobile.desktopOnlyManage")}
+                    </div>
+                  )}
                 </>
               )}
             </Menu.Popup>

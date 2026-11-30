@@ -192,20 +192,6 @@ function pushToastLite(kind: "info" | "warning" | "error", title: string, body?:
  *  app launch". */
 let runtimeUpdatePromptShown = false;
 
-/** Auto-trigger heuristic (P3, triggerMode ask/auto): strong parallel-intent
- *  wording AND task bulk (≥2 list items or a substantial prompt). Kept
- *  deliberately conservative — a false hit in "ask" mode is only a toast,
- *  but "auto" hijacks the send into the wizard. */
-const ORCH_TRIGGER_RE =
-  /(并行|同时做|同时处理|同时进行|拆开.{0,8}(做|处理|给|跑)|分别.{0,6}(做|实现|处理|跑)|拆分任务|任务拆解|流水线|多个\s*agent|几个\s*agent|分给.{0,8}agent)/i;
-function looksOrchestratable(prompt: string): boolean {
-  const text = prompt.trim();
-  if (text.length < 8) return false;
-  if (!ORCH_TRIGGER_RE.test(text)) return false;
-  const bullets = (text.match(/^\s*(?:[-*•]|\d+[.、)])\s+/gm) ?? []).length;
-  return bullets >= 2 || text.length >= 20;
-}
-
 /** True for `.md` / `.markdown` files - used to default the editor into preview
  *  mode on first open. Kept here (not in lib/path) because it's a content-type
  *  decision, not a pure path operation. */
@@ -2465,11 +2451,17 @@ export interface SessionState {
   rewindTurn: (files: TurnFileEntry[], targetFiles: string[]) => Promise<void>;
 
   /** Reveal a file in the IDE right panel's file tree: switches the panel to
-   *  the files tab, bumps ideFocusNonce (App's effect opens the panel if
-   *  collapsed), and sets ideTreeReveal so the tree expands the file's
+   *  the files tab, unhides the tree if collapsed, bumps ideFocusNonce (App's
+   *  effect opens the panel unless `preserveDrawer` keeps an active hover-peek
+   *  drawer unpinned), and sets ideTreeReveal so the tree expands the file's
    *  ancestor dirs and scrolls to it. Desktop only — the mobile shell has no
    *  file tree. */
-  revealInFileTree: (filePath: string) => void;
+  revealInFileTree: (filePath: string, opts?: { preserveDrawer?: boolean }) => void;
+  /** Clear a consumed tree-reveal request once FileTree has scrolled to it
+   *  (guarded by `nonce` so a newer request is never clobbered). Prevents
+   *  subsequent FileTree remounts (tab switch / refresh) from re-scrolling to
+   *  a stale target. */
+  clearIdeTreeReveal: (nonce: number) => void;
   refreshClaudeHealth: () => Promise<void>;
 
   /** Enqueue a file path to be added to the active session's composer as a
@@ -2552,6 +2544,14 @@ export interface SessionState {
   ingestOrchEvent: (event: OrchestratorEvent) => void;
   /** Run-level control (pause/resume/cancel/delete). */
   orchRunControl: (runId: string, action: "start" | "pause" | "resume" | "cancel" | "delete" | "restart") => Promise<void>;
+  /** Update planning run settings (worktreePolicy / goal / title). */
+  orchUpdateRun: (
+    runId: string,
+    patch: { worktreePolicy?: OrchestrationRun["worktreePolicy"]; goal?: string; title?: string },
+  ) => Promise<string | null>;
+  /** Manually create an empty planning run with one starter task and attach
+   *  its canvas block into the session stream. */
+  orchCreateManualRun: (sessionId: string) => Promise<OrchestrationRun | null>;
   /** Node-level control (pause/resume/retry/cancel/rerun/markCompleted). */
   orchTaskControl: (
     runId: string,
@@ -3426,6 +3426,18 @@ let sseTailRefreshInFlight = false;
 let sseTailRefreshAt = 0;
 const SSE_TAIL_REFRESH_MIN_INTERVAL_MS = 10_000;
 
+/** Rough content weight for deciding whether an in-flight local streaming
+ *  message is ahead of the DB snapshot on the same message id. */
+function messageContentWeight(m: ChatMessage): number {
+  let weight = m.blocks.length * 10;
+  for (const b of m.blocks) {
+    if ("text" in b && typeof b.text === "string") weight += b.text.length;
+    else if ("content" in b && typeof b.content === "string") weight += b.content.length;
+    else if ("output" in b && typeof b.output === "string") weight += b.output.length;
+  }
+  return weight;
+}
+
 async function refreshLoadedTailsOnReconnect(
   set: (partial: Partial<SessionState> | ((s: SessionState) => Partial<SessionState>)) => void,
   get: () => SessionState,
@@ -3435,11 +3447,17 @@ async function refreshLoadedTailsOnReconnect(
   if (sseTailRefreshInFlight) return;
   if (now - sseTailRefreshAt < SSE_TAIL_REFRESH_MIN_INTERVAL_MS) return;
   sseTailRefreshInFlight = true;
-  sseTailRefreshAt = now;
+  let allSucceeded = true;
   try {
-    const ids = Object.keys(get().historyLoadedBySession).filter(
-      (id) => get().historyLoadedBySession[id] === true,
+    const state = get();
+    const idSet = new Set(
+      Object.keys(state.historyLoadedBySession).filter(
+        (id) => state.historyLoadedBySession[id] === true,
+      ),
     );
+    // Always include the currently active session even if it was previously empty.
+    if (state.activeSessionId) idSet.add(state.activeSessionId);
+    const ids = [...idSet];
     await Promise.all(
       ids.map(async (sessionId) => {
         try {
@@ -3447,14 +3465,25 @@ async function refreshLoadedTailsOnReconnect(
             sessionId,
             limit: FIRST_MESSAGE_PAGE_SIZE,
           });
-          const live = get().messagesBySession[sessionId];
-          if (!live || live.length === 0) return; // empty local thread — nothing to catch up
+          const live = get().messagesBySession[sessionId] ?? EMPTY_MESSAGES;
           const fetched = fromRecords(messages);
+          if (fetched.length === 0 && live.length === 0) return;
+          const isRunning = !!get().runningBySession[sessionId];
           const byId = new Map(fetched.map((m) => [m.id, m]));
           const extras: ChatMessage[] = [];
           for (const m of live) {
-            if (byId.has(m.id)) byId.set(m.id, m);
-            else extras.push(m);
+            const serverCopy = byId.get(m.id);
+            if (serverCopy) {
+              // Server DB record is authoritative for completed turns — never
+              // overwrite a finished 100% reply with a stale 20% pre-disconnect
+              // streaming copy. Only keep the local copy while the session is
+              // actively running and the local stream is strictly ahead.
+              if (isRunning && m.role === "assistant" && messageContentWeight(m) > messageContentWeight(serverCopy)) {
+                byId.set(m.id, m);
+              }
+            } else {
+              extras.push(m);
+            }
           }
           const merged = [...byId.values(), ...extras].sort(
             (a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
@@ -3464,10 +3493,13 @@ async function refreshLoadedTailsOnReconnect(
             messagesBySession: { ...s.messagesBySession, [sessionId]: merged },
           }));
         } catch {
-          // Per-session failure is fine — the next reconnect retries.
+          allSucceeded = false;
         }
       }),
     );
+    if (allSucceeded) {
+      sseTailRefreshAt = Date.now();
+    }
   } finally {
     sseTailRefreshInFlight = false;
   }
@@ -4703,10 +4735,16 @@ function isValidRememberedModel(
  *  time — the VIEW slots must agree too, or the effort chip resolves Claude's
  *  model-scoped ladder for a pi session. */
 function sanitizeBinding(
-  s: Pick<SessionState, "providers">,
+  s: Pick<SessionState, "providers" | "providersLoaded">,
   providerId: string,
   customModelId: string | null,
 ): string | null {
+  // Boot race guard: during init(), selectSession(landingSession.id) runs
+  // BEFORE initDeferred() populates `providers`. Treating an unloaded list as
+  // "no custom endpoint support" would wipe the landing session's persisted
+  // customModelId to null on every cold start. Keep the persisted binding
+  // until reloadProviders() lands and sanitizes against real capabilities.
+  if (!s.providersLoaded) return customModelId;
   const provider = s.providers.find((p) => p.id === providerId);
   return provider?.capabilities.supportsCustomEndpoint ? customModelId : null;
 }
@@ -4735,6 +4773,10 @@ function sanitizeBinding(
   }
   const activeId = s.activeSessionId;
   if (activeId) {
+    // Wait until the active session's history has hydrated before deciding it
+    // is an empty session — prefetchSessionMessages runs concurrently with
+    // initDeferred, so an unloaded bucket must not be mistaken for a blank draft.
+    if (!s.historyLoadedBySession[activeId]) return;
     const bucket = s.messagesBySession[activeId];
     if (bucket && bucket.length > 0) return;
   }
@@ -9217,30 +9259,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return false;
     }
 
-    // ── Orchestration interception (docs/orchestration-plan.md §6) ──
-    // 自动编排开关(或触发启发式 auto 档)→ 本条消息照常进入会话回合,仅打
-    // orchestration 标记 —— main 为该回合注入规划者提示与 orch_submit_plan
-    // 工具,模型在本会话内产出任务图(历史天然携带,多轮调整不丢上下文)。
-    // 原 @agent 目标簇(移交/骨架画布)已随 agent 角色域退役。
-    // Skipped for image-only turns (no text to hand off) and on the web/mobile
-    // shim (no api.orch surface).
+    // ── Orchestration planning gate ──
+    // 仅由用户在 Composer 显式开启「自动编排」触发，且当前 Provider 声明支持
+    // 编排规划（supportsOrchestrationPlanning）。拆解/修订完成后自动复位开关。
     let orchPlanning = false;
-    if (prompt.trim() && isElectron) {
-      // 自动编排开关:显式意图,优先于触发启发式。
-      if (get().orchAutoBySession[sessionId]) {
+    if (prompt.trim() && isElectron && get().orchAutoBySession[sessionId]) {
+      const targetProviderId = nonActiveRow ? nonActiveRow.providerId : get().providerId;
+      const providerInfo = get().providers.find((p) => p.id === targetProviderId);
+      if (providerInfo?.capabilities.supportsOrchestrationPlanning) {
         orchPlanning = true;
-      } else {
-        const triggerMode = get().orchSettings?.triggerMode ?? "ask";
-        if (triggerMode !== "off" && looksOrchestratable(prompt)) {
-          if (triggerMode === "auto") {
-            orchPlanning = true;
-          } else {
-            pushToastLite("info", translate(get().locale, "orch.toast.suggest"));
-          }
-        }
       }
     }
-    // ── end orchestration interception ──
+    // ── end orchestration planning gate ──
 
     // 1. immediately show the user's message. Attachments (pasted content
     //    promoted to cards in the composer) render as attachment blocks
@@ -12721,7 +12751,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const MENU_ROLES: readonly ClaudeMenuRoleKey[] = ["sonnet", "opus", "fable", "haiku"];
     const inferRole = (cfg: CustomModelPublic | undefined, modelId: string): ClaudeMenuRoleKey | null => {
       if (!cfg?.tierModels || !modelId || modelId === "default") return null;
-      return MENU_ROLES.find((r) => cfg.tierModels?.[r]?.trim() === modelId) ?? null;
+      return MENU_ROLES.find((r) => {
+        const raw = cfg.tierModels?.[r];
+        return raw ? raw.replace(/(\[1m\])+$/i, "").trim() === modelId : false;
+      }) ?? null;
     };
 
     set((s) => {
@@ -12816,7 +12849,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     ): ClaudeMenuRoleKey | null => {
       if (!cfg?.tierModels || !modelId || modelId === "default") return null;
       if (preferredRole && cfg.tierModels[preferredRole]?.trim() === modelId) return preferredRole;
-      return MENU_ROLES.find((r) => cfg.tierModels?.[r]?.trim() === modelId) ?? null;
+      return MENU_ROLES.find((r) => {
+        const raw = cfg.tierModels?.[r];
+        return raw ? raw.replace(/(\[1m\])+$/i, "").trim() === modelId : false;
+      }) ?? null;
     };
 
     const prev = get();
@@ -13140,6 +13176,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     try {
       const { providers } = await api.provider.list();
       set({ providers, providersLoaded: true });
+      // Deferred counterpart of sanitizeBinding: now that real capabilities
+      // have arrived, strip any customModelId that doesn't belong to the
+      // active provider (boot-time syncConfigFromSession preserved it while
+      // providersLoaded was false).
+      const afterProviders = get();
+      const sanitizedCustomModelId = sanitizeBinding(
+        afterProviders,
+        afterProviders.providerId,
+        afterProviders.customModelId,
+      );
+      if (sanitizedCustomModelId !== afterProviders.customModelId) {
+        set({ customModelId: sanitizedCustomModelId });
+      }
       // A persisted composer pick for a provider that no longer exists falls
       // back to the default provider + auto.
       validateComposerSelection(set, get);
@@ -13754,16 +13803,25 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
   },
 
-  revealInFileTree: (filePath) => {
-    // Panel-first: switching the tab + bumping the focus nonce both matter
-    // even before the tree reveal lands — the user asked to GO somewhere, so
-    // make sure the destination is visible. setRightPanelTab persists the
-    // tab like any manual tab click does.
+  revealInFileTree: (filePath, opts) => {
+    // Panel-first: switching the tab + unhiding the tree + bumping the focus
+    // nonce all matter even before the tree reveal lands — the user asked to
+    // see the file in the tree, so make sure the destination is visible.
     get().setRightPanelTab("files");
-    set((s) => ({
-      ideFocusNonce: s.ideFocusNonce + 1,
-      ideTreeReveal: { filePath, nonce: (s.ideTreeReveal?.nonce ?? 0) + 1 },
-    }));
+    if (get().fileTreeHidden) {
+      get().setFileTreeHidden(false);
+    }
+    set((s) => {
+      const keepDrawer = Boolean(opts?.preserveDrawer && !s.rightOpen && s.rightPeekOpen);
+      return {
+        ...(keepDrawer ? {} : { ideFocusNonce: s.ideFocusNonce + 1 }),
+        ideTreeReveal: { filePath, nonce: (s.ideTreeReveal?.nonce ?? 0) + 1 },
+      };
+    });
+  },
+
+  clearIdeTreeReveal: (nonce) => {
+    set((s) => (s.ideTreeReveal?.nonce === nonce ? { ideTreeReveal: null } : {}));
   },
 
   refreshClaudeHealth: async () => {
@@ -14116,9 +14174,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         }
         return;
       }
+      case "run.deleted": {
+        set((s) => {
+          const list = s.orchRunsBySession[event.parentSessionId] ?? [];
+          const next = list.filter((r) => r.id !== event.runId);
+          return {
+            orchRunsBySession: { ...s.orchRunsBySession, [event.parentSessionId]: next },
+            ...(s.orchNodeSelection?.runId === event.runId ? { orchNodeSelection: null } : {}),
+          };
+        });
+        return;
+      }
       case "worker_done": {
-        // Visible feedback for finished/failed workers (activity-region style
-        // toasts would need the run's locale — keep it fire-and-forget light).
         const failed = event.payload.status === "failed";
         pushToastLite(
           failed ? "error" : "info",
@@ -14132,21 +14199,30 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         return;
       }
       case "plan.proposed": {
-        // 会话内拆解回合的产物:模型调 orch_submit_plan 后 main 侧钳制并
-        // 创建了 paused run(事件自带 run,免除与 run.updated 的顺序依赖)。
-        // 这里把画布块挂到该回合当前最后一条 assistant 消息上(通常就是
-        // 承载工具调用的那条;模型的总结文本是后到的独立消息,自然落在画布
-        // 之后),幂等:同 run 的画布块已存在则跳过。普通回合管线负责消息
-        // 的 turn.done 持久化,画布块随消息一起落库。
+        // 会话内拆解/就地修订回合的产物：
+        //  - 始终 upsert 最新 run 进 orchRunsBySession；
+        //  - 首次创建且流中尚无该 run 的画布块时，把画布块挂到当前回合的
+        //    assistant 消息上；就地修订（revised=true）画布自动响应式重绘；
+        //  - 提交完成后自动复位该会话的「自动编排」开关，防止后续对话粘手被拦截。
         const run = event.run;
         const sid = run.parentSessionId;
         set((s) => {
+          const runs = s.orchRunsBySession[sid] ?? [];
+          const hasRun = runs.some((r) => r.id === run.id);
+          const runList = hasRun ? runs.map((r) => (r.id === run.id ? run : r)) : [run, ...runs];
+          const orchAutoBySession = { ...s.orchAutoBySession, [sid]: false };
+
           const list = s.messagesBySession[sid] ?? [];
-          // 幂等第一道:任何消息上已有同 run 的画布块(重复事件/多端回放,
-          // 且模型的总结消息可能已落地)→ 整体跳过,不按"最后一条"误挂。
-          if (list.some((m) => m.blocks.some((b) => b.kind === "orch-canvas" && b.runId === run.id))) {
-            return {};
+          const alreadyHasCanvas = list.some((m) =>
+            m.blocks.some((b) => b.kind === "orch-canvas" && b.runId === run.id),
+          );
+          if (alreadyHasCanvas) {
+            return {
+              orchRunsBySession: { ...s.orchRunsBySession, [sid]: runList },
+              orchAutoBySession,
+            };
           }
+
           const next = [...list];
           let handled = false;
           for (let i = next.length - 1; i >= 0; i--) {
@@ -14154,14 +14230,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             if (m.role !== "assistant") continue;
             next[i] = {
               ...m,
-              blocks: [...m.blocks, { kind: "orch-canvas", canvasId: `orch-${run.id}`, runId: run.id, goal: run.goal || run.title }],
+              blocks: [
+                ...m.blocks,
+                { kind: "orch-canvas", canvasId: `orch-${run.id}`, runId: run.id, goal: run.goal || run.title },
+              ],
             };
             handled = true;
             void api.session.upsertMessages({ sessionId: sid, messages: toRecords(sid, [next[i]]) });
             break;
           }
           if (!handled) {
-            // 消息流里没有 assistant 消息可挂(异常时序)——自建一条画布消息兜底。
             const synth: ChatMessage = {
               id: `orch_canvas_${run.id}`,
               sessionId: sid,
@@ -14172,16 +14250,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             next.push(synth);
             void api.session.upsertMessages({ sessionId: sid, messages: toRecords(sid, [synth]) });
           }
-          const runs = s.orchRunsBySession[sid] ?? [];
-          const runList = runs.some((r) => r.id === run.id) ? runs : [run, ...runs];
           return {
             messagesBySession: { ...s.messagesBySession, [sid]: next },
             orchRunsBySession: { ...s.orchRunsBySession, [sid]: runList },
+            orchAutoBySession,
           };
         });
         pushToastLite(
           "info",
-          translate(get().locale, "orch.canvas.decomposed", { n: run.tasks.length }),
+          translate(
+            get().locale,
+            event.revised ? "orch.canvas.revised" : "orch.canvas.decomposed",
+            { n: run.tasks.length },
+          ),
         );
         get().selectOrchNode(run.id, null);
         return;
@@ -14195,15 +14276,101 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   orchRunControl: async (runId, action) => {
     try {
       const { run } = await api.orch.runControl({ runId, action });
+      if (action === "delete") {
+        set((s) => {
+          const nextMap: Record<string, OrchestrationRun[]> = {};
+          for (const [sid, list] of Object.entries(s.orchRunsBySession)) {
+            nextMap[sid] = list.filter((r) => r.id !== runId);
+          }
+          return {
+            orchRunsBySession: nextMap,
+            ...(s.orchNodeSelection?.runId === runId ? { orchNodeSelection: null } : {}),
+          };
+        });
+        return;
+      }
       if (run) {
         set((s) => {
           const list = s.orchRunsBySession[run.parentSessionId] ?? [];
-          const next = action === "delete" ? list.filter((r) => r.id !== runId) : list.map((r) => (r.id === runId ? run : r));
+          const next = list.map((r) => (r.id === runId ? run : r));
           return { orchRunsBySession: { ...s.orchRunsBySession, [run.parentSessionId]: next } };
         });
       }
     } catch (err) {
       console.error("orch.runControl failed:", err);
+      pushToastLite("error", (err as Error).message);
+    }
+  },
+
+  orchUpdateRun: async (runId, patch) => {
+    try {
+      const { run } = await api.orch.updateRun({ runId, ...patch });
+      set((s) => {
+        const list = s.orchRunsBySession[run.parentSessionId] ?? [];
+        const next = list.map((r) => (r.id === run.id ? run : r));
+        return { orchRunsBySession: { ...s.orchRunsBySession, [run.parentSessionId]: next } };
+      });
+      return null;
+    } catch (err) {
+      console.error("orch.updateRun failed:", err);
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToastLite("error", msg);
+      return msg;
+    }
+  },
+
+  orchCreateManualRun: async (sessionId) => {
+    if (!isElectron || !sessionId) return null;
+    const g = get();
+    const starterTitle = translate(g.locale, "orch.manual.starterSpec");
+    const runTitle = translate(g.locale, "orch.manual.defaultTitle");
+    try {
+      const { run } = await api.orch.createRun({
+        sessionId,
+        title: runTitle,
+        goal: runTitle,
+        autoStart: false,
+        tasks: [
+          {
+            id: "t1",
+            spec: starterTitle,
+            deps: [],
+            profileId: null,
+            customModelId: g.customModelId ?? null,
+            providerId: g.providerId || null,
+            model: g.model && g.model !== "default" ? g.model : null,
+            effort: g.effort && g.effort !== "default" ? g.effort : null,
+            permissionMode: null,
+            reviewOf: null,
+            variantGroup: null,
+            tags: [],
+            runner: "agent",
+          },
+        ],
+      });
+      const canvasMsg: ChatMessage = {
+        id: `orch_canvas_${run.id}`,
+        sessionId,
+        role: "assistant",
+        blocks: [{ kind: "orch-canvas", canvasId: `orch-${run.id}`, runId: run.id, goal: run.goal || run.title }],
+        createdAt: Date.now(),
+      };
+      set((s) => {
+        const runs = s.orchRunsBySession[sessionId] ?? [];
+        const runList = runs.some((r) => r.id === run.id) ? runs : [run, ...runs];
+        const msgs = s.messagesBySession[sessionId] ?? [];
+        return {
+          orchRunsBySession: { ...s.orchRunsBySession, [sessionId]: runList },
+          messagesBySession: { ...s.messagesBySession, [sessionId]: [...msgs, canvasMsg] },
+        };
+      });
+      void api.session.upsertMessages({ sessionId, messages: toRecords(sessionId, [canvasMsg]) });
+      get().selectOrchNode(run.id, "t1");
+      return run;
+    } catch (err) {
+      console.error("orchCreateManualRun failed:", err);
+      pushToastLite("error", (err as Error).message);
+      return null;
     }
   },
 

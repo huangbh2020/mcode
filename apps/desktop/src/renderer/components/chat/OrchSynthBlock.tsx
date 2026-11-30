@@ -3,22 +3,17 @@ import { useI18n } from "@renderer/lib/i18n/index.js";
 import { isElectron } from "@renderer/lib/platform.js";
 import type { TaskNode } from "@contracts/orchestration";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { IconExternalLink, IconSparkles } from "@renderer/lib/icons.js";
+import { useToastStore } from "@renderer/stores/toastStore.js";
+import { IconExternalLink, IconGitFork, IconSparkles } from "@renderer/lib/icons.js";
 
 /**
- * 结果整理卡 —— 画布流第⑤步:run 全部完成后由 store 的 ingestOrchEvent
- * 自动追加进聊天流(块只锚定 runId/goal),各任务产出/产物/统计实时读
- * `orchRunsBySession`;run 不在内存时经 `ensureOrchRun` 按 id 拉取,超出
- * 本地保留上限则降级为「已归档」占位。main 侧的结果整理回合(模型汇总)
- * 紧随本卡之后流入,作为详细结论。
- *
- * 「回到画布」按 runId 锚点(`data-orch-canvas-run`)滚动定位画布卡并闪
- * 光提示;画布不在 DOM(归档/其他会话)则退回打开运行总览。
+ * 结果整理卡 —— 画布流第⑤步：run 全部完成后由 store 的 ingestOrchEvent
+ * 自动追加进聊天流（块只锚定 runId/goal），各任务产出/产物/统计实时读
+ * `orchRunsBySession`；并直接为带独立 worktree 的已完成任务露出「合并回主分支」入口。
  */
 
-/** 节点展示标题 = spec 首行(与画布节点卡、面板详情同一口径)。 */
 function titleOf(task: TaskNode): string {
-  const line = task.spec.split("\n")[0].trim();
+  const line = task.spec.split("\n")[0]?.trim() ?? "";
   return (line.length > 40 ? `${line.slice(0, 40)}…` : line) || task.id;
 }
 
@@ -34,6 +29,8 @@ export function OrchSynthBlock({ runId, goal }: { synthId: string; runId: string
   const customModels = useSessionStore((s) => s.customModels);
   const ensureOrchRun = useSessionStore((s) => s.ensureOrchRun);
   const selectOrchNode = useSessionStore((s) => s.selectOrchNode);
+  const orchMergeTask = useSessionStore((s) => s.orchMergeTask);
+  const [mergingTaskId, setMergingTaskId] = useState<string | null>(null);
 
   const run = useMemo(() => {
     for (const list of Object.values(runsMap)) {
@@ -43,7 +40,6 @@ export function OrchSynthBlock({ runId, goal }: { synthId: string; runId: string
     return undefined;
   }, [runsMap, runId]);
 
-  // 会话重开:卡在消息里但 run 不在内存 → 按 id 拉一次。
   const [hydrated, setHydrated] = useState(false);
   useEffect(() => {
     if (hydrated || run || !isElectron) return;
@@ -62,7 +58,6 @@ export function OrchSynthBlock({ runId, goal }: { synthId: string; runId: string
   }
 
   const doneCount = run.tasks.filter((x) => x.status === "completed").length;
-  // 总耗时 = 最早派发 → 最晚收尾(跨任务并行的墙钟口径)。
   let startedAt = Infinity;
   let endedAt = 0;
   let tokens = 0;
@@ -80,7 +75,6 @@ export function OrchSynthBlock({ runId, goal }: { synthId: string; runId: string
     new Set(run.tasks.flatMap((x) => [...(x.result?.filesModified ?? []), ...x.artifacts])),
   );
 
-  // 执行者标签:仅模型配置名(角色域已退役,历史 run 的 profileId 不再展示)。
   const modelLabelOf = (task: TaskNode): string | null => {
     if (task.customModelId) {
       const cfg = customModels.find((c) => c.id === task.customModelId);
@@ -100,9 +94,23 @@ export function OrchSynthBlock({ runId, goal }: { synthId: string; runId: string
     }
   };
 
+  const unmergedTasks = run.tasks.filter((x) => x.status === "completed" && x.worktreePath);
+  const handleMerge = async (taskId: string) => {
+    setMergingTaskId(taskId);
+    try {
+      const err = await orchMergeTask(run.id, taskId);
+      if (err) {
+        useToastStore.getState().push({ kind: "error", title: t("orch.panel.mergeFailed"), body: err });
+      } else {
+        useToastStore.getState().push({ kind: "info", title: t("orch.panel.mergeSuccess", { id: taskId }) });
+      }
+    } finally {
+      setMergingTaskId(null);
+    }
+  };
+
   return (
     <div className="oc-synth" data-orch-synth-run={runId}>
-      {/* 头部:标识 + 汇总统计 chip */}
       <div className="oc-synth-head">
         <IconSparkles size={14} className="shrink-0" />
         <span className="oc-synth-title">{t("orch.canvas.synthDone")}</span>
@@ -132,9 +140,7 @@ export function OrchSynthBlock({ runId, goal }: { synthId: string; runId: string
                     <b>
                       {task.id} {titleOf(task)}
                     </b>
-                    <span className="oc-synth-task-meta">
-                      ({[m].filter(Boolean).join(" · ")})
-                    </span>
+                    {m && <span className="oc-synth-task-meta">({m})</span>}
                   </span>
                   <span className="oc-synth-task-result">
                     {task.result?.summary?.trim() || t("orch.synth.noSummary")}
@@ -152,6 +158,28 @@ export function OrchSynthBlock({ runId, goal }: { synthId: string; runId: string
                 <span key={f} title={f}>
                   {f}
                 </span>
+              ))}
+            </div>
+          </div>
+        )}
+        {unmergedTasks.length > 0 && isElectron && (
+          <div className="oc-synth-sec">
+            <div className="oc-synth-h">{t("orch.synth.worktrees")}</div>
+            <div className="flex flex-wrap gap-1.5">
+              {unmergedTasks.map((task) => (
+                <button
+                  key={task.id}
+                  type="button"
+                  disabled={mergingTaskId !== null}
+                  onClick={() => void handleMerge(task.id)}
+                  className="oc-btn"
+                  title={task.worktreePath ?? undefined}
+                >
+                  <IconGitFork size={12} />
+                  {mergingTaskId === task.id
+                    ? t("orch.panel.merging")
+                    : `${t("orch.panel.merge")} · ${task.id}`}
+                </button>
               ))}
             </div>
           </div>

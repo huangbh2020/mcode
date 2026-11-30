@@ -25,7 +25,7 @@ function check(name: string, cond: boolean, detail?: unknown): void {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// ── 场景①:plan.proposed 挂画布(会话内拆解回合) ──
+// ── 场景①:plan.proposed 挂画布(会话内拆解回合)+ 自动复位开关 ──
 const SID = "s1";
 useSessionStore.setState((s) => ({
   messagesBySession: {
@@ -42,12 +42,13 @@ useSessionStore.setState((s) => ({
       },
     ],
   },
+  orchAutoBySession: { ...s.orchAutoBySession, [SID]: true },
   activeSessionId: SID,
   model: "test-model",
 }));
 
 const run = makeRun(SID);
-const proposed: OrchestratorEvent = { kind: "plan.proposed", sessionId: SID, run: run as never };
+const proposed: OrchestratorEvent = { kind: "plan.proposed", sessionId: SID, run: run as never, revised: false };
 useSessionStore.getState().ingestOrchEvent(proposed);
 await sleep(0);
 
@@ -61,17 +62,27 @@ check("canvas anchors the proposed run", canvas?.runId === "run_1", canvas);
 check("canvas carries the run goal", canvas?.goal === "demo goal", canvas);
 check("tool_use block still precedes the canvas", a1?.blocks[0]?.kind === "tool_use", a1?.blocks.map((b) => b.kind));
 check("run landed in the session bucket", (useSessionStore.getState().orchRunsBySession[SID] ?? []).some((r) => r.id === "run_1"));
+check("auto-orchestrate toggle resets to false after plan proposed", useSessionStore.getState().orchAutoBySession[SID] === false);
 
-// 幂等:同一 run 的重复事件(run.updated 先到/多端回放)不得二次追加。
-useSessionStore.getState().ingestOrchEvent(proposed);
+// 就地修订（revised=true）：替换桶内 run，不追加重复画布块。
+const revisedRun = { ...run, goal: "updated goal", tasks: [...run.tasks, { ...run.tasks[0], id: "t2", spec: "task 2" }] };
+useSessionStore.getState().ingestOrchEvent({ kind: "plan.proposed", sessionId: SID, run: revisedRun as never, revised: true });
 await sleep(0);
 list = useSessionStore.getState().messagesBySession[SID] ?? [];
 const a1Again = list.find((m) => m.id === "a_1");
 check(
-  "duplicate plan.proposed does not duplicate the canvas block",
+  "in-place revision does not duplicate canvas block",
   (a1Again?.blocks ?? []).filter((b) => b.kind === "orch-canvas").length === 1,
   a1Again?.blocks.map((b) => b.kind),
 );
+const bucketRun = (useSessionStore.getState().orchRunsBySession[SID] ?? []).find((r) => r.id === "run_1");
+check("in-place revision updates run tasks in store bucket", bucketRun?.tasks.length === 2 && bucketRun?.goal === "updated goal", bucketRun);
+
+// run.deleted：彻底移除桶内 run 且清理选中态。
+useSessionStore.getState().ingestOrchEvent({ kind: "run.deleted", runId: "run_1", parentSessionId: SID });
+await sleep(0);
+check("run.deleted removes run from session bucket", (useSessionStore.getState().orchRunsBySession[SID] ?? []).length === 0);
+check("run.deleted clears orchNodeSelection pointing to deleted run", useSessionStore.getState().orchNodeSelection === null);
 
 // ── 场景②:消息流里没有 assistant 消息(异常时序)→ 兜底自建画布消息。 ──
 const SID2 = "s2";

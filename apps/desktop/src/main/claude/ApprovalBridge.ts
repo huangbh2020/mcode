@@ -40,6 +40,9 @@ interface PendingApproval {
    *  records THIS (into the trusted-domain store) instead of the tool name —
    *  see main/browser/domainGate.ts. */
   domain?: string;
+  /** Original emitted RuntimeEvent, replayed to reconnecting mobile SSE clients
+   *  so a phone waking from sleep never misses an in-flight approval prompt. */
+  event: RuntimeEvent;
 }
 
 interface PendingUserInput {
@@ -48,6 +51,8 @@ interface PendingUserInput {
   /** Session the request belongs to — returned by resolve/dismiss so the
    *  caller can broadcast the cross-client `request.resolved` sync event. */
   sessionId: string;
+  /** Original emitted RuntimeEvent for SSE reconnect replay. */
+  event: RuntimeEvent;
 }
 
 interface PendingPlanApproval {
@@ -55,6 +60,8 @@ interface PendingPlanApproval {
   reject: (e: Error) => void;
   /** Session the request belongs to — see PendingUserInput. */
   sessionId: string;
+  /** Original emitted RuntimeEvent for SSE reconnect replay. */
+  event: RuntimeEvent;
 }
 
 export class ApprovalBridge {
@@ -90,14 +97,7 @@ export class ApprovalBridge {
   ): (req: ApprovalRequest) => Promise<ProviderApprovalDecision> {
     return (req) =>
       new Promise<ProviderApprovalDecision>((resolve, reject) => {
-        this.pendingApprovals.set(req.requestId, {
-          resolve,
-          reject,
-          sessionId,
-          toolName: req.toolName,
-          domain: req.domain,
-        });
-        emit({
+        const event: RuntimeEvent = {
           type: "approval.request",
           sessionId,
           requestId: req.requestId,
@@ -106,7 +106,16 @@ export class ApprovalBridge {
           input: req.input,
           description: req.description,
           domain: req.domain,
+        };
+        this.pendingApprovals.set(req.requestId, {
+          resolve,
+          reject,
+          sessionId,
+          toolName: req.toolName,
+          domain: req.domain,
+          event,
         });
+        emit(event);
       });
   }
 
@@ -252,13 +261,14 @@ export class ApprovalBridge {
   ): (req: UserInputRequest) => Promise<UserInputDecision> {
     return (req) =>
       new Promise<UserInputDecision>((resolve, reject) => {
-        this.pendingUserInputs.set(req.requestId, { resolve, reject, sessionId });
-        emit({
+        const event = {
           type: "question.ask",
           sessionId,
           questions: req.questions,
           requestId: req.requestId,
-        } as RuntimeEvent & { requestId: string });
+        } as RuntimeEvent & { requestId: string };
+        this.pendingUserInputs.set(req.requestId, { resolve, reject, sessionId, event });
+        emit(event);
       });
   }
 
@@ -298,15 +308,28 @@ export class ApprovalBridge {
   ): (req: PlanApprovalRequest) => Promise<PlanApprovalDecision> {
     return (req) =>
       new Promise<PlanApprovalDecision>((resolve, reject) => {
-        this.pendingPlanApprovals.set(req.requestId, { resolve, reject, sessionId });
-        emit({
+        const event: RuntimeEvent = {
           type: "plan.approval_request",
           sessionId,
           requestId: req.requestId,
           toolCallId: req.toolUseId ?? req.requestId,
           plan: req.plan,
-        });
+        };
+        this.pendingPlanApprovals.set(req.requestId, { resolve, reject, sessionId, event });
+        emit(event);
       });
+  }
+
+  /** Snapshot of every currently-pending interactive prompt (tool approvals,
+   *  AskUserQuestion cards, ExitPlanMode approvals). Emitted right after
+   *  `session.runningSnapshot` when a mobile SSE client (re)connects so a
+   *  phone waking from sleep/disconnect never deadlocks on a missed prompt. */
+  listPendingEvents(): RuntimeEvent[] {
+    const out: RuntimeEvent[] = [];
+    for (const p of this.pendingApprovals.values()) out.push(p.event);
+    for (const p of this.pendingUserInputs.values()) out.push(p.event);
+    for (const p of this.pendingPlanApprovals.values()) out.push(p.event);
+    return out;
   }
 
   /** Resolve a plan-approval request (called by ipc/claude.ts

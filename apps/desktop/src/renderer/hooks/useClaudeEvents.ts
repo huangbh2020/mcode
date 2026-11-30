@@ -1,5 +1,9 @@
 import { useEffect } from "react";
-import { api } from "@renderer/lib/api.js";
+import { api, isWebTransport } from "@renderer/lib/api.js";
+import {
+  notifyMobileForegroundWake,
+  notifyMobileOffline,
+} from "@renderer/lib/webApi.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 
 /** Subscribe to the main->renderer push channels for the app's lifetime.
@@ -49,11 +53,36 @@ export function useClaudeEvents(): void {
   // by another window even without an app switch. Combined with the Electron
   // focus signal above, this gives us a reliable "is the user looking?" read.
   useEffect(() => {
-    const onVis = () => setWindowFocused(!document.hidden);
+    const onVis = () => {
+      const visible = !document.hidden;
+      setWindowFocused(visible);
+      // On mobile web, returning from lock screen / another app can leave a
+      // half-open EventSource frozen. Probe and rebuild immediately so the
+      // server replays runningSnapshot + pending approvals/questions.
+      if (isWebTransport && visible) {
+        notifyMobileForegroundWake();
+      }
+    };
+    const onOnline = () => {
+      if (isWebTransport) notifyMobileForegroundWake();
+    };
+    const onOffline = () => {
+      if (isWebTransport) notifyMobileOffline();
+    };
     document.addEventListener("visibilitychange", onVis);
+    if (isWebTransport) {
+      window.addEventListener("online", onOnline);
+      window.addEventListener("offline", onOffline);
+    }
     // Seed the initial state.
     setWindowFocused(!document.hidden);
-    return () => document.removeEventListener("visibilitychange", onVis);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      if (isWebTransport) {
+        window.removeEventListener("online", onOnline);
+        window.removeEventListener("offline", onOffline);
+      }
+    };
   }, [setWindowFocused]);
 
   // OS notification click - main has already focused the window; navigate to

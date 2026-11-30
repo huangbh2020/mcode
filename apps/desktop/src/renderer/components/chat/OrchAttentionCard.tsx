@@ -1,16 +1,11 @@
 /**
- * 编排待处理卡(主面板,composer 上方提示槽)。
+ * 编排待处理卡（主面板 composer 上方提示槽）。
  *
- * 把「等你处理」的编排事项聚到主面板,与普通审批卡同位呈现:
- *  ① 本会话 run 的 open 决策门(escalation/budget/review_pick)→ orchResolveGate;
- *  ② 本会话 run 派生的 worker 会话的 AskUserQuestion → submitQuestion(显式
- *     传 workerSessionId,从协调者视角回答无障碍);
- *  ③ 同源 worker 会话的工具审批 → decideApproval(按 requestId 全局路由)。
- *
- * 优先级:本会话自己的审批/提问(ApprovalPrompt / QuestionPrompt)永远占先
- * —— ChatPane 只在三者都不在场时才挂载本卡。卡片可收起为一条琥珀横幅;
- * 待处理数量增加时自动展开一次(收起状态不吞新事项的感知)。
- * 跨会话的 worker 待办不在此聚合,到各 worker 会话自己的聊天面板处理。
+ * 把「等你处理」的编排事项聚到主面板，并反查每个 worker 对应的任务标识与标题：
+ *  ① 本会话 run 的 open 决策门（escalation / review_pick）→ orchResolveGate；
+ *  ② 本会话 run 派生的 worker 会话的 AskUserQuestion → submitQuestion；
+ *  ③ 同源 worker 会话的工具审批 → 展示任务名 + 工具名 + 一行关键摘要（命令/路径）
+ *     + 可展开完整参数 JSON + 明确「允许 / 拒绝」按钮。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@renderer/lib/i18n/index.js";
@@ -19,7 +14,27 @@ import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { isElectron } from "@renderer/lib/platform.js";
 import type { Gate, TaskNode } from "@contracts/orchestration";
 import { QuestionPrompt } from "@renderer/components/chat/QuestionPrompt.js";
-import { IconAlertTriangle, IconChevronDown, IconChevronUp } from "@renderer/lib/icons.js";
+import { summarizeTool } from "@renderer/components/chat/ApprovalPrompt.js";
+import { IconAlertTriangle, IconCheck, IconChevronDown, IconChevronUp, IconX } from "@renderer/lib/icons.js";
+
+interface WorkerTaskMeta {
+  taskId: string;
+  taskTitle: string;
+  runTitle: string;
+}
+
+function taskTitleOf(task: TaskNode): string {
+  const line = task.spec.split("\n")[0]?.trim() ?? "";
+  return (line.length > 36 ? `${line.slice(0, 36)}…` : line) || task.id;
+}
+
+function safeFormatInput(v: unknown): string {
+  try {
+    return typeof v === "string" ? v : JSON.stringify(v, null, 2);
+  } catch {
+    return String(v);
+  }
+}
 
 export function OrchAttentionCard({ sessionId }: { sessionId: string }) {
   const { t } = useI18n();
@@ -41,35 +56,44 @@ export function OrchAttentionCard({ sessionId }: { sessionId: string }) {
     return out;
   }, [runs]);
 
-  // worker 会话集合:只收「本会话 run」派生的 worker(跨会话的不在此聚合)。
-  const workerIds = useMemo(() => {
-    const ids = new Set<string>();
+  /** workerSessionId → 对应的任务元数据（用于在审批/提问卡上展示任务名而非裸 sessionId）。 */
+  const workerMetaById = useMemo(() => {
+    const map = new Map<string, WorkerTaskMeta>();
     for (const run of runs ?? []) {
       for (const task of run.tasks) {
         for (const d of task.dispatches) {
-          if (d.workerSessionId) ids.add(d.workerSessionId);
+          if (d.workerSessionId) {
+            map.set(d.workerSessionId, {
+              taskId: task.id,
+              taskTitle: taskTitleOf(task),
+              runTitle: run.title,
+            });
+          }
         }
       }
     }
-    return ids;
+    return map;
   }, [runs]);
 
   const workerQuestions = useMemo(
     () =>
       Object.entries(pendingQuestionBySession)
-        .filter(([sid]) => workerIds.has(sid))
-        .map(([sid, q]) => ({ sessionId: sid, ...q })),
-    [pendingQuestionBySession, workerIds],
+        .filter(([sid]) => workerMetaById.has(sid))
+        .map(([sid, q]) => ({ sessionId: sid, meta: workerMetaById.get(sid)!, ...q })),
+    [pendingQuestionBySession, workerMetaById],
   );
   const workerApprovals = useMemo(
-    () => pendingApprovals.filter((p) => workerIds.has(p.sessionId)),
-    [pendingApprovals, workerIds],
+    () =>
+      pendingApprovals
+        .filter((p) => workerMetaById.has(p.sessionId))
+        .map((p) => ({ ...p, meta: workerMetaById.get(p.sessionId)! })),
+    [pendingApprovals, workerMetaById],
   );
 
   const total = openGates.length + workerQuestions.length + workerApprovals.length;
 
-  // 数量增加 → 自动展开一次;用户手动收起后,再来新事项仍会再次展开。
   const [open, setOpen] = useState(false);
+  const [expandedApproval, setExpandedApproval] = useState<Record<string, boolean>>({});
   const prevTotal = useRef(0);
   useEffect(() => {
     if (total > prevTotal.current) setOpen(true);
@@ -133,8 +157,12 @@ export function OrchAttentionCard({ sessionId }: { sessionId: string }) {
       {/* ② worker 提问 */}
       {workerQuestions.map((q) => (
         <div key={q.sessionId} className="rounded-lg border border-edge bg-surface px-2.5 py-2">
-          <div className="mb-1 truncate font-mono text-[10px] text-content-subtle">
-            {t("orch.inbox.questions")} · {q.sessionId.slice(0, 18)}…
+          <div className="mb-1 flex items-center gap-1.5 text-[10.5px] text-content-subtle">
+            <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono font-medium text-content">
+              {q.meta.taskId}
+            </span>
+            <span className="truncate">{q.meta.taskTitle}</span>
+            <span className="ml-auto shrink-0">{t("orch.inbox.questions")}</span>
           </div>
           <QuestionPrompt
             questions={q.questions}
@@ -144,29 +172,67 @@ export function OrchAttentionCard({ sessionId }: { sessionId: string }) {
         </div>
       ))}
 
-      {/* ③ worker 工具审批 */}
-      {workerApprovals.map((p) => (
-        <div key={p.requestId} className="rounded-lg border border-edge bg-surface px-2.5 py-2">
-          <div className="text-[11px] font-medium">{toolDisplayName(t, p.toolName)}</div>
-          <div className="mt-0.5 truncate font-mono text-[10px] text-content-subtle">
-            {t("orch.inbox.approvals")} · {p.sessionId.slice(0, 18)}…
+      {/* ③ worker 工具审批（带任务名 + 工具摘要 + 可展开完整参数） */}
+      {workerApprovals.map((p) => {
+        const summary = summarizeTool(p.toolName, p.input);
+        const showDetail = !!expandedApproval[p.requestId];
+        return (
+          <div key={p.requestId} className="rounded-lg border border-edge bg-surface px-2.5 py-2">
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <span className="rounded bg-warning/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-warning">
+                {p.meta.taskId}
+              </span>
+              <span className="min-w-0 flex-1 truncate font-medium text-content" title={p.meta.taskTitle}>
+                {p.meta.taskTitle}
+              </span>
+              <span className="shrink-0 rounded border border-edge bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-content-muted">
+                {toolDisplayName(t, p.toolName)}
+              </span>
+            </div>
+            {(p.description || summary) && (
+              <div className="mt-1 break-all rounded bg-surface-muted/60 px-2 py-1 font-mono text-[10.5px] leading-snug text-content-muted">
+                {p.description || summary}
+              </div>
+            )}
+            {p.input != null && (
+              <div className="mt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedApproval((prev) => ({ ...prev, [p.requestId]: !prev[p.requestId] }))
+                  }
+                  className="text-[10px] text-content-subtle hover:text-content"
+                >
+                  {showDetail ? t("orch.attend.hideDetail") : t("orch.attend.showDetail")}
+                </button>
+                {showDetail && (
+                  <pre className="mt-1 max-h-40 overflow-auto rounded border border-edge bg-surface-muted/50 p-1.5 font-mono text-[10px] leading-relaxed text-content-muted">
+                    {safeFormatInput(p.input)}
+                  </pre>
+                )}
+              </div>
+            )}
+            <div className="mt-2 flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => void decideApproval(p.requestId, false)}
+                className="inline-flex items-center gap-1 rounded-md border border-edge px-2.5 py-1 text-[11px] text-content-muted hover:border-danger hover:text-danger"
+              >
+                <IconX size={11} />
+                {t("chat.approval.deny")}
+              </button>
+              <button
+                type="button"
+                onClick={() => void decideApproval(p.requestId, true)}
+                className="inline-flex items-center gap-1 rounded-md bg-warning px-2.5 py-1 text-[11px] font-medium text-surface hover:brightness-110"
+              >
+                <IconCheck size={11} />
+                {t("chat.approval.allow")}
+              </button>
+            </div>
           </div>
-          <div className="mt-1.5 flex gap-1.5">
-            <button
-              onClick={() => void decideApproval(p.requestId, true)}
-              className="rounded border border-success/50 px-2 py-0.5 text-[10.5px] text-success hover:bg-success/10"
-            >
-              ✓
-            </button>
-            <button
-              onClick={() => void decideApproval(p.requestId, false)}
-              className="rounded border border-danger/50 px-2 py-0.5 text-[10.5px] text-danger hover:bg-danger/10"
-            >
-              ✕
-            </button>
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

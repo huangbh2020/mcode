@@ -32,6 +32,7 @@ import { killProcessTree } from "@main/lib/procTree.js";
 import { joinPromptSections } from "@main/lib/systemPrompt.js";
 import {
   ORCH_PLAN_MCP_SERVER,
+  ORCH_PLAN_TOOL_NAME,
   buildOrchPlanHostServer,
   buildOrchPlanNudge,
 } from "@main/orchestrator/planTool.js";
@@ -179,6 +180,7 @@ export class AntigravityAcpProvider implements AgentProvider {
     builtinModels: [],
     supportsCustomEndpoint: false,
     supportsConversationRevision: false,
+    supportsOrchestrationPlanning: true,
   };
 
   private readonly hosts = new Map<string, LiveAcpHost>();
@@ -214,7 +216,7 @@ export class AntigravityAcpProvider implements AgentProvider {
     const customPrompt = customPromptRaw?.trim() || "";
     const browserMcpEnabled = !mcpState.browserDisabled;
     const orchEnabled = Boolean(req.orchestration);
-    const orchNudge = orchEnabled ? await buildOrchPlanNudge(req.sessionId) : "";
+    const orchNudge = orchEnabled ? await buildOrchPlanNudge(req.sessionId, ORCH_PLAN_TOOL_NAME) : "";
     const combinedPrompt = joinPromptSections(customPrompt, orchNudge);
     const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${orchEnabled ? "1" : "0"}\0${launchCtx.accountId}:${launchCtx.revision}\0${combinedPrompt}`;
 

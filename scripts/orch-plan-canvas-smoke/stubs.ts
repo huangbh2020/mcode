@@ -52,3 +52,4 @@ export const api = {
 };
 
 export const isElectron = true;
+export const isWebTransport = false;

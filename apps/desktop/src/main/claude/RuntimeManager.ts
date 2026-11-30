@@ -842,20 +842,16 @@ class RuntimeManager {
         log.error(`failed to clear turn files after rewind: ${(err as Error).message}`);
       }
     }
-    // Notify the renderer (and any other listeners) so the UI can mark
+    // Notify the renderer AND connected mobile clients so every UI marks
     // the matching "本轮文件" card as rewound. `targetFiles` (the
     // requested path set, before any failure dropped entries) is ALWAYS
     // forwarded so the renderer can locate the exact card to mark in
     // place — the card stays in the stream as the rewind trace.
-    sendToRenderer(IPC.CLAUDE_EVENT, {
-      channel: IPC.CLAUDE_EVENT,
+    broadcastRuntimeEvent({
+      type: "turn.rewound",
       sessionId,
-      event: {
-        type: "turn.rewound",
-        sessionId,
-        files: restored,
-        targetFiles,
-      } satisfies RuntimeEvent,
+      files: restored,
+      targetFiles,
     });
     return restored;
   }
@@ -1054,6 +1050,13 @@ class RuntimeManager {
     if (!sessionId) return false;
     this.notifyRequestResolved(sessionId, requestId, "plan");
     return true;
+  }
+
+  /** Snapshot of all currently-pending approval / question / plan-approval
+   *  events, replayed to reconnecting mobile SSE clients right after
+   *  `session.runningSnapshot` so sleep/disconnect never deadlocks a turn. */
+  listPendingEvents(): RuntimeEvent[] {
+    return approvalBridge.listPendingEvents();
   }
 
   /** Broadcast a pending-request resolution to every client. Public so the

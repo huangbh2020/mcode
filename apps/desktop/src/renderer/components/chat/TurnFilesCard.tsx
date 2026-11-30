@@ -274,7 +274,8 @@ function FileRow({ entry }: { entry: TurnFileEntry }) {
       // Dialog open-mode: open (or refresh) a diff tab in the floating dialog.
       // `after` is omitted on purpose - DiffPane reads the live working-tree
       // file from disk, which is exactly the post-turn content we want to diff
-      // against the frozen `before` snapshot.
+      // against the frozen `before` snapshot. Also reveal the file in the
+      // underlying file tree so it is already positioned once the dialog closes.
       store.openGitDiffDialogTab({
         id: `${entry.filePath}::turn`,
         filePath: entry.filePath,
@@ -283,14 +284,16 @@ function FileRow({ entry }: { entry: TurnFileEntry }) {
         repoPath,
         source: "working",
       });
+      store.revealInFileTree(entry.filePath);
       return;
     }
 
-    // Center open-mode: open in the editor column with a side-by-side diff.
-    // Deliberately no right-panel interaction (no files-tab switch, no panel
-    // yank-open, no tree reveal) — the diff lives in the center pane; the
-    // trailing locate button is the explicit opt-in for the tree.
+    // Center / sidebar open-mode: open the side-by-side diff and auto-reveal
+    // the file in the file tree (expanding ancestor dirs + centering it).
+    // `preserveDrawer` keeps an auto-peeked sidebar drawer unpinned when the
+    // right panel was closed in sidebar-preview mode.
     store.openFileInIde(entry.filePath, { diff: true, before: entry.before });
+    store.revealInFileTree(entry.filePath, { preserveDrawer: true });
   };
 
   return (

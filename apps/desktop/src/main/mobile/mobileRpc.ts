@@ -21,26 +21,23 @@
  * Git operations are wired in `mobileGitRpc.ts` and merged in here via
  * {@link registerMobileRpcHandlers}.
  */
+import { z } from "zod";
 import {
   StartSessionSchema,
-  SendTurnSchema,
   InterruptSchema,
   StopTaskSchema,
   StopServiceSchema,
-  ApproveSchema,
-  RespondQuestionSchema,
-  RespondPlanApprovalSchema,
-  RewindTurnSchema,
   ReviseConversationSchema,
   ProjectSessionsSchema,
   SessionSearchSchema,
   BookmarkSearchSchema,
   SessionGetSchema,
+  SessionListAllSchema,
+  ForkSessionSchema,
   SessionMessagesSchema,
   SaveMessagesSchema,
   UpsertMessagesSchema,
   TruncateAndInsertMessagesSchema,
-  UpdateSessionSettingsSchema,
   RenameSessionSchema,
   PinSessionSchema,
   UpdateBookmarksSchema,
@@ -61,6 +58,10 @@ import {
   GetSettingSchema,
   SetSettingSchema,
   GetManySettingsSchema,
+  OpenCodeListModelsSchema,
+  RuntimesClaudeCliSchema,
+  type AntigravityCliStatus,
+  type ClaudeCliStatus,
 } from "@contracts/ipc";
 import type {
   SaveMessagesInput,
@@ -72,17 +73,49 @@ import { SessionRepo, ProjectRepo, MessageRepo, SettingRepo } from "@main/store/
 import { toSlimSession } from "@main/lib/sessionSync.js";
 import { providerRegistry } from "@main/providers/registry.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
+import { orchestrator } from "@main/orchestrator/OrchestratorService.js";
+import {
+  SessionActionError,
+  executeApprove,
+  executeRespondPlanApproval,
+  executeRespondQuestion,
+  executeRewindTurn,
+  executeSendTurn,
+  executeUpdateSessionSettings,
+} from "@main/claude/sessionActions.js";
 import { serviceScanner } from "@main/lib/serviceScanner.js";
 import { log } from "@main/lib/logger.js";
 import { broadcastSessionChanged, broadcastSessionDeleted } from "@main/lib/sessionSync.js";
 import { createOrReuseSession } from "@main/lib/sessionStart.js";
+import { forkSession } from "@main/lib/sessionFork.js";
 import { CustomModelStore } from "@main/lib/secretStore.js";
 import { CodexModelsStore } from "@main/lib/codexModelsStore.js";
 import { listAvailablePiModels } from "@main/ipc/piModels.js";
-import { listOpenCodeModels } from "@main/providers/opencode-sdk/opencodeModels.js";
+import { listOpenCodeModels, openCodeAuthStatus } from "@main/providers/opencode-sdk/opencodeModels.js";
+import {
+  invalidateAntigravityModelsCache,
+  listAntigravityModels,
+} from "@main/providers/antigravity-acp/antigravityModels.js";
+import {
+  listAntigravityAccounts,
+  selectAntigravityAccount,
+} from "@main/providers/antigravity-acp/antigravityAccounts.js";
+import {
+  MIN_ANTIGRAVITY_CLI_VERSION,
+  probeAntigravityCliVersion,
+  resolveAntigravityExecutable,
+} from "@main/lib/antigravityExecutable.js";
+import {
+  MIN_CLAUDE_CLI_VERSION,
+  compareVersions,
+  invalidateClaudeExecutableCache,
+  probeClaudeCliVersion,
+  resolveClaudeExecutable,
+} from "@main/lib/claudeExecutable.js";
 import { listSkillsForProject, readSkillForProject } from "@main/ipc/skills.js";
 import { readFileGuarded, readBinaryGuarded, listDirGuarded, searchFilesGuarded } from "@main/ipc/files.js";
-import { generateSessionTitle } from "@main/ipc/titleGen.js";
+
+const SelectAntigravityAccountSchema = z.object({ accountId: z.string().min(1) });
 
 /** Identity of the calling device, made available to every handler. */
 export interface DeviceContext {
@@ -166,6 +199,22 @@ const HANDLERS: Record<string, RpcHandler> = {
     return { session: SessionRepo.get(input.sessionId) ?? null };
   },
 
+  "session:fork": async (raw) => {
+    const input = ForkSessionSchema.parse(raw);
+    return forkSession(input);
+  },
+
+  "session:listAll": (raw) => {
+    const input = SessionListAllSchema.parse(raw);
+    const limit = input.limit ?? 10;
+    const offset = input.offset ?? 0;
+    const scope = { projectIds: input.projectIds, worktreeKey: input.worktreeKey };
+    const sessions = SessionRepo.listAll({ limit, offset, ...scope }).map(toSlimSession);
+    const total = SessionRepo.countAll(scope);
+    const hasMore = offset + sessions.length < total;
+    return { sessions, hasMore, total };
+  },
+
   "session:messages": (raw) => {
     const input = SessionMessagesSchema.parse(raw);
     const res = MessageRepo.listBySession(input.sessionId, {
@@ -200,11 +249,74 @@ const HANDLERS: Record<string, RpcHandler> = {
     providers: await CodexModelsStore.listPublic(),
   }),
 
-  // OpenCode's picker surface — same rationale as codexModels:list: without
-  // the model list the phone's send guard blocks every opencode turn.
-  // connectKey/logout/authStatus stay desktop-only (credential management).
-  "opencode:listModels": async () => {
-    return listOpenCodeModels();
+  "opencode:listModels": async (raw) => {
+    const input = OpenCodeListModelsSchema.parse(raw ?? {});
+    return listOpenCodeModels(input.directory);
+  },
+
+  "opencode:authStatus": async () => {
+    return openCodeAuthStatus();
+  },
+
+  "antigravity:listModels": async (raw) => {
+    const force = Boolean(raw && typeof raw === "object" && (raw as { force?: unknown }).force === true);
+    return listAntigravityModels(force);
+  },
+
+  "antigravity:listAccounts": () => listAntigravityAccounts(),
+
+  "antigravity:selectAccount": async (raw) => {
+    const { accountId } = SelectAntigravityAccountSchema.parse(raw);
+    const res = await selectAntigravityAccount(accountId);
+    if (res.ok) invalidateAntigravityModelsCache();
+    return res;
+  },
+
+  "antigravity:cliStatus": async (raw): Promise<AntigravityCliStatus> => {
+    const { force } = RuntimesClaudeCliSchema.parse(raw ?? {});
+    const exePath = resolveAntigravityExecutable();
+    if (!exePath) {
+      return {
+        installed: false,
+        minVersion: MIN_ANTIGRAVITY_CLI_VERSION,
+        usable: false,
+        reason: "not-installed",
+      };
+    }
+    const version = await probeAntigravityCliVersion(exePath, 8_000, force ?? false);
+    const tooOld = Boolean(version && compareVersions(version, MIN_ANTIGRAVITY_CLI_VERSION) < 0);
+    return {
+      installed: true,
+      path: exePath,
+      ...(version ? { version } : {}),
+      minVersion: MIN_ANTIGRAVITY_CLI_VERSION,
+      usable: !tooOld,
+      ...(tooOld ? { reason: "too-old" as const } : {}),
+    };
+  },
+
+  "runtimes:claudeCli": async (raw): Promise<ClaudeCliStatus> => {
+    const { force } = RuntimesClaudeCliSchema.parse(raw ?? {});
+    if (force) invalidateClaudeExecutableCache();
+    const executable = resolveClaudeExecutable();
+    if (!executable) {
+      return {
+        installed: false,
+        minVersion: MIN_CLAUDE_CLI_VERSION,
+        usable: false,
+        reason: "not-installed",
+      };
+    }
+    const version = await probeClaudeCliVersion(executable, 8_000, force).catch(() => null);
+    const tooOld = version !== null && compareVersions(version, MIN_CLAUDE_CLI_VERSION) < 0;
+    return {
+      installed: true,
+      path: executable.path,
+      ...(version ? { version } : {}),
+      minVersion: MIN_CLAUDE_CLI_VERSION,
+      usable: !tooOld,
+      ...(tooOld ? { reason: "too-old" as const } : {}),
+    };
   },
 
   "skills:list": (raw) => {
@@ -279,48 +391,14 @@ const HANDLERS: Record<string, RpcHandler> = {
   },
 
   "claude:sendTurn": async (raw, ctx) => {
-    const input = SendTurnSchema.parse(raw);
-    const session = SessionRepo.get(input.sessionId);
-    if (!session) throw new RpcError(`session not found: ${input.sessionId}`, 404);
-    const project = ProjectRepo.get(session.projectId);
-    if (!project) throw new RpcError(`project not found for session ${input.sessionId}`, 500);
-
-    let updated = session;
-    const isFirstMessage = session.title === "New session" && input.prompt.trim().length > 0;
-    if (isFirstMessage) {
-      const trimmed = input.prompt.trim();
-      const title = trimmed.slice(0, 40) + (trimmed.length > 40 ? "…" : "");
-      SessionRepo.updateTitle(session.id, title);
-      updated = { ...session, title };
-      // Sync the new title to every client (desktop renderer included).
-      broadcastSessionChanged(updated);
+    try {
+      const result = await executeSendTurn(raw, "mobile");
+      log.info(`mobile: turn sent (${result.session.id}) by ${ctx.device.name}`);
+      return result;
+    } catch (err) {
+      if (err instanceof SessionActionError) throw new RpcError(err.message, err.status);
+      throw err;
     }
-    // Apply per-turn overrides (mirrors the desktop IPC handler).
-    if (input.model !== undefined) updated = { ...updated, model: input.model };
-    if (input.effort !== undefined) updated = { ...updated, effort: input.effort };
-    if (input.permissionMode !== undefined) updated = { ...updated, permissionMode: input.permissionMode };
-    if (input.customModelId !== undefined) updated = { ...updated, customModelId: input.customModelId };
-    if (input.providerId !== undefined) updated = { ...updated, providerId: input.providerId };
-
-    SessionRepo.updateStatus(session.id, "running");
-    runtimeManager.bindSession(updated);
-    await runtimeManager.sendTurn(updated, {
-      prompt: input.prompt,
-      cwd: project.path,
-      skills: input.skills,
-      images: input.images,
-      // User-message echo payload from the phone (cross-client bubble).
-      userMessage: input.userMessage,
-    });
-    // Background auto-title generation — same one-shot LLM routine the
-    // desktop sendTurn fires (see titleGen.ts). Fire-and-forget.
-    if (isFirstMessage) {
-      void generateSessionTitle(updated, input.prompt).catch((err) =>
-        log.warn(`mobile: title generation failed for ${session.id}: ${(err as Error).message}`),
-      );
-    }
-    log.info(`mobile: turn sent (${session.id}) by ${ctx.device.name}`);
-    return { session: updated };
   },
 
   "claude:interrupt": (raw) => {
@@ -347,17 +425,8 @@ const HANDLERS: Record<string, RpcHandler> = {
     return { ok: true };
   },
 
-  // Rewind a turn's file changes. Same entry point as the desktop handler —
-  // data comes from the persisted turn_files rows, not in-memory state, so it
-  // works from any client for any historical turn.
   "claude:rewindTurn": async (raw) => {
-    const input = RewindTurnSchema.parse(raw);
-    const restored = await runtimeManager.rewindTurn(
-      input.sessionId,
-      input.files,
-      input.targetFiles,
-    );
-    return { restored };
+    return executeRewindTurn(raw);
   },
 
   // Conversation-level revision (edit / retract) — same entry point as the
@@ -369,27 +438,14 @@ const HANDLERS: Record<string, RpcHandler> = {
     return runtimeManager.reviseConversation(input.sessionId, input.messageId);
   },
 
-  // Per-session composer config (model / effort / permissionMode /
-  // customModelId / providerId). Mirrors the desktop IPC handler: persists to
-  // the session row AND, when permissionMode is present, syncs the live value
-  // into the ApprovalBridge so a mid-turn mode flip takes effect for the next
-  // tool call. The fresh row is broadcast so every other client (desktop
-  // included) re-syncs its list and its composer chips for this thread.
   "session:updateSettings": (raw) => {
-    const input = UpdateSessionSettingsSchema.parse(raw);
-    SessionRepo.updateSettings(input.sessionId, {
-      model: input.model,
-      effort: input.effort,
-      permissionMode: input.permissionMode,
-      customModelId: input.customModelId,
-      providerId: input.providerId,
-    });
-    if (input.permissionMode) {
-      runtimeManager.setPermissionMode(input.sessionId, input.permissionMode);
+    try {
+      executeUpdateSessionSettings(raw);
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof SessionActionError) throw new RpcError(err.message, err.status);
+      throw err;
     }
-    const updated = SessionRepo.get(input.sessionId);
-    if (updated) broadcastSessionChanged(updated);
-    return { ok: true };
   },
 
   // ── Message persistence (the shared renderer store writes these at turn
@@ -464,6 +520,7 @@ const HANDLERS: Record<string, RpcHandler> = {
     const input = DeleteSessionSchema.parse(raw);
     // Release the runtime (interrupt + approval/bridge/snapshot cleanup)
     // BEFORE the row goes — mirrors the desktop SESSION_DELETE handler.
+    orchestrator.disposeByCoordinator(input.id);
     runtimeManager.dispose(input.id);
     SessionRepo.delete(input.id);
     broadcastSessionDeleted(input.id);
@@ -486,6 +543,7 @@ const HANDLERS: Record<string, RpcHandler> = {
     const input = DeleteProjectSchema.parse(raw);
     // Release every session runtime BEFORE the SQL cascade removes the rows —
     // mirrors the desktop PROJECT_DELETE handler.
+    orchestrator.disposeByProject(input.id);
     runtimeManager.disposeProject(input.id);
     ProjectRepo.delete(input.id);
     return { ok: true };
@@ -521,65 +579,26 @@ const HANDLERS: Record<string, RpcHandler> = {
     return { ok: true };
   },
 
-  // ── Async approvals / questions / plan approvals ───────────────────────
-  // requestId is the universal coupling key — same Deferred resolves whether
-  // the answer comes from the desktop renderer or the phone.
   "claude:approve": (raw) => {
-    const input = ApproveSchema.parse(raw);
-    const resolved = runtimeManager.resolveApproval(
-      input.requestId,
-      input.granted,
-      input.granted ? undefined : "Denied by user",
-      input.always,
-      input.alwaysScope,
-    );
-    if (!resolved) throw new RpcError(`no pending approval for ${input.requestId}`, 409);
+    const resolved = executeApprove(raw);
+    if (!resolved) throw new RpcError("no pending approval for request", 409);
     return { ok: true };
   },
 
   "claude:respondQuestion": async (raw) => {
-    const input = RespondQuestionSchema.parse(raw);
-    // Dismissed: user closed the card. Sentinel requests have no Deferred.
-    if (input.dismissed) {
-      if (input.requestId.startsWith("sentinel_")) {
-        runtimeManager.notifyRequestResolved(input.sessionId, input.requestId, "question");
-        return { ok: true };
-      }
-      runtimeManager.dismissUserInput(input.requestId);
+    try {
+      const resolved = await executeRespondQuestion(raw);
+      if (!resolved) throw new RpcError("no pending question for request", 409);
       return { ok: true };
+    } catch (err) {
+      if (err instanceof SessionActionError) throw new RpcError(err.message, err.status);
+      throw err;
     }
-    // Sentinel requestIds (legacy fallback) have no Deferred — answer is
-    // injected as a new turn. Mirrors the desktop handler.
-    if (input.requestId.startsWith("sentinel_")) {
-      // No Deferred exists — tell every other client to close their copy of
-      // the question card (this answer was accepted from one client only).
-      runtimeManager.notifyRequestResolved(input.sessionId, input.requestId, "question");
-      const session = SessionRepo.get(input.sessionId);
-      if (!session) throw new RpcError(`session not found: ${input.sessionId}`, 404);
-      const project = ProjectRepo.get(session.projectId);
-      if (!project) throw new RpcError(`project not found for session ${input.sessionId}`, 500);
-      const prompt = composeSentinelAnswerPrompt(input.answers);
-      if (prompt) {
-        SessionRepo.updateStatus(session.id, "running");
-        runtimeManager.bindSession(session);
-        await runtimeManager.sendTurn(session, { prompt, cwd: project.path });
-      }
-      return { ok: true };
-    }
-    const resolved = runtimeManager.resolveUserInput(input.requestId, input.answers);
-    if (!resolved) throw new RpcError(`no pending question for ${input.requestId}`, 409);
-    return { ok: true };
   },
 
   "claude:respondPlanApproval": (raw) => {
-    const input = RespondPlanApprovalSchema.parse(raw);
-    const resolved = runtimeManager.resolvePlanApproval(input.requestId, {
-      approved: input.approved,
-      editedPlan: input.editedPlan,
-      reason: input.reason,
-      feedback: input.feedback,
-    });
-    if (!resolved) throw new RpcError(`no pending plan approval for ${input.requestId}`, 409);
+    const resolved = executeRespondPlanApproval(raw);
+    if (!resolved) throw new RpcError("no pending plan approval for request", 409);
     return { ok: true };
   },
 };
@@ -603,17 +622,4 @@ export async function dispatchMobileRpc(
   const handler = HANDLERS[req.method];
   if (!handler) throw new RpcError(`unknown method: ${req.method}`, 404);
   return handler(req.input, ctx);
-}
-
-/** Compose the sentinel-fallback prompt from an AskUserQuestion answer map.
- *  Mirrors the desktop handler's `composeSentinelAnswerPrompt`: the answer
- *  keys already carry the question text, so we just render them as a reply. */
-function composeSentinelAnswerPrompt(answers: Record<string, string | string[] | null>): string {
-  const lines: string[] = ["(Answers to your previous question:)"];
-  for (const [question, answer] of Object.entries(answers)) {
-    if (answer == null) continue;
-    const value = Array.isArray(answer) ? answer.join(", ") : answer;
-    lines.push(`${question}\n→ ${value}`);
-  }
-  return lines.join("\n\n");
 }

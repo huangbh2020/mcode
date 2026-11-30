@@ -18,7 +18,9 @@
  * to the renderer via `relay:event`.
  */
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import * as nodeNet from "node:net";
+import { join } from "node:path";
 import {
   Client,
   type ClientChannel,
@@ -46,14 +48,28 @@ const MOBILE_LOCAL_PORT = 7331;
 /** SSH keepalive interval (seconds). */
 const KEEPALIVE_INTERVAL = 15;
 
-/** Max reconnect attempts before giving up (user can retry manually). */
-const MAX_RECONNECT_ATTEMPTS = 5;
-
-/** Reconnect delay base (exponential backoff). */
+/** Reconnect delay base & ceiling (persistent exponential backoff until the
+ *  user explicitly disconnects, so sleep/router-flap recovery never gives up). */
 const RECONNECT_BASE_DELAY_MS = 2000;
+const RECONNECT_MAX_DELAY_MS = 60_000;
 
 /** Interval between VPS port-state polls during forwarder cleanup/start. */
 const PORT_POLL_INTERVAL_MS = 250;
+
+function expandHomePath(p: string): string {
+  const trimmed = p.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return join(homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+function buildPublicEndpoint(cfg: RelayVpsConfig): string {
+  const custom = cfg.publicUrl?.trim().replace(/\/+$/, "");
+  if (custom && /^https?:\/\//i.test(custom)) return custom;
+  return `http://${cfg.host}:${cfg.publicPort}`;
+}
 
 class RelayManagerImpl {
   private conn: Client | null = null;
@@ -202,13 +218,27 @@ class RelayManagerImpl {
         },
       };
 
-      if (cfg.privateKeyPath) {
+      let settled = false;
+      const finish = (res: { ok: boolean; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        resolve(res);
+      };
+
+      if (cfg.privateKeyPath?.trim()) {
         try {
-          connectOpts.privateKey = readFileSync(cfg.privateKeyPath, "utf8");
+          connectOpts.privateKey = readFileSync(expandHomePath(cfg.privateKeyPath), "utf8");
           if (cfg.password) connectOpts.passphrase = cfg.password;
-        } catch {
-          // Fall back to password auth
-          connectOpts.password = cfg.password;
+        } catch (err) {
+          log.warn(`relay: failed to read private key (${cfg.privateKeyPath}): ${(err as Error).message}`);
+          if (cfg.password) {
+            connectOpts.password = cfg.password;
+          } else {
+            const msg = `无法读取 SSH 私钥文件: ${cfg.privateKeyPath}`;
+            this.setState({ state: "error", error: msg });
+            finish({ ok: false, error: msg });
+            return;
+          }
         }
       } else {
         connectOpts.password = cfg.password;
@@ -217,23 +247,35 @@ class RelayManagerImpl {
       conn.on("ready", async () => {
         log.info("relay: SSH connected");
         try {
+          // Establish forwardIn with port 0 FIRST so the remote sshd allocates
+          // a genuinely free loopback port on the VPS (avoiding collisions
+          // with local random port guesses), then point the forwarder at it.
+          await this.setupForwardIn(conn);
           await this.deployForwarder(conn, cfg);
-          await this.setupForwardIn(conn, cfg);
+          const endpoint = buildPublicEndpoint(cfg);
           this.reconnectAttempts = 0;
-          resolve({ ok: true });
+          this.setState({ state: "connected", endpoint, error: null });
+          finish({ ok: true });
         } catch (err) {
           const msg = (err as Error).message;
           log.error(`relay: setup failed: ${msg}`);
-          this.setState({ state: "error", error: msg });
-          resolve({ ok: false, error: msg });
+          this.setState({ state: "error", error: msg, endpoint: null });
+          try {
+            conn.end();
+          } catch {
+            // ignore
+          }
+          if (this.conn === conn) this.conn = null;
+          finish({ ok: false, error: msg });
         }
       });
 
       conn.on("error", (err: Error) => {
         log.error(`relay: SSH error: ${err.message}`);
-        if (this.status.state === "connecting") {
-          // Connection phase failure → resolve with error.
-          resolve({ ok: false, error: friendlySshError(err) });
+        const friendly = friendlySshError(err);
+        if (!settled) {
+          this.setState({ state: "error", error: friendly, endpoint: null });
+          finish({ ok: false, error: friendly });
         }
         if (!this.intentionalDisconnect) {
           this.scheduleReconnect();
@@ -242,8 +284,11 @@ class RelayManagerImpl {
 
       conn.on("close", () => {
         log.info("relay: SSH closed");
-        this.conn = null;
+        if (this.conn === conn) this.conn = null;
         this.tunnelPort = 0;
+        if (!settled) {
+          finish({ ok: false, error: "SSH 连接意外关闭" });
+        }
         if (!this.intentionalDisconnect) {
           this.scheduleReconnect();
         }
@@ -266,7 +311,6 @@ class RelayManagerImpl {
    *  so the user always knows which program is actually running). */
   private async deployForwarder(conn: Client, cfg: RelayVpsConfig): Promise<void> {
     this.setState({ state: "deploying" });
-    this.tunnelPort = await pickRandomPort();
 
     // Kill any forwarder left over from a previous session (disconnect leaves
     // it running on purpose) and wait until the port is genuinely free —
@@ -415,18 +459,19 @@ class RelayManagerImpl {
     });
   }
 
-  /** Set up the SSH reverse tunnel via forwardIn. */
-  private async setupForwardIn(conn: Client, cfg: RelayVpsConfig): Promise<void> {
+  /** Set up the SSH reverse tunnel via forwardIn, letting sshd allocate a
+   *  guaranteed-free remote loopback port (port 0). */
+  private async setupForwardIn(conn: Client): Promise<void> {
     await new Promise<void>((resolveP, rejectP) => {
-      // forwardIn tells the SSH server to listen on 127.0.0.1:tunnelPort
-      // and forward connections back to us via 'tcp connection'.
-      conn.forwardIn("127.0.0.1", this.tunnelPort, (err: Error | undefined) => {
+      conn.forwardIn("127.0.0.1", 0, (err: Error | undefined, allocatedPort?: number) => {
         if (err) {
           return rejectP(new Error(`SSH 反向隧道建立失败: ${err.message}`));
         }
+        if (!allocatedPort || allocatedPort <= 0) {
+          return rejectP(new Error("SSH 服务器未返回有效的反向隧道端口"));
+        }
+        this.tunnelPort = allocatedPort;
         log.info(`relay: forwardIn established on 127.0.0.1:${this.tunnelPort}`);
-        const endpoint = `http://${cfg.host}:${cfg.publicPort}`;
-        this.setState({ state: "connected", endpoint, error: null });
         resolveP();
       });
     });
@@ -450,32 +495,27 @@ class RelayManagerImpl {
     socket.on("close", cleanup);
   }
 
-  /** Schedule a reconnection with exponential backoff. */
+  /** Schedule persistent reconnection with capped exponential backoff (2s → 60s). */
   private scheduleReconnect(): void {
     if (this.intentionalDisconnect) return;
-    // A dropped connection fires BOTH "error" and "close"; without this
-    // guard two timers race and run doConnect concurrently, deploying two
-    // forwarders that fight over the public port (seen in the 2026-08-16
-    // logs: duplicate "SSH connected" + "Unable to bind" tunnel errors).
     if (this.reconnectTimer) return;
-    if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-      this.setState({
-        state: "error",
-        error: `连接断开，重试 ${MAX_RECONNECT_ATTEMPTS} 次后放弃。请检查网络后重试。`,
-        endpoint: null,
-      });
-      return;
-    }
     this.reconnectAttempts++;
-    const delay = RECONNECT_BASE_DELAY_MS * Math.pow(2, this.reconnectAttempts - 1);
+    const delay = Math.min(
+      RECONNECT_BASE_DELAY_MS * Math.pow(2, Math.min(this.reconnectAttempts - 1, 6)),
+      RECONNECT_MAX_DELAY_MS,
+    );
     log.info(`relay: reconnecting in ${delay}ms (attempt ${this.reconnectAttempts})`);
-    this.setState({ state: "connecting", error: `正在重连(${this.reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})…` });
+    this.setState({
+      state: "connecting",
+      endpoint: null,
+      error: `连接已断开，${Math.round(delay / 1000)}s 后重连（第 ${this.reconnectAttempts} 次）…`,
+    });
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (this.intentionalDisconnect) return;
       void this.doConnect().then((result) => {
-        if (!result.ok && this.reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
+        if (!result.ok && !this.intentionalDisconnect) {
           this.scheduleReconnect();
         }
       });
@@ -541,25 +581,6 @@ function friendlySshError(err: Error): string {
     return "SSH 连接超时：请检查服务器地址/端口和网络";
   }
   return `SSH 连接失败: ${msg}`;
-}
-
-/** Pick a random available port for the SSH reverse tunnel (internal use). */
-async function pickRandomPort(): Promise<number> {
-  return new Promise((resolveP, rejectP) => {
-    const srv = nodeNet.createServer();
-    srv.unref();
-    srv.on("error", rejectP);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      if (addr && typeof addr === "object") {
-        const port = addr.port;
-        srv.close(() => resolveP(port));
-      } else {
-        srv.close();
-        rejectP(new Error("无法分配隧道端口"));
-      }
-    });
-  });
 }
 
 function sleep(ms: number): Promise<void> {

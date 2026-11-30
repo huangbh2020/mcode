@@ -405,14 +405,26 @@ export const ComposerEditor = forwardRef<
         view.dispatch(view.state.tr.insertText(text));
         return true;
       },
-      // Enter sends (parent decides send vs enqueue); Shift+Enter = newline.
-      // Suppress Enter during IME composition (so confirming a candidate
-      // doesn't send the message).
+      // Desktop: Enter sends (Shift+Enter = newline).
+      // Mobile/touch keyboards have no Shift+Enter: Enter inserts a newline so
+      // users don't accidentally fire half-typed prompts; Ctrl/Cmd+Enter or the
+      // explicit Send button sends. Suppress Enter during IME composition.
       handleKeyDown: (_view, event) => {
-        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-          event.preventDefault();
-          onEnterRef.current();
-          return true;
+        if (event.key === "Enter" && !event.isComposing) {
+          const isMobileShell = document.documentElement.dataset.shell === "mobile";
+          if (isMobileShell) {
+            if (event.ctrlKey || event.metaKey) {
+              event.preventDefault();
+              onEnterRef.current();
+              return true;
+            }
+            return false;
+          }
+          if (!event.shiftKey) {
+            event.preventDefault();
+            onEnterRef.current();
+            return true;
+          }
         }
         // Bare Up/Down arrows (no modifier keys) are history recall when the
         // parent enables it (composer empty, or mid-recall and the text

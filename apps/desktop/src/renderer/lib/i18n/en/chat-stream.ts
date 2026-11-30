@@ -76,6 +76,8 @@ export const en = {
   "chatStream.editGroup.changeIndex": "Change #{n}",
   "chatStream.readGroup.readIndex": "Read #{n}",
   "chatStream.bashGroup.runIndex": "Run #{n}",
+  "chatStream.toolGroup.callCount": "{n} calls",
+  "chatStream.toolGroup.callIndex": "Call #{n}",
   "chatStream.fileGroup.fileCount": "{n} files",
   "chatStream.fileGroup.previewMore": "{names}, …",
   "chatStream.fileGroup.previewSep": ", ",
@@ -122,6 +124,10 @@ export const en = {
   "chatStream.copyCode": "Copy code",
   "chatStream.code.expand": "Expand",
   "chatStream.code.collapse": "Collapse",
+  "chatStream.table.expand": "Expand table",
+  "chatStream.table.copy": "Copy table",
+  "chatStream.table.dialogTitle": "Table view",
+  "chatStream.table.dimensions": "{rows} rows × {cols} cols",
 
   // ── FileLink ──
   "chatStream.fileLink.clickToOpen": "Click to open file",

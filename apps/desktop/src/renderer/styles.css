@@ -1577,6 +1577,14 @@ button.chat-ledger-head:hover {
   background: rgb(var(--surface-hover) / 0.8);
   color: rgb(var(--content));
 }
+[data-chat-root] .composer-minipill-seg[data-active="1"] {
+  background: rgb(var(--accent) / 0.14);
+  color: rgb(var(--accent));
+}
+[data-chat-root] .composer-minipill-seg[data-active="1"]:hover {
+  background: rgb(var(--accent) / 0.2);
+  color: rgb(var(--accent));
+}
 /* Disabled segment (the attach "+" while an approval owns the composer):
  * no hover play, just the dim. */
 [data-chat-root] .composer-minipill-seg:disabled {
@@ -2200,8 +2208,30 @@ button.chat-ledger-head:hover {
  * composer-host's inherited text-sm. */
 [data-shell="mobile"] input,
 [data-shell="mobile"] textarea,
+[data-shell="mobile"] select,
 [data-shell="mobile"] [contenteditable="true"] {
   font-size: 16px;
+}
+
+/* ───────────── Mobile safe-area & dynamic viewport helpers ───────────── */
+.mobile-shell-root {
+  height: var(--mobile-vh, 100dvh);
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pb-safe-2 {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+}
+.pb-safe-3 {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+.pb-safe-6 {
+  padding-bottom: max(1.5rem, env(safe-area-inset-bottom, 0px));
 }
 
 /* ───────────── Image lightbox ─────────────

@@ -16,8 +16,8 @@ import { Button } from "@renderer/components/ui/index.js";
 import {
   IconArrowsSplit,
   IconPrompt,
-  IconCircleOff,
-  IconHelpCircle,
+  IconGitFork,
+  IconFolder,
   IconBolt,
   IconCheck,
   IconSparkles,
@@ -69,11 +69,12 @@ export function AgentsPanel() {
   const orchSettings = useSessionStore((s) => s.orchSettings);
   const saveOrchSettings = useSessionStore((s) => s.saveOrchSettings);
 
-  const currentMode = orchSettings?.triggerMode ?? "ask";
+  const currentPolicy = orchSettings?.defaultWorktreePolicy ?? "auto";
 
-  const setTriggerMode = (mode: "off" | "ask" | "auto") => {
+  const setWorktreePolicy = (policy: "auto" | "always_new" | "active_only") => {
     void saveOrchSettings({
-      triggerMode: mode,
+      defaultWorktreePolicy: policy,
+      triggerMode: "off",
       concurrency: orchSettings?.concurrency ?? 4,
       budgetUsd: orchSettings?.budgetUsd ?? 0,
     });
@@ -87,7 +88,7 @@ export function AgentsPanel() {
       />
 
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto pb-8">
-        {/* ── 模块 1: 任务编排调度 ── */}
+        {/* ── 模块 1: 任务编排默认工作区隔离 ── */}
         <SettingsSection
           title={t("settings.agents.orchSectionTitle")}
           desc={t("settings.agents.orchSectionDesc")}
@@ -95,40 +96,37 @@ export function AgentsPanel() {
         >
           <div className="p-4 space-y-3">
             <div className="text-[0.8571em] font-medium text-content">
-              {t("settings.agents.triggerMode")}
+              {t("orch.worktree.settingTitle")}
             </div>
             <p className="text-[0.7857em] text-content-subtle">
-              {t("settings.agents.triggerModeDesc")}
+              {t("orch.worktree.settingDesc")}
             </p>
 
-            {/* 三档位卡片选择器 */}
+            {/* 三档工作区隔离策略选择器 */}
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 pt-1">
-              {/* 关闭 */}
-              <TriggerModeCard
-                active={currentMode === "off"}
-                onClick={() => setTriggerMode("off")}
-                icon={IconCircleOff}
-                title={t("settings.agents.triggerOffTitle")}
-                desc={t("settings.agents.triggerOffDesc")}
-              />
-
-              {/* 询问我 (推荐) */}
-              <TriggerModeCard
-                active={currentMode === "ask"}
-                onClick={() => setTriggerMode("ask")}
-                icon={IconHelpCircle}
-                title={t("settings.agents.triggerAskTitle")}
-                desc={t("settings.agents.triggerAskDesc")}
+              <PolicyCard
+                active={currentPolicy === "auto"}
+                onClick={() => setWorktreePolicy("auto")}
+                icon={IconBolt}
+                title={t("orch.worktree.auto")}
+                desc={t("orch.worktree.autoDesc")}
                 isRecommended
               />
 
-              {/* 自动 */}
-              <TriggerModeCard
-                active={currentMode === "auto"}
-                onClick={() => setTriggerMode("auto")}
-                icon={IconBolt}
-                title={t("settings.agents.triggerAutoTitle")}
-                desc={t("settings.agents.triggerAutoDesc")}
+              <PolicyCard
+                active={currentPolicy === "always_new"}
+                onClick={() => setWorktreePolicy("always_new")}
+                icon={IconGitFork}
+                title={t("orch.worktree.alwaysNew")}
+                desc={t("orch.worktree.alwaysNewDesc")}
+              />
+
+              <PolicyCard
+                active={currentPolicy === "active_only"}
+                onClick={() => setWorktreePolicy("active_only")}
+                icon={IconFolder}
+                title={t("orch.worktree.activeOnly")}
+                desc={t("orch.worktree.activeOnlyDesc")}
               />
             </div>
           </div>
@@ -141,8 +139,8 @@ export function AgentsPanel() {
   );
 }
 
-/** 触发模式选择单选卡片 */
-function TriggerModeCard({
+/** 工作区隔离策略选择单选卡片 */
+function PolicyCard({
   active,
   onClick,
   icon: Icon,
@@ -152,7 +150,7 @@ function TriggerModeCard({
 }: {
   active: boolean;
   onClick: () => void;
-  icon: typeof IconCircleOff;
+  icon: typeof IconBolt;
   title: string;
   desc: string;
   isRecommended?: boolean;

@@ -12,8 +12,11 @@ import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { api } from "@renderer/lib/api.js";
 import { MessageBlocks } from "@renderer/components/chat/MessageBlocks.js";
+import { ConfirmDialog } from "@renderer/components/ui/index.js";
 import type { ChatMessage } from "@renderer/stores/sessionStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { useToastStore } from "@renderer/stores/toastStore.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { planEdgeDelete, taskEditable } from "@renderer/lib/orchGraph.js";
 import type { Gate, OrchestrationRun, TaskNode } from "@contracts/orchestration";
 import type { CustomModelPublic } from "@contracts/customModel";
@@ -25,6 +28,7 @@ import {
   IconGitFork,
   IconPlayerPause,
   IconPlayerPlay,
+  IconPlus,
   IconRefresh,
   IconTrash,
   IconX,
@@ -76,6 +80,7 @@ export function OrchPanel() {
   const sessionId = useSessionStore((s) => s.activeSessionId);
   const runs = useSessionStore((s) => (sessionId ? s.orchRunsBySession[sessionId] : undefined));
   const loadOrchRuns = useSessionStore((s) => s.loadOrchRuns);
+  const orchCreateManualRun = useSessionStore((s) => s.orchCreateManualRun);
   const selection = useSessionStore((s) => s.orchNodeSelection);
   // 选中可能来自后台 keep-alive 画布/整理卡 —— 跨会话桶按 id 找 run,
   // 不止看当前会话(找不到 = run 已被清理或 selection 过期 → 回落列表)。
@@ -131,11 +136,41 @@ export function OrchPanel() {
   }
 
   if (!sessionId || !runs || runs.length === 0) {
-    return <EmptyState title={t("orch.panel.empty")} desc={t("orch.node.overviewEmpty")} />;
+    return (
+      <EmptyState
+        title={t("orch.panel.empty")}
+        desc={t("orch.node.overviewEmpty")}
+        action={
+          sessionId && isElectron ? (
+            <button
+              type="button"
+              onClick={() => void orchCreateManualRun(sessionId)}
+              className="mt-3 inline-flex items-center gap-1 rounded-md border border-edge bg-surface px-2.5 py-1 text-[0.75em] font-medium text-content hover:border-accent hover:text-accent"
+            >
+              <IconPlus size={12} />
+              {t("orch.panel.createManual")}
+            </button>
+          ) : null
+        }
+      />
+    );
   }
 
   return (
     <div className="h-full overflow-y-auto px-3 py-3" style={{ fontSize: "var(--right-panel-font-size)" }}>
+      {isElectron && (
+        <div className="mb-3 flex items-center justify-between">
+          <span className="text-[0.7143em] font-medium text-content-muted">{t("orch.panel.title")}</span>
+          <button
+            type="button"
+            onClick={() => void orchCreateManualRun(sessionId)}
+            className="inline-flex items-center gap-1 rounded-md border border-edge bg-surface px-2 py-0.5 text-[0.686em] text-content-muted hover:border-accent hover:text-accent"
+          >
+            <IconPlus size={11} />
+            {t("orch.panel.createManual")}
+          </button>
+        </div>
+      )}
       <div className="space-y-4">
         {runs.map((run) => (
           <RunCard key={run.id} run={run} />
@@ -260,7 +295,23 @@ function EdgeDetail({ run, upstream, downstream }: { run: OrchestrationRun; upst
 function RunOverview({ run }: { run: OrchestrationRun }) {
   const { t } = useI18n();
   const closeOrchSelection = useSessionStore((s) => s.closeOrchSelection);
+  const orchMergeTask = useSessionStore((s) => s.orchMergeTask);
+  const [mergingId, setMergingId] = useState<string | null>(null);
   const done = run.tasks.filter((x) => x.status === "completed").length;
+  const unmerged = run.tasks.filter((x) => x.status === "completed" && x.worktreePath);
+  const handleMerge = async (taskId: string) => {
+    setMergingId(taskId);
+    try {
+      const err = await orchMergeTask(run.id, taskId);
+      if (err) {
+        useToastStore.getState().push({ kind: "error", title: t("orch.panel.mergeFailed"), body: err });
+      } else {
+        useToastStore.getState().push({ kind: "info", title: t("orch.panel.mergeSuccess", { id: taskId }) });
+      }
+    } finally {
+      setMergingId(null);
+    }
+  };
   // 耗时 = 最早派发 → 最晚收尾(跨任务并行的墙钟口径;未派发过 = —)。
   let startedAt = Infinity;
   let endedAt = 0;
@@ -319,12 +370,32 @@ function RunOverview({ run }: { run: OrchestrationRun }) {
         ))}
       </div>
 
+      {/* 待合并的独立 worktree 快捷区 */}
+      {unmerged.length > 0 && isElectron && (
+        <div className="mt-3">
+          <div className="mb-1 text-[0.686em] font-medium uppercase tracking-wide text-content-subtle">
+            {t("orch.synth.worktrees")}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {unmerged.map((task) => (
+              <MiniBtn
+                key={task.id}
+                disabled={mergingId !== null}
+                onClick={() => void handleMerge(task.id)}
+              >
+                <IconGitFork size={11} />
+                {mergingId === task.id ? t("orch.panel.merging") : `${t("orch.panel.merge")} · ${task.id}`}
+              </MiniBtn>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 派发规则 */}
       <div className="mb-1 mt-3 text-[0.686em] font-medium uppercase tracking-wide text-content-subtle">
         {t("orch.panel.rules")}
       </div>
       <div className="text-[0.686em] leading-relaxed text-content-subtle">
-        {/* 不限并发后不再有上限参数可填。 */}
         {t("orch.node.rules")}
       </div>
     </div>
@@ -537,14 +608,22 @@ function NodeDetail({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
       <div className="mt-3 flex flex-wrap gap-1 border-t border-edge pt-2">
         {(task.status === "failed" || task.status === "blocked" || task.status === "canceled") && (
           <MiniBtn
-            onClick={() => void taskControl(run.id, task.id, "retry").then((e) => e && window.alert(e))}
+            onClick={() =>
+              void taskControl(run.id, task.id, "retry").then(
+                (e) => e && useToastStore.getState().push({ kind: "warning", title: e }),
+              )
+            }
           >
             <IconRefresh size={11} /> {t("orch.panel.retry")}
           </MiniBtn>
         )}
         {(task.status === "completed" || task.status === "failed" || task.status === "canceled") && (
           <MiniBtn
-            onClick={() => void taskControl(run.id, task.id, "rerun").then((e) => e && window.alert(e))}
+            onClick={() =>
+              void taskControl(run.id, task.id, "rerun").then(
+                (e) => e && useToastStore.getState().push({ kind: "warning", title: e }),
+              )
+            }
           >
             <IconRefresh size={11} /> {t("orch.node.rerun")}
           </MiniBtn>
@@ -585,28 +664,47 @@ function TaskConfig({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
 
   const [spec, setSpec] = useState(task.spec);
   const [providerId, setProviderId] = useState(task.providerId ?? "");
-  // claude 网关模型编码为 "cfgId|modelId";其余厂商为裸 model id;空 = 跟随默认。
-  const [modelSel, setModelSel] = useState(
-    task.customModelId ? `${task.customModelId}|${task.model ?? "default"}` : (task.model ?? ""),
-  );
+  // claude 网关模型编码为 "cfgId|modelId"；官方内置模型为裸 model id；空 = 跟随默认。
+  const encodeModelSel = (tNode: TaskNode) =>
+    tNode.customModelId ? `${tNode.customModelId}|${tNode.model ?? "default"}` : (tNode.model ?? "");
+  const [modelSel, setModelSel] = useState(() => encodeModelSel(task));
   const [effort, setEffort] = useState(task.effort ?? "");
   const [permissionMode, setPermissionMode] = useState(task.permissionMode ?? "");
   const [deps, setDeps] = useState<string[]>(task.deps);
   const [saving, setSaving] = useState(false);
   const [savedTick, setSavedTick] = useState(false);
   const [error, setError] = useState("");
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
-  // 当前厂商的能力声明:模型表 / 思考级别 / 权限模式全部来自 provider 自描述。
+  // 同步外部画布拖线/就地修订引起的 task 变更，防止旧表单状态覆盖画布连线。
+  const taskDepsKey = task.deps.join(",");
+  useEffect(() => {
+    setDeps(task.deps);
+  }, [taskDepsKey]);
+  useEffect(() => {
+    setSpec(task.spec);
+    setProviderId(task.providerId ?? "");
+    setModelSel(encodeModelSel(task));
+    setEffort(task.effort ?? "");
+    setPermissionMode(task.permissionMode ?? "");
+  }, [task.spec, task.providerId, task.customModelId, task.model, task.effort, task.permissionMode]);
+
+  // 当前厂商的能力声明：模型表 / 思考级别 / 权限模式全部来自 provider 自描述。
   const provider = providers.find((p) => p.id === providerId);
   const permissionModes = provider?.capabilities.permissionModes ?? [];
   const modelOptions = useMemo(() => {
     if (providerId === "claude-sdk") {
-      // claude = 用户配置的自定义端点展开(端点名 · 模型 id)。
-      return customModels.flatMap((c) =>
+      // 同时支持用户自定义网关配置（cfgId|modelId）与官方 Claude 内置模型（裸 id）。
+      const customOpts = customModels.flatMap((c) =>
         c.models
           .filter((m) => m.id.trim())
           .map((m) => ({ value: `${c.id}|${m.id}`, label: `${c.name} · ${m.id}` })),
       );
+      const builtinOpts = (provider?.capabilities.builtinModels ?? []).map((m) => ({
+        value: m.id,
+        label: m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id,
+      }));
+      return [...customOpts, ...builtinOpts];
     }
     if (providerId === "pi-sdk") {
       return piAvailableModels.map((m) => ({ value: m.id, label: m.label }));
@@ -621,16 +719,16 @@ function TaskConfig({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
       return antigravityAvailableModels.map((m) => ({ value: m.id, label: m.label }));
     }
     return [];
-  }, [providerId, customModels, piAvailableModels, codexAvailableModels, opencodeAvailableModels, antigravityAvailableModels]);
+  }, [providerId, provider, customModels, piAvailableModels, codexAvailableModels, opencodeAvailableModels, antigravityAvailableModels]);
 
-  // 把选择解析回 {customModelId, model} 覆盖(claude 的 "|" 编码拆开)。
+  // 把选择解析回 {customModelId, model} 覆盖（claude 的 "|" 编码拆开，裸 id 视为官方内置模型）。
   const parseModel = (sel: string): { customModelId: string | null; model: string | null } => {
     if (providerId === "claude-sdk") {
       if (sel.includes("|")) {
         const [cfgId, model] = sel.split("|");
         return { customModelId: cfgId || null, model: model || null };
       }
-      return { customModelId: null, model: null };
+      return { customModelId: null, model: sel || null };
     }
     return { customModelId: null, model: sel || null };
   };
@@ -689,7 +787,7 @@ function TaskConfig({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
   };
 
   const remove = async () => {
-    if (!window.confirm(t("orch.node.deleteConfirm"))) return;
+    setConfirmDeleteOpen(false);
     try {
       await api.orch.removeTask({ runId: run.id, taskId: task.id });
       useSessionStore.getState().selectOrchNode(run.id, null);
@@ -700,7 +798,11 @@ function TaskConfig({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
 
   const merge = async () => {
     const err = await useSessionStore.getState().orchMergeTask(run.id, task.id);
-    if (err) window.alert(t("orch.panel.mergeFailed") + ": " + err);
+    if (err) {
+      useToastStore.getState().push({ kind: "error", title: t("orch.panel.mergeFailed"), body: err });
+    } else {
+      useToastStore.getState().push({ kind: "info", title: t("orch.panel.mergeSuccess", { id: task.id }) });
+    }
   };
 
   const selectCls =
@@ -829,11 +931,20 @@ function TaskConfig({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
           </MiniBtn>
         )}
         {task.status === "pending" && (
-          <MiniBtn onClick={() => void remove()} className="hover:border-danger hover:text-danger">
+          <MiniBtn onClick={() => setConfirmDeleteOpen(true)} className="hover:border-danger hover:text-danger">
             <IconTrash size={11} /> {t("orch.node.delete")}
           </MiniBtn>
         )}
       </div>
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title={t("orch.node.delete")}
+        description={t("orch.node.deleteConfirm")}
+        confirmText={t("orch.node.delete")}
+        danger
+        onOpenChange={setConfirmDeleteOpen}
+        onConfirm={() => void remove()}
+      />
     </div>
   );
 }
@@ -880,12 +991,6 @@ function TaskOutput({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
         <Stat k={t("orch.node.statElapsed")} v={elapsed ?? "—"} />
         <Stat k={t("orch.node.statTokens")} v={tokens != null ? tokens.toLocaleString() : "—"} />
       </div>
-
-      {task.runner === "terminal" && task.result?.exitCode != null && (
-        <div className="rounded-md border border-edge bg-surface-muted/50 px-2 py-1.5 text-[0.7143em] text-content-muted">
-          {t("orch.node.terminalResult", { code: task.result.exitCode })}
-        </div>
-      )}
 
       <div>
         <div className="mb-1 text-[0.686em] font-medium uppercase tracking-wide text-content-subtle">
@@ -1022,11 +1127,12 @@ function MiniBtn({
   );
 }
 
-function EmptyState({ title, desc }: { title: string; desc: string }) {
+function EmptyState({ title, desc, action }: { title: string; desc: string; action?: React.ReactNode }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center" style={{ fontSize: "var(--right-panel-font-size)" }}>
       <div className="text-xs font-medium text-content-muted">{title}</div>
       <div className="text-[0.7143em] text-content-subtle">{desc}</div>
+      {action}
     </div>
   );
 }

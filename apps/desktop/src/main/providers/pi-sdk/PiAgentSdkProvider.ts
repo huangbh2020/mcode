@@ -40,6 +40,7 @@ import { loadPiSdk } from "./piSdkLoader.js";
 import { buildPiTokenSnapshot } from "./piTokenUsage.js";
 import { buildPiSkillLoader, rewriteSkillPrefix, createMntNormalizingReadTool } from "./piSkillBridge.js";
 import { buildPiMcpExtension, collectPiMcpConfig } from "./piMcpBridge.js";
+import { buildOrchPlanNudge, ORCH_PLAN_TOOL_NAME } from "@main/orchestrator/planTool.js";
 import { createMcodeExtension, buildHeadlessExtensionUi } from "./mcodeExtension.js";
 import { createPiBashTracker } from "./piBashTracker.js";
 import { getFileSnapshot } from "@main/lib/fileSnapshotRegistry.js";
@@ -114,6 +115,7 @@ export class PiAgentSdkProvider implements AgentProvider {
     // Conversation-level revision via the SDK's native append-only branch
     // primitive (branchWithSummary) — see reviseConversation below.
     supportsConversationRevision: true,
+    supportsOrchestrationPlanning: true,
   };
 
   /**
@@ -325,7 +327,7 @@ export class PiAgentSdkProvider implements AgentProvider {
     // Browser tools honor the MCP panel's built-in server switch (same gate
     // as the Claude provider's options.mcpServers injection) — read per-turn,
     // so flipping it lands on the next message.
-    const [mcpManagement, customPrompt, piMcpConfig] = await Promise.all([
+    const [mcpManagement, customPrompt, piMcpConfig, orchPlanNudge] = await Promise.all([
       getMcpManagement(),
       getCustomPromptSetting(),
       // Mcode's MCP servers (user + enabled project ones) for the SDK's MCP
@@ -333,6 +335,12 @@ export class PiAgentSdkProvider implements AgentProvider {
       // batch as the Claude provider's per-turn reads. Zero servers is the
       // common case: the extension still loads, it just connects nothing.
       collectPiMcpConfig(req.cwd),
+      req.orchestration
+        ? buildOrchPlanNudge(req.sessionId, ORCH_PLAN_TOOL_NAME).catch((err) => {
+            ctx.log.warn(`pi: orchestration planner nudge unavailable: ${(err as Error).message}`);
+            return "";
+          })
+        : Promise.resolve(""),
     ]);
     // Managed runtimes older than 1.0.2 (0.8x installs predating the SDK
     // bump) don't export createMcpExtension — the loader still serves them
@@ -359,6 +367,8 @@ export class PiAgentSdkProvider implements AgentProvider {
       turnNumber: req.turnNumber,
       browserToolsEnabled: !mcpManagement.browserDisabled,
       customPrompt,
+      orchestrationPlanning: Boolean(req.orchestration),
+      orchPlanNudge: orchPlanNudge || null,
       // In-process subagents: child sessions reuse this turn's model runtime
       // and model, get their own loader (mcp + their own guard extension)
       // built here, and die with the turn's abort signal.

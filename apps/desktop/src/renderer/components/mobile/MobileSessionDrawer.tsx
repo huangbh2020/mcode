@@ -255,16 +255,13 @@ export function MobileSessionDrawer({
       />
       <aside
         className={cn(
-          "absolute inset-y-0 left-0 flex w-[min(88vw,340px)] flex-col border-r border-edge bg-surface-muted shadow-2xl",
+          "pt-safe absolute inset-y-0 left-0 flex w-[min(88vw,340px)] flex-col border-r border-edge bg-surface-muted shadow-2xl",
           "transition-transform duration-200 ease-out",
           entered ? "translate-x-0" : "-translate-x-full",
         )}
       >
-        {/* Header — the segmented view switcher takes the row a plain title
-            used to occupy: it's the most visible slot in the drawer and the
-            only way across views (the active segment doubles as the
-            "where am I" cue; 会话 is the way back from files/git). */}
-        <div className="flex shrink-0 items-center gap-1 px-3 pb-1 pt-3">
+        {/* Header — compact view switcher + close button */}
+        <div className="flex shrink-0 items-center gap-1 px-3 pb-1 pt-2.5">
           <div className="flex min-w-0 flex-1 items-center gap-0.5 rounded-xl bg-surface/60 p-0.5">
             {NAV_ITEMS.map(({ id, labelKey, icon: NavIcon }) => (
               <button
@@ -285,11 +282,11 @@ export function MobileSessionDrawer({
           </div>
           <button
             type="button"
-            aria-label="关闭"
+            aria-label={t("layout.mobile.close")}
             onClick={onClose}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-content-muted active:bg-surface-hover"
           >
-            <IconX size={18} />
+            <IconX size={19} />
           </button>
         </div>
 
@@ -300,9 +297,7 @@ export function MobileSessionDrawer({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索线程"
-              // text-base (16px): iOS Safari zooms the viewport on focusing
-              // an input rendered below 16px — keep it at the threshold.
+              placeholder={t("layout.mobile.searchThreads")}
               className="min-w-0 flex-1 bg-transparent text-base text-content outline-none placeholder:text-content-subtle"
             />
             {searching ? (
@@ -310,19 +305,17 @@ export function MobileSessionDrawer({
             ) : query ? (
               <button
                 type="button"
-                aria-label="清除搜索"
+                aria-label={t("layout.mobile.clearSearch")}
                 onClick={() => setQuery("")}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-content-subtle active:bg-surface-hover"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-content-subtle active:bg-surface-hover"
               >
-                <IconX size={14} />
+                <IconX size={15} />
               </button>
             ) : null}
           </div>
         </div>
 
-        {/* New session — primary action, one tap from anywhere. The trailing
-            project name spells out where the session will land, since the
-            fallback target (first project) isn't otherwise visible. */}
+        {/* New session — primary action, one tap from anywhere. */}
         {newSessionProjectId && (
           <div className="shrink-0 px-3 pb-2">
             <button
@@ -331,7 +324,7 @@ export function MobileSessionDrawer({
               className="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-accent text-sm font-medium text-surface active:opacity-80"
             >
               <IconPlus size={16} className="shrink-0" />
-              <span className="shrink-0">新建会话</span>
+              <span className="shrink-0">{t("layout.newSession")}</span>
               <span className="min-w-0 max-w-[150px] truncate text-xs font-normal text-surface/75">
                 · {projectNameById.get(newSessionProjectId)}
               </span>
@@ -339,14 +332,13 @@ export function MobileSessionDrawer({
           </div>
         )}
 
-        {/* Body: search results, or the project → session tree + archive bin.
-            select-none keeps long-press from selecting row text on iOS. */}
-        <div className="min-h-0 flex-1 select-none overflow-y-auto overscroll-contain pb-4">
+        {/* Body */}
+        <div className="pb-safe-6 min-h-0 flex-1 select-none overflow-y-auto overscroll-contain">
           {results ? (
             <ul className="px-1">
               {results.length === 0 ? (
                 <li className="px-3 py-8 text-center text-sm text-content-subtle">
-                  没有匹配的线程
+                  {t("layout.mobile.noMatchingThreads")}
                 </li>
               ) : (
                 results.map((s) => renderSessionRow(s))
@@ -354,7 +346,7 @@ export function MobileSessionDrawer({
             </ul>
           ) : activeProjects.length === 0 ? (
             <div className="px-6 py-10 text-center text-sm leading-relaxed text-content-subtle">
-              暂无项目。项目在电脑端添加后，这里会显示它的会话。
+              {t("layout.mobile.noProjectsHint")}
             </div>
           ) : (
             <>
@@ -650,7 +642,7 @@ function SheetShell({
       />
       <div
         className={cn(
-          "absolute inset-x-0 bottom-0 rounded-t-2xl border-t border-edge bg-surface-muted pb-2 shadow-2xl",
+          "pb-safe-3 absolute inset-x-0 bottom-0 rounded-t-3xl border-t border-edge bg-surface-muted shadow-2xl",
           "transition-transform duration-200 ease-out",
           entered ? "translate-y-0" : "translate-y-full",
         )}
@@ -722,6 +714,7 @@ function ActionSheet({
   onRestoreProject: (projectId: string) => void;
   onDeleteProject: (projectId: string) => void;
 }) {
+  const { t } = useI18n();
   const { entered } = useEnterExit(true, 0);
 
   let body: ReactNode;
@@ -733,23 +726,23 @@ function ActionSheet({
         <>
           <SheetItem
             icon={pinned ? <IconPinnedFilled size={18} /> : <IconPin size={18} />}
-            label={pinned ? "取消置顶" : "置顶"}
+            label={pinned ? t("layout.unpin") : t("layout.pin")}
             onClick={() => onTogglePin(s)}
           />
           <SheetItem
             icon={<IconPencil size={18} />}
-            label="重命名"
+            label={t("layout.mobile.rename")}
             onClick={() => onRename(s)}
           />
           <SheetItem
             icon={<IconArchive size={18} />}
-            label="归档"
+            label={t("layout.archive")}
             onClick={() => onArchive(s)}
           />
           <SheetItem
             danger
             icon={<IconTrash size={18} />}
-            label={armDelete ? "再次点击确认删除" : "删除"}
+            label={armDelete ? t("layout.mobile.tapAgainToDelete") : t("common.delete")}
             onClick={() => (armDelete ? onDeleteSession(s) : onArmDelete())}
           />
         </>
@@ -762,13 +755,13 @@ function ActionSheet({
         <>
           <SheetItem
             icon={<IconArchive size={18} />}
-            label="恢复到列表"
+            label={t("layout.restoreToList")}
             onClick={() => onRestoreSession(s)}
           />
           <SheetItem
             danger
             icon={<IconTrash size={18} />}
-            label={armDelete ? "再次点击确认删除" : "彻底删除"}
+            label={armDelete ? t("layout.mobile.tapAgainToDelete") : t("layout.deleteForever")}
             onClick={() => (armDelete ? onDeleteSession(s) : onArmDelete())}
           />
         </>
@@ -781,13 +774,13 @@ function ActionSheet({
         <>
           <SheetItem
             icon={<IconArchive size={18} />}
-            label="恢复到列表"
+            label={t("layout.restoreToList")}
             onClick={() => onRestoreProject(p.id)}
           />
           <SheetItem
             danger
             icon={<IconTrash size={18} />}
-            label={armDelete ? "再次点击确认删除" : "彻底删除"}
+            label={armDelete ? t("layout.mobile.tapAgainToDelete") : t("layout.deleteForever")}
             onClick={() => (armDelete ? onDeleteProject(p.id) : onArmDelete())}
           />
         </>
@@ -797,7 +790,7 @@ function ActionSheet({
   }
 
   return (
-    <SheetShell entered={entered} onClose={onClose} closeLabel="关闭操作菜单">
+    <SheetShell entered={entered} onClose={onClose} closeLabel={t("layout.mobile.close")}>
       {body}
     </SheetShell>
   );
@@ -814,6 +807,7 @@ function RenameSheet({
   onClose: () => void;
   onSubmit: (title: string) => void;
 }) {
+  const { t } = useI18n();
   const [value, setValue] = useState(session.title);
   const { entered } = useEnterExit(true, 0);
   const trimmed = value.trim();
@@ -822,13 +816,13 @@ function RenameSheet({
   };
 
   return (
-    <SheetShell entered={entered} onClose={onClose} closeLabel="取消重命名">
+    <SheetShell entered={entered} onClose={onClose} closeLabel={t("layout.mobile.cancel")}>
       <div className="px-4 pb-3 pt-1">
-        <div className="mb-2 text-sm font-semibold text-content">重命名线程</div>
+        <div className="mb-2 text-sm font-semibold text-content">{t("layout.renameThread")}</div>
         <Input
           value={value}
           autoFocus
-          placeholder="线程标题"
+          placeholder={t("layout.threadTitlePlaceholder")}
           onChange={(e) => setValue((e.target as HTMLInputElement).value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
@@ -837,7 +831,6 @@ function RenameSheet({
             }
           }}
           onFocus={(e) => (e.target as HTMLInputElement).select()}
-          // text-base (16px) — see the search input's iOS zoom note.
           className="h-11 rounded-lg px-3 font-sans text-base"
         />
         <div className="mt-3 flex gap-2">
@@ -846,7 +839,7 @@ function RenameSheet({
             onClick={onClose}
             className="h-10 flex-1 rounded-xl border border-edge text-sm text-content-muted active:bg-surface-hover"
           >
-            取消
+            {t("layout.mobile.cancel")}
           </button>
           <button
             type="button"
@@ -854,7 +847,7 @@ function RenameSheet({
             disabled={!trimmed}
             className="h-10 flex-1 rounded-xl bg-accent text-sm font-medium text-surface active:opacity-80 disabled:opacity-40"
           >
-            保存
+            {t("layout.mobile.save")}
           </button>
         </div>
       </div>

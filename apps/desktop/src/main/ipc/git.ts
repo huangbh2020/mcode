@@ -1286,7 +1286,7 @@ const DEFAULT_COMMIT_FORMAT_PROMPT = "使用中文生成提交信息,默认遵�
 /* ───────────────────────── history helpers ───────────────────────── */
 
 /** Parse `git log --format=...%x1e` output into GitCommitInfo[]. */
-function parseLogOutput(raw: string): GitCommitInfo[] {
+export function parseLogOutput(raw: string): GitCommitInfo[] {
   const commits: GitCommitInfo[] = [];
   for (const record of raw.split("\x1e")) {
     const line = record.replace(/^\n+/, "").trimEnd();
@@ -1327,7 +1327,7 @@ async function showBlob(
 }
 
 /** Load commit meta + name-status file list with optional numstat tallies. */
-async function loadCommitDetail(
+export async function loadCommitDetail(
   git: import("simple-git").SimpleGit,
   commitHash: string,
 ): Promise<GitCommitDetail> {

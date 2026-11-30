@@ -15,6 +15,7 @@ import {
   OrchListRunsSchema,
   OrchGetRunSchema,
   OrchRunControlSchema,
+  OrchUpdateRunSchema,
   OrchTaskControlSchema,
   OrchUpdateTaskSchema,
   OrchAddTasksSchema,
@@ -78,6 +79,17 @@ export function registerOrchestratorHandlers(ipcMain: IpcMain): void {
     const res = orchestrator.runControl(input.runId, input.action);
     if (res.error) throw new Error(res.error);
     return { run: res.run ?? null };
+  });
+  ipcMain.handle(IPC.ORCH_UPDATE_RUN, async (_evt, raw) => {
+    await ready();
+    const input = OrchUpdateRunSchema.parse(raw);
+    const res = orchestrator.updateRun(input.runId, {
+      worktreePolicy: input.worktreePolicy,
+      goal: input.goal,
+      title: input.title,
+    });
+    if (res.error) throw new Error(res.error);
+    return { run: res.run! };
   });
   ipcMain.handle(IPC.ORCH_TASK_CONTROL, async (_evt, raw) => {
     await ready();

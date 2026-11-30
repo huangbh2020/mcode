@@ -24,6 +24,7 @@ import type { Project } from "@contracts/session";
 import { uid } from "@main/utils.js";
 import { ProjectRepo, SessionRepo } from "@main/store/repositories.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
+import { orchestrator } from "@main/orchestrator/OrchestratorService.js";
 import { broadcastSessionChanged, broadcastSessionDeleted } from "@main/lib/sessionSync.js";
 import { scheduleScan } from "@main/lib/piSessionImport.js";
 import { forkSession } from "@main/lib/sessionFork.js";
@@ -100,6 +101,7 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
     // Release every session runtime BEFORE the SQL cascade removes the rows
     // (disposeProject reads them to know what to dispose). Also interrupts a
     // running turn instead of letting it stream into a deleted project.
+    orchestrator.disposeByProject(input.id);
     runtimeManager.disposeProject(input.id);
     ProjectRepo.delete(input.id);
     log.info(`project deleted: ${input.id}`);
@@ -163,6 +165,7 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
     // app's lifetime, and a running turn kept streaming into the dead
     // session, re-inserting orphaned message rows. bindSession re-binds from
     // the fresh row on any future send, so this is safe at any point.
+    orchestrator.disposeByCoordinator(input.id);
     runtimeManager.dispose(input.id);
     SessionRepo.delete(input.id);
     // Keep connected mobile clients' session lists in sync.

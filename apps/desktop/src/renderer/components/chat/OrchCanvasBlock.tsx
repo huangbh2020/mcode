@@ -19,11 +19,13 @@ import {
 } from "@renderer/lib/orchGraph.js";
 import {
   IconCheck,
+  IconGitFork,
   IconPlayerPause,
   IconPlayerPlay,
   IconPlayerStop,
   IconPlus,
   IconRefresh,
+  IconSparkles,
   IconX,
 } from "@renderer/lib/icons.js";
 
@@ -108,6 +110,13 @@ export function OrchCanvasBlock({ runId, goal }: { canvasId: string; runId: stri
   const selectOrchNode = useSessionStore((s) => s.selectOrchNode);
   const selectOrchEdge = useSessionStore((s) => s.selectOrchEdge);
   const orchRunControl = useSessionStore((s) => s.orchRunControl);
+  const orchUpdateRun = useSessionStore((s) => s.orchUpdateRun);
+  const setOrchAuto = useSessionStore((s) => s.setOrchAuto);
+  const supportsPlanning = useSessionStore((s) => {
+    const pid = s.providerId;
+    const p = s.providers.find((x) => x.id === pid);
+    return p ? Boolean(p.capabilities.supportsOrchestrationPlanning) : true;
+  });
   const selectedNodeId = useSessionStore((s) =>
     s.orchNodeSelection?.runId === runId ? s.orchNodeSelection.taskId : null,
   );
@@ -492,11 +501,60 @@ export function OrchCanvasBlock({ runId, goal }: { canvasId: string; runId: stri
         </span>
         {statusChip()}
         <span className="oc-stats">
-          {/* 只留任务进度;并发/预算字样已随「不限并发」移除(调度器不再设
-              并发上限,run.concurrency 仅存于数据形态)。 */}
           {t("orch.canvas.stats", { done: doneCount, total: run.tasks.length })}
         </span>
+        {isElectron && run.status === "planning" ? (
+          <label
+            className="inline-flex items-center gap-1 rounded border border-edge bg-surface px-1.5 py-0.5 text-[11px] text-content-muted"
+            title={t("orch.worktree.hint")}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <IconGitFork size={11} className="shrink-0 text-content-subtle" />
+            <select
+              value={run.worktreePolicy}
+              onChange={(e) =>
+                void orchUpdateRun(run.id, {
+                  worktreePolicy: e.target.value as "auto" | "always_new" | "active_only",
+                })
+              }
+              className="bg-transparent text-[11px] text-content outline-none"
+            >
+              <option value="auto">{t("orch.worktree.auto")}</option>
+              <option value="always_new">{t("orch.worktree.alwaysNew")}</option>
+              <option value="active_only">{t("orch.worktree.activeOnly")}</option>
+            </select>
+          </label>
+        ) : (
+          <span
+            className="inline-flex items-center gap-1 rounded border border-edge/60 px-1.5 py-0.5 text-[10.5px] text-content-subtle"
+            title={t("orch.worktree.hint")}
+          >
+            <IconGitFork size={10} />
+            {run.worktreePolicy === "always_new"
+              ? t("orch.worktree.alwaysNew")
+              : run.worktreePolicy === "active_only"
+                ? t("orch.worktree.activeOnly")
+                : t("orch.worktree.auto")}
+          </span>
+        )}
         <div className="oc-actions">
+          {isElectron && run.status === "planning" && supportsPlanning && (
+            <button
+              className="oc-btn"
+              title={t("orch.canvas.reviseHint")}
+              onClick={(e) => {
+                e.stopPropagation();
+                setOrchAuto(run.parentSessionId, true);
+                useToastStore.getState().push({
+                  kind: "info",
+                  title: t("orch.canvas.reviseReady"),
+                });
+              }}
+            >
+              <IconSparkles size={12} />
+              {t("orch.canvas.revise")}
+            </button>
+          )}
           {isElectron && (
             <button
               className="oc-btn"

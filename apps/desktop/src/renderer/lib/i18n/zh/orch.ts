@@ -25,6 +25,8 @@ export const zh = {
   "orch.panel.merge": "合并回主检出",
   "orch.panel.merging": "合并中…",
   "orch.panel.mergeFailed": "合并失败",
+  "orch.panel.mergeSuccess": "任务 {id} 已合并回主检出",
+  "orch.panel.createManual": "新建编排",
   "orch.panel.openWorker": "打开 worker",
   "orch.panel.workerReport": "worker 报告",
   "orch.panel.noReport": "(无报告)",
@@ -80,14 +82,21 @@ export const zh = {
   "orch.menu.pickAgent": "选择 agent",
   // ── Composer ──
   "orch.composer.auto": "自动编排",
-  "orch.composer.autoOn": "开启后,发送的想法在本会话内拆解为任务画布(带完整会话上下文,可多轮调整)",
+  "orch.composer.autoOn": "开启后,发送的想法在本会话内拆解为任务画布(带完整会话上下文,可多轮就地修订)",
+  "orch.composer.autoUnsupported": "当前后端暂不支持自动拆解,可在右侧「编排」面板手动新建任务,或切换至 Claude / Pi / Antigravity",
   "orch.composer.send": "发送",
   // ── 画布(自动编排流)──
   "orch.canvas.inputLocked": "编排运行中,本会话输入已暂停;运行结束后恢复",
   "orch.attend.banner": "编排待处理:{n} 项,点击处理",
   "orch.attend.collapse": "收起",
+  "orch.attend.showDetail": "查看参数详情",
+  "orch.attend.hideDetail": "收起参数详情",
   "orch.canvas.flowFailed": "编排创建失败",
-  "orch.canvas.decomposed": "已拆解为 {n} 个任务。点击节点可在右侧配置 agent / 模型 / 简报 / 依赖,配置完成后点画布右上角「运行」开始执行。",
+  "orch.canvas.decomposed": "已拆解为 {n} 个任务。点击节点可在右侧配置模型 / 简报 / 依赖,配置完成后点画布右上角「运行」开始执行。",
+  "orch.canvas.revised": "已就地更新当前编排画布(共 {n} 个任务)。检查无误后点画布右上角「运行」。",
+  "orch.canvas.revise": "AI 调整",
+  "orch.canvas.reviseHint": "重新开启自动编排开关,在下方输入调整要求即可就地更新当前画布",
+  "orch.canvas.reviseReady": "已开启自动编排:在下方输入调整要求,AI 将直接更新当前画布",
   // ── 编排规划工具卡(会话内拆解回合)──
   "orch.tool.submitTitle": "提交编排任务图",
   "orch.tool.taskCount": "{n} 个任务",
@@ -122,7 +131,21 @@ export const zh = {
   "orch.synth.goal": "🎯 目标",
   "orch.synth.tasks": "📦 各任务产出",
   "orch.synth.files": "🗂 合并产物 / 改动文件",
+  "orch.synth.worktrees": "🌿 独立 Worktree 待合并",
   "orch.synth.noSummary": "(无结果摘要)",
+  // ── 工作区隔离策略 ──
+  "orch.worktree.hint": "工作区隔离策略:并行任务是否各自使用独立 git worktree 避免写冲突",
+  "orch.worktree.settingTitle": "默认工作区隔离策略",
+  "orch.worktree.settingDesc": "新建编排任务图时的默认工作区隔离方式(运行前仍可在单次画布头部随时切换):",
+  "orch.worktree.auto": "自动隔离",
+  "orch.worktree.autoDesc": "Git 仓库下存在可并行任务时自动启用独立 Worktree,单任务或串行链留在本地主目录。",
+  "orch.worktree.alwaysNew": "独立 Worktree",
+  "orch.worktree.alwaysNewDesc": "每个非审查任务始终创建独立 git worktree 分支,完成后可逐一合并回主分支。",
+  "orch.worktree.activeOnly": "共享本地目录",
+  "orch.worktree.activeOnlyDesc": "所有任务直接在当前项目目录执行,适合只读调研或已自行划分文件边界的场景。",
+  // ── 手动新建编排 ──
+  "orch.manual.defaultTitle": "手动编排任务",
+  "orch.manual.starterSpec": "在此填写任务目标、约束与验收标准",
 
   // ── 节点详情(右栏 orch 页签)──
   "orch.node.backToOverview": "返回总览",
@@ -163,7 +186,7 @@ export const zh = {
   "orch.node.backToList": "返回运行列表",
   "orch.node.overviewEmpty": "本会话暂无编排运行。开启输入框旁的「自动编排」后发送想法即可开始。",
   "orch.node.taskList": "任务清单(点击查看详情)",
-  "orch.node.rules": "按依赖波次派发(不限并发)· 预算超限自动暂停并生成决策门",
+  "orch.node.rules": "按依赖波次并行派发 · 上游结论与改动文件自动传给下游 · 连续失败 3 次触发熔断等待决策",
   "orch.panel.rules": "派发规则",
 
   // ── 画布内联 worker 控制台(运行中任务的实时过程输出)──

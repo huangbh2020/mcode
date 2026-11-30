@@ -18,7 +18,15 @@ import { api } from "@renderer/lib/api.js";
 import { useSessionStore, selectActiveEnvPath } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { cn } from "@renderer/lib/cn.js";
-import type { GitRepo, GitStatusResult, GitStatusCode, GitBranchInfo, GitBranchListResult } from "@contracts/ipc";
+import type {
+  GitRepo,
+  GitStatusResult,
+  GitStatusCode,
+  GitBranchInfo,
+  GitBranchListResult,
+  GitCommitInfo,
+  GitCommitDetail,
+} from "@contracts/ipc";
 import {
   IconGitBranch,
   IconRefresh,
@@ -32,12 +40,15 @@ import {
   IconFile,
   IconCopy,
   IconChevronDown,
+  IconChevronLeft,
   IconTag,
   IconPlus,
 } from "@renderer/lib/icons.js";
 import { copyText } from "@renderer/lib/clipboard.js";
 import { browserUuid } from "@renderer/lib/uuid.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { useMobileBackHandler } from "@renderer/hooks/useMobileBackStack.js";
+import { formatRelativeTime } from "@renderer/lib/time.js";
 import { parsePatch, PatchRows } from "./PatchView.js";
 
 /** Compact per-status glyphs for the file-list badges. */
@@ -81,7 +92,11 @@ export function MobileGitScreen() {
   // from "looked and found none" (the latter shows the no-repo empty state).
   const [reposLoading, setReposLoading] = useState(true);
   const [status, setStatus] = useState<GitStatusResult | null>(null);
-  const [tab, setTab] = useState<"changes" | "staged">("changes");
+  const [tab, setTab] = useState<"changes" | "staged" | "history">("changes");
+  const [commits, setCommits] = useState<GitCommitInfo[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [expandedCommit, setExpandedCommit] = useState<string | null>(null);
+  const [commitDetails, setCommitDetails] = useState<Record<string, GitCommitDetail | null>>({});
   const [message, setMessage] = useState("");
   // Commit message textarea: 1 row by default, auto-grows with the content up
   // to ~4 rows (keeps the bottom bar compact; mirrors the desktop CommitBox).
@@ -192,6 +207,56 @@ export function MobileGitScreen() {
     run("stage", () => api.git.stage({ repoPath: repoPath!, filePaths: [path] }));
   const unstage = (path: string) =>
     run("unstage", () => api.git.unstage({ repoPath: repoPath!, filePaths: [path] }));
+  const stageAll = () => {
+    if (!repoPath || unstaged.length === 0) return;
+    void run("stage-all", () =>
+      api.git.stage({ repoPath, filePaths: unstaged.map((f) => f.path) }),
+    );
+  };
+  const unstageAll = () => {
+    if (!repoPath || staged.length === 0) return;
+    void run("unstage-all", () =>
+      api.git.unstage({ repoPath, filePaths: staged.map((f) => f.path) }),
+    );
+  };
+
+  // Load recent commit history whenever the History tab is opened or repo refreshes.
+  useEffect(() => {
+    if (tab !== "history" || !repoPath) return;
+    let cancelled = false;
+    setHistoryLoading(true);
+    void api.git
+      .log({ repoPath, limit: 25 })
+      .then((res) => {
+        if (!cancelled) setCommits(res.commits);
+      })
+      .catch(() => {
+        if (!cancelled) setCommits([]);
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, repoPath, gitChangeVersion]);
+
+  const toggleCommitDetail = (hash: string) => {
+    if (expandedCommit === hash) {
+      setExpandedCommit(null);
+      return;
+    }
+    setExpandedCommit(hash);
+    if (!repoPath || commitDetails[hash] !== undefined) return;
+    void api.git
+      .showCommit({ repoPath, commitHash: hash })
+      .then((detail) => {
+        setCommitDetails((prev) => ({ ...prev, [hash]: detail }));
+      })
+      .catch(() => {
+        setCommitDetails((prev) => ({ ...prev, [hash]: null }));
+      });
+  };
 
   const commit = (andPush: boolean) =>
     run(andPush ? "commit+push" : "commit", async () => {
@@ -303,31 +368,19 @@ export function MobileGitScreen() {
   };
 
   return (
-    <div className="flex h-full min-w-0 min-h-0 flex-1 flex-col">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-edge px-3">
-        <span className="text-sm font-medium text-content">Git</span>
-        <span className="flex-1" />
-        <button
-          type="button"
-          onClick={() => void refresh()}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-content-muted active:bg-surface-muted"
-          title="刷新"
-          aria-label="刷新"
-        >
-          <IconRefresh size={15} />
-        </button>
-      </div>
-
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-surface">
       {!envPath ? (
-        <div className="p-6 text-center text-xs text-content-subtle">请先选择一个项目</div>
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-content-subtle">
+          {t("layout.mobile.filesNoProject")}
+        </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col px-3 py-2">
-          {/* repo selector */}
+          {/* Repo selector (only when multiple git repos live under this workspace) */}
           {repos.length > 1 && (
             <select
               value={repoPath ?? ""}
               onChange={(e) => setRepoPath(e.target.value)}
-              className="mb-2 w-full rounded-lg border border-input-edge bg-surface px-2 py-1.5 text-xs text-content outline-none"
+              className="mb-2 h-10 w-full rounded-xl border border-input-edge bg-surface px-3 text-sm text-content outline-none"
             >
               {repos.map((r) => (
                 <option key={r.path} value={r.path}>
@@ -337,229 +390,323 @@ export function MobileGitScreen() {
             </select>
           )}
 
-          {/* Branch status + remote actions — one bar. The branch chip is a
-              tappable button: it opens the branch-switcher sheet (chevron is
-              the affordance). The ahead/behind counts sit OUTSIDE the button —
-              they are read-only state, not part of the tap target. The three
-              sync buttons dock right of the bar and reuse the ↑/↓ arrows so
-              each button pairs with the count it resolves (推送 ↔ ↑领先,
-              拉取 ↔ ↓落后). */}
+          {/* Two-row branch header: Row 1 = branch chip + ahead/behind + refresh;
+              Row 2 = three equal-width remote action buttons so nothing cramps on 375px. */}
           {status && (
-            <div className="mb-2 flex shrink-0 items-center gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-1 text-xs text-content-muted">
+            <div className="mb-2.5 flex shrink-0 flex-col gap-1.5">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setBranchSheetOpen(true)}
                   disabled={!!busy || !repoPath}
                   title={t("ide.git.switchBranch")}
-                  className="flex min-w-0 items-center gap-1.5 rounded-lg py-1 pl-1 pr-1.5 active:bg-surface-hover disabled:opacity-50"
+                  className="flex h-9 min-w-0 flex-1 items-center gap-1.5 rounded-xl border border-edge bg-surface-muted/60 px-2.5 text-left active:bg-surface-hover disabled:opacity-50"
                 >
-                  <IconGitBranch size={13} className="shrink-0" />
-                  <span className="min-w-0 max-w-[38vw] truncate font-mono text-content">
+                  <IconGitBranch size={15} className="shrink-0 text-accent" />
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs font-medium text-content">
                     {status.branch || t("ide.git.noBranches")}
                   </span>
-                  <IconChevronDown size={12} className="shrink-0 text-content-subtle" />
+                  {status.ahead > 0 && (
+                    <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-accent">
+                      <IconArrowUp size={11} />
+                      {status.ahead}
+                    </span>
+                  )}
+                  {status.behind > 0 && (
+                    <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-warning">
+                      <IconArrowDown size={11} />
+                      {status.behind}
+                    </span>
+                  )}
+                  <IconChevronDown size={14} className="shrink-0 text-content-subtle" />
                 </button>
-                {status.ahead > 0 && (
-                  <span
-                    className="flex shrink-0 items-center gap-0.5 text-accent"
-                    title={`领先远端 ${status.ahead} 个提交`}
-                  >
-                    <IconArrowUp size={11} /> {status.ahead}
-                  </span>
-                )}
-                {status.behind > 0 && (
-                  <span
-                    className="flex shrink-0 items-center gap-0.5 text-warning"
-                    title={`落后远端 ${status.behind} 个提交`}
-                  >
-                    <IconArrowDown size={11} /> {status.behind}
-                  </span>
-                )}
+                <button
+                  type="button"
+                  onClick={() => void refresh()}
+                  disabled={!!busy}
+                  aria-label={t("ide.git.refreshStatus")}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-edge bg-surface-muted/60 text-content-muted active:bg-surface-hover disabled:opacity-50"
+                >
+                  <IconRefresh size={16} />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => void pull()}
-                disabled={!!busy || !repoPath}
-                title="拉取远端更新"
-                className="flex h-9 shrink-0 items-center gap-1 rounded-lg border border-edge px-2.5 text-xs text-content-muted active:bg-surface-hover disabled:opacity-50"
-              >
-                {busy === "pull" ? (
-                  <IconLoader2 size={12} className="animate-spin" />
-                ) : (
-                  <IconArrowDown size={12} />
-                )}
-                拉取
-              </button>
-              <button
-                type="button"
-                onClick={() => void push()}
-                disabled={!!busy || !repoPath}
-                title="推送本地提交到远端"
-                className="flex h-9 shrink-0 items-center gap-1 rounded-lg border border-edge px-2.5 text-xs text-content-muted active:bg-surface-hover disabled:opacity-50"
-              >
-                {busy === "push" ? (
-                  <IconLoader2 size={12} className="animate-spin" />
-                ) : (
-                  <IconArrowUp size={12} />
-                )}
-                推送
-              </button>
-              <button
-                type="button"
-                onClick={() => void sync()}
-                disabled={!!busy || !repoPath}
-                title="拉取远端更新后推送本地提交"
-                className="flex h-9 shrink-0 items-center gap-1 rounded-lg border border-edge px-2.5 text-xs text-content-muted active:bg-surface-hover disabled:opacity-50"
-              >
-                {busy === "sync" ? (
-                  <IconLoader2 size={12} className="animate-spin" />
-                ) : (
-                  <IconArrowsExchange size={12} />
-                )}
-                同步
-              </button>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void pull()}
+                  disabled={!!busy || !repoPath}
+                  className="flex h-9 items-center justify-center gap-1 rounded-xl border border-edge bg-surface px-2 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-50"
+                >
+                  {busy === "pull" ? (
+                    <IconLoader2 size={13} className="animate-spin" />
+                  ) : (
+                    <IconArrowDown size={13} />
+                  )}
+                  {t("layout.mobile.gitPull")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void push()}
+                  disabled={!!busy || !repoPath}
+                  className="flex h-9 items-center justify-center gap-1 rounded-xl border border-edge bg-surface px-2 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-50"
+                >
+                  {busy === "push" ? (
+                    <IconLoader2 size={13} className="animate-spin" />
+                  ) : (
+                    <IconArrowUp size={13} />
+                  )}
+                  {t("layout.mobile.gitPush")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void sync()}
+                  disabled={!!busy || !repoPath}
+                  className="flex h-9 items-center justify-center gap-1 rounded-xl border border-edge bg-surface px-2 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-50"
+                >
+                  {busy === "sync" ? (
+                    <IconLoader2 size={13} className="animate-spin" />
+                  ) : (
+                    <IconArrowsExchange size={13} />
+                  )}
+                  {t("layout.mobile.gitSync")}
+                </button>
+              </div>
             </div>
           )}
 
-          {/* Discovery / no-repo empty states replace the whole working area —
-              the tabs, file list, and commit box are meaningless without a
-              repo. */}
           {reposLoading ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center text-xs text-content-subtle">
-              正在发现仓库…
+            <div className="flex min-h-0 flex-1 items-center justify-center text-sm text-content-subtle">
+              <IconLoader2 size={18} className="animate-spin" />
             </div>
           ) : repos.length === 0 ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs text-content-subtle">
-              此项目下未发现 Git 仓库
+            <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-content-subtle">
+              {t("layout.mobile.gitNoRepo")}
             </div>
           ) : (
             <>
-          {/* segmented control */}
-          <div className="mb-2 flex shrink-0 gap-1 rounded-lg bg-surface-muted p-1 text-xs">
-            <button
-              type="button"
-              onClick={() => setTab("changes")}
-              className={cn(
-                "flex-1 rounded px-2 py-2",
-                tab === "changes" ? "bg-surface text-content shadow-sm" : "text-content-muted",
-              )}
-            >
-              更改 {unstaged.length > 0 ? `(${unstaged.length})` : ""}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("staged")}
-              className={cn(
-                "flex-1 rounded px-2 py-2",
-                tab === "staged" ? "bg-surface text-content shadow-sm" : "text-content-muted",
-              )}
-            >
-              已暂存 {staged.length > 0 ? `(${staged.length})` : ""}
-            </button>
-          </div>
-
-          {/* file list */}
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {list.length === 0 ? (
-              <div className="p-6 text-center text-xs text-content-subtle">
-                {tab === "changes" ? "没有未暂存的更改" : "没有已暂存的更改"}
+              {/* Segmented control: Unstaged / Staged / History */}
+              <div className="mb-2 flex shrink-0 gap-1 rounded-xl bg-surface-muted p-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setTab("changes")}
+                  className={cn(
+                    "h-9 flex-1 rounded-lg px-2 font-medium",
+                    tab === "changes" ? "bg-surface text-content shadow-sm" : "text-content-muted",
+                  )}
+                >
+                  {t("layout.mobile.gitUnstaged")} {unstaged.length > 0 ? `(${unstaged.length})` : ""}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab("staged")}
+                  className={cn(
+                    "h-9 flex-1 rounded-lg px-2 font-medium",
+                    tab === "staged" ? "bg-surface text-content shadow-sm" : "text-content-muted",
+                  )}
+                >
+                  {t("layout.mobile.gitStaged")} {staged.length > 0 ? `(${staged.length})` : ""}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab("history")}
+                  className={cn(
+                    "h-9 flex-1 rounded-lg px-2 font-medium",
+                    tab === "history" ? "bg-surface text-content shadow-sm" : "text-content-muted",
+                  )}
+                >
+                  {t("layout.mobile.gitTabHistory")}
+                </button>
               </div>
-            ) : (
-              list.map((f) => {
-                const code = tab === "changes" ? f.workingTree : f.index;
-                return (
-                  <div key={f.path} className="flex items-center gap-2 border-b border-edge px-1 py-2">
-                    <span
-                      className={cn(
-                        "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold",
-                        STATUS_COLOR[code] ?? "bg-surface-hover text-content-muted",
-                      )}
-                    >
-                      {STATUS_LABEL[code] ?? "?"}
-                    </span>
+
+              {/* Bulk stage / unstage action bar */}
+              {tab === "changes" && unstaged.length > 0 && (
+                <div className="mb-1 flex shrink-0 items-center justify-end">
+                  <button
+                    type="button"
+                    onClick={stageAll}
+                    disabled={!!busy}
+                    className="rounded-lg px-2.5 py-1 text-xs font-medium text-accent active:bg-surface-hover disabled:opacity-40"
+                  >
+                    {t("layout.mobile.gitStageAll")} ({unstaged.length})
+                  </button>
+                </div>
+              )}
+              {tab === "staged" && staged.length > 0 && (
+                <div className="mb-1 flex shrink-0 items-center justify-end">
+                  <button
+                    type="button"
+                    onClick={unstageAll}
+                    disabled={!!busy}
+                    className="rounded-lg px-2.5 py-1 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-40"
+                  >
+                    {t("layout.mobile.gitUnstageAll")} ({staged.length})
+                  </button>
+                </div>
+              )}
+
+              {/* Body: file list or commit history */}
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                {tab === "history" ? (
+                  historyLoading ? (
+                    <div className="flex h-full items-center justify-center text-content-subtle">
+                      <IconLoader2 size={18} className="animate-spin" />
+                    </div>
+                  ) : commits.length === 0 ? (
+                    <div className="p-8 text-center text-sm text-content-subtle">
+                      {t("layout.mobile.gitNoHistory")}
+                    </div>
+                  ) : (
+                    commits.map((c) => {
+                      const isOpen = expandedCommit === c.hash;
+                      const detail = commitDetails[c.hash];
+                      return (
+                        <div key={c.hash} className="border-b border-edge/60 py-2">
+                          <button
+                            type="button"
+                            onClick={() => toggleCommitDetail(c.hash)}
+                            className="flex w-full items-start gap-2 rounded-lg px-1 py-1 text-left active:bg-surface-hover"
+                          >
+                            <span className="mt-0.5 shrink-0 rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10.5px] text-accent">
+                              {c.shortHash}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-[13px] font-medium text-content">
+                                {c.subject}
+                              </span>
+                              <span className="mt-0.5 block text-[11px] text-content-subtle">
+                                {c.author} · {formatRelativeTime(Date.parse(c.authoredAt) || Date.now())}
+                              </span>
+                            </span>
+                            <IconChevronDown
+                              size={15}
+                              className={cn(
+                                "mt-1 shrink-0 text-content-subtle transition-transform",
+                                isOpen && "rotate-180",
+                              )}
+                            />
+                          </button>
+                          {isOpen && (
+                            <div className="mt-1.5 rounded-xl bg-surface-muted/50 px-2.5 py-2 text-xs">
+                              {detail === undefined ? (
+                                <div className="flex items-center justify-center py-2 text-content-subtle">
+                                  <IconLoader2 size={14} className="animate-spin" />
+                                </div>
+                              ) : detail === null || detail.files.length === 0 ? (
+                                <div className="py-1 text-content-subtle">{t("layout.mobile.gitNoHistory")}</div>
+                              ) : (
+                                <div className="flex flex-col gap-1">
+                                  {detail.files.map((df) => (
+                                    <div key={df.path} className="flex items-center gap-2 font-mono text-[11.5px]">
+                                      <span className="w-4 shrink-0 text-center font-bold text-accent">
+                                        {df.status}
+                                      </span>
+                                      <span className="min-w-0 flex-1 truncate text-content-muted">
+                                        {df.path}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )
+                ) : list.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-content-subtle">
+                    {t("layout.mobile.gitClean")}
+                  </div>
+                ) : (
+                  list.map((f) => {
+                    const code = tab === "changes" ? f.workingTree : f.index;
+                    return (
+                      <div key={f.path} className="flex min-h-[46px] items-center gap-2 border-b border-edge/60 px-1 py-1.5">
+                        <span
+                          className={cn(
+                            "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold",
+                            STATUS_COLOR[code] ?? "bg-surface-hover text-content-muted",
+                          )}
+                        >
+                          {STATUS_LABEL[code] ?? "?"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setDiffPath({ path: f.path, staged: tab === "staged" })}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[13px] text-content active:opacity-70"
+                          title={f.path}
+                        >
+                          <IconFile size={14} className="shrink-0 text-content-subtle" />
+                          <span className="truncate">{f.path}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => (tab === "changes" ? void stage(f.path) : void unstage(f.path))}
+                          disabled={!!busy}
+                          className="h-9 shrink-0 rounded-xl border border-edge px-3 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-50"
+                        >
+                          {tab === "changes" ? t("layout.mobile.gitStage") : t("layout.mobile.gitUnstage")}
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Commit box — hidden on History tab */}
+              {tab !== "history" && (
+                <div className="shrink-0 border-t border-edge pt-2">
+                  <textarea
+                    ref={msgRef}
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                    placeholder={t("layout.mobile.gitCommitPlaceholder")}
+                    rows={1}
+                    className="mb-2 w-full resize-none overflow-hidden rounded-xl border border-input-edge bg-surface-muted px-3 py-2 text-sm leading-relaxed text-content outline-none focus:border-accent"
+                  />
+                  {commitGenModel && (
                     <button
                       type="button"
-                      onClick={() => setDiffPath({ path: f.path, staged: tab === "staged" })}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left text-xs text-content"
-                      title={f.path}
+                      onClick={() => (genLoading ? stopGenerate() : void generate())}
+                      disabled={!repoPath || staged.length === 0}
+                      className="mb-2 flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-edge px-2 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-40"
                     >
-                      <IconFile size={12} className="shrink-0 text-content-subtle" />
-                      <span className="truncate">{f.path}</span>
+                      {genLoading ? (
+                        <>
+                          <IconLoader2 size={14} className="animate-spin" />
+                          {t("ide.git.stopGenerate")}
+                        </>
+                      ) : (
+                        <>
+                          <IconSparkles size={14} />
+                          {t("ide.git.generateHint")}
+                        </>
+                      )}
+                    </button>
+                  )}
+                  {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void commit(false)}
+                      disabled={!!busy || staged.length === 0 || !message.trim()}
+                      className="flex h-10 flex-1 items-center justify-center gap-1 rounded-xl border border-edge px-2 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-50"
+                    >
+                      {busy === "commit" ? <IconLoader2 size={14} className="animate-spin" /> : <IconCheck size={14} />}
+                      {t("layout.mobile.gitCommit")}
                     </button>
                     <button
                       type="button"
-                      onClick={() => (tab === "changes" ? void stage(f.path) : void unstage(f.path))}
-                      disabled={!!busy}
-                      className="h-8 shrink-0 rounded-lg border border-edge px-3 text-[11px] text-content-muted active:bg-surface-hover disabled:opacity-50"
+                      onClick={() => void commit(true)}
+                      disabled={!!busy || staged.length === 0 || !message.trim()}
+                      className="flex h-10 flex-[1.4] items-center justify-center gap-1 rounded-xl bg-accent px-2 text-xs font-semibold text-surface active:opacity-85 disabled:opacity-40"
                     >
-                      {tab === "changes" ? "暂存" : "取消"}
+                      {busy === "commit+push" ? <IconLoader2 size={14} className="animate-spin" /> : <IconCheck size={14} />}
+                      {t("ide.git.commitAndPush")}
                     </button>
                   </div>
-                );
-              })
-            )}
-          </div>
-
-          {/* Commit message — single-row textarea that auto-grows. The
-              AI-generate action is a standalone full-width button BELOW the
-              input (not an absolute-positioned overlay): the overlay variant
-              sat inside the textarea's padding box, where phone browsers
-              frequently swallowed the tap (IME/long-press selection). Same
-              affordances as the desktop CommitBox — tap again to stop. */}
-          <div className="shrink-0 border-t border-edge pt-2">
-            <textarea
-              ref={msgRef}
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              placeholder="提交信息…"
-              rows={1}
-              className="mb-2 w-full resize-none overflow-hidden rounded-lg border border-input-edge bg-surface-muted px-2 py-1.5 text-xs leading-relaxed text-content outline-none focus:border-accent"
-            />
-            {commitGenModel && (
-              <button
-                type="button"
-                onClick={() => (genLoading ? stopGenerate() : void generate())}
-                disabled={!repoPath || staged.length === 0}
-                title={genLoading ? "停止生成" : "使用 AI 生成提交信息"}
-                aria-label={genLoading ? "停止生成" : "使用 AI 生成提交信息"}
-                className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-edge px-2 py-1.5 text-xs text-content-muted transition-colors hover:bg-surface-hover hover:text-accent disabled:opacity-40"
-              >
-                {genLoading ? (
-                  <>
-                    <IconLoader2 size={14} className="animate-spin" />
-                    停止生成
-                  </>
-                ) : (
-                  <>
-                    <IconSparkles size={14} />
-                    AI 生成提交信息
-                  </>
-                )}
-              </button>
-            )}
-            {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => void commit(false)}
-                disabled={!!busy || staged.length === 0 || !message.trim()}
-                className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-edge px-2 py-2.5 text-xs text-content-muted active:bg-surface-hover disabled:opacity-50"
-              >
-                {busy === "commit" ? <IconLoader2 size={12} className="animate-spin" /> : <IconCheck size={12} />}
-                提交
-              </button>
-              <button
-                type="button"
-                onClick={() => void commit(true)}
-                disabled={!!busy || staged.length === 0 || !message.trim()}
-                className="flex flex-[1.4] items-center justify-center gap-1 rounded-lg bg-accent px-2 py-2.5 text-xs font-semibold text-surface disabled:opacity-40"
-              >
-                {busy === "commit+push" ? <IconLoader2 size={12} className="animate-spin" /> : <IconCheck size={12} />}
-                提交并推送
-              </button>
-            </div>
-          </div>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -714,15 +861,16 @@ function BranchSheet({
     ? filtered.local.length + filtered.remote.length + filtered.tags.length
     : 0;
 
+  useMobileBackHandler(true, onClose);
   return (
     <div className="fixed inset-0 z-50">
       <button
         type="button"
-        aria-label="关闭"
-        className="absolute inset-0 bg-black/40"
+        aria-label={t("layout.mobile.close")}
+        className="absolute inset-0 bg-black/45"
         onClick={onClose}
       />
-      <div className="absolute inset-x-0 bottom-0 flex max-h-[78vh] flex-col rounded-t-2xl border-t border-edge bg-surface-muted shadow-2xl">
+      <div className="pb-safe-3 absolute inset-x-0 bottom-0 flex max-h-[82dvh] flex-col rounded-t-3xl border-t border-edge bg-surface-muted shadow-2xl">
         <div className="flex justify-center pb-1 pt-2">
           <span className="h-1 w-8 rounded-full bg-edge" />
         </div>
@@ -933,8 +1081,11 @@ function DiffOverlay({
   file: { path: string; staged: boolean };
   onClose: () => void;
 }) {
+  const { t } = useI18n();
+  useMobileBackHandler(true, onClose);
   const [patch, setPatch] = useState("");
   const [loading, setLoading] = useState(true);
+  const [wrap, setWrap] = useState(false);
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -952,27 +1103,41 @@ function DiffOverlay({
   }, [repoPath, file.path, file.staged]);
   const rows = useMemo(() => parsePatch(patch), [patch]);
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-surface">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-edge px-2">
+    <div className="pt-safe fixed inset-0 z-50 flex flex-col bg-surface">
+      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
         <button
           type="button"
           onClick={onClose}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-content-muted hover:bg-surface-muted"
-          aria-label="关闭"
+          className="flex h-10 shrink-0 items-center gap-0.5 rounded-xl px-2 text-sm text-content-muted active:bg-surface-hover"
+          aria-label={t("layout.mobile.back")}
         >
-          <IconX size={16} />
+          <IconChevronLeft size={19} />
+          <span>{t("layout.mobile.back")}</span>
         </button>
-        <div className="min-w-0 flex-1 truncate text-center font-mono text-xs text-content">
+        <div className="min-w-0 flex-1 truncate px-1 text-center font-mono text-xs font-medium text-content">
           {file.path}
         </div>
-        <span className="w-8" />
+        <button
+          type="button"
+          onClick={() => setWrap((w) => !w)}
+          className={cn(
+            "h-8 shrink-0 rounded-lg border px-2 text-[11px] font-medium active:bg-surface-hover",
+            wrap ? "border-accent/50 bg-accent/10 text-accent" : "border-edge bg-surface text-content-muted",
+          )}
+        >
+          {wrap ? t("layout.mobile.filesWrapOn") : t("layout.mobile.filesWrapOff")}
+        </button>
       </div>
       {loading ? (
-        <div className="flex flex-1 items-center justify-center text-xs text-content-subtle">加载中…</div>
+        <div className="flex flex-1 items-center justify-center text-content-subtle">
+          <IconLoader2 size={18} className="animate-spin" />
+        </div>
       ) : rows.length === 0 ? (
-        <div className="flex flex-1 items-center justify-center text-xs text-content-subtle">(无差异)</div>
+        <div className="flex flex-1 items-center justify-center text-sm text-content-subtle">
+          {t("layout.mobile.gitClean")}
+        </div>
       ) : (
-        <PatchRows rows={rows} />
+        <PatchRows rows={rows} wrap={wrap} />
       )}
     </div>
   );

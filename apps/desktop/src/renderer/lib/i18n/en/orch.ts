@@ -24,6 +24,8 @@ export const en = {
   "orch.panel.merge": "Merge back to main checkout",
   "orch.panel.merging": "Merging…",
   "orch.panel.mergeFailed": "Merge failed",
+  "orch.panel.mergeSuccess": "Task {id} merged back to main checkout",
+  "orch.panel.createManual": "New run",
   "orch.panel.openWorker": "Open worker",
   "orch.panel.workerReport": "Worker report",
   "orch.panel.noReport": "(no report)",
@@ -79,14 +81,21 @@ export const en = {
   "orch.menu.pickAgent": "Pick agent",
   // ── Composer ──
   "orch.composer.auto": "Auto-orchestrate",
-  "orch.composer.autoOn": "When on, sent ideas are decomposed into a task canvas inside this session (full conversation context — iterate by replying)",
+  "orch.composer.autoOn": "When on, sent ideas are decomposed into a task canvas inside this session (full conversation context — revise in place)",
+  "orch.composer.autoUnsupported": "Current backend does not support auto-decomposition. Create tasks manually in the Orchestration panel or switch to Claude / Pi / Antigravity.",
   "orch.composer.send": "Send",
   // ── Canvas (auto-orchestration flow) ──
   "orch.canvas.inputLocked": "Orchestration running — input in this session is paused until it finishes",
   "orch.attend.banner": "{n} orchestration item(s) awaiting you — click to handle",
   "orch.attend.collapse": "Collapse",
+  "orch.attend.showDetail": "Show parameters",
+  "orch.attend.hideDetail": "Hide parameters",
   "orch.canvas.flowFailed": "Failed to create the orchestration run",
-  "orch.canvas.decomposed": "Decomposed into {n} tasks. Click a node to configure its agent / model / brief / dependencies on the right, then hit Run on the canvas.",
+  "orch.canvas.decomposed": "Decomposed into {n} tasks. Click a node to configure its model / brief / dependencies on the right, then hit Run on the canvas.",
+  "orch.canvas.revised": "Updated the planning canvas in place ({n} tasks). Review and hit Run when ready.",
+  "orch.canvas.revise": "Revise with AI",
+  "orch.canvas.reviseHint": "Re-enable Auto-orchestrate and describe your changes below to revise this canvas in place",
+  "orch.canvas.reviseReady": "Auto-orchestrate enabled — describe your changes below to update this canvas in place",
   // ── Orchestrator plan tool card (in-session decompose turn) ──
   "orch.tool.submitTitle": "Submit task graph",
   "orch.tool.taskCount": "{n} tasks",
@@ -121,7 +130,21 @@ export const en = {
   "orch.synth.goal": "🎯 Goal",
   "orch.synth.tasks": "📦 Task outputs",
   "orch.synth.files": "🗂 Artifacts / modified files",
+  "orch.synth.worktrees": "🌿 Isolated worktrees to merge",
   "orch.synth.noSummary": "(no summary)",
+  // ── Worktree isolation policy ──
+  "orch.worktree.hint": "Workspace isolation policy: whether parallel tasks run in isolated git worktrees to avoid write conflicts",
+  "orch.worktree.settingTitle": "Default workspace isolation",
+  "orch.worktree.settingDesc": "Default isolation mode for new orchestration runs (can still be overridden per canvas before running):",
+  "orch.worktree.auto": "Auto isolate",
+  "orch.worktree.autoDesc": "Automatically creates isolated git worktrees when parallel tasks exist; single or serial chains stay in the main checkout.",
+  "orch.worktree.alwaysNew": "Isolated worktrees",
+  "orch.worktree.alwaysNewDesc": "Every non-review task runs in its own git worktree branch and can be merged back after completion.",
+  "orch.worktree.activeOnly": "Shared local dir",
+  "orch.worktree.activeOnlyDesc": "All tasks run in the active project checkout — best for read-only research or disjoint file edits.",
+  // ── Manual run creation ──
+  "orch.manual.defaultTitle": "Manual orchestration",
+  "orch.manual.starterSpec": "Describe the task goal, constraints, and acceptance criteria",
 
   // ── Node detail (right-panel orch tab) ──
   "orch.node.backToOverview": "Back to overview",
@@ -162,7 +185,7 @@ export const en = {
   "orch.node.backToList": "Back to runs list",
   "orch.node.overviewEmpty": "No runs in this session yet. Turn on auto-orchestration next to the composer and send an idea to start.",
   "orch.node.taskList": "Tasks (click for details)",
-  "orch.node.rules": "Wave dispatch by deps (concurrency unbounded) · over-budget pauses with a decision gate",
+  "orch.node.rules": "Wave dispatch by deps · upstream summaries & files pass automatically · 3 consecutive failures trip a decision gate",
   "orch.panel.rules": "Dispatch rules",
 
   // ── Inline worker console on the canvas (live process output of running tasks) ──

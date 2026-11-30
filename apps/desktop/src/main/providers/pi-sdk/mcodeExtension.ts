@@ -96,6 +96,7 @@ import {
   browserScript,
 } from "@main/browser/agentBrowserTools.js";
 import { gateBrowserNavigation } from "@main/browser/domainGate.js";
+import { executeOrchSubmitPlan, ORCH_PLAN_TOOL_NAME } from "@main/orchestrator/planTool.js";
 
 /** Pi's write/edit tools carry their target path in the `path` field (unlike
  *  Claude's `file_path`). Both schemas are `{ path, ... }`. */
@@ -238,6 +239,10 @@ export interface CreateMcodeExtensionOptions {
    *  built-in system-prompt section. Read per-turn by the provider (the
    *  extension is rebuilt each turn), null when unset/blank. */
   customPrompt: string | null;
+  /** Orchestration planning mode: register `orch_submit_plan` tool and inject
+   *  the planner system prompt nudge for this turn. */
+  orchestrationPlanning?: boolean;
+  orchPlanNudge?: string | null;
   /** Enable the `task` tool (in-process subagents via piSubagentRunner).
    *  Child sessions get their own extension instance with this FALSE —
    *  delegation is one level deep, like Claude's Task tool. */
@@ -296,10 +301,17 @@ export function createMcodeExtension(opts: CreateMcodeExtensionOptions): InlineE
           registerBrowserTools(pi, { ctx, sessionId, projectPath, turnNumber });
         }
         registerPlanModeTools(pi, { ctx, sessionId, planMode });
+        if (opts.orchestrationPlanning) {
+          registerOrchSubmitPlanTool(pi, sessionId);
+        }
         if (opts.allowSubagents) {
           registerSubagentTool(pi, opts);
         }
-        registerSystemPromptInjector(pi, { browserToolsEnabled, customPrompt });
+        registerSystemPromptInjector(pi, {
+          browserToolsEnabled,
+          customPrompt,
+          orchPlanNudge: opts.orchestrationPlanning ? (opts.orchPlanNudge ?? null) : null,
+        });
       },
     };
 }
@@ -410,7 +422,8 @@ function registerToolCallGuard(
       toolName === "EnterPlanMode" ||
       toolName === "ExitPlanMode" ||
       toolName === "AskUserQuestion" ||
-      toolName === "task"
+      toolName === "task" ||
+      toolName === ORCH_PLAN_TOOL_NAME
     ) {
       return;
     }
@@ -1191,7 +1204,7 @@ const PLAN_MODE_PROMPT = [
  */
 function registerSystemPromptInjector(
   pi: ExtensionAPI,
-  deps: { browserToolsEnabled: boolean; customPrompt: string | null },
+  deps: { browserToolsEnabled: boolean; customPrompt: string | null; orchPlanNudge?: string | null },
 ): void {
   pi.on(
     "before_agent_start",
@@ -1202,12 +1215,8 @@ function registerSystemPromptInjector(
         SCHEDULED_TASK_PROPOSAL_NUDGE,
         ASK_NATIVE_TOOL_PROMPT,
         PLAN_MODE_PROMPT,
-        // Advertise the browser tools only when they are actually registered
-        // (MCP panel's built-in switch) — otherwise the model would call
-        // tools that don't exist.
         ...(deps.browserToolsEnabled ? [browserToolsUsagePrompt()] : []),
-        // User's custom prompt last (settings → 编排) — null/blank injects
-        // nothing (joinPromptSections filters empties).
+        ...(deps.orchPlanNudge ? [deps.orchPlanNudge] : []),
         ...(deps.customPrompt ? [deps.customPrompt] : []),
       );
       const next = base ? `${base}\n\n${injected}` : injected;
@@ -1398,6 +1407,43 @@ function registerSubagentTool(pi: ExtensionAPI, opts: CreateMcodeExtensionOption
         content: [{ type: "text", text: r.text || "(子代理无输出)" }],
         details: {},
         ...(r.isError ? { isError: true } : {}),
+      };
+    },
+  });
+}
+
+/** 编排规划提交工具：仅在自动编排规划回合注册，与 Claude/Antigravity HTTP MCP
+ *  共用 `executeOrchSubmitPlan` 内核（钳制 → 创建或就地修订 planning run）。 */
+function registerOrchSubmitPlanTool(pi: ExtensionAPI, sessionId: string): void {
+  pi.registerTool({
+    name: ORCH_PLAN_TOOL_NAME,
+    label: "Submit Orchestration Plan",
+    description:
+      "提交编排任务图(任务 DAG)。结合会话上下文产出完整的任务列表:每个任务给简报+依赖+执行配置;id 自动编号(t1..tN,deps 按此引用)。若当前会话已有未启动的画布则就地更新,提交后等待用户在画布上确认,不会立即执行。",
+    promptSnippet: `${ORCH_PLAN_TOOL_NAME}: submit or revise the orchestration task DAG`,
+    parameters: Type.Object({
+      goal: Type.String({ description: "总体目标(结合会话上下文完整转述)" }),
+      tasks: Type.Array(
+        Type.Object({
+          spec: Type.String({ description: "任务简报:目标、约束、产物路径、验收标准" }),
+          deps: Type.Optional(Type.Array(Type.String(), { description: "依赖的任务编号列表(t1..tN)" })),
+          providerId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+          model: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+          customModelId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+          effort: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+          permissionMode: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+          tags: Type.Optional(Type.Array(Type.String())),
+          reviewOf: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+          variantGroup: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+        }),
+        { description: "任务列表" },
+      ),
+    }),
+    async execute(_toolCallId, params) {
+      const receipt = await executeOrchSubmitPlan(sessionId, params as Record<string, unknown>);
+      return {
+        content: [{ type: "text", text: receipt }],
+        details: {},
       };
     },
   });

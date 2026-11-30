@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { cn } from "@renderer/lib/cn.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { IconCheck, IconChevronDown, IconLock, IconSettings } from "@renderer/lib/icons.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
@@ -274,21 +275,27 @@ export function ProviderDropdown({
                 </Menu.Item>
               );
             })}
-            {/* Manage entry → Settings → Agent Runtimes (install / update). */}
+            {/* Manage entry → Settings → Agent Runtimes (desktop only). */}
             <div className="mx-3 my-1 border-t border-edge" />
-            <Menu.Item
-              className={cn(
-                "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] outline-none select-none",
-                "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
-              )}
-              onClick={() => {
-                setOpen(false);
-                setSettingsOpen(true, "runtimes");
-              }}
-            >
-              <IconSettings size={14} className="shrink-0" />
-              <span className="truncate">{t("chat.provider.manage")}</span>
-            </Menu.Item>
+            {isElectron ? (
+              <Menu.Item
+                className={cn(
+                  "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] outline-none select-none",
+                  "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
+                )}
+                onClick={() => {
+                  setOpen(false);
+                  setSettingsOpen(true, "runtimes");
+                }}
+              >
+                <IconSettings size={14} className="shrink-0" />
+                <span className="truncate">{t("chat.provider.manage")}</span>
+              </Menu.Item>
+            ) : (
+              <div className="px-3 py-2 text-[11px] text-content-subtle">
+                {t("layout.mobile.desktopOnlyManage")}
+              </div>
+            )}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>

@@ -2,7 +2,6 @@ import { memo, useState, useEffect, useRef, useLayoutEffect } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { Dialog } from "@renderer/components/ui/dialog.js";
-import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import {
   IconCheck,
   IconCopy,
@@ -88,7 +87,6 @@ export const MermaidBlock = memo(function MermaidBlock({
 
   // Fullscreen lightbox dialog state
   const [lightboxOpen, setLightboxOpen] = useState(false);
-  useSuppressBrowserView(lightboxOpen);
 
   // Collapse / expand handling for long diagrams or code
   const [expanded, setExpanded] = useState(false);
@@ -280,25 +278,27 @@ export const MermaidBlock = memo(function MermaidBlock({
         )}
       </div>
 
-      {/* Fullscreen Lightbox Dialog */}
+      {/* Fullscreen Lightbox Dialog — matches MarkdownTable modal positioning */}
       <Dialog.Root open={lightboxOpen} onOpenChange={setLightboxOpen}>
         <Dialog.Portal>
-          <Dialog.Backdrop className="!top-0 !bg-black/85 !backdrop-blur-md" />
-          <Dialog.Popup className="fixed inset-4 z-50 flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-surface shadow-2xl backdrop-blur-xl md:inset-8">
-            <div className="flex h-11 shrink-0 items-center justify-between border-b border-edge/60 bg-surface-muted/40 px-4">
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-xs font-semibold text-content">mermaid</span>
-                <span className="text-xs text-content-muted">· {t("chatStream.mermaid.fullscreen")}</span>
+          <Dialog.Backdrop />
+          <Dialog.Popup className="top-[calc(50%+1.25rem)] flex max-h-[calc(100vh-5rem)] min-h-[60vh] w-[min(92vw,1400px)] max-w-[92vw] flex-col overflow-hidden">
+            <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-edge/70 bg-surface-card-header px-4">
+              <div className="flex min-w-0 items-center gap-2">
+                <Dialog.Title className="font-mono">mermaid</Dialog.Title>
+                <span className="truncate text-xs text-content-subtle">
+                  · {t("chatStream.mermaid.fullscreen")}
+                </span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <CopyBtn text={rawCode.replace(/\n$/, "")} />
-                <Dialog.Close />
+                <Dialog.Close className="static" />
               </div>
             </div>
-            <div className="flex flex-1 items-center justify-center overflow-auto bg-surface/30 p-6">
+            <div className="flex-1 overflow-auto p-6">
               {svg && (
                 <div
-                  className="flex max-h-full max-w-full justify-center overflow-auto [&_svg]:max-w-full [&_svg]:h-auto"
+                  className="flex min-h-full w-full items-center justify-center [&_svg]:h-auto [&_svg]:max-w-full"
                   dangerouslySetInnerHTML={{ __html: svg }}
                 />
               )}

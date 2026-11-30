@@ -1,6 +1,8 @@
 import { useSessionStore, EMPTY_USAGE } from "@renderer/stores/sessionStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { IconChartBar } from "@renderer/lib/icons.js";
+import { isElectron } from "@renderer/lib/platform.js";
+import { cn } from "@renderer/lib/cn.js";
+import { IconChartBar, IconSparkles } from "@renderer/lib/icons.js";
 import { ModelDropdown } from "./ModelDropdown.js";
 import { PermissionChip } from "./EffortPermissionControl.js";
 import { ContextRing } from "./ContextRing.js";
@@ -88,12 +90,38 @@ export function ComposerToolbar({
   const providers = useSessionStore((s) => s.providers);
   const caps = providers.find((p) => p.id === providerId)?.capabilities;
   const hasPerm = (caps?.permissionModes?.length ?? 0) > 0;
+  const orchAuto = useSessionStore((s) => !!s.orchAutoBySession[sessionId]);
+  const setOrchAuto = useSessionStore((s) => s.setOrchAuto);
+  const supportsOrchPlanning = caps ? Boolean(caps.supportsOrchestrationPlanning) : true;
+  const orchActive = orchAuto && supportsOrchPlanning;
 
   if (layout === "row") {
     return (
       <div className="flex w-72 flex-col items-stretch gap-0.5">
         <ModelDropdown layout="row" />
         <PermissionChip layout="row" />
+        {isElectron && (
+          <button
+            type="button"
+            disabled={!supportsOrchPlanning}
+            onClick={() => setOrchAuto(sessionId, !orchAuto)}
+            title={supportsOrchPlanning ? t("orch.composer.autoOn") : t("orch.composer.autoUnsupported")}
+            className={cn(
+              "flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors",
+              !supportsOrchPlanning
+                ? "cursor-not-allowed text-content-subtle opacity-50"
+                : orchActive
+                  ? "bg-accent/12 text-accent"
+                  : "text-content-muted hover:bg-surface-hover hover:text-content",
+            )}
+          >
+            <span className="flex items-center gap-2">
+              <IconSparkles size={14} className="shrink-0 opacity-80" />
+              {t("orch.composer.auto")}
+            </span>
+            <span className="text-[11px]">{orchActive ? "ON" : "OFF"}</span>
+          </button>
+        )}
         {contextSnapshot && (
           <div className="mt-1 flex items-center justify-between gap-2 border-t border-edge/60 px-2.5 pt-2">
             <span className="flex items-center gap-2 text-[13px] font-medium text-content-muted">
@@ -107,11 +135,7 @@ export function ComposerToolbar({
     );
   }
 
-  // The mini pill: attach → model(+effort) → permission → ring, each a
-  // separately-clickable segment behind a hairline divider. The attach and
-  // ring segments never collapse (the + and the ring must stay visible at
-  // every width); labels collapse under `compact` via CSS grid shells keyed
-  // off data-compact.
+  // The mini pill: attach → model(+effort) → permission → orch → ring
   const hasAttach = !!onPickFiles && !!onPickImages && !!onSlashCommand;
   return (
     <div className="composer-minipill" data-compact={compact ? "1" : "0"}>
@@ -132,6 +156,25 @@ export function ComposerToolbar({
         <>
           <span className="composer-minipill-mid" aria-hidden />
           <PermissionChip layout="pill" />
+        </>
+      )}
+      {isElectron && (
+        <>
+          <span className="composer-minipill-mid" aria-hidden />
+          <button
+            type="button"
+            className="composer-minipill-seg"
+            data-active={orchActive ? "1" : undefined}
+            aria-pressed={orchActive}
+            disabled={!supportsOrchPlanning}
+            onClick={() => setOrchAuto(sessionId, !orchAuto)}
+            title={supportsOrchPlanning ? t("orch.composer.autoOn") : t("orch.composer.autoUnsupported")}
+          >
+            <IconSparkles size={13} className="shrink-0" />
+            <span className="composer-lblwrap">
+              <span>{t("orch.composer.auto")}</span>
+            </span>
+          </button>
         </>
       )}
       {contextSnapshot && (

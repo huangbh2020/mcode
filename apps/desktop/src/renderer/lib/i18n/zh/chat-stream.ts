@@ -81,6 +81,8 @@ export const zh = {
   "chatStream.editGroup.changeIndex": "修改 #{n}",
   "chatStream.readGroup.readIndex": "读取 #{n}",
   "chatStream.bashGroup.runIndex": "运行 #{n}",
+  "chatStream.toolGroup.callCount": "{n} 次",
+  "chatStream.toolGroup.callIndex": "调用 #{n}",
   "chatStream.fileGroup.fileCount": "{n} 个文件",
   "chatStream.fileGroup.previewMore": "{names} 等",
   "chatStream.fileGroup.previewSep": "、",
@@ -127,6 +129,10 @@ export const zh = {
   "chatStream.copyCode": "复制代码",
   "chatStream.code.expand": "展开",
   "chatStream.code.collapse": "收起",
+  "chatStream.table.expand": "弹框查看",
+  "chatStream.table.copy": "复制表格",
+  "chatStream.table.dialogTitle": "表格详情",
+  "chatStream.table.dimensions": "{rows} 行 × {cols} 列",
 
   // ── FileLink ──
   "chatStream.fileLink.clickToOpen": "点击打开文件",

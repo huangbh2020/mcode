@@ -56,6 +56,11 @@ export interface ProviderCapabilities {
    *  only offers the legacy tail-only edit (GUI truncation without provider
    *  context rewind) on the LAST user message, and hides retract entirely. */
   supportsConversationRevision?: boolean;
+  /** Whether this provider supports in-session orchestration planning
+   *  (injecting the planner system prompt + `orch_submit_plan` tool when the
+   *  user turns on 自动编排). Providers with false/absent still work as
+   *  orchestration workers and can be scheduled on manually created runs. */
+  supportsOrchestrationPlanning?: boolean;
 }
 
 /** A selectable option for a provider's thinking-level / effort picker. */

@@ -99,9 +99,12 @@ export function onAuthLost(cb: () => void): () => void {
   };
 }
 
-/** Drop the local device token — back to the pairing gate. Notifies
- *  `onAuthLost` subscribers so the shell can re-show the pairing screen. */
+/** Drop the local device token — back to the pairing gate. Closes any active
+ *  SSE stream first so re-pairing opens a fresh authenticated stream instead
+ *  of keeping the stale EventSource singleton alive. Notifies `onAuthLost`
+ *  subscribers so the shell can re-show the pairing screen. */
 export function clearAuth(): void {
+  closeSse("idle");
   try {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(ENDPOINT_KEY);
@@ -378,19 +381,197 @@ function unsupportedNamespace(path: string): unknown {
   });
 }
 
-/* ────────────────────────── SSE event bus ────────────────────────── */
+/* ────────────────────────── SSE event bus & connection state ────────────────────────── */
+
+export type MobileConnectionState = "idle" | "connecting" | "connected" | "reconnecting" | "offline";
+
+export interface MobileConnectionSnapshot {
+  state: MobileConnectionState;
+  lastHeartbeatAt: number | null;
+  reconnectAttempt: number;
+}
 
 type RuntimeSubscriber = (e: RuntimeEvent) => void;
+type ConnectionSubscriber = (snap: MobileConnectionSnapshot) => void;
+
 const runtimeSubscribers = new Set<RuntimeSubscriber>();
+const connectionSubscribers = new Set<ConnectionSubscriber>();
+
+/** Server emits `event: ping` every 15s; 38s silence (~2.5 missed beats)
+ *  means the TCP link is likely half-open and needs an explicit teardown +
+ *  reconnect (browsers often take minutes to notice a dead mobile NAT socket). */
+const SSE_WATCHDOG_MS = 38_000;
+const SSE_RECONNECT_BASE_MS = 1_500;
+const SSE_RECONNECT_MAX_MS = 10_000;
+
 let sse: EventSource | null = null;
+let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let connectionSnap: MobileConnectionSnapshot = {
+  state: "idle",
+  lastHeartbeatAt: null,
+  reconnectAttempt: 0,
+};
+
+function publishConnectionState(patch: Partial<MobileConnectionSnapshot>): void {
+  const next: MobileConnectionSnapshot = { ...connectionSnap, ...patch };
+  if (
+    next.state === connectionSnap.state &&
+    next.lastHeartbeatAt === connectionSnap.lastHeartbeatAt &&
+    next.reconnectAttempt === connectionSnap.reconnectAttempt
+  ) {
+    return;
+  }
+  connectionSnap = next;
+  for (const fn of connectionSubscribers) {
+    try {
+      fn(next);
+    } catch {
+      // ignore subscriber errors
+    }
+  }
+}
+
+export function getMobileConnectionSnapshot(): MobileConnectionSnapshot {
+  return connectionSnap;
+}
+
+export function onMobileConnectionState(cb: ConnectionSubscriber): () => void {
+  connectionSubscribers.add(cb);
+  cb(connectionSnap);
+  return () => {
+    connectionSubscribers.delete(cb);
+  };
+}
+
+function clearSseTimers(): void {
+  if (watchdogTimer) {
+    clearTimeout(watchdogTimer);
+    watchdogTimer = null;
+  }
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function closeSse(nextState: MobileConnectionState): void {
+  clearSseTimers();
+  if (sse) {
+    try {
+      sse.close();
+    } catch {
+      // ignore
+    }
+    sse = null;
+  }
+  publishConnectionState({ state: nextState, reconnectAttempt: nextState === "idle" ? 0 : connectionSnap.reconnectAttempt });
+}
+
+function armWatchdog(): void {
+  if (watchdogTimer) clearTimeout(watchdogTimer);
+  watchdogTimer = setTimeout(() => {
+    // Heartbeat missed — force teardown & reconnect so half-open mobile NAT
+    // connections recover immediately instead of hanging forever.
+    scheduleSseReconnect(true);
+  }, SSE_WATCHDOG_MS);
+}
+
+function scheduleSseReconnect(immediate = false): void {
+  if (runtimeSubscribers.size === 0 || !readAuth().token) {
+    closeSse("idle");
+    return;
+  }
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    closeSse("offline");
+    return;
+  }
+  const attempt = immediate ? 0 : connectionSnap.reconnectAttempt + 1;
+  closeSse("reconnecting");
+  publishConnectionState({ state: "reconnecting", reconnectAttempt: attempt });
+  const delay = immediate
+    ? 0
+    : Math.min(SSE_RECONNECT_BASE_MS * Math.pow(2, Math.max(0, attempt - 1)), SSE_RECONNECT_MAX_MS);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    ensureSse();
+  }, delay);
+}
+
+/** Force an immediate SSE reconnect (used by the offline/reconnecting banner
+ *  button and by foreground/online wakeups). */
+export function reconnectMobileSse(): void {
+  if (runtimeSubscribers.size === 0 || !readAuth().token) return;
+  scheduleSseReconnect(true);
+}
+
+/** Called when the phone tab returns to foreground or regains network:
+ *  rebuilds the stream if closed, offline, or stale past one heartbeat window. */
+export function notifyMobileForegroundWake(): void {
+  if (runtimeSubscribers.size === 0 || !readAuth().token) return;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    closeSse("offline");
+    return;
+  }
+  const now = Date.now();
+  const stale =
+    !sse ||
+    sse.readyState !== EventSource.OPEN ||
+    connectionSnap.state !== "connected" ||
+    (connectionSnap.lastHeartbeatAt !== null && now - connectionSnap.lastHeartbeatAt > 20_000);
+  if (stale) {
+    scheduleSseReconnect(true);
+  }
+}
+
+export function notifyMobileOffline(): void {
+  if (runtimeSubscribers.size === 0) return;
+  closeSse("offline");
+}
 
 function ensureSse(): void {
   if (sse) return;
   const { token } = readAuth();
   if (!token) return;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    publishConnectionState({ state: "offline" });
+    return;
+  }
+  publishConnectionState({
+    state: connectionSnap.reconnectAttempt > 0 ? "reconnecting" : "connecting",
+  });
   const es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
   sse = es;
+  armWatchdog();
+
+  es.onopen = () => {
+    if (sse !== es) return;
+    armWatchdog();
+    publishConnectionState({
+      state: "connected",
+      lastHeartbeatAt: Date.now(),
+      reconnectAttempt: 0,
+    });
+  };
+
+  es.addEventListener("ping", () => {
+    if (sse !== es) return;
+    armWatchdog();
+    publishConnectionState({
+      state: "connected",
+      lastHeartbeatAt: Date.now(),
+      reconnectAttempt: 0,
+    });
+  });
+
   es.onmessage = (ev) => {
+    if (sse !== es) return;
+    armWatchdog();
+    publishConnectionState({
+      state: "connected",
+      lastHeartbeatAt: Date.now(),
+      reconnectAttempt: 0,
+    });
     try {
       const parsed = JSON.parse(ev.data as string) as { sessionId: string; event: RuntimeEvent };
       for (const fn of runtimeSubscribers) fn(parsed.event);
@@ -398,9 +579,13 @@ function ensureSse(): void {
       // malformed frame — ignore
     }
   };
-  // onerror is intentionally empty: EventSource auto-reconnects (transient
-  // Wi-Fi blips are common on phones). A hard 401 (revoked device) surfaces
-  // on the next RPC, which clears the token and returns the user to pairing.
+
+  es.onerror = () => {
+    if (sse !== es) return;
+    // Close explicitly and manage backoff ourselves so we have deterministic
+    // connection state transitions + watchdog recovery.
+    scheduleSseReconnect(false);
+  };
 }
 
 function subscribeRuntime(fn: RuntimeSubscriber): () => void {
@@ -408,6 +593,9 @@ function subscribeRuntime(fn: RuntimeSubscriber): () => void {
   ensureSse();
   return () => {
     runtimeSubscribers.delete(fn);
+    if (runtimeSubscribers.size === 0) {
+      closeSse("idle");
+    }
   };
 }
 
@@ -505,7 +693,9 @@ async function writeImageWeb(input: { dataUrl: string }): Promise<{ ok: boolean;
 
 const claude: Api["claude"] = {
   startSession: (input) => rpc("claude:startSession", input),
-  listSideChats: (input) => rpc("claude:listSideChats", input),
+  // Side chats are a desktop right-panel surface; return an empty list so
+  // shared store hydration never fires a 404 on mobile.
+  listSideChats: () => Promise.resolve({ sessions: [] }),
   sendTurn: (input) => rpc("claude:sendTurn", input),
   interrupt: (input) => rpc("claude:interrupt", input),
   stopTask: (input) => rpc("claude:stopTask", input),
@@ -632,8 +822,9 @@ const file: Api["file"] = {
   // The PDF preview pane is desktop-only (no phone-shell editor), and the
   // asset reader resolves the local pdfjs-dist install — meaningless over HTTP.
   readPdfjsAsset: () => webUnsupported("file.readPdfjsAsset"),
-  // Attachment-card view gating is a desktop main-process containment check.
-  isViewable: () => webUnsupported("file.isViewable"),
+  // Attachment-card view gating is a desktop main-process containment check;
+  // degrade cleanly instead of throwing an unhandled rejection on mobile.
+  isViewable: () => Promise.resolve({ viewable: false }),
   pickImages: () => pickImagesWeb(),
   listDir: (input) => rpc("file:listDir", input),
   search: (input) => rpc("file:search", input),
@@ -661,8 +852,8 @@ const git: Api["git"] = {
   discard: () => webUnsupported("git.discard"),
   generateCommitMessage: (input) => rpc("git:generateCommitMessage", input),
   cancelGenerateCommitMessage: (input) => rpc("git:cancelGenerateCommitMessage", input),
-  log: () => webUnsupported("git.log"),
-  showCommit: () => webUnsupported("git.showCommit"),
+  log: (input) => rpc("git:log", input),
+  showCommit: (input) => rpc("git:showCommit", input),
   showFile: () => webUnsupported("git.showFile"),
   listBranches: (input) => rpc("git:listBranches", input),
   checkout: (input) => rpc("git:checkout", input),
@@ -701,6 +892,16 @@ const voice: Api["voice"] = {
 const theme: Api["theme"] = {
   get: () => themeGet(),
   set: (input) => themeSet(input),
+};
+
+const runtimes: Api["runtimes"] = {
+  list: () => webUnsupported("runtimes.list"),
+  checkUpdates: () => webUnsupported("runtimes.checkUpdates"),
+  install: () => webUnsupported("runtimes.install"),
+  installLocal: () => webUnsupported("runtimes.installLocal"),
+  remove: () => webUnsupported("runtimes.remove"),
+  rollback: () => webUnsupported("runtimes.rollback"),
+  claudeCli: (input) => rpc("runtimes:claudeCli", input),
 };
 
 const shell: Api["shell"] = {
@@ -776,6 +977,7 @@ export function createWebApi(): Api {
     setting,
     voice,
     theme,
+    runtimes,
     shell,
     clipboardFile,
     claudeHealthCheck: (): Promise<{

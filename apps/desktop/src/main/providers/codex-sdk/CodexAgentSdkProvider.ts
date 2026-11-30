@@ -224,6 +224,7 @@ export class CodexAgentSdkProvider implements AgentProvider {
     // Conversation-level revision via the app-server protocol's native
     // thread/revert — see reviseConversation below.
     supportsConversationRevision: true,
+    supportsOrchestrationPlanning: false,
   };
 
   /**

@@ -79,7 +79,9 @@ export function OutputStylePanel() {
   // anything (keeps untouched installs byte-identical to before this panel).
   const selected = outputStyle ?? "default";
   const selectedKnown =
-    styles?.some((s) => s.id === selected) === true || selected === "default";
+    styles === null ||
+    styles.some((s) => s.id === selected) ||
+    selected === "default";
 
   const renderRow = (entry: OutputStyleEntry) => {
     const desc =
@@ -117,23 +119,31 @@ export function OutputStylePanel() {
           >
             <Select.Trigger id="setting-output-style" className="min-w-0 flex-1">
               <Select.Value>
-                {(val: string | null) => (
-                  <span
-                    className={cn(
-                      "flex items-center gap-1.5",
-                      val === "default" && "text-content-subtle",
-                    )}
-                  >
-                    {val === "default"
-                      ? t("settings.outputStyle.style.default")
-                      : val ?? t("settings.outputStyle.style.default")}
-                    {!selectedKnown && val ? (
-                      <span className="text-[0.7857em] text-danger">
-                        ({t("settings.outputStyle.stale")})
-                      </span>
-                    ) : null}
-                  </span>
-                )}
+                {(val: string | null) => {
+                  const matched = val ? styles?.find((s) => s.id === val) : undefined;
+                  const label = !val
+                    ? t("settings.outputStyle.style.default")
+                    : matched
+                      ? styleLabel(matched, t)
+                      : BUILTIN_LABEL_KEYS[val]
+                        ? t(BUILTIN_LABEL_KEYS[val])
+                        : val;
+                  return (
+                    <span
+                      className={cn(
+                        "flex items-center gap-1.5",
+                        val === "default" && "text-content-subtle",
+                      )}
+                    >
+                      {label}
+                      {!selectedKnown && val ? (
+                        <span className="text-[0.7857em] text-danger">
+                          ({t("settings.outputStyle.stale")})
+                        </span>
+                      ) : null}
+                    </span>
+                  );
+                }}
               </Select.Value>
             </Select.Trigger>
             <Select.Portal>

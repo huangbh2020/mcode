@@ -3,13 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="./favicon.png" />
-    <!-- interactive-widget=resizes-content (Chrome-only): when the on-screen
-         keyboard opens, the layout viewport shrinks instead of the keyboard
-         overlaying the fixed-height shell — the composer reflows above the
-         keyboard instead of being covered. Inert on iOS Safari / desktop
-         Chromium; iOS focus-zoom is handled by the [data-shell="mobile"]
-         font-size guard in styles.css. -->
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
+    <link rel="apple-touch-icon" href="./favicon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#f5f5f4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1e2128" media="(prefers-color-scheme: dark)" />
+    <!-- viewport-fit=cover unlocks env(safe-area-inset-*) on notched/home-bar
+         phones; interactive-widget=resizes-content resizes layout on Android
+         Chrome while useMobileViewport.ts tracks visualViewport on iOS Safari. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>Mcode</title>
     <!--
       FOUC guard: the .dark class is applied to <html> BEFORE React mounts by

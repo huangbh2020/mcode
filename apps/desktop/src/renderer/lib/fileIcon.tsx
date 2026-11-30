@@ -26,34 +26,66 @@
  * The collection is registered once on module load via `addCollection`; after
  * that every lookup is synchronous and local.
  */
+import { useSyncExternalStore } from "react";
 import { addCollection, Icon as IconifyIcon } from "@iconify/react";
-// Importing the data triggers the side-effect registration below. This is a
-// ~253KB JSON blob (1175 icons) bundled into the renderer chunk.
-import mitCollection from "@iconify-json/material-icon-theme/icons.json";
+import { IconFile, IconFolder, IconFolderOpen } from "@renderer/lib/icons.js";
 import { cn } from "@renderer/lib/cn.js";
 import { basename } from "@renderer/lib/path.js";
 import { useIsDarkTheme } from "@renderer/lib/theme.js";
 
-// Register the whole collection once. After this, icons resolve synchronously
-// via getIcon("material-icon-theme:<name>"). Safe at module scope - it just
-// populates an in-memory map; idempotent if imported twice.
-addCollection(mitCollection);
-
 const COLLECTION_PREFIX = "material-icon-theme";
 
-/** Set of all icon names (and aliases) present in the bundled collection. Used
- *  to check `-open` and `-light` variants in O(1) without hardcoding lists. */
-const AVAILABLE_ICONS: ReadonlySet<string> = new Set([
-  ...Object.keys(mitCollection.icons),
-  ...Object.keys((mitCollection as { aliases?: Record<string, unknown> }).aliases ?? {}),
-]);
+/** Lazily loaded Material Icon Theme collection. Splitting the ~885KB JSON
+ *  blob into an async chunk keeps mobile first-paint light; until it arrives
+ *  FileTypeIcon/FolderTypeIcon render crisp Tabler fallbacks and seamlessly
+ *  upgrade once loaded. */
+let availableIcons: ReadonlySet<string> = new Set();
+let collectionReady = false;
+let collectionLoadPromise: Promise<void> | null = null;
+const collectionListeners = new Set<() => void>();
+
+function subscribeCollection(cb: () => void): () => void {
+  collectionListeners.add(cb);
+  return () => {
+    collectionListeners.delete(cb);
+  };
+}
+
+function getCollectionReady(): boolean {
+  return collectionReady;
+}
+
+function ensureMitCollection(): void {
+  if (collectionReady || collectionLoadPromise) return;
+  collectionLoadPromise = import("@iconify-json/material-icon-theme/icons.json")
+    .then((mod) => {
+      const mitCollection = mod.default;
+      addCollection(mitCollection);
+      availableIcons = new Set([
+        ...Object.keys(mitCollection.icons),
+        ...Object.keys((mitCollection as { aliases?: Record<string, unknown> }).aliases ?? {}),
+      ]);
+      collectionReady = true;
+      for (const fn of collectionListeners) fn();
+    })
+    .catch(() => {
+      // Fall back to Tabler icons on transient load failure; allow retry later.
+      collectionLoadPromise = null;
+    });
+}
+
+function useMitCollectionReady(): boolean {
+  const ready = useSyncExternalStore(subscribeCollection, getCollectionReady, getCollectionReady);
+  if (!ready) ensureMitCollection();
+  return ready;
+}
 
 /** Resolve the light-mode variant of an icon name when running on a light
  *  theme, if the collection ships one. */
 function withThemeVariant(iconName: string, isDark: boolean): string {
   if (!isDark) {
     const light = `${iconName}-light`;
-    if (AVAILABLE_ICONS.has(light)) return light;
+    if (availableIcons.has(light)) return light;
   }
   return iconName;
 }
@@ -2964,7 +2996,7 @@ export function folderIconIdForPath(
 ): string {
   const baseName = resolveFolderIconName(dirPath);
   const openCandidate = `${baseName}-open`;
-  const stateName = open && AVAILABLE_ICONS.has(openCandidate) ? openCandidate : baseName;
+  const stateName = open && availableIcons.has(openCandidate) ? openCandidate : baseName;
   return `${COLLECTION_PREFIX}:${withThemeVariant(stateName, isDark)}`;
 }
 
@@ -2980,7 +3012,11 @@ export function FileTypeIcon({
   size?: number;
   className?: string;
 }) {
+  const ready = useMitCollectionReady();
   const isDark = useIsDarkTheme();
+  if (!ready) {
+    return <IconFile size={size} className={cn("block shrink-0 text-content-subtle", className)} />;
+  }
   const id =
     fileIconIdForPath(path, isDark) ??
     `${COLLECTION_PREFIX}:${withThemeVariant(DEFAULT_ICON, isDark)}`;
@@ -3007,7 +3043,12 @@ export function FolderTypeIcon({
   size?: number;
   className?: string;
 }) {
+  const ready = useMitCollectionReady();
   const isDark = useIsDarkTheme();
+  if (!ready) {
+    const Fallback = open ? IconFolderOpen : IconFolder;
+    return <Fallback size={size} className={cn("block shrink-0 text-content-subtle", className)} />;
+  }
   const id = folderIconIdForPath(path, open, isDark);
   return (
     <IconifyIcon

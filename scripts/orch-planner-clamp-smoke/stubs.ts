@@ -1,74 +1,57 @@
 /**
- * Stubs for every runtime dependency of orchestrator/planTool.ts that the
- * clamp smoke must not pull in (electron, SQLite, provider SDKs). One module,
- * aliased to many specifiers — see run.sh.
- *
- * The fake providerRegistry mirrors the real capabilities declarations
- * (PiAgentSdkProvider / CodexAgentSdkProvider / ClaudeAgentSdkProvider) so the
- * whitelist assertions exercise the same value sets production uses.
+ * Stubs for orchestrator/planTool.ts runtime dependencies (electron / SQLite /
+ * provider stores). Mirrors production capabilities declarations.
  */
-
-/* ── in-process MCP server stub (stands in for createSdkMcpServer) ── */
-
-/** Captured sendToRenderer pushes (plan.proposed assertions in main.ts). */
 export const pushedEvents: Array<{ channel: string; event: unknown }> = [];
-export function sendToRenderer(channel: string, msg: { channel: string; event: unknown }): void {
+export function sendToRenderer(_channel: string, msg: { channel: string; event: unknown }): void {
   pushedEvents.push(msg);
 }
 
-export interface FakeMcpTool {
-  name: string;
-  handler: (args: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text: string }> }>;
-}
-export interface FakeMcpServerConfig {
-  name: string;
-  tools: FakeMcpTool[];
-}
-
-/** Stands in for @anthropic-ai/claude-agent-sdk's createSdkMcpServer(): the
- *  real constructor wraps the config into a server object; the smoke just
- *  needs the tool list back so main.ts can invoke handlers directly. */
-export function createSdkMcpServer(config: { name: string; tools: FakeMcpTool[] }): FakeMcpServerConfig {
-  return config;
-}
-
-/* ── main-side singletons ── */
-
 export const log = { info: () => {}, warn: () => {} };
 
-/** Captured createRun input (plan.proposed run assertions in main.ts). */
 export let lastCreateRun: Record<string, unknown> | null = null;
+let planningRun: Record<string, unknown> | null = null;
+
 export const orchestrator = {
   start: async () => {},
-  getSettings: () => ({ triggerMode: "ask", concurrency: 4, budgetUsd: 0 }),
+  getSettings: () => ({ defaultWorktreePolicy: "auto", triggerMode: "off", concurrency: 4, budgetUsd: 0 }),
+  findLatestPlanningRun(parentSessionId: string): Record<string, unknown> | undefined {
+    return planningRun && planningRun.parentSessionId === parentSessionId ? planningRun : undefined;
+  },
   createRun(input: Record<string, unknown>): { run: Record<string, unknown> } | { error: string } {
     lastCreateRun = input;
     if (!Array.isArray(input.tasks) || input.tasks.length === 0) return { error: "no tasks" };
-    return {
-      run: {
-        id: "run_smoke_1",
-        parentSessionId: input.parentSessionId,
-        projectId: input.projectId,
-        goal: input.goal,
-        title: String(input.goal ?? "").slice(0, 40),
-        status: input.autoStart === false ? "planning" : "running",
-        tasks: (input.tasks as Array<Record<string, unknown>>).map((t) => ({ ...t, status: "pending" })),
-      },
+    planningRun = {
+      id: "run_smoke_1",
+      parentSessionId: input.parentSessionId,
+      projectId: input.projectId,
+      goal: input.goal,
+      title: String(input.goal ?? "").slice(0, 40),
+      status: input.autoStart === false ? "planning" : "running",
+      tasks: (input.tasks as Array<Record<string, unknown>>).map((t) => ({ ...t, status: "pending" })),
     };
+    return { run: planningRun };
+  },
+  replacePlanningRun(
+    runId: string,
+    input: { goal: string; tasks: Array<Record<string, unknown>> },
+  ): { run: Record<string, unknown> } | { error: string } {
+    if (!planningRun || planningRun.id !== runId) return { error: "not found" };
+    planningRun = {
+      ...planningRun,
+      goal: input.goal,
+      title: input.goal.slice(0, 40),
+      tasks: input.tasks.map((t) => ({ ...t, status: "pending" })),
+    };
+    return { run: planningRun };
   },
 };
-
-export const runtimeManager = {};
-
-export const TemplateStore = { list: () => [] };
 
 export const coordinatorSession = {
   id: "s1",
   projectId: "p1",
   kind: "chat",
   providerId: "claude-sdk",
-  // 真实形态:会话骑着 cfg1 网关,composer 选中的是配置内的一个具体模型
-  // (发送守卫保证不可能是 "default")—— 缺省补值链会把它填进空节点。
   model: "deepseek-v4-pro",
   effort: "high",
   permissionMode: "default",
@@ -77,10 +60,6 @@ export const coordinatorSession = {
 
 export const SessionRepo = { get: (id: string) => (id === "s1" ? coordinatorSession : null) };
 export const ProjectRepo = { get: () => ({ id: "p1", path: "/tmp/p1" }) };
-export const MessageRepo = {};
-
-export const createOrReuseSession = () => ({ session: { id: "w1" } });
-export const resolveSessionCwd = async () => "/tmp/p1";
 
 export const CustomModelStore = {
   listPublic: () => [
@@ -99,7 +78,13 @@ export const CodexModelsStore = {
   listPublic: async () => [{ models: [{ id: "gpt-5.2-codex", label: "GPT Codex" }] }],
 };
 
-/* ── provider registry with production-shaped capabilities ── */
+export function getCachedOpenCodeModels(): Array<{ id: string; label: string }> {
+  return [];
+}
+
+export function getCachedAntigravityModels(): Array<{ id: string; label: string }> {
+  return [];
+}
 
 const claudeCaps = {
   builtinModels: [
@@ -150,7 +135,7 @@ const codexCaps = {
     { value: "default", label: "Default" },
     { value: "minimal", label: "Minimal" },
     { value: "low", label: "Low" },
-    { value: "medium", label: "Medium" },
+    { value: "medium", label: "Med" },
     { value: "high", label: "High" },
     { value: "xhigh", label: "XHigh" },
     { value: "max", label: "Max" },

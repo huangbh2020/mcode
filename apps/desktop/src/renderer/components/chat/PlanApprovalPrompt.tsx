@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useSessionStore, type PlanHandoffTarget } from "@renderer/stores/sessionStore.js";
 import { cn } from "@renderer/lib/cn.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { Button, Input, Select } from "@renderer/components/ui/index.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
@@ -272,7 +273,7 @@ export function PlanApprovalPrompt({
       }}
       onOpenChange={(o) => setMenuOpen(o)}
     >
-      <Select.Trigger className="h-6 max-w-[220px] gap-1 px-2 py-0 text-[11px]">
+      <Select.Trigger className={cn("max-w-[220px] gap-1 px-2 py-0", isElectron ? "h-6 text-[11px]" : "h-8 text-[12px]")}>
         <Select.Value placeholder={t("chat.planApproval.pickModel")}>
           {(val: string) => options.find((o) => o.key === val)?.label ?? t("chat.planApproval.pickModel")}
         </Select.Value>
@@ -346,7 +347,7 @@ export function PlanApprovalPrompt({
                   }}
                   onOpenChange={(o) => setMenuOpen(o)}
                 >
-                  <Select.Trigger className="h-6 gap-1 px-2 py-0 text-[11px]">
+                  <Select.Trigger className={cn("gap-1 px-2 py-0", isElectron ? "h-6 text-[11px]" : "h-8 text-[12px]")}>
                     <Select.Value placeholder={t("chat.planApproval.pickProvider")}>
                       {(val: string) => providers.find((p) => p.id === val)?.displayName ?? val}
                     </Select.Value>
@@ -387,26 +388,33 @@ export function PlanApprovalPrompt({
       </div>
 
       {/* Action footer */}
-      <div className="flex items-center justify-between gap-2 border-t border-edge/60 bg-surface-card/70 px-4 py-2.5">
+      <div
+        className={cn(
+          "border-t border-edge/60 bg-surface-card/70 px-4 py-2.5",
+          isElectron ? "flex items-center justify-between gap-2" : "flex flex-col gap-2",
+        )}
+      >
         <span className="min-w-0 truncate text-[11px] text-content-subtle">{hint}</span>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className={cn("flex shrink-0 items-center", isElectron ? "gap-1.5" : "grid grid-cols-2 gap-2.5")}>
           <Button
-            variant="ghost"
-            size="sm"
+            variant={isElectron ? "ghost" : "secondary"}
+            size={isElectron ? "sm" : "md"}
             onClick={handleReject}
             title={hasFeedback ? t("chat.planApproval.rejectFeedbackTitle") : t("chat.planApproval.rejectTitle")}
+            className={cn(!isElectron && "h-10 w-full justify-center rounded-xl text-[13px]")}
           >
-            <IconX size={12} />
+            <IconX size={isElectron ? 12 : 15} />
             {t("chat.planApproval.reject")}
           </Button>
           <Button
             variant="primary"
-            size="sm"
+            size={isElectron ? "sm" : "md"}
             onClick={handlePrimary}
             disabled={primaryDisabled}
             title={primaryTitle}
+            className={cn(!isElectron && "h-10 w-full justify-center rounded-xl text-[13px]")}
           >
-            <IconRocket size={12} />
+            <IconRocket size={isElectron ? 12 : 15} />
             {primaryLabel}
           </Button>
         </div>

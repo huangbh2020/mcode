@@ -46,6 +46,14 @@ initFoucGuard();
 // fix (maximum-scale=1 would break WCAG 1.4.4 and iOS ignores it anyway).
 if (isMobileDevice) document.documentElement.dataset.shell = "mobile";
 
+// Register lightweight PWA service worker for static asset caching on mobile
+// web (requires HTTPS or localhost; silently ignored over plain LAN HTTP).
+if (!isElectron && typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    void navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}
+
 const Root = isElectron ? App : AppMobile;
 
 createRoot(document.getElementById("root")!, {
@@ -64,7 +72,13 @@ createRoot(document.getElementById("root")!, {
   },
 }).render(
   <StrictMode>
-    <Suspense fallback={null}>
+    <Suspense
+      fallback={
+        <div className="flex h-full w-full items-center justify-center bg-surface text-content-subtle">
+          <div className="h-5 w-5 animate-spin rounded-full border-2 border-edge border-t-accent" />
+        </div>
+      }
+    >
       <Root />
     </Suspense>
   </StrictMode>,

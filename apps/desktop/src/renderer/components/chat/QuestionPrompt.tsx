@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { cn } from "@renderer/lib/cn.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { Button, Input } from "@renderer/components/ui/index.js";
 import {
@@ -91,7 +92,10 @@ export function QuestionPrompt({
         return { ...item, selected: item.selected[0] === label ? [] : [label] };
       }),
     );
-    if (!wasAnswered && qi === step && !isLast && !questions[qi].multiSelect) {
+    // Desktop auto-advances single-select questions; on touch screens users
+    // frequently brush options while scrolling, so keep them on the question
+    // to confirm via the Next / Submit button instead.
+    if (isElectron && !wasAnswered && qi === step && !isLast && !questions[qi].multiSelect) {
       setStep((s) => s + 1);
     }
   };
@@ -162,7 +166,10 @@ export function QuestionPrompt({
       aria-modal="false"
       aria-label={t("chat.question.aria")}
       className={cn(
-        "mb-2 flex max-h-[60vh] flex-col overflow-hidden rounded-2xl",
+        "mb-2 flex flex-col overflow-hidden rounded-2xl",
+        isElectron
+          ? "max-h-[60vh]"
+          : "max-h-[min(65dvh,calc(var(--mobile-vh,100dvh)-140px))]",
         "border border-edge bg-surface text-xs text-content shadow-2xl",
         "animate-[qa-sheet-in_140ms_ease-out]",
       )}
@@ -209,9 +216,12 @@ export function QuestionPrompt({
               onClick={onDismiss}
               title={t("chat.question.dismiss")}
               aria-label={t("chat.question.dismiss")}
-              className="shrink-0 rounded-lg p-1 text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+              className={cn(
+                "shrink-0 rounded-lg text-content-muted transition-colors hover:bg-surface-hover hover:text-content",
+                isElectron ? "p-1" : "flex h-8 w-8 items-center justify-center",
+              )}
             >
-              <IconX size={14} />
+              <IconX size={isElectron ? 14 : 16} />
             </button>
           </div>
         </div>
