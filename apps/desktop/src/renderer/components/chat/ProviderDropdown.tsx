@@ -73,6 +73,7 @@ export function ProviderDropdown({
   controller?: {
     providerId: string;
     onChange: (providerId: string) => void;
+    disabled?: boolean;
   };
 } = {}) {
   const { t } = useI18n();
@@ -160,10 +161,11 @@ export function ProviderDropdown({
   }
 
   const chip = segment ? (
-    // Pill-segment presentation (定时任务编辑弹窗): same minipill-seg hook as
+    // Pill-segment presentation (定时任务编辑弹窗 / 编排节点配置): same minipill-seg hook as
     // the model/effort/permission segments so the pill reads as one control.
     <button
       type="button"
+      disabled={controller?.disabled}
       className="composer-minipill-seg"
       title={t("chat.provider.selectTitle")}
     >
@@ -175,9 +177,12 @@ export function ProviderDropdown({
   ) : (
     <button
       type="button"
+      disabled={controller?.disabled}
       className={cn(
         "composer-chip composer-provider-chip flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-all duration-150 ease-out",
-        "text-content-muted hover:scale-105 hover:bg-accent/10 hover:text-accent active:scale-95",
+        controller?.disabled
+          ? "cursor-not-allowed opacity-45 text-content-muted"
+          : "text-content-muted hover:scale-105 hover:bg-accent/10 hover:text-accent active:scale-95",
       )}
       data-compact={compact ? "1" : "0"}
       title={t("chat.provider.selectTitle")}
@@ -195,8 +200,9 @@ export function ProviderDropdown({
   // Unlocked (new thread): clicking the chip opens the provider menu.
   return (
     <Menu.Root
-      open={open}
+      open={controller?.disabled ? false : open}
       onOpenChange={(next) => {
+        if (controller?.disabled) return;
         // Refresh availability when (re)opening — installs from the settings
         // panel (or first hydration races) are reflected on the next open.
         // `force` also drops the main-side ~10-min CLI caches, so a CLI the

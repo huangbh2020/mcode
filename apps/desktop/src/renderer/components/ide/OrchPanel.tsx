@@ -12,6 +12,9 @@ import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { api } from "@renderer/lib/api.js";
 import { MessageBlocks } from "@renderer/components/chat/MessageBlocks.js";
+import { ModelDropdown } from "@renderer/components/chat/ModelDropdown.js";
+import { ProviderDropdown } from "@renderer/components/chat/ProviderDropdown.js";
+import { PermissionChip } from "@renderer/components/chat/EffortPermissionControl.js";
 import { ConfirmDialog } from "@renderer/components/ui/index.js";
 import type { ChatMessage } from "@renderer/stores/sessionStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
@@ -20,7 +23,11 @@ import { isElectron } from "@renderer/lib/platform.js";
 import { planEdgeDelete, taskEditable } from "@renderer/lib/orchGraph.js";
 import type { Gate, OrchestrationRun, TaskNode } from "@contracts/orchestration";
 import type { CustomModelPublic } from "@contracts/customModel";
-import { resolveEffortLevels } from "@renderer/lib/thinkingLevels.js";
+import {
+  coerceEffortValue,
+  defaultEffortForLevels,
+  resolveEffortLevels,
+} from "@renderer/lib/thinkingLevels.js";
 import {
   IconArrowLeft,
   IconCheck,
@@ -47,6 +54,19 @@ const STATUS_DOT: Record<TaskNode["status"], string> = {
   superseded: "bg-content-subtle/40",
 };
 
+const STATUS_TEXT: Record<TaskNode["status"], string> = {
+  pending: "text-content-muted",
+  ready: "text-info",
+  dispatched: "text-accent",
+  running: "text-accent",
+  completed: "text-success",
+  failed: "text-danger",
+  blocked: "text-warning",
+  paused: "text-content-muted",
+  canceled: "text-content-subtle",
+  superseded: "text-content-subtle",
+};
+
 const RUN_BADGE: Record<OrchestrationRun["status"], string> = {
   planning: "text-content-subtle",
   running: "text-accent",
@@ -56,15 +76,20 @@ const RUN_BADGE: Record<OrchestrationRun["status"], string> = {
   canceled: "text-content-subtle",
 };
 
-/** 执行者标签:节点级 厂商/模型 覆盖(历史 run 可能仍带 profileId,仅显示原值)。 */
-function execLabelOf(task: TaskNode, customModels: CustomModelPublic[]): string {
+/** 执行者标签:节点级 厂商/模型 覆盖(优先展示 provider.displayName 而非裸 id)。 */
+function execLabelOf(
+  task: TaskNode,
+  customModels: CustomModelPublic[],
+  providers: ReadonlyArray<{ id: string; displayName: string }>,
+): string {
   if (task.providerId) {
     if (task.customModelId) {
       const cfg = customModels.find((c) => c.id === task.customModelId);
       if (cfg) return task.model && task.model !== "default" ? `${cfg.name} · ${task.model}` : cfg.name;
     }
-    if (task.model && task.model !== "default") return `${task.providerId} · ${task.model}`;
-    return task.providerId;
+    const displayName = providers.find((p) => p.id === task.providerId)?.displayName ?? task.providerId;
+    if (task.model && task.model !== "default") return `${displayName} · ${task.model}`;
+    return displayName;
   }
   if (task.profileId) return task.profileId;
   return "";
@@ -519,6 +544,7 @@ function TaskRow({
   const { t } = useI18n();
   const selectOrchNode = useSessionStore((s) => s.selectOrchNode);
   const customModels = useSessionStore((s) => s.customModels);
+  const providers = useSessionStore((s) => s.providers);
 
   return (
     <button
@@ -545,115 +571,36 @@ function TaskRow({
         </span>
         <span className="mt-0.5 block truncate text-[0.7143em] text-content-muted">{taskTitle(task)}</span>
       </span>
-      <span className="shrink-0 text-[0.686em] text-content-subtle">{execLabelOf(task, customModels)}</span>
-      <span className={cn("shrink-0 text-[0.686em]", STATUS_DOT[task.status].replace("bg-", "text-"))}>
+      <span className="max-w-[110px] shrink-0 truncate text-[0.686em] text-content-subtle">
+        {execLabelOf(task, customModels, providers)}
+      </span>
+      <span className={cn("shrink-0 text-[0.686em]", STATUS_TEXT[task.status])}>
         {t(`orch.status.${task.status}`)}
       </span>
     </button>
   );
 }
 
-/* ═══════════════════ 节点详情 ═══════════════════ */
+/* ═══════════════════ 节点详情(极简对话框形态:上模型输出 + 下主输入框) ═══════════════════ */
 
 function NodeDetail({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
   const { t } = useI18n();
   const selectOrchNode = useSessionStore((s) => s.selectOrchNode);
   const taskControl = useSessionStore((s) => s.orchTaskControl);
-  // 详情页默认页签随生命周期:跑过 → 输出,待配置 → 配置。
-  const [tab, setTab] = useState<"config" | "output">(
-    task.status === "running" || task.status === "completed" ? "output" : "config",
-  );
-
-  return (
-    <div className="h-full overflow-y-auto px-3 py-3" style={{ fontSize: "var(--right-panel-font-size)" }}>
-      {/* 头部:返回 + 任务标识 + 状态 */}
-      <div className="mb-3 flex items-center gap-1.5">
-        <button
-          onClick={() => selectOrchNode(run.id, null)}
-          className="rounded p-1 text-content-subtle hover:bg-surface-hover hover:text-content"
-          title={t("orch.node.backToOverview")}
-        >
-          <IconArrowLeft size={14} />
-        </button>
-        <span className="min-w-0 flex-1 truncate font-medium">{`${task.id} · ${taskTitle(task)}`}</span>
-        <span className={cn("shrink-0 text-[0.7143em]", STATUS_DOT[task.status].replace("bg-", "text-"))}>
-          {t(`orch.status.${task.status}`)}
-        </span>
-      </div>
-
-      {/* 页签:配置 | 运行输出 */}
-      <div className="mb-3 flex gap-1 rounded-lg border border-edge bg-surface-muted p-0.5">
-        {(["config", "output"] as const).map((x) => (
-          <button
-            key={x}
-            onClick={() => setTab(x)}
-            className={cn(
-              "flex-1 rounded-md py-1 text-[0.7143em] transition-colors",
-              tab === x ? "bg-surface font-medium text-content shadow-sm" : "text-content-subtle hover:text-content",
-            )}
-          >
-            {t(x === "config" ? "orch.node.tabConfig" : "orch.node.tabOutput")}
-          </button>
-        ))}
-      </div>
-
-      {tab === "config" ? (
-        <TaskConfig run={run} task={task} />
-      ) : (
-        <TaskOutput run={run} task={task} />
-      )}
-
-      {/* 节点控制(两个页签共用,常驻底部)。重跑/重试可能被服务端拒绝
-          (下游已开始)—— 错误用 alert 浮出,不静默。 */}
-      <div className="mt-3 flex flex-wrap gap-1 border-t border-edge pt-2">
-        {(task.status === "failed" || task.status === "blocked" || task.status === "canceled") && (
-          <MiniBtn
-            onClick={() =>
-              void taskControl(run.id, task.id, "retry").then(
-                (e) => e && useToastStore.getState().push({ kind: "warning", title: e }),
-              )
-            }
-          >
-            <IconRefresh size={11} /> {t("orch.panel.retry")}
-          </MiniBtn>
-        )}
-        {(task.status === "completed" || task.status === "failed" || task.status === "canceled") && (
-          <MiniBtn
-            onClick={() =>
-              void taskControl(run.id, task.id, "rerun").then(
-                (e) => e && useToastStore.getState().push({ kind: "warning", title: e }),
-              )
-            }
-          >
-            <IconRefresh size={11} /> {t("orch.node.rerun")}
-          </MiniBtn>
-        )}
-        {task.status !== "completed" && task.status !== "canceled" && (
-          <MiniBtn onClick={() => void taskControl(run.id, task.id, "markCompleted")}>
-            <IconCheck size={11} /> {t("orch.panel.markDone")}
-          </MiniBtn>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** 配置页:agent / 模型配置 / 简报 / 依赖。仅未派发的任务可写 —— 运行中的
- *  改动会被服务端拒绝,这里直接禁用输入并给出提示。 */
-function TaskConfig({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
-  const { t } = useI18n();
   const providers = useSessionStore((s) => s.providers);
   const customModels = useSessionStore((s) => s.customModels);
   const piModelMaps = useSessionStore((s) => s.piModelMaps);
   const opencodeModelVariants = useSessionStore((s) => s.opencodeModelVariants);
   const antigravityModelVariants = useSessionStore((s) => s.antigravityModelVariants);
-  const piAvailableModels = useSessionStore((s) => s.piAvailableModels);
-  const codexAvailableModels = useSessionStore((s) => s.codexAvailableModels);
-  const opencodeAvailableModels = useSessionStore((s) => s.opencodeAvailableModels);
-  const antigravityAvailableModels = useSessionStore((s) => s.antigravityAvailableModels);
+  const sessionProviderId = useSessionStore((s) => s.providerId);
+  const sessionModel = useSessionStore((s) => s.model);
+  const sessionCustomModelId = useSessionStore((s) => s.customModelId);
+  const sessionEffort = useSessionStore((s) => s.effort);
+  const sessionPermissionMode = useSessionStore((s) => s.permissionMode);
   const openOrchWorker = useSessionStore((s) => s.openOrchWorker);
-  // 失败/取消/阻塞/暂停/待运行都可改配置(改完用「重跑此任务」重新开始);
-  // dispatched/running/completed 不可改。
+  const messagesBySession = useSessionStore((s) => s.messagesBySession);
+
+  // 失败/取消/阻塞/暂停/待运行都可改配置;dispatched/running/completed 不可改。
   const editable =
     task.status === "pending" ||
     task.status === "blocked" ||
@@ -661,13 +608,12 @@ function TaskConfig({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
     task.status === "paused" ||
     task.status === "failed";
   const lastDispatch = task.dispatches[task.dispatches.length - 1];
+  const workerSessionId = task.runner === "agent" ? lastDispatch?.workerSessionId : undefined;
 
   const [spec, setSpec] = useState(task.spec);
   const [providerId, setProviderId] = useState(task.providerId ?? "");
-  // claude 网关模型编码为 "cfgId|modelId"；官方内置模型为裸 model id；空 = 跟随默认。
-  const encodeModelSel = (tNode: TaskNode) =>
-    tNode.customModelId ? `${tNode.customModelId}|${tNode.model ?? "default"}` : (tNode.model ?? "");
-  const [modelSel, setModelSel] = useState(() => encodeModelSel(task));
+  const [customModelId, setCustomModelId] = useState<string | null>(task.customModelId ?? null);
+  const [model, setModel] = useState(task.model ?? "");
   const [effort, setEffort] = useState(task.effort ?? "");
   const [permissionMode, setPermissionMode] = useState(task.permissionMode ?? "");
   const [deps, setDeps] = useState<string[]>(task.deps);
@@ -675,8 +621,24 @@ function TaskConfig({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
   const [savedTick, setSavedTick] = useState(false);
   const [error, setError] = useState("");
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 同步外部画布拖线/就地修订引起的 task 变更，防止旧表单状态覆盖画布连线。
+  // 运行中秒级心跳(刷新头部耗时)。
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (task.status !== "running" && task.status !== "dispatched") return;
+    const iv = setInterval(() => setTick((x) => x + 1), 1000);
+    return () => clearInterval(iv);
+  }, [task.status]);
+
+  // worker 会话历史水合(一次性;实时事件由 ingestEvent 持续入桶)。
+  useEffect(() => {
+    if (!workerSessionId) return;
+    void useSessionStore.getState().prefetchSessionMessages(workerSessionId);
+  }, [workerSessionId]);
+
+  // 同步外部画布拖线/就地修订引起的 task 变更。
   const taskDepsKey = task.deps.join(",");
   useEffect(() => {
     setDeps(task.deps);
@@ -684,106 +646,188 @@ function TaskConfig({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
   useEffect(() => {
     setSpec(task.spec);
     setProviderId(task.providerId ?? "");
-    setModelSel(encodeModelSel(task));
+    setCustomModelId(task.customModelId ?? null);
+    setModel(task.model ?? "");
     setEffort(task.effort ?? "");
     setPermissionMode(task.permissionMode ?? "");
   }, [task.spec, task.providerId, task.customModelId, task.model, task.effort, task.permissionMode]);
 
-  // 当前厂商的能力声明：模型表 / 思考级别 / 权限模式全部来自 provider 自描述。
-  const provider = providers.find((p) => p.id === providerId);
-  const permissionModes = provider?.capabilities.permissionModes ?? [];
-  const modelOptions = useMemo(() => {
-    if (providerId === "claude-sdk") {
-      // 同时支持用户自定义网关配置（cfgId|modelId）与官方 Claude 内置模型（裸 id）。
-      const customOpts = customModels.flatMap((c) =>
-        c.models
-          .filter((m) => m.id.trim())
-          .map((m) => ({ value: `${c.id}|${m.id}`, label: `${c.name} · ${m.id}` })),
-      );
-      const builtinOpts = (provider?.capabilities.builtinModels ?? []).map((m) => ({
-        value: m.id,
-        label: m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id,
-      }));
-      return [...customOpts, ...builtinOpts];
-    }
-    if (providerId === "pi-sdk") {
-      return piAvailableModels.map((m) => ({ value: m.id, label: m.label }));
-    }
-    if (providerId === "codex-sdk") {
-      return codexAvailableModels.map((m) => ({ value: m.id, label: m.label }));
-    }
-    if (providerId === "opencode-sdk") {
-      return opencodeAvailableModels.map((m) => ({ value: m.id, label: m.label }));
-    }
-    if (providerId === "antigravity-acp") {
-      return antigravityAvailableModels.map((m) => ({ value: m.id, label: m.label }));
-    }
-    return [];
-  }, [providerId, provider, customModels, piAvailableModels, codexAvailableModels, opencodeAvailableModels, antigravityAvailableModels]);
+  // 底部输入框自适应高度(为上方输出区留足视野,长简报可内部滚动)。
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(220, Math.max(76, el.scrollHeight))}px`;
+  }, [spec]);
 
-  // 把选择解析回 {customModelId, model} 覆盖（claude 的 "|" 编码拆开，裸 id 视为官方内置模型）。
-  const parseModel = (sel: string): { customModelId: string | null; model: string | null } => {
-    if (providerId === "claude-sdk") {
-      if (sel.includes("|")) {
-        const [cfgId, model] = sel.split("|");
-        return { customModelId: cfgId || null, model: model || null };
-      }
-      return { customModelId: null, model: sel || null };
-    }
-    return { customModelId: null, model: sel || null };
+  useEffect(
+    () => () => {
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    },
+    [],
+  );
+
+  // 有效展示值:任务未显式覆盖时沿用当前会话槽位,与主输入框保持一致。
+  const inheritsSession = !providerId;
+  const effectiveProviderId = providerId || sessionProviderId || providers[0]?.id || "claude-sdk";
+  const provider = providers.find((p) => p.id === effectiveProviderId);
+  const permissionModes = provider?.capabilities.permissionModes ?? [];
+  const hasPerm = permissionModes.length > 0;
+
+  const effectiveCustomModelId =
+    effectiveProviderId === "claude-sdk"
+      ? (inheritsSession ? (customModelId ?? sessionCustomModelId) : customModelId)
+      : null;
+  const effectiveModel =
+    model || (inheritsSession && effectiveProviderId === sessionProviderId ? sessionModel : "default");
+
+  const thinkingLevels = resolveEffortLevels({
+    providerLevels: provider?.capabilities.thinkingLevels,
+    customModels,
+    customModelId: effectiveCustomModelId,
+    model: effectiveModel,
+    providerId: effectiveProviderId,
+    piModelMaps,
+    opencodeModelVariants,
+    antigravityModelVariants,
+  });
+
+  const effectiveEffort =
+    effort ||
+    (inheritsSession && effectiveProviderId === sessionProviderId
+      ? coerceEffortValue(sessionEffort, thinkingLevels)
+      : defaultEffortForLevels(thinkingLevels));
+  const effectivePermissionMode =
+    permissionMode ||
+    (inheritsSession &&
+    effectiveProviderId === sessionProviderId &&
+    permissionModes.some((m) => m.value === sessionPermissionMode)
+      ? sessionPermissionMode
+      : (permissionModes[0]?.value ?? "default"));
+
+  const specDirty = spec.trim() !== task.spec.trim();
+
+  const flashSaved = () => {
+    setSavedTick(true);
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = setTimeout(() => setSavedTick(false), 1600);
   };
 
-  // 思考级别:provider 声明,再按选中模型过滤 —— OpenAI 协议端点的模型有
-  // 自己的思考能力声明(reasoning_effort 档位 / enable_thinking 开关 / 不支持),
-  // Pi 模型按设置面板的 thinkingLevelMap 隐藏「不支持」档;不支持的挡位不渲染。
-  // 空列表 = 隐藏下拉。
-  const parsedBinding = parseModel(modelSel);
-  const thinkingLevels =
-    resolveEffortLevels({
-      providerLevels: provider?.capabilities.thinkingLevels,
-      customModels,
-      customModelId: parsedBinding.customModelId,
-      model: parsedBinding.model ?? "default",
-      providerId,
-      piModelMaps,
-      opencodeModelVariants,
-      antigravityModelVariants,
-    }) ?? [];
-  const taskModelSel = task.customModelId
-    ? `${task.customModelId}|${task.model ?? "default"}`
-    : (task.model ?? "");
-  const parsed = parseModel(modelSel);
-
-  const dirty =
-    spec !== task.spec ||
-    deps.join(",") !== task.deps.join(",") ||
-    (task.providerId ?? "") !== providerId ||
-    taskModelSel !== modelSel ||
-    (task.effort ?? "") !== effort ||
-    (task.permissionMode ?? "") !== permissionMode;
-
-  const save = async () => {
+  const persistPatch = async (patch: {
+    spec?: string;
+    deps?: string[];
+    providerId?: string | null;
+    customModelId?: string | null;
+    model?: string | null;
+    effort?: string | null;
+    permissionMode?: string | null;
+  }): Promise<boolean> => {
     setSaving(true);
     setError("");
     try {
       await api.orch.updateTask({
         runId: run.id,
         taskId: task.id,
-        ...(spec.trim() ? { spec: spec.trim() } : {}),
-        deps,
-        providerId: providerId || null,
-        customModelId: parsed.customModelId,
-        model: parsed.model,
-        effort: effort || null,
-        permissionMode: permissionMode || null,
+        ...patch,
       });
-      setSavedTick(true);
-      setTimeout(() => setSavedTick(false), 1600);
+      flashSaved();
+      return true;
     } catch (err) {
       setError((err as Error).message);
+      return false;
     } finally {
       setSaving(false);
     }
+  };
+
+  const saveSpec = async () => {
+    const trimmed = spec.trim();
+    if (!editable || !trimmed || trimmed === task.spec.trim()) return;
+    await persistPatch({ spec: trimmed });
+  };
+
+  const handleSwitchProvider = (nextPid: string) => {
+    if (!editable || nextPid === effectiveProviderId) return;
+    const nextProvider = providers.find((p) => p.id === nextPid);
+    const nextEfforts = nextProvider?.capabilities.thinkingLevels ?? [];
+    const nextPerms = nextProvider?.capabilities.permissionModes ?? [];
+    const nextEffort = defaultEffortForLevels(nextEfforts);
+    const nextPerm = nextPerms.some((m) => m.value === effectivePermissionMode)
+      ? effectivePermissionMode
+      : (nextPerms[0]?.value ?? null);
+
+    setProviderId(nextPid);
+    setCustomModelId(null);
+    setModel("default");
+    setEffort(nextEffort);
+    setPermissionMode(nextPerm ?? "");
+
+    void persistPatch({
+      providerId: nextPid,
+      customModelId: null,
+      model: "default",
+      effort: nextEffort || null,
+      permissionMode: nextPerm,
+    });
+  };
+
+  const handlePickModel = (nextCustomModelId: string | null, nextModelId: string) => {
+    if (!editable) return;
+    const nextLevels = resolveEffortLevels({
+      providerLevels: provider?.capabilities.thinkingLevels,
+      customModels,
+      customModelId: nextCustomModelId,
+      model: nextModelId,
+      providerId: effectiveProviderId,
+      piModelMaps,
+      opencodeModelVariants,
+      antigravityModelVariants,
+    });
+    const isSwitching = effectiveModel !== nextModelId || effectiveCustomModelId !== nextCustomModelId;
+    const nextEffort = isSwitching
+      ? defaultEffortForLevels(nextLevels)
+      : coerceEffortValue(effectiveEffort, nextLevels);
+
+    setProviderId(effectiveProviderId);
+    setCustomModelId(nextCustomModelId);
+    setModel(nextModelId);
+    setEffort(nextEffort);
+
+    void persistPatch({
+      providerId: effectiveProviderId,
+      customModelId: nextCustomModelId,
+      model: nextModelId,
+      effort: nextEffort || null,
+    });
+  };
+
+  const handleChangeEffort = (nextEffort: string) => {
+    if (!editable) return;
+    setProviderId(effectiveProviderId);
+    setEffort(nextEffort);
+    void persistPatch({
+      providerId: effectiveProviderId,
+      effort: nextEffort || null,
+    });
+  };
+
+  const handleChangePermission = (nextPerm: string) => {
+    if (!editable) return;
+    setProviderId(effectiveProviderId);
+    setPermissionMode(nextPerm);
+    void persistPatch({
+      providerId: effectiveProviderId,
+      permissionMode: nextPerm || null,
+    });
+  };
+
+  const handleToggleDep = async (depId: string) => {
+    if (!editable) return;
+    const on = deps.includes(depId);
+    const nextDeps = on ? deps.filter((v) => v !== depId) : [...deps, depId];
+    setDeps(nextDeps);
+    const ok = await persistPatch({ deps: nextDeps });
+    if (!ok) setDeps(task.deps);
   };
 
   const remove = async () => {
@@ -805,137 +849,258 @@ function TaskConfig({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
     }
   };
 
-  const selectCls =
-    "w-full rounded-md border border-edge bg-surface px-2 py-1 outline-none focus:border-accent disabled:opacity-60";
+  const elapsed = (() => {
+    if (!lastDispatch) return null;
+    const end = task.status === "running" || task.status === "dispatched" ? Date.now() : lastDispatch.endedAt;
+    if (!end) return null;
+    const ms = end - lastDispatch.injectedAt;
+    return ms < 60_000
+      ? `${Math.max(1, Math.round(ms / 1000))}s`
+      : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`;
+  })();
+
+  const workerMessages = workerSessionId ? messagesBySession[workerSessionId] : undefined;
+  const files = [...(task.result?.filesModified ?? []), ...task.artifacts];
+  const otherTasks = run.tasks.filter((x) => x.id !== task.id);
+  const canRetry = task.status === "failed" || task.status === "blocked" || task.status === "canceled";
+  const canRerun = task.status === "completed";
 
   return (
-    <div className="space-y-3">
-      <Field label={t("orch.node.provider")}>
-        <select
-          value={providerId}
-          disabled={!editable}
-          onChange={(e) => {
-            // 切厂商:模型/级别/权限跨厂商无意义,一并收拢。
-            setProviderId(e.target.value);
-            setModelSel("");
-            setEffort("");
-            setPermissionMode("");
-          }}
-          className={selectCls}
+    <div
+      className="flex h-full min-h-0 flex-col overflow-hidden"
+      style={{ fontSize: "var(--right-panel-font-size)" }}
+      data-chat-root=""
+    >
+      {/* ── 极简顶栏:返回 + 任务标题 + 状态/耗时 + 必要快捷操作 ── */}
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-edge px-2.5 py-2">
+        <button
+          type="button"
+          onClick={() => selectOrchNode(run.id, null)}
+          className="rounded p-1 text-content-subtle hover:bg-surface-hover hover:text-content"
+          title={t("orch.node.backToOverview")}
         >
-          <option value="">{t("orch.node.modelNone")}</option>
-          {providers.map((pr) => (
-            <option key={pr.id} value={pr.id}>
-              {pr.displayName}
-            </option>
-          ))}
-        </select>
-      </Field>
-
-      <Field label={t("orch.node.model")}>
-        <select
-          value={modelSel}
-          disabled={!editable || !providerId}
-          onChange={(e) => setModelSel(e.target.value)}
-          className={selectCls}
+          <IconArrowLeft size={14} />
+        </button>
+        <span className="min-w-0 flex-1 truncate font-medium" title={task.spec}>
+          {`${task.id} · ${taskTitle(task)}`}
+        </span>
+        <span
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1 rounded-full border border-edge bg-surface-muted px-2 py-0.5 text-[0.686em]",
+            STATUS_TEXT[task.status],
+          )}
         >
-          <option value="">{providerId ? t("orch.node.followEmpty") : t("orch.node.modelNone")}</option>
-          {modelOptions.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      </Field>
+          <span className={cn("h-1.5 w-1.5 rounded-full", STATUS_DOT[task.status])} />
+          <span>{t(`orch.status.${task.status}`)}</span>
+          {elapsed && <span className="font-mono opacity-80">· {elapsed}</span>}
+        </span>
 
-      {thinkingLevels.length > 0 && (
-        <Field label={t("orch.node.effort")}>
-          <select value={effort} disabled={!editable} onChange={(e) => setEffort(e.target.value)} className={selectCls}>
-            <option value="">{t("orch.node.followEmpty")}</option>
-            {thinkingLevels.map((l) => (
-              <option key={l.value} value={l.value}>
-                {l.label ?? l.value}
-              </option>
-            ))}
-          </select>
-        </Field>
-      )}
-
-      {permissionModes.length > 0 && (
-        <Field label={t("orch.node.permission")}>
-          <select
-            value={permissionMode}
-            disabled={!editable}
-            onChange={(e) => setPermissionMode(e.target.value)}
-            className={selectCls}
-          >
-            <option value="">{t("orch.node.followEmpty")}</option>
-            {permissionModes.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label ?? m.value}
-              </option>
-            ))}
-          </select>
-        </Field>
-      )}
-
-      <Field label={t("orch.node.spec")}>
-        <textarea
-          value={spec}
-          disabled={!editable}
-          onChange={(e) => setSpec(e.target.value)}
-          rows={4}
-          className="w-full resize-y rounded-md border border-edge bg-surface px-2 py-1 leading-relaxed outline-none focus:border-accent disabled:opacity-60"
-        />
-      </Field>
-
-      <Field label={t("orch.node.deps")}>
-        <div className="flex flex-wrap gap-1">
-          {run.tasks.filter((x) => x.id !== task.id).map((x) => {
-            const on = deps.includes(x.id);
-            return (
-              <button
-                key={x.id}
-                disabled={!editable}
-                onClick={() => setDeps((d) => (on ? d.filter((v) => v !== x.id) : [...d, x.id]))}
-                className={cn(
-                  "rounded-full border px-2 py-0.5 font-mono text-[0.686em] disabled:opacity-60",
-                  on ? "border-accent bg-accent/10 text-accent" : "border-edge text-content-subtle hover:border-accent hover:text-accent",
-                )}
-              >
-                {x.id}
-              </button>
-            );
-          })}
+        {/* 紧凑快捷图标(按任务状态显隐,不占底部空间) */}
+        <div className="flex shrink-0 items-center gap-0.5">
+          {workerSessionId && (
+            <IconBtn
+              title={t("orch.node.openWorker")}
+              onClick={() => void openOrchWorker(workerSessionId)}
+            >
+              <IconExternalLink size={13} />
+            </IconBtn>
+          )}
+          {task.worktreePath && task.status === "completed" && (
+            <IconBtn title={t("orch.node.mergeBack")} onClick={() => void merge()}>
+              <IconGitFork size={13} />
+            </IconBtn>
+          )}
+          {canRetry && (
+            <IconBtn
+              title={t("orch.panel.retry")}
+              onClick={() =>
+                void taskControl(run.id, task.id, "retry").then(
+                  (e) => e && useToastStore.getState().push({ kind: "warning", title: e }),
+                )
+              }
+            >
+              <IconRefresh size={13} />
+            </IconBtn>
+          )}
+          {canRerun && (
+            <IconBtn
+              title={t("orch.node.rerun")}
+              onClick={() =>
+                void taskControl(run.id, task.id, "rerun").then(
+                  (e) => e && useToastStore.getState().push({ kind: "warning", title: e }),
+                )
+              }
+            >
+              <IconRefresh size={13} />
+            </IconBtn>
+          )}
+          {task.status !== "completed" && task.status !== "canceled" && (
+            <IconBtn
+              title={t("orch.panel.markDone")}
+              onClick={() => void taskControl(run.id, task.id, "markCompleted")}
+            >
+              <IconCheck size={13} />
+            </IconBtn>
+          )}
+          {task.status === "pending" && (
+            <button
+              type="button"
+              title={t("orch.node.delete")}
+              onClick={() => setConfirmDeleteOpen(true)}
+              className="rounded p-1 text-content-subtle hover:bg-danger/10 hover:text-danger"
+            >
+              <IconTrash size={13} />
+            </button>
+          )}
         </div>
-      </Field>
-
-      {!editable && <div className="text-[0.686em] text-content-subtle">{t("orch.node.lockedHint")}</div>}
-      {error && <div className="text-[0.686em] text-danger">{error}</div>}
-
-      <div className="flex flex-wrap gap-1">
-        {editable && (
-          <MiniBtn onClick={() => void save()} disabled={!dirty || saving}>
-            {savedTick ? <IconCheck size={11} /> : null}
-            {savedTick ? t("orch.node.saved") : t("orch.node.save")}
-          </MiniBtn>
-        )}
-        {lastDispatch?.workerSessionId && task.runner === "agent" && (
-          <MiniBtn onClick={() => void openOrchWorker(lastDispatch.workerSessionId!)}>
-            <IconExternalLink size={11} /> {t("orch.node.openWorker")}
-          </MiniBtn>
-        )}
-        {task.worktreePath && task.status === "completed" && (
-          <MiniBtn onClick={() => void merge()}>
-            <IconGitFork size={11} /> {t("orch.node.mergeBack")}
-          </MiniBtn>
-        )}
-        {task.status === "pending" && (
-          <MiniBtn onClick={() => setConfirmDeleteOpen(true)} className="hover:border-danger hover:text-danger">
-            <IconTrash size={11} /> {t("orch.node.delete")}
-          </MiniBtn>
-        )}
       </div>
+
+      {/* ── 模型输出内容区域(与普通模型对话框一致的消息流区域) ── */}
+      <WorkerTranscript
+        messages={workerMessages ?? []}
+        running={task.status === "running" || task.status === "dispatched"}
+        hasDispatched={Boolean(lastDispatch)}
+        canceled={task.status === "canceled"}
+        fallbackSummary={task.result?.summary}
+        files={files}
+      />
+
+      {/* ── 底部固定输入区:轻量依赖行 + 与主页面一致的 Composer 输入框 ── */}
+      <div className="shrink-0 border-t border-edge/70 px-2.5 pb-2.5 pt-2">
+        {(otherTasks.length > 0 || saving || savedTick || (specDirty && editable) || error) && (
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 px-0.5">
+            {otherTasks.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-[0.686em] text-content-subtle">{t("orch.node.depsShort")}</span>
+                {otherTasks.map((x) => {
+                  const on = deps.includes(x.id);
+                  return (
+                    <button
+                      key={x.id}
+                      type="button"
+                      disabled={!editable || saving}
+                      title={x.spec}
+                      onClick={() => void handleToggleDep(x.id)}
+                      className={cn(
+                        "rounded-full border px-1.5 py-0 font-mono text-[0.65em] leading-[1.6] transition-colors disabled:opacity-50",
+                        on
+                          ? "border-accent bg-accent/12 text-accent"
+                          : "border-edge text-content-subtle hover:border-accent/60 hover:text-content",
+                      )}
+                    >
+                      {x.id}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span />
+            )}
+
+            <div className="ml-auto flex shrink-0 items-center gap-1.5 text-[0.686em]">
+              {error ? (
+                <span className="max-w-[200px] truncate text-danger" title={error}>
+                  {error}
+                </span>
+              ) : saving ? (
+                <span className="text-content-subtle">…</span>
+              ) : savedTick ? (
+                <span className="inline-flex items-center gap-0.5 text-accent">
+                  <IconCheck size={11} />
+                  {t("orch.node.saved")}
+                </span>
+              ) : specDirty && editable ? (
+                <span className="text-warning">{t("orch.node.unsaved")}</span>
+              ) : null}
+            </div>
+          </div>
+        )}
+
+        <div
+          className={cn(
+            "composer-card relative flex min-w-0 flex-col overflow-hidden rounded-2xl border border-edge-input bg-surface transition-all duration-200",
+            editable && "focus-within:border-accent focus-within:shadow-[0_0_0_3px_rgb(var(--accent)/0.12)]",
+            !editable && "opacity-75",
+          )}
+          title={!editable ? t("orch.node.lockedHint") : undefined}
+        >
+          <textarea
+            ref={textareaRef}
+            value={spec}
+            disabled={!editable}
+            onChange={(e) => setSpec(e.target.value)}
+            onBlur={() => {
+              if (editable && specDirty && spec.trim()) void saveSpec();
+            }}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && editable && spec.trim()) {
+                e.preventDefault();
+                void saveSpec();
+              }
+            }}
+            placeholder={t("orch.node.specPlaceholder")}
+            rows={3}
+            className="min-h-[76px] max-h-[220px] w-full resize-none overflow-y-auto bg-transparent px-3 pt-2.5 pb-1.5 text-[13px] leading-relaxed text-content outline-none placeholder:text-content-subtle disabled:cursor-not-allowed"
+          />
+
+          <div className="composer-action-row flex flex-wrap items-center justify-between gap-1.5 px-2 pb-2 pt-1">
+            <div className="composer-chips flex min-w-0 flex-1 items-center gap-1">
+              <div className="composer-minipill max-w-full" data-compact="0">
+                <ModelDropdown
+                  layout="pill"
+                  controller={{
+                    providerId: effectiveProviderId,
+                    model: effectiveModel,
+                    customModelId: effectiveCustomModelId,
+                    effort: effectiveEffort,
+                    disabled: !editable,
+                    onPick: handlePickModel,
+                    onEffortChange: handleChangeEffort,
+                  }}
+                />
+                {hasPerm && (
+                  <>
+                    <span className="composer-minipill-mid" aria-hidden="true" />
+                    <PermissionChip
+                      layout="pill"
+                      controller={{
+                        providerId: effectiveProviderId,
+                        value: effectivePermissionMode,
+                        onChange: handleChangePermission,
+                        disabled: !editable,
+                      }}
+                    />
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <ProviderDropdown
+                controller={{
+                  providerId: effectiveProviderId,
+                  onChange: handleSwitchProvider,
+                  disabled: !editable,
+                }}
+              />
+              {editable && (
+                <button
+                  type="button"
+                  onClick={() => void saveSpec()}
+                  disabled={!specDirty || !spec.trim() || saving}
+                  title={t("orch.node.saveHint")}
+                  aria-label={t("orch.node.save")}
+                  data-ready={specDirty && spec.trim() && !saving ? "1" : "0"}
+                  className="composer-send inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-accent text-surface shadow-sm transition-all duration-150 ease-out hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:bg-surface-hover disabled:text-content-subtle disabled:shadow-none"
+                >
+                  <IconCheck size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
       <ConfirmDialog
         open={confirmDeleteOpen}
         title={t("orch.node.delete")}
@@ -949,133 +1114,79 @@ function TaskConfig({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
   );
 }
 
-/** 运行输出页:统计格 + 产物 + worker 输出控制台。 */
-function TaskOutput({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
-  const { t } = useI18n();
-  const messagesBySession = useSessionStore((s) => s.messagesBySession);
-  const lastDispatch = task.dispatches[task.dispatches.length - 1];
-  const workerSessionId = task.runner === "agent" ? lastDispatch?.workerSessionId : undefined;
-
-  // 运行中秒级心跳:用时与画布节点同一口径(dispatches 时间戳),同步走表;
-  // 结束后无心跳、且用时取 endedAt —— 计时自然冻结。
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (task.status !== "running" && task.status !== "dispatched") return;
-    const iv = setInterval(() => setTick((x) => x + 1), 1000);
-    return () => clearInterval(iv);
-  }, [task.status]);
-
-  // worker 会话历史水合(一次性;实时事件由 ingestEvent 持续入桶)。
-  useEffect(() => {
-    if (!workerSessionId) return;
-    void useSessionStore.getState().prefetchSessionMessages(workerSessionId);
-  }, [workerSessionId]);
-
-  const workerMessages = workerSessionId ? messagesBySession[workerSessionId] : undefined;
-
-  const elapsed = (() => {
-    if (!lastDispatch) return null;
-    const end = task.status === "running" || task.status === "dispatched" ? Date.now() : lastDispatch.endedAt;
-    if (!end) return null;
-    const ms = end - lastDispatch.injectedAt;
-    return ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`;
-  })();
-  const tokens =
-    task.result?.usage != null ? (task.result.usage.inputTokens ?? 0) + (task.result.usage.outputTokens ?? 0) : null;
-  const files = [...(task.result?.filesModified ?? []), ...task.artifacts];
-
-  return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-1.5">
-        <Stat k={t("orch.node.statStatus")} v={t(`orch.status.${task.status}`)} />
-        <Stat k={t("orch.node.statElapsed")} v={elapsed ?? "—"} />
-        <Stat k={t("orch.node.statTokens")} v={tokens != null ? tokens.toLocaleString() : "—"} />
-      </div>
-
-      <div>
-        <div className="mb-1 text-[0.686em] font-medium uppercase tracking-wide text-content-subtle">
-          {t("orch.node.artifacts")}
-        </div>
-        {files.length > 0 ? (
-          <div className="max-h-28 space-y-0.5 overflow-y-auto font-mono text-[0.686em] text-content-muted">
-            {files.map((f) => (
-              <div key={f} className="truncate">
-                {f}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="text-[0.686em] text-content-subtle">{t("orch.node.artifactsEmpty")}</div>
-        )}
-      </div>
-
-      <div>
-        <div className="mb-1 text-[0.686em] font-medium uppercase tracking-wide text-content-subtle">
-          {t("orch.node.outputLog")}
-        </div>
-        <div className="max-h-[420px] overflow-hidden rounded-md border border-edge bg-surface">
-          {!lastDispatch ? (
-            <div className="px-3 py-4 text-[0.686em] text-content-subtle">{t("orch.node.outputEmpty")}</div>
-          ) : task.status === "canceled" && !workerMessages?.length ? (
-            <div className="px-3 py-4 text-[0.686em] text-content-subtle">{t("orch.node.outputCanceled")}</div>
-          ) : (
-            <WorkerTranscript
-              messages={workerMessages ?? []}
-              running={task.status === "running"}
-            />
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** worker 过程流:与子会话转录(SideChatPanel 的 SubagentView)同款 ——
- *  MessageBlocks 纯展示渲染(流式文本/思考/工具卡片),运行中自动跟随
- *  滚动到底部。worker 会话的 delta 经 ingestEvent 实时入桶,无需轮询。 */
+/** worker 输出内容流(撑满中间主体,和普通聊天对话框一致;运行中自动跟随滚动)。 */
 function WorkerTranscript({
   messages,
   running,
+  hasDispatched,
+  canceled,
+  fallbackSummary,
+  files,
 }: {
   messages: ChatMessage[];
   running: boolean;
+  hasDispatched: boolean;
+  canceled: boolean;
+  fallbackSummary?: string;
+  files: string[];
 }) {
+  const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const blocks = useMemo(
     () => messages.filter((m) => m.role === "assistant").flatMap((m) => m.blocks),
     [messages],
   );
-  // 运行中跟随尾部(与 SubagentView 同款意图):新块到达即滚到底。
+  // 运行中跟随尾部:新块到达即滚到底。
   useEffect(() => {
     if (running) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
   }, [blocks, running]);
 
+  if (!hasDispatched) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center text-content-subtle">
+        <div className="text-[0.8em]">{t("orch.node.outputEmpty")}</div>
+      </div>
+    );
+  }
+
   return (
-    <div ref={scrollRef} className="max-h-[420px] min-h-0 overflow-y-auto px-2.5 py-2">
+    <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
       {blocks.length === 0 ? (
-        <div className="flex items-center gap-2 px-2 py-4 text-[0.7143em] text-content-subtle">
-          {running && <span className="chat-caret" aria-hidden />}
-        </div>
+        canceled ? (
+          <div className="py-4 text-center text-[0.75em] text-content-subtle">{t("orch.node.outputCanceled")}</div>
+        ) : fallbackSummary ? (
+          <div className="whitespace-pre-wrap text-[0.86em] leading-relaxed text-content">{fallbackSummary}</div>
+        ) : (
+          <div className="flex items-center gap-2 py-4 text-[0.75em] text-content-subtle">
+            {running && <span className="chat-caret" aria-hidden />}
+            {running ? t("orch.console.waiting") : t("orch.node.outputEmpty")}
+          </div>
+        )
       ) : (
         <>
           <MessageBlocks blocks={blocks} />
           {running && (
-            <div className="mt-1 flex items-center gap-1.5">
+            <div className="mt-1.5 flex items-center gap-1.5">
               <span className="chat-caret" aria-hidden />
             </div>
           )}
         </>
       )}
-    </div>
-  );
-}
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="block">
-      <div className="mb-1 text-[0.7143em] text-content-muted">{label}</div>
-      {children}
-    </label>
+      {files.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-1 border-t border-edge/60 pt-2">
+          {files.map((f) => (
+            <span
+              key={f}
+              title={f}
+              className="max-w-full truncate rounded border border-edge bg-surface-muted px-1.5 py-0.5 font-mono text-[0.686em] text-content-muted"
+            >
+              {f}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

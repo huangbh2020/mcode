@@ -279,6 +279,7 @@ export function EffortChip({
      *  level list is resolved for THAT binding instead of the global slots. */
     customModelId?: string | null;
     model?: string;
+    disabled?: boolean;
   };
 } = {}) {
   const stacked = layout === "row";
@@ -346,8 +347,9 @@ export function EffortChip({
   };
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={controller?.disabled ? false : open} onOpenChange={(next) => !controller?.disabled && setOpen(next)}>
       <Popover.Trigger
+        disabled={controller?.disabled}
         className={cn(
           stacked
             ? "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] outline-none select-none transition-colors duration-100 hover:bg-surface-muted text-content-muted"
@@ -438,6 +440,7 @@ export function PermissionChip({
     value: string;
     onChange: (v: string) => void;
     modes?: PermissionModeOption[];
+    disabled?: boolean;
   };
 } = {}) {
   const stacked = layout === "row";
@@ -482,8 +485,9 @@ export function PermissionChip({
   };
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={controller?.disabled ? false : open} onOpenChange={(next) => !controller?.disabled && setOpen(next)}>
       <Popover.Trigger
+        disabled={controller?.disabled}
         className={cn(
           stacked
             ? "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] outline-none select-none transition-colors duration-100 hover:bg-surface-muted text-content-muted"

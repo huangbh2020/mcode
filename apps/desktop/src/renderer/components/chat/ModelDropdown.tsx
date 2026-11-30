@@ -428,6 +428,11 @@ export function ModelDropdown({
     model: string;
     customModelId: string | null;
     onPick: (customModelId: string | null, modelId: string) => void;
+    /** Optional thinking-level binding: when provided, the merged effort
+     *  slider inside the popup works identically to the main chat composer. */
+    effort?: string;
+    onEffortChange?: (effort: string) => void;
+    disabled?: boolean;
   };
 } = {}) {
   const stacked = layout === "row";
@@ -696,20 +701,22 @@ export function ModelDropdown({
   // effort chip resolves (provider capabilities filtered by the model's
   // thinking declaration / pi map / opencode variants). Controlled mode has
   // no effort binding → no ladder, no slider.
-  const levels = controller
-    ? undefined
-    : resolveEffortLevels({
-        providerLevels: provider?.capabilities.thinkingLevels,
-        customModels,
-        customModelId,
-        model,
-        providerId,
-        piModelMaps,
-        opencodeModelVariants,
-        antigravityModelVariants,
-      });
-  const setEffort = controller ? undefined : storeSetEffort;
-  const effort = controller ? "" : storeEffort;
+  const hasControlledEffort = Boolean(controller?.onEffortChange);
+  const levels =
+    controller && !hasControlledEffort
+      ? undefined
+      : resolveEffortLevels({
+          providerLevels: provider?.capabilities.thinkingLevels,
+          customModels,
+          customModelId,
+          model,
+          providerId,
+          piModelMaps,
+          opencodeModelVariants,
+          antigravityModelVariants,
+        });
+  const setEffort = controller ? controller.onEffortChange : storeSetEffort;
+  const effort = controller ? (controller.effort ?? "") : storeEffort;
 
   // Chip label: resolve the current `model` against the ACTIVE provider's
   // model surface only. Model ids are per-provider (claude uses gateway model
@@ -741,12 +748,14 @@ export function ModelDropdown({
   const piModel = isPi ? piAvailableModels.find((b) => b.id === model) : undefined;
   const codexModel = isCodex ? codexAvailableModels.find((b) => b.id === model) : undefined;
   const opencodeModel = isOpencode ? opencodeAvailableModels.find((b) => b.id === model) : undefined;
-  const unselected = !(activeCustom
-    ? (activeClaudeMenuRole ? true : activeEntry)
-    : piModel ?? codexModel ?? opencodeModel ?? builtin);
+  const hasRawControlledModel = Boolean(controller && model && model !== "default");
+  const unselected =
+    !(activeCustom
+      ? (activeClaudeMenuRole ? true : activeEntry)
+      : piModel ?? codexModel ?? opencodeModel ?? builtin) && !hasRawControlledModel;
   const chipLabel = activeCustom
-    ? (activeRoleDisplayName || activeEntry?.displayName?.trim() || (activeClaudeMenuRole ? model : activeEntry?.id) || t("chat.model.unselected"))
-    : piModel?.label ?? codexModel?.label ?? opencodeModel?.label ?? builtin?.label ?? t("chat.model.unselected");
+    ? (activeRoleDisplayName || activeEntry?.displayName?.trim() || (activeClaudeMenuRole ? model : activeEntry?.id) || (hasRawControlledModel ? model : t("chat.model.unselected")))
+    : piModel?.label ?? codexModel?.label ?? opencodeModel?.label ?? builtin?.label ?? (hasRawControlledModel ? model : t("chat.model.unselected"));
 
   const activeLevel = levels?.find((l) => l.value === effort);
   const effortLabel = activeLevel?.label ?? effort;
@@ -754,11 +763,8 @@ export function ModelDropdown({
     const key = EFFORT_HINT_KEYS[`${providerId}:${m.value}`] ?? EFFORT_HINT_KEYS[m.value];
     return key ? t(key, { provider: provider?.displayName ?? "" }) : (m.hint ?? "");
   };
-  // The slider needs at least two stops to be meaningful; a single-option
-  // ladder just shows its (fixed) label on the chip. The effort suffix needs
-  // a picked model — an unselected chip would read "选择模型 · High".
   const sliderLevels = levels && levels.length >= 2 ? levels : undefined;
-  const showEffort = !controller && !!levels?.length && !unselected;
+  const showEffort = (!controller || hasControlledEffort) && !!levels?.length && !unselected;
 
   // Send-time "no model picked" guard: the store bumps `modelGuardPulse`
   // instead of firing a global toast, and the chip answers in place — a short
@@ -847,8 +853,9 @@ export function ModelDropdown({
 
   return (
     <>
-      <Menu.Root open={open} onOpenChange={handleOpenChange}>
+      <Menu.Root open={controller?.disabled ? false : open} onOpenChange={(next) => !controller?.disabled && handleOpenChange(next)}>
         <Menu.Trigger
+          disabled={controller?.disabled}
           className={cn(
             stacked
               ? "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] outline-none select-none transition-colors duration-100 text-content-muted hover:bg-surface-muted hover:text-content"
