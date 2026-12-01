@@ -669,6 +669,16 @@ export const UI_VOICE_DOWNLOADED_MODELS_SETTING_KEY = "ui.voiceDownloadedModels"
  */
 export const UI_VOICE_MODEL_DIR_SETTING_KEY = "ui.voiceModelDir";
 
+/**
+ * Setting key under which the time of the last dictation (`voice.start`) is
+ * persisted as a epoch-ms string. The ASR model is ~300 MB of resident native
+ * memory, so it is NOT preloaded for everyone at boot: main warms it during
+ * startup only when the user dictated recently (see `RECENT_USE_MS` in
+ * speechRecognizer.ts); everyone else loads it on the first mic click.
+ * Empty/absent = never dictated on this install.
+ */
+export const UI_VOICE_LAST_USED_SETTING_KEY = "ui.voiceLastUsedAt";
+
 /** Get the current effective model root (the user-customized path when set,
  *  otherwise the default `userData/models/voice`). Returned to the settings
  *  panel so it can render the current value. */
@@ -5239,6 +5249,11 @@ export interface RpcMap {
   "voice.cancel": (input: VoiceCancelInput) => Promise<void>;
   /** List the model catalog + downloaded models + active selection. */
   "voice.modelList": () => Promise<VoiceModelListResult>;
+  /** Preload the selected model into the ASR engine (non-blocking load).
+   *  Called when the user opens Settings → 语音输入 — an explicit signal that
+   *  dictation is about to be used. No-op when nothing is selected or the
+   *  engine already holds the selected model. */
+  "voice.warmup": () => Promise<void>;
   /** Begin downloading a catalog model. Returns immediately; progress arrives
    *  on the `voice:downloadProgress` push. */
   "voice.downloadModel": (input: VoiceDownloadModelInput) => Promise<void>;
@@ -5931,6 +5946,8 @@ export const IPC = {
   VOICE_RESULT: "voice:result",
   /** List catalog + downloaded models + active selection. */
   VOICE_MODEL_LIST: "voice:modelList",
+  /** Preload the selected model into the ASR engine. */
+  VOICE_WARMUP: "voice:warmup",
   /** Begin downloading a catalog model. */
   VOICE_DOWNLOAD_MODEL: "voice:downloadModel",
   /** Cancel an in-flight model download. */

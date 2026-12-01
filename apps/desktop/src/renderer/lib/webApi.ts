@@ -881,6 +881,7 @@ const voice: Api["voice"] = {
   stop: () => webUnsupported("voice.stop"),
   cancel: () => webUnsupported("voice.cancel"),
   modelList: () => webUnsupported("voice.modelList"),
+  warmup: () => webUnsupported("voice.warmup"),
   downloadModel: () => webUnsupported("voice.downloadModel"),
   cancelModelDownload: () => webUnsupported("voice.cancelModelDownload"),
   selectModel: () => webUnsupported("voice.selectModel"),

@@ -573,6 +573,63 @@ export interface TurnMeta {
  * blocks (the Claude path); the Pi path emits a dedicated `browser.image`
  * event per screenshot instead.
  */
+/**
+ * Strip the image payloads out of a tool result, keeping everything else.
+ *
+ * WHY: a screenshot result carries the base64 PNG twice — once inside
+ * `result` (the raw content the provider sent) and once as the sibling
+ * `image` block the reducer extracts for inline rendering. Live they share
+ * one string, but a rehydrated message (JSON.parse of the persisted row)
+ * holds TWO independent copies. Measured on a real install: the message
+ * store holds 209 MB of image base64 + 256 MB of tool results, and the
+ * screenshots are the bulk of those results. Dropping the images from
+ * `result` keeps the card's structure (it still renders its text and
+ * metadata) while the sibling image block carries the pixels.
+ *
+ * Returns the ORIGINAL object when it holds no image (the common case —
+ * no copy, no churn).
+ */
+function stripImagesFromToolResult(content: unknown): unknown {
+  const scan = (blocks: unknown[]): { changed: boolean; kept: unknown[] } => {
+    const kept: unknown[] = [];
+    let changed = false;
+    for (const block of blocks) {
+      if (!block || typeof block !== "object") {
+        kept.push(block);
+        continue;
+      }
+      const b = block as Record<string, unknown>;
+      if (b.type === "image") {
+        changed = true;
+        continue;
+      }
+      if (b.type === "tool_result" && Array.isArray(b.content)) {
+        const inner = scan(b.content);
+        if (inner.changed) {
+          changed = true;
+          kept.push({ ...b, content: inner.kept });
+          continue;
+        }
+      }
+      kept.push(block);
+    }
+    return { changed, kept };
+  };
+  if (Array.isArray(content)) {
+    const res = scan(content);
+    return res.changed ? res.kept : content;
+  }
+  if (content && typeof content === "object") {
+    const inner = (content as { content?: unknown }).content;
+    if (Array.isArray(inner)) {
+      const res = scan(inner);
+      if (!res.changed) return content;
+      return { ...(content as Record<string, unknown>), content: res.kept };
+    }
+  }
+  return content;
+}
+
 function extractImagesFromToolResult(content: unknown): { data: string; mimeType: "image/png" }[] {
   const out: { data: string; mimeType: "image/png" }[] = [];
   const scan = (blocks: unknown[]): void => {
@@ -2324,6 +2381,10 @@ export interface SessionState {
   reloadOpencodeAvailableModels: () => Promise<void>;
   /** Re-fetch Antigravity models via `agy acp` / `agy models` and fold effort families. */
   reloadAntigravityAvailableModels: (force?: boolean) => Promise<void>;
+  /** Load a provider's model list on demand (the first time that provider is
+   *  selected). Each non-Claude provider needs a heavyweight runtime to
+   *  enumerate its models, so boot no longer starts all four. */
+  ensureProviderModelsLoaded: (providerId: string) => Promise<void>;
   /** Load saved Antigravity account profiles + activeAccountId. */
   reloadAntigravityAccounts: () => Promise<void>;
   /** Switch active Antigravity account, refreshing models & usage. */
@@ -2948,6 +3009,18 @@ export const EMPTY_BOOKMARKS: SessionBookmark[] = [];
 /** Stable cleared-plan reference — used both as the initial state and as
  *  the "not in plan mode" placeholder returned by selectors. */
 export const EMPTY_PLAN: PlanDraft = { plan: "", phase: "cleared" };
+
+/* ─── on-demand provider model lists ──────────────────────────────────
+ * The four non-Claude providers each need a heavyweight runtime to enumerate
+ * their models (the Pi SDK import costs ~60 MB and ~1.4 s; the embedded
+ * `opencode serve` is a ~300 MB child process). Boot no longer starts all
+ * four — a provider's list is fetched the first time that provider is
+ * selected. These hold the in-flight loads so concurrent requests (the
+ * provider switch plus a settings-panel refresh, say) share one start. */
+let piModelsLoad: Promise<void> | null = null;
+let codexModelsLoad: Promise<void> | null = null;
+let opencodeModelsLoad: Promise<void> | null = null;
+let antigravityModelsLoad: Promise<void> | null = null;
 
 /* ─── upstream-issue hint decay ──────────────────────────────────────
  * The bridge's retry statuses are transient by nature, but the happy-path
@@ -4398,6 +4471,11 @@ function syncConfigFromSession(
   if (prevPid !== sess.projectId) {
     void get().reloadSkills();
   }
+  // The restored session may belong to a non-Claude provider — its model list
+  // is loaded on demand (see ensureProviderModelsLoaded), so make sure it is
+  // on its way; otherwise the composer would show an empty model list for a
+  // thread that is perfectly usable.
+  void get().ensureProviderModelsLoaded(sess.providerId);
   return true;
 }
 
@@ -7169,10 +7247,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // Pi SDK models the user can pick from in the model dropdown. Lazy/async
     // — may take a moment on first run while the SDK loads; the dropdown
     // shows an empty state until it resolves.
-    void get().reloadPiAvailableModels();
-    void get().reloadCodexAvailableModels();
-    void get().reloadOpencodeAvailableModels();
-    void get().reloadAntigravityAvailableModels();
+    //
+    // ON-DEMAND: the four non-Claude providers each cost a heavyweight
+    // runtime to enumerate (measured: importing the Pi SDK is +60 MB and
+    // ~1.4 s; starting the embedded `opencode serve` is a ~300 MB child
+    // process). Loading all four on every boot paid that cost for providers
+    // the user may never touch. They are loaded when the provider is first
+    // selected instead (see `ensureProviderModelsLoaded`), and the
+    // `*ModelsLoaded` flags keep "not loaded yet" distinguishable from
+    // "loaded and genuinely empty" — the send guard and the pick validator
+    // both need that distinction.
     void get().reloadAntigravityAccounts();
 
     // Skill list for the composer `/` menu (scans ~/.claude/skills + the
@@ -11000,9 +11084,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             // this toolCallId (the Pi path may have added some via browser.image
             // events) — match by data to dedupe, not by mere existence.
             const imgs = extractImagesFromToolResult(e.content);
+            // The images live in the sibling `image` blocks below; keeping
+            // them in `result` as well would store the same base64 twice
+            // (two independent strings after a rehydrate).
+            const strippedResult =
+              imgs.length > 0 ? stripImagesFromToolResult(e.content) : e.content;
             const blocks: Block[] = m.blocks.map((b) => {
               if (b.kind === "tool_use" && b.toolCallId === e.toolCallId) {
-                return { ...b, status: e.isError ? "error" : "done", result: e.content };
+                return { ...b, status: e.isError ? "error" : "done", result: strippedResult };
               }
               return b;
             });
@@ -13157,6 +13246,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     void api.session
       .updateSettings(
         providerChanged
+
           ? {
               sessionId: sid,
               providerId: id,
@@ -13170,6 +13260,60 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       .catch((err) => {
         console.error("updateSettings(providerId) failed:", err);
       });
+
+    // The target provider's model list is loaded on demand (see the init
+    // comment) — the first switch to it pays the runtime's start-up cost.
+    void get().ensureProviderModelsLoaded(id);
+  },
+
+  /** Load the model list of a provider the first time it is needed.
+   *
+   *  Each non-Claude provider needs a heavyweight runtime to enumerate its
+   *  models (the Pi SDK import is +60 MB / ~1.4 s; the embedded `opencode
+   *  serve` is a ~300 MB child process). Boot no longer pays for all four
+   *  up front — the list is fetched when the user first selects the
+   *  provider (or opens its settings). A list that is "not loaded yet" stays
+   *  distinguishable from "loaded and empty" through the `*ModelsLoaded`
+   *  flags, so the send guard and the remembered-model validator don't treat
+   *  a pending list as an empty one.
+   *
+   *  Concurrent calls for the same provider share one in-flight load. */
+  ensureProviderModelsLoaded: async (providerId: string) => {
+    const s = get();
+    switch (providerId) {
+      case "pi-sdk":
+        if (s.piModelsLoaded) return;
+        if (piModelsLoad) return piModelsLoad;
+        piModelsLoad = get().reloadPiAvailableModels().finally(() => {
+          piModelsLoad = null;
+        });
+        return piModelsLoad;
+      case "codex-sdk":
+        if (s.codexModelsLoaded) return;
+        if (codexModelsLoad) return codexModelsLoad;
+        codexModelsLoad = get().reloadCodexAvailableModels().finally(() => {
+          codexModelsLoad = null;
+        });
+        return codexModelsLoad;
+      case "opencode-sdk":
+        if (s.opencodeModelsLoaded) return;
+        if (opencodeModelsLoad) return opencodeModelsLoad;
+        opencodeModelsLoad = get().reloadOpencodeAvailableModels().finally(() => {
+          opencodeModelsLoad = null;
+        });
+        return opencodeModelsLoad;
+      case "antigravity-acp":
+        if (s.antigravityModelsLoaded) return;
+        if (antigravityModelsLoad) return antigravityModelsLoad;
+        antigravityModelsLoad = get().reloadAntigravityAvailableModels().finally(() => {
+          antigravityModelsLoad = null;
+        });
+        return antigravityModelsLoad;
+      default:
+        // claude-sdk and any custom provider enumerate their models from the
+        // settings/config lists, which are always loaded.
+        return;
+    }
   },
 
   reloadProviders: async () => {

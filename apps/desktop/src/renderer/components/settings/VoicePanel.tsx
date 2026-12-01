@@ -74,6 +74,16 @@ export function VoicePanel() {
 
   useEffect(() => reload(), [reload]);
 
+  // Opening this panel is an explicit "I'm about to dictate" signal — preload
+  // the selected model so the next mic click is instant. (The engine is ~300 MB
+  // of native memory and is otherwise loaded on demand; a warm-up nobody uses
+  // is released again after its idle grace.)
+  useEffect(() => {
+    api.voice.warmup().catch(() => {
+      /* desktop engine not ready — the first mic click loads on demand */
+    });
+  }, []);
+
   // Live download progress; terminal stages (done/error/cancelled) re-list so
   // the downloaded set + selection reflect reality (listModels rescans disk).
   useEffect(

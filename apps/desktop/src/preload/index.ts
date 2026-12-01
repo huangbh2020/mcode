@@ -134,6 +134,8 @@ const api = {
       ipcRenderer.invoke(IPC.VOICE_CANCEL, input)) as RpcMap["voice.cancel"],
     modelList: (() =>
       ipcRenderer.invoke(IPC.VOICE_MODEL_LIST)) as RpcMap["voice.modelList"],
+    warmup: (() =>
+      ipcRenderer.invoke(IPC.VOICE_WARMUP)) as RpcMap["voice.warmup"],
     downloadModel: ((input) =>
       ipcRenderer.invoke(IPC.VOICE_DOWNLOAD_MODEL, input)) as RpcMap["voice.downloadModel"],
     cancelModelDownload: ((input) =>

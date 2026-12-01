@@ -399,7 +399,21 @@ class OrchestratorService {
     if (entry) {
       entry.endedAt = Date.now();
       entry.outcome = success ? "done" : "failed";
-      if (entry.workerSessionId) this.workers.delete(entry.workerSessionId);
+      if (entry.workerSessionId) {
+        this.workers.delete(entry.workerSessionId);
+        // Release the worker's RUNTIME (not its DB row): every dispatch
+        // creates a fresh session, so nothing reuses this one's turn handle,
+        // adapter, file snapshot or bridge. Without this the main process
+        // kept one SessionRuntime + the last turn's object graph per worker
+        // for the whole app lifetime — a run with 30 tasks left 30 idle
+        // runtimes behind. The session ROW stays, so the transcript is still
+        // viewable.
+        try {
+          runtimeManager.dispose(entry.workerSessionId);
+        } catch {
+          /* already gone */
+        }
+      }
     }
     if (success) {
       task.status = "completed";

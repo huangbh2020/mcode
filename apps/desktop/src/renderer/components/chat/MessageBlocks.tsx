@@ -1361,6 +1361,36 @@ export function TurnPanel({
   // surface.
   const [open, setOpen] = useState(justCompleted || (!completed && turnActive));
 
+  // UNMOUNT THE BODY WHEN COLLAPSED.
+  //
+  // The fold is a CSS clip (grid-template-rows 0fr + overflow hidden), so the
+  // process body stays in the React tree AND the DOM while collapsed: every
+  // tool card, every diff, every highlighted code block of every settled turn
+  // in the timeline keeps its React elements, its DOM nodes and its memo
+  // caches alive. With a long conversation that is the single largest
+  // resident cost in the renderer — and it grows with EVERY turn, while the
+  // user mostly reads the replies.
+  //
+  // The body is therefore unmounted once the fold transition has finished.
+  // The delay matches the CSS (260ms grid-template-rows) so the collapse
+  // still animates; expanding mounts it again immediately (the transition
+  // then plays from the freshly mounted content).
+  //
+  // `mounted` also covers the just-completed turn: it mounts OPEN, plays its
+  // one-shot fold, and unmounts when the transition ends.
+  const [bodyMounted, setBodyMounted] = useState(open);
+  useEffect(() => {
+    if (open) {
+      // Expanding: the body must exist for the transition to reveal it.
+      setBodyMounted(true);
+      return;
+    }
+    // Collapsing: keep the body mounted for the duration of the transition,
+    // then drop it. The timer is the transition's length (260ms) plus a frame.
+    const timer = window.setTimeout(() => setBodyMounted(false), 300);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
   // One-shot fold-away for the just-completed turn.
   //
   // TIMING IS THE WHOLE POINT HERE. A CSS transition needs the element to have
@@ -1547,8 +1577,11 @@ export function TurnPanel({
           both states — it's just clipped — so remounting mid-stream never
           re-flashes the blocks. */}
       {/* 无过程明细的回合（纯文本回复）没有展开体可渲染：跳过整个 fold,
-          避免展开时出现一条悬空分隔线 + 一段空 padding。 */}
-      {blocks.length > 0 && (
+          避免展开时出现一条悬空分隔线 + 一段空 padding。
+          `bodyMounted` additionally drops the whole body once the fold has
+          finished (see the note at the state declaration) — a collapsed turn
+          keeps no tool cards in the DOM. */}
+      {blocks.length > 0 && bodyMounted && (
       <div className="chat-fold" data-open={open ? "true" : "false"}>
         <div className="chat-fold-inner">
           <div className="chat-ledger-body">

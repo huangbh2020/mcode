@@ -76,6 +76,12 @@ interface ServerState {
   starting: Promise<OpenCodeServerHandle> | null;
   listeners: Set<EventListener>;
   eventTaskRunning: boolean;
+  /** Timer that shuts the server down after {@link IDLE_SHUTDOWN_MS} without
+   *  a turn. The child process is ~300 MB of resident memory — the app must
+   *  not keep it alive forever just because the user once picked the OpenCode
+   *  provider (it used to linger from the first model-list call until the
+   *  app exited). */
+  idleTimer: NodeJS.Timeout | null;
 }
 
 const state: ServerState = {
@@ -87,7 +93,36 @@ const state: ServerState = {
   starting: null,
   listeners: new Set(),
   eventTaskRunning: false,
+  idleTimer: null,
 };
+
+/** How long the server may stay up without a turn before it is shut down.
+ *  Sessions are db-backed, so a restart resumes by id with zero loss — the
+ *  only cost is the next turn's startup latency (~1 s). */
+const IDLE_SHUTDOWN_MS = 5 * 60_000;
+
+/** Cancel a pending idle shutdown (a turn is about to use the server). */
+function cancelIdleShutdown(): void {
+  if (state.idleTimer) {
+    clearTimeout(state.idleTimer);
+    state.idleTimer = null;
+  }
+}
+
+/** Arm the idle shutdown. Called when the last turn finished. */
+function armIdleShutdown(): void {
+  cancelIdleShutdown();
+  if (!alive()) return;
+  state.idleTimer = setTimeout(() => {
+    state.idleTimer = null;
+    // A turn may have started while the timer was pending.
+    if (state.listeners.size > 0) return;
+    log.info("opencode server idle — shutting down (respawns on next use)");
+    killServer();
+  }, IDLE_SHUTDOWN_MS);
+  // Never hold the event loop (or quit) open for this.
+  state.idleTimer.unref();
+}
 
 function alive(): boolean {
   return Boolean(state.process && state.process.exitCode === null && !state.process.killed);
@@ -146,6 +181,7 @@ export function openCodeServerFingerprint(mcp?: Record<string, unknown>): string
 
 function killServer(): void {
   const p = state.process;
+  cancelIdleShutdown();
   state.process = null;
   state.client = null;
   state.baseUrl = null;
@@ -253,6 +289,9 @@ async function startServer(fingerprint: string): Promise<OpenCodeServerHandle> {
  *  callers share one startup promise. */
 export async function ensureOpenCodeServer(mcp?: Record<string, unknown>): Promise<OpenCodeServerHandle> {
   const fingerprint = openCodeServerFingerprint(mcp);
+  // A turn is about to use the server — a pending idle shutdown must not fire
+  // in the middle of it.
+  cancelIdleShutdown();
   if (alive() && state.client && state.fingerprint === fingerprint) {
     return handleOf(state.fingerprint);
   }
@@ -332,8 +371,12 @@ function runEventHub(): void {
  *  function; the provider calls it when the turn ends. */
 export function onOpenCodeEvent(listener: EventListener): () => void {
   state.listeners.add(listener);
+  // A live listener means a turn is using the server — don't shut it down.
+  cancelIdleShutdown();
   return () => {
     state.listeners.delete(listener);
+    // The last turn's listener left → the server may idle out.
+    if (state.listeners.size === 0) armIdleShutdown();
   };
 }
 

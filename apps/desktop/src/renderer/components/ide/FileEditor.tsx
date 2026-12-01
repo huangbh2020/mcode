@@ -1822,7 +1822,22 @@ export function DiffPane({
   // The diff's two sides are ANONYMOUS Monaco models (inmemory://model/N) —
   // kept in state so the LSP binding effect re-runs once the DiffEditor has
   // actually mounted (onMount) and whenever a file switch recreates them.
+  // ALSO the disposal handle: Monaco keeps every model in a global registry
+  // for the page's lifetime, and `editor.dispose()` only DETACHES the models
+  // from the widget. Without an explicit `model.dispose()` every remount
+  // (the loading veil unmounts the editor on each working-tree read, and
+  // switching files remounts it) leaked a full pair of models — text, token
+  // cache and view state. For .ts/.js files the leak is worse: the TS worker
+  // mirrors every registered model into its program, so diagnostics slowed
+  // down the longer the session ran.
   const [diffModels, setDiffModels] = useState<{
+    original: import("monaco-editor").editor.ITextModel;
+    modified: import("monaco-editor").editor.ITextModel;
+  } | null>(null);
+  // The models of the CURRENTLY MOUNTED widget. Kept in a ref (not the state
+  // above) so the unmount cleanup can dispose exactly the pair it owns —
+  // the state may already have been replaced by a newer mount's pair.
+  const ownedDiffModelsRef = useRef<{
     original: import("monaco-editor").editor.ITextModel;
     modified: import("monaco-editor").editor.ITextModel;
   } | null>(null);
@@ -2099,6 +2114,21 @@ export function DiffPane({
       }
       editorRef.current = null;
       monacoRef.current = null;
+      // And then the MODELS. `keepCurrentOriginalModel` /
+      // `keepCurrentModifiedModel` tell the library not to dispose them, and
+      // the widget's own dispose only detaches them — Monaco's global model
+      // registry would keep every pair alive for the page's lifetime.
+      const owned = ownedDiffModelsRef.current;
+      ownedDiffModelsRef.current = null;
+      if (owned) {
+        for (const model of [owned.original, owned.modified]) {
+          try {
+            if (!model.isDisposed()) model.dispose();
+          } catch {
+            // already disposed — ignore
+          }
+        }
+      }
     };
   }, []);
 
@@ -2133,6 +2163,12 @@ export function DiffPane({
           const originalModel = editor.getOriginalEditor().getModel();
           const modifiedModel = editor.getModifiedEditor().getModel();
           if (originalModel && modifiedModel) {
+            // Ownership for the unmount cleanup: this pair is disposed there
+            // (the library is told to keep them, so nobody else would).
+            ownedDiffModelsRef.current = {
+              original: originalModel,
+              modified: modifiedModel,
+            };
             setDiffModels({ original: originalModel, modified: modifiedModel });
           }
           // Re-wire the scroll persistence listeners to THIS widget

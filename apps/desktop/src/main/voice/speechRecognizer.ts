@@ -12,27 +12,54 @@
  *     normalization (ITN). Produces clean, well-formatted Chinese text in milliseconds.
  *   - Streaming Zipformer transducer fallback when configured.
  *
+ * MODEL MEMORY POLICY (the recognizer is ~300 MB of resident NATIVE memory —
+ * measured: SenseVoice int8 lifts the main process by +300 MB, invisible to
+ * V8 because the addon never reports its allocations):
+ *
+ *   - NOT preloaded for everyone at boot. A boot-time warm-up runs only for
+ *     users who dictated recently (`dictatedRecently`, {@link RECENT_USE_MS});
+ *     everyone else loads on the first `voice.start` (or on opening the voice
+ *     settings panel, which calls `warmupRecognizer` explicitly).
+ *   - The load is non-blocking where the addon allows it
+ *     (`OfflineRecognizer.createAsync` builds the ONNX session on a libuv
+ *     worker thread; the renderer buffers PCM until the session is up, so no
+ *     speech is lost during the ~1.7 s cold start).
+ *   - Released after {@link IDLE_UNLOAD_MS} without a session, and on every
+ *     `resetRecognizerCache` (model switch / delete / dir change — dropping
+ *     the JS reference alone frees NOTHING until some later major GC; see
+ *     `requestGc`). Reloads on demand.
+ *
  * MODEL MANAGEMENT: models are downloaded from the catalog in Settings →
  * 语音输入 (see models.ts). The engine validates that the required files are
  * present in the model directory at `voice.start` time and reports a clear
  * error (with which file is missing) if they aren't. All recognition happens
  * locally; nothing is sent to the network at inference time.
  *
- * The heavy native addon is lazily required on the first `voice.start` call so
- * app startup is not slowed and so a missing/broken native dependency cannot
- * take down the whole main process — the IPC layer catches and reports the
- * error to the renderer instead.
+ * The heavy native addon is lazily required on the first build so app startup
+ * is not slowed and so a missing/broken native dependency cannot take down
+ * the whole main process — the IPC layer catches and reports the error to the
+ * renderer instead.
  */
 import { join } from "node:path";
-import type { VoiceResultPayload } from "@contracts/ipc";
+import { UI_VOICE_LAST_USED_SETTING_KEY, type VoiceResultPayload } from "@contracts/ipc";
 import { log } from "@main/lib/logger.js";
+import { requestGc } from "@main/lib/gcHint.js";
+import { SettingRepo } from "@main/store/repositories.js";
 import {
   modelArchitecture,
   requireModelDir,
   selectedModelId,
   senseVoiceFilesFor,
   transducerFilesFor,
-} from "./models.js";
+} from "@main/voice/models.js";
+
+/** Idle grace after the last dictation ends (or after an explicit warm-up)
+ *  before the native recognizer is released. Short dictation bursts keep the
+ *  model hot; a model nobody is using stops costing ~300 MB. */
+const IDLE_UNLOAD_MS = 5 * 60_000;
+/** A user who dictated within this window gets the boot-time warm-up (first
+ *  mic click of the day stays instant); anyone else loads on demand. */
+export const RECENT_USE_MS = 7 * 24 * 60 * 60_000;
 
 /** Emitted per live result (partial/final). Hooked by the IPC layer to push
  *  to the renderer. */
@@ -108,6 +135,12 @@ interface OfflineRecognizer {
   decode(s: { handle: unknown }): void;
   getResult(s: { handle: unknown }): { text: string };
 }
+/** The addon's exported `OfflineRecognizer` class: the sync constructor plus
+ *  the optional non-blocking factory (present in sherpa-onnx-node ≥ 1.13). */
+interface OfflineRecognizerCtor {
+  new (cfg: unknown): OfflineRecognizer;
+  createAsync?(cfg: unknown): Promise<OfflineRecognizer>;
+}
 
 const SAMPLE_RATE = 16000;
 const FEATURE_DIM = 80;
@@ -141,25 +174,41 @@ const PEAK_ENVELOPE_DECAY = 0.9;
  *  two agree instead of double-segmenting. */
 const SILENCE_RESET_SAMPLES = (SAMPLE_RATE * 12) / 10;
 
-/** Drop the cached recognizer so the next session rebuilds against the
- *  currently-selected model. Called when a model is deleted from disk (the
- *  cache would otherwise point at unlinked ONNX files). */
-export function resetRecognizerCache(): void {
-  onlineRecognizer = null;
-  offlineRecognizer = null;
-  recognizerModelId = null;
-}
-
 /** Registry of in-flight sessions keyed by the renderer's opaque token. */
 const sessions = new Map<string, Session>();
 let onlineRecognizer: OnlineRecognizer | null = null;
 let offlineRecognizer: OfflineRecognizer | null = null;
+/** In-flight offline build. Concurrent callers (a rapid double-click, a warm-up
+ *  racing the first `voice.start`) share it — two parallel builds would each
+ *  map a ~300 MB model and one would be garbage until the next GC. */
+let offlineLoading: Promise<OfflineRecognizer> | null = null;
 /** Which model the cached recognizer was built for — a selection change in
  *  Settings must rebuild instead of reusing the stale engine. */
 let recognizerModelId: string | null = null;
+/** Bumped by every cache reset/unload. A build that completes after a bump was
+ *  started against a model the user has since switched away from (or deleted):
+ *  its result is dropped instead of being cached. */
+let cacheGeneration = 0;
 let listener: VoiceResultListener | null = null;
+let idleUnloadTimer: NodeJS.Timeout | null = null;
+/** Sessions whose `startSession` is still awaiting the (cold) model build. */
+const starting = new Set<string>();
+/** Sessions the renderer stopped/cancelled while still in `starting`. The
+ *  renderer tears its side down immediately on stop, but the engine session is
+ *  only registered once the build resolves — without this the late build would
+ *  register a zombie session that nothing ever ends (holding the recognizer
+ *  and its PCM). Only ever holds ids that are in `starting`. */
+const abandonedWhileStarting = new Set<string>();
 
-/** Set the callback invoked for every live result. */
+/** Stop/cancel for a session whose engine side is still being built. Returns
+ *  true when the id was parked as abandoned (the pending start drops it). */
+function abandonIfStarting(sessionId: string): boolean {
+  if (sessions.has(sessionId) || !starting.has(sessionId)) return false;
+  abandonedWhileStarting.add(sessionId);
+  return true;
+}
+
+/** Set the callback invoked for every live results. */
 export function setVoiceResultListener(fn: VoiceResultListener): void {
   listener = fn;
 }
@@ -167,6 +216,79 @@ export function setVoiceResultListener(fn: VoiceResultListener): void {
 function emit(sessionId: string, kind: "partial" | "final", text: string): void {
   if (listener) listener({ sessionId, kind, text });
 }
+
+/** Drop the cached recognizers AND make the native memory actually go away.
+ *  Nulling the module references only makes the wrapper objects collectable —
+ *  the ~300 MB behind them is freed by the finalizer whenever V8 next runs a
+ *  major GC, which an idle main process may postpone indefinitely (the addon
+ *  never reports its allocations, so the heap looks tiny). Hence the GC hint.
+ *
+ *  In-flight sessions keep their own reference and finish normally; they are
+ *  simply no longer the cached engine. */
+function releaseRecognizers(reason: "idle" | "reset"): void {
+  const hadRecognizer = onlineRecognizer !== null || offlineRecognizer !== null;
+  cacheGeneration++;
+  onlineRecognizer = null;
+  offlineRecognizer = null;
+  recognizerModelId = null;
+  // An in-flight async build is left to complete; its generation check below
+  // discards the result.
+  offlineLoading = null;
+  if (!hadRecognizer) return;
+  log.info(`[voice] recognizer released (${reason})`);
+  // The first pass marks the wrappers dead and queues their finalizers; the
+  // hint's follow-up pass on the next tick collects what they released.
+  requestGc();
+}
+
+/** Drop the cached recognizer so the next session rebuilds against the
+ *  currently-selected model. Called when a model is deleted from disk or the
+ *  model root changes (the cache would otherwise point at unlinked/foreign
+ *  ONNX files) — and the previous model is released right away rather than
+ *  lingering until some unrelated major GC. */
+export function resetRecognizerCache(): void {
+  releaseRecognizers("reset");
+}
+
+/** True when the user dictated within {@link RECENT_USE_MS}. Drives the
+ *  boot-time warm-up: recent dictation users keep an instant first click,
+ *  everyone else stops paying ~300 MB of resident memory for a feature they
+ *  don't use. */
+export function dictatedRecently(now = Date.now()): boolean {
+  const raw = SettingRepo.get(UI_VOICE_LAST_USED_SETTING_KEY);
+  const ts = Number.parseInt(raw ?? "", 10);
+  return Number.isFinite(ts) && ts > 0 && now - ts < RECENT_USE_MS;
+}
+
+function noteDictated(): void {
+  try {
+    SettingRepo.set(UI_VOICE_LAST_USED_SETTING_KEY, String(Date.now()));
+  } catch {
+    // Bookkeeping only — a failed write must not fail the dictation.
+  }
+}
+
+function cancelIdleUnload(): void {
+  if (idleUnloadTimer) {
+    clearTimeout(idleUnloadTimer);
+    idleUnloadTimer = null;
+  }
+}
+
+/** (Re)arm the idle release. Called whenever the recognizer has no session —
+ *  after the last session ends, and after an explicit warm-up that nobody
+ *  used yet. Any new session or warm-up cancels it. */
+function scheduleIdleUnload(): void {
+  cancelIdleUnload();
+  idleUnloadTimer = setTimeout(() => {
+    idleUnloadTimer = null;
+    if (sessions.size > 0) return; // a session started meanwhile; it re-arms
+    releaseRecognizers("idle");
+  }, IDLE_UNLOAD_MS);
+  // Never hold the event loop (or quit) open for this.
+  idleUnloadTimer.unref();
+}
+
 
 /** Lazily load + build the shared streaming (zipformer) recognizer for the
  *  currently-selected voice model. Resolves the model's directory (throwing a
@@ -217,22 +339,30 @@ async function getOnlineRecognizer(): Promise<OnlineRecognizer> {
 }
 
 /** Lazily load + build the shared offline (SenseVoice) recognizer for the
- *  currently-selected voice model. */
+ *  currently-selected voice model.
+ *
+ *  The build is a ~300 MB native allocation that takes ~1.7 s. When the addon
+ *  offers `createAsync` the ONNX session is built on a libuv worker thread, so
+ *  a cold `voice.start` never freezes the main process (the sync constructor
+ *  blocks every IPC round-trip for the whole load — measured 1.5 s). The
+ *  renderer buffers its PCM until this resolves, so nothing is lost. */
 async function getOfflineSenseVoiceRecognizer(): Promise<OfflineRecognizer> {
   const modelId = selectedModelId();
   if (!modelId) {
     throw new Error("尚未选择语音模型。请在 设置 → 语音输入 中先下载并选择一个模型。");
   }
   if (offlineRecognizer && recognizerModelId === modelId) return offlineRecognizer;
+  if (offlineLoading) return offlineLoading;
+
   const modelDir = requireModelDir(modelId);
   const files = senseVoiceFilesFor(modelId);
 
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { OfflineRecognizer } = require("sherpa-onnx-node") as {
-    OfflineRecognizer: new (cfg: unknown) => OfflineRecognizer;
+    OfflineRecognizer: OfflineRecognizerCtor;
   };
   const enc = (rel: string) => join(modelDir, rel);
-  offlineRecognizer = new OfflineRecognizer({
+  const cfg = {
     featConfig: { sampleRate: SAMPLE_RATE, featureDim: FEATURE_DIM },
     modelConfig: {
       senseVoice: {
@@ -245,28 +375,60 @@ async function getOfflineSenseVoiceRecognizer(): Promise<OfflineRecognizer> {
       provider: "cpu",
       debug: 0,
     },
-  });
-  recognizerModelId = modelId;
-  log.info(`[voice] offline(sense-voice) recognizer ready (modelDir=${modelDir})`);
-  return offlineRecognizer;
+  };
+  const generation = cacheGeneration;
+  const built =
+    typeof OfflineRecognizer.createAsync === "function"
+      ? OfflineRecognizer.createAsync(cfg)
+      : Promise.resolve().then(() => new OfflineRecognizer(cfg));
+  const promise = built
+    .then((rec) => {
+      if (offlineLoading === promise) offlineLoading = null;
+      // The cache was reset while we were loading (model switched / deleted /
+      // dir changed): hand this engine back to the caller that asked for it,
+      // but don't cache it as the current model's engine.
+      if (generation !== cacheGeneration) return rec;
+      const replaced = offlineRecognizer !== null && recognizerModelId !== modelId;
+      offlineRecognizer = rec;
+      recognizerModelId = modelId;
+      log.info(`[voice] offline(sense-voice) recognizer ready (modelDir=${modelDir})`);
+      // A model switch orphaned the previous engine (~300 MB); make sure it
+      // is actually collected rather than waiting for an unrelated major GC.
+      if (replaced) requestGc();
+      return rec;
+    })
+    .catch((err: unknown) => {
+      if (offlineLoading === promise) offlineLoading = null;
+      throw err;
+    });
+  offlineLoading = promise;
+  return promise;
 }
 
-/** Pre-build the cached recognizer in the background so the FIRST
- *  `voice.start` doesn't pay the model-load latency (loading the native addon
- *  + ONNX files takes seconds). Safe to call repeatedly — once built the
- *  cached instance returns immediately. Errors are swallowed (e.g. no model
- *  selected yet) — `voice.start` surfaces them properly when it matters. */
-export function warmupRecognizer(): void {
+/** Pre-build the cached recognizer in the background so the next
+ *  `voice.start` doesn't pay the model-load latency. Explicit warm signal
+ *  only — the voice settings panel calls it on open, and the boot path calls
+ *  it for recent dictation users (see `dictatedRecently`); the model is far
+ *  too large to preload for everyone. Safe to call repeatedly — once built
+ *  the cached instance returns immediately. Errors are swallowed (e.g. no
+ *  model selected yet) — `voice.start` surfaces them properly when it
+ *  matters. A warm-up nobody uses is released again after the idle grace. */
+export function warmupRecognizer(): Promise<void> {
   const modelId = selectedModelId();
-  if (!modelId) return;
+  if (!modelId) return Promise.resolve();
+  cancelIdleUnload();
   const arch = modelArchitecture(modelId);
   const promise =
     arch === "sense-voice"
       ? getOfflineSenseVoiceRecognizer()
       : getOnlineRecognizer();
-  void promise.catch((err) => {
-    log.info(`[voice] warmup skipped: ${(err as Error).message}`);
-  });
+  return promise
+    .then(() => {
+      if (sessions.size === 0) scheduleIdleUnload();
+    })
+    .catch((err) => {
+      log.info(`[voice] warmup skipped: ${(err as Error).message}`);
+    });
 }
 
 /** Clean rich-transcription tokens (emotion/language/event tags) from SenseVoice output. */
@@ -296,41 +458,54 @@ export async function startSession(
   engine: "zipformer" | "parakeet",
 ): Promise<void> {
   if (sessions.has(sessionId)) return;
+  // The idle release must not fire under a session that is starting up.
+  cancelIdleUnload();
   const modelId = selectedModelId();
   const arch = modelArchitecture(modelId);
   log.info(`[voice] start session=${sessionId} lang=${lang} arch=${arch} engine=${engine}`);
-
-  if (arch === "sense-voice") {
-    const rec = await getOfflineSenseVoiceRecognizer();
-    sessions.set(sessionId, {
-      arch: "sense-voice",
-      offline: rec,
-      fedSamples: 0,
-      pcmChunks: [],
-      lastEmitted: "",
-      lastPartialSampleCount: 0,
-      silentSamples: 0,
-      peakEnvelope: 0,
-    });
-  } else {
-    const rec = await getOnlineRecognizer();
-    const stream = rec.createStream();
-    sessions.set(sessionId, {
-      arch: "transducer",
-      stream,
-      online: rec,
-      fedSamples: 0,
-      committedText: "",
-      currentSegment: "",
-      lastEmitted: "",
-      lastCommittedSegment: "",
-      spokeSinceCommit: false,
-      silentSamples: 0,
-      peakEnvelope: 0,
-      staleDropLogged: false,
-    });
+  starting.add(sessionId);
+  try {
+    if (arch === "sense-voice") {
+      const rec = await getOfflineSenseVoiceRecognizer();
+      if (abandonedWhileStarting.delete(sessionId)) return;
+      sessions.set(sessionId, {
+        arch: "sense-voice",
+        offline: rec,
+        fedSamples: 0,
+        pcmChunks: [],
+        lastEmitted: "",
+        lastPartialSampleCount: 0,
+        silentSamples: 0,
+        peakEnvelope: 0,
+      });
+    } else {
+      const rec = await getOnlineRecognizer();
+      if (abandonedWhileStarting.delete(sessionId)) return;
+      const stream = rec.createStream();
+      sessions.set(sessionId, {
+        arch: "transducer",
+        stream,
+        online: rec,
+        fedSamples: 0,
+        committedText: "",
+        currentSegment: "",
+        lastEmitted: "",
+        lastCommittedSegment: "",
+        spokeSinceCommit: false,
+        silentSamples: 0,
+        peakEnvelope: 0,
+        staleDropLogged: false,
+      });
+    }
+    noteDictated();
+    log.info(`[voice] session started ${sessionId}`);
+  } finally {
+    starting.delete(sessionId);
+    abandonedWhileStarting.delete(sessionId);
+    // An abandoned or failed start cancelled the idle timer on entry — re-arm
+    // it so an engine it may have loaded is still released when nobody uses it.
+    if (sessions.size === 0 && !idleUnloadTimer) scheduleIdleUnload();
   }
-  log.info(`[voice] session started ${sessionId}`);
 }
 
 /** True when the decoder is still holding the segment we just committed:
@@ -480,7 +655,10 @@ export function feedPcm(sessionId: string, pcm: Float32Array): void {
 /** Stop the session, returning the final transcript. */
 export function stopSession(sessionId: string): { text: string } {
   const s = sessions.get(sessionId);
-  if (!s) return { text: "" };
+  if (!s) {
+    abandonIfStarting(sessionId);
+    return { text: "" };
+  }
 
   if (s.arch === "sense-voice") {
     const rec = s.offline;
@@ -498,6 +676,7 @@ export function stopSession(sessionId: string): { text: string } {
       log.error(`[voice] sense-voice stop decode failed: ${(err as Error).message}`);
     }
     sessions.delete(sessionId);
+    if (sessions.size === 0) scheduleIdleUnload();
     if (text) emit(sessionId, "final", text);
     log.info(
       `[voice] sense-voice session stopped ${sessionId} => ${text ? `${text.length} chars` : "(empty)"} (${(s.fedSamples / 16000).toFixed(1)}s audio received)`,
@@ -527,6 +706,7 @@ export function stopSession(sessionId: string): { text: string } {
     log.error(`[voice] stop decode failed: ${(err as Error).message}`);
   }
   sessions.delete(sessionId);
+  if (sessions.size === 0) scheduleIdleUnload();
   if (text) emit(sessionId, "final", text);
   log.info(
     `[voice] session stopped ${sessionId} => ${text ? `${text.length} chars` : "(empty)"} (${(s.fedSamples / 16000).toFixed(1)}s audio received)`,
@@ -537,5 +717,7 @@ export function stopSession(sessionId: string): { text: string } {
 /** Cancel/discard a session without committing text. */
 export function cancelSession(sessionId: string): void {
   sessions.delete(sessionId);
+  abandonIfStarting(sessionId);
+  if (sessions.size === 0 && !starting.has(sessionId)) scheduleIdleUnload();
   log.info(`[voice] session cancelled ${sessionId}`);
 }

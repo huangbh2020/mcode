@@ -589,12 +589,33 @@ function CenterPane({ wide }: { wide: boolean }) {
  *  (user's own Claude CLI in TTY mode) instead of ChatPane. Keep-alive
  *  semantics are identical — the pane mounts once per tab and hides via CSS,
  *  so the terminal (and its PTY) survive focus flips. */
-function SessionSurface({ sessionId, isActive }: { sessionId: string; isActive: boolean }) {
+function SessionSurface({
+  sessionId,
+  isActive,
+  unloadComposer = false,
+}: {
+  sessionId: string;
+  isActive: boolean;
+  unloadComposer?: boolean;
+}) {
   const kind = useSessionStore((s) => selectSessionKind(s, sessionId));
   if (kind === "terminal") {
     return <TerminalSessionPane sessionId={sessionId} isActive={isActive} />;
   }
-  return <ChatPane sessionId={sessionId} isActive={isActive} />;
+  // A BACKGROUND tab keeps its ChatPane mounted (scroll position, live
+  // stream, draft) but drops the composer: a Tiptap instance is the single
+  // heaviest object in a pane (ProseMirror state + undo history + the
+  // suggestion/mention plugins), and every hidden tab held one. The draft
+  // lives in `composerDraftBySession`, so switching back restores the text —
+  // only the undo history is lost, and that dies on the remount anyway
+  // (same trade-off the background split panes already make).
+  return (
+    <ChatPane
+      sessionId={sessionId}
+      isActive={isActive}
+      unloadComposer={unloadComposer}
+    />
+  );
 }
 
 /** `tabs` displayMode: the tab strip (UnifiedTabsBar) lives in the TITLEBAR
@@ -702,6 +723,11 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
                 <SessionSurface
                   sessionId={sid}
                   isActive={sid === activeSessionId && !editorVisible && !showSplitGrid}
+                  // The composer is dropped for BACKGROUND tabs only — not
+                  // for the focused tab whose file editor is showing (that
+                  // pane is still the user's current thread; unloading its
+                  // composer on every editor focus flip would be hostile).
+                  unloadComposer={sid !== activeSessionId}
                 />
               </div>
             );

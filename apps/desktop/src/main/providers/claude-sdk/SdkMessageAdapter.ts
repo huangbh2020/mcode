@@ -200,6 +200,15 @@ export interface AdapterTurnHooks {
    *  so the CLI process can exit. Idempotent at the provider side; repeated
    *  calls after task edges are expected and no-op there. */
   requestFeedClose?: () => void;
+  /** Called when the turn's logical end fired and the adapter handed over
+   *  its session-scoped roster (running bash commands, backgrounded
+   *  subagents) to the transport. The provider stores it and passes it to
+   *  the NEXT turn's adapter — the roster belongs to the session, not to a
+   *  turn (see {@link AdapterCarryover}).
+   *
+   *  Called AFTER `onLogicalEnd`, so the provider's turn bookkeeping is
+   *  already done. */
+  onTurnStateRelease?: (carryover: AdapterCarryover) => void;
 }
 
 /** Roster state carried from the previous logical turn's adapter into the
@@ -644,6 +653,41 @@ export class SdkMessageAdapter {
     };
   }
 
+  /** Take the carryover state OUT of this adapter and hand it to the
+   *  transport, which passes it to the NEXT turn's adapter (see
+   *  {@link exportCarryover}).
+   *
+   *  WHY: the roster (running bash commands, backgrounded subagents) belongs
+   *  to the SESSION, not to a turn — a follow-up turn must know about them
+   *  (the settle gate, the feed-close idle check and the 运行命令 panel all
+   *  read it). The adapter, on the other hand, is per-turn and stays
+   *  reachable through the transport (and through the TurnHandle that closed
+   *  over it) until the next turn starts — so the roster must MOVE to the
+   *  transport at the logical end instead of being dropped.
+   *
+   *  The BULK (per-subagent transcripts, the tool-call bookkeeping, the
+   *  captured command output) is dropped right away — only the roster
+   *  survives, and only until the next turn picks it up. */
+  takeCarryover(): AdapterCarryover {
+    const carry = this.exportCarryover();
+    this.state.subagentTranscripts.clear();
+    this.state.subagentPendingTools.clear();
+    this.state.ignoredTaskIds.clear();
+    this.state.textScanners.clear();
+    this.state.blockMessageIds.clear();
+    this.state.emittedToolUse.clear();
+    this.state.toolUseNames.clear();
+    this.state.resultedToolUseIds.clear();
+    // The command OUTPUT is the bulk of the roster entries; the roster
+    // itself (ids + status) is what the next turn needs.
+    for (const [id, t] of this.state.bashTasks) {
+      if (t.output !== undefined || t.outputTruncated !== undefined) {
+        this.state.bashTasks.set(id, { ...t, output: undefined, outputTruncated: undefined });
+      }
+    }
+    return carry;
+  }
+
   /** True once the turn has streamed any assistant content (text / thinking /
    *  tool_use) to the renderer. The provider's transport-retry wrapper reads
    *  this to decide whether a crashed attempt is safe to retry — retrying
@@ -752,6 +796,12 @@ export class SdkMessageAdapter {
     this.maybeEmitTurnIncomplete();
     this.emitTurnDone(reason);
     this.hooks?.onLogicalEnd?.(reason);
+    // The turn is over: hand the roster over to the transport (the next
+    // turn's adapter picks it up) and drop everything else this turn
+    // accumulated. Without this the turn's transcripts and captured command
+    // output stayed resident — the transport (and the TurnHandle that closed
+    // over it) keeps the adapter reachable until the next turn starts.
+    this.hooks?.onTurnStateRelease?.(this.takeCarryover());
     // Nothing is blocking anymore by construction (subagents gate the settle;
     // bash commands passed the patience window or finished) — but a command
     // may have finished BETWEEN the settle check and this finalize. Give the
@@ -946,6 +996,21 @@ export class SdkMessageAdapter {
     }
   }
 
+  /** Release the turn's accumulated state once the turn is over.
+   *
+   *  WHY: the adapter is per-turn, but the TRANSPORT outlives it — a live
+   *  CLI process keeps the last turn's adapter reachable through the
+   *  transport (and through the TurnHandle that closed over it), and the
+   *  RuntimeManager holds that handle until the next turn. So the maps
+   *  accumulated during the turn (per-subagent transcripts, the bash-task
+   *  roster with its captured output, the tool-call bookkeeping) stayed
+   *  resident for as long as the session sat idle.
+   *
+   *  Only the BULK is dropped — the small counters the late safety nets
+   *  read (`turnDoneEmitted`, the plan flag) stay, and anything that might
+   *  still be written after the turn (a backgrounded subagent reporting
+   *  late) is left alone. Called at the end of the LOGICAL turn, i.e.
+   *  after the turn's events have been emitted. */
   /** Detect a "successfully"-ended turn whose stream shows the model never
    *  finished its work — the third-party-gateway failure where the model
    *  channel answers the last tool_result with an EMPTY completion and the

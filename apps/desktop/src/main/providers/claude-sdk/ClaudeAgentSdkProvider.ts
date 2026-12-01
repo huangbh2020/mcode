@@ -246,6 +246,11 @@ interface LiveTransport {
   /** The background drain; resolves when the generator closes (process
    *  exit) — which may be long after every turn it served is done. */
   drain: Promise<void>;
+  /** The roster handed over by the last finished turn, waiting for the next
+   *  turn's adapter. Session-scoped state (running bash commands,
+   *  backgrounded subagents) survives the turn that produced it — the next
+   *  turn inherits it, so its lifecycle edges can be reconciled. */
+  pendingCarryover: AdapterCarryover | undefined;
   done: boolean;
 }
 
@@ -1297,6 +1302,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       adapter: null!,
       turnNumberBox,
       drain: Promise.resolve(),
+      pendingCarryover: undefined,
       done: false,
     };
     transport.adapter = this.createTurnAdapter(req, ctx, transport, turn, configured, snapshot);
@@ -1374,6 +1380,12 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
         hooks: {
           onLogicalEnd: () => turn.resolve(),
           requestFeedClose: () => this.closeTransportFeed(transport, ctx.log),
+          // The turn handed over its session-scoped roster (running bash
+          // commands, backgrounded subagents). The next turn's adapter picks
+          // it up from the transport — see `pendingCarryover`.
+          onTurnStateRelease: (c) => {
+            transport.pendingCarryover = c;
+          },
         },
       },
     );
@@ -1458,7 +1470,20 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
             transport.feed = retryFeed;
             transport.feedClosed = false;
             transport.query = activeQuery;
-            transport.adapter = this.createTurnAdapter(req, ctx, transport, turn, configured, snapshot, transport.adapter.exportCarryover());
+            transport.adapter = this.createTurnAdapter(
+        req,
+        ctx,
+        transport,
+        turn,
+        configured,
+        snapshot,
+        // The roster the finished turn handed over (preferred — the
+        // previous adapter already released it), falling back to a live
+        // export when the turn is still running (the retry path reuses the
+        // SAME adapter).
+        transport.pendingCarryover ?? transport.adapter.exportCarryover(),
+      );
+      transport.pendingCarryover = undefined;
             retryFeed.push(buildTurnUserMessage(req));
             continue;
           }
@@ -1511,8 +1536,11 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       turn,
       configured,
       snapshot,
-      transport.adapter.exportCarryover(),
+      // The roster the previous turn handed over at its logical end — the
+      // previous adapter has already released its own copy.
+      transport.pendingCarryover ?? transport.adapter.exportCarryover(),
     );
+    transport.pendingCarryover = undefined;
     transport.turnNumberBox.n = req.turnNumber;
     transport.feed.push(buildTurnUserMessage(req));
     ctx.log.info(

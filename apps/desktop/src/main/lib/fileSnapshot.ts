@@ -370,7 +370,22 @@ function splitLines(s: string): string[] {
 /** Tally added/deleted line counts between two texts via an LCS table walk.
  *  A counting-only sibling of the renderer's `lineDiff` — we don't need the
  *  actual diff *lines* in main, just the `+N -M` numbers for the folded card,
- *  so this stays allocation-light (one Int32Array, no output array). */
+ *  so this stays allocation-light (one Int32Array, no output array).
+ *
+ *  MEMORY: the LCS table has (m+1)×(n+1) Int32 cells — 4 bytes each — so
+ *  3k lines ≈ 36 MB and 10k lines ≈ 400 MB, and a single edited JSON/lock/
+ *  generated file could allocate gigabytes and take the main process down
+ *  (it runs on the turn-end path, on the main thread). Two guards:
+ *
+ *   1. the common prefix/suffix is trimmed first. Those lines belong to
+ *      EVERY longest common subsequence, so the adds/dels counts are
+ *      unchanged — and the table shrinks to the part that actually differs
+ *      (a typical edit touches a few lines of a big file);
+ *   2. what remains is bounded by {@link LCS_CELL_BUDGET}. Beyond it the
+ *      exact LCS is not worth its cost, so a linear-time approximation
+ *      (unique-line matching) is used instead — the card then shows an
+ *      OVER-count of the changes, which is the honest direction for a
+ *      summary badge. */
 function countLineDiff(oldText: string, newText: string): { adds: number; dels: number } {
   const oldLines = splitLines(oldText);
   const newLines = splitLines(newText);
@@ -380,16 +395,36 @@ function countLineDiff(oldText: string, newText: string): { adds: number; dels: 
   if (m === 0) return { adds: n, dels: 0 };
   if (n === 0) return { adds: 0, dels: m };
 
-  const cols = n + 1;
-  const lcs = new Int32Array((m + 1) * cols);
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      if (oldLines[i - 1] === newLines[j - 1]) {
-        lcs[i * cols + j] = lcs[(i - 1) * cols + (j - 1)] + 1;
+  // Trim the common prefix / suffix (they are in every LCS, so the counts
+  // are unaffected) — this is what keeps the table small for real edits.
+  let start = 0;
+  while (start < m && start < n && oldLines[start] === newLines[start]) start++;
+  let endOld = m;
+  let endNew = n;
+  while (endOld > start && endNew > start && oldLines[endOld - 1] === newLines[endNew - 1]) {
+    endOld--;
+    endNew--;
+  }
+  const a = oldLines.slice(start, endOld);
+  const b = newLines.slice(start, endNew);
+  const rows = a.length;
+  const cols = b.length;
+  if (rows === 0) return { adds: cols, dels: 0 };
+  if (cols === 0) return { adds: 0, dels: rows };
+
+  if (rows * (cols + 1) > LCS_CELL_BUDGET) {
+    return approximateLineCounts(a, b);
+  }
+
+  const lcs = new Int32Array((rows + 1) * (cols + 1));
+  for (let i = 1; i <= rows; i++) {
+    for (let j = 1; j <= cols; j++) {
+      if (a[i - 1] === b[j - 1]) {
+        lcs[i * (cols + 1) + j] = lcs[(i - 1) * (cols + 1) + (j - 1)] + 1;
       } else {
-        const up = lcs[(i - 1) * cols + j];
-        const left = lcs[i * cols + (j - 1)];
-        lcs[i * cols + j] = up > left ? up : left;
+        const up = lcs[(i - 1) * (cols + 1) + j];
+        const left = lcs[i * (cols + 1) + (j - 1)];
+        lcs[i * (cols + 1) + j] = up > left ? up : left;
       }
     }
   }
@@ -397,13 +432,13 @@ function countLineDiff(oldText: string, newText: string): { adds: number; dels: 
   // instead of push).
   let adds = 0;
   let dels = 0;
-  let i = m;
-  let j = n;
+  let i = rows;
+  let j = cols;
   while (i > 0 && j > 0) {
-    if (oldLines[i - 1] === newLines[j - 1]) {
+    if (a[i - 1] === b[j - 1]) {
       i--;
       j--;
-    } else if (lcs[(i - 1) * cols + j] >= lcs[i * cols + (j - 1)]) {
+    } else if (lcs[(i - 1) * (cols + 1) + j] >= lcs[i * (cols + 1) + (j - 1)]) {
       dels++;
       i--;
     } else {
@@ -420,4 +455,26 @@ function countLineDiff(oldText: string, newText: string): { adds: number; dels: 
     j--;
   }
   return { adds, dels };
+}
+
+/** Upper bound on the LCS table's cell count (~16 MB of Int32). Beyond it
+ *  the exact diff would cost more memory than the summary badge is worth. */
+const LCS_CELL_BUDGET = 4_000_000;
+
+/** Linear-time fallback for files too large for an exact LCS: count how many
+ *  of B's lines also occur in A (multiset intersection) and treat the rest
+ *  as changes. The result OVER-counts the changes (the true LCS is at least
+ *  this long), which is the safe direction for a "+N -M" summary. */
+function approximateLineCounts(a: string[], b: string[]): { adds: number; dels: number } {
+  const available = new Map<string, number>();
+  for (const line of a) available.set(line, (available.get(line) ?? 0) + 1);
+  let matched = 0;
+  for (const line of b) {
+    const c = available.get(line) ?? 0;
+    if (c > 0) {
+      available.set(line, c - 1);
+      matched++;
+    }
+  }
+  return { adds: b.length - matched, dels: a.length - matched };
 }
