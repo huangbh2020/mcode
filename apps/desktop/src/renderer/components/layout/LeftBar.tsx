@@ -68,7 +68,7 @@ import { WorktreeMergeBackDialog, WorktreeRemoveDialog } from "@renderer/compone
 import { hexToTriplet, tripletToHex } from "@renderer/lib/colorUtils.js";
 import { formatFullTime } from "@renderer/lib/time.js";
 import { beginSessionDrag } from "@renderer/lib/sessionDrag.js";
-import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { useSessionStore, backgroundActivityKey } from "@renderer/stores/sessionStore.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
 import type { Project, Session } from "@contracts/session";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
@@ -147,6 +147,22 @@ function LeftBarBase() {
   const setSettingsOpen = useSessionStore((s) => s.setSettingsOpen);
   const runningBySession = useSessionStore((s) => s.runningBySession);
   const unreadBySession = useSessionStore((s) => s.unreadBySession);
+  // Background work running past the turn's end — per-session string
+  // signatures folded into a Set (selector-stability rule; see sessionStore).
+  const backgroundSig = useSessionStore((s) =>
+    Object.keys({ ...s.bashTasksBySession, ...s.subagentsBySession })
+      .map((id) => `${id}:${backgroundActivityKey(s, id)}`)
+      .join("|"),
+  );
+  const backgroundActiveSet = useMemo(() => {
+    const out = new Set<string>();
+    for (const part of backgroundSig.split("|")) {
+      if (!part) continue;
+      const idx = part.lastIndexOf(":");
+      if (part.slice(idx + 1) !== "00") out.add(part.slice(0, idx));
+    }
+    return out;
+  }, [backgroundSig]);
   const renameSession = useSessionStore((s) => s.renameSession);
   const setSessionPinned = useSessionStore((s) => s.setSessionPinned);
   const renameProject = useSessionStore((s) => s.renameProject);
@@ -921,6 +937,7 @@ function LeftBarBase() {
                     session={s}
                     active={s.id === activeSessionId}
                     isRunning={!!runningBySession[s.id]}
+                    backgroundActive={!runningBySession[s.id] && backgroundActiveSet.has(s.id)}
                     unreadCount={unreadBySession[s.id] ?? 0}
                     onSelect={() => void openSession(s.id)}
                     onTogglePin={() => void setSessionPinned(s.id, !s.pinnedAt)}
@@ -1440,6 +1457,20 @@ function ProjectNode(props: ProjectNodeProps) {
   // Avatar color source: user-picked per-project color wins, else the
   // name-hash default (same resolution as the stream sidebar's cards).
   const projectColors = useSessionStore((s) => s.projectColors);
+  // Background work per row (string signatures → Set; selector-stability
+  // rule). The tree re-renders only when some roster actually flips.
+  const backgroundSig = useSessionStore((s) =>
+    sessions.map((x) => `${x.id}:${backgroundActivityKey(s, x.id)}`).join("|"),
+  );
+  const backgroundActiveSet = useMemo(() => {
+    const out = new Set<string>();
+    for (const part of backgroundSig.split("|")) {
+      if (!part) continue;
+      const idx = part.lastIndexOf(":");
+      if (part.slice(idx + 1) !== "00") out.add(part.slice(0, idx));
+    }
+    return out;
+  }, [backgroundSig]);
 
   // ── Worktree bucketing. Sessions bound to a materialized (or freshly
   // bound) isolated checkout group under ONE collapsible directory node per
@@ -1477,6 +1508,7 @@ function ProjectNode(props: ProjectNodeProps) {
       session={s}
       active={s.id === activeSessionId}
       isRunning={!!runningBySession[s.id]}
+      backgroundActive={!runningBySession[s.id] && backgroundActiveSet.has(s.id)}
       unreadCount={unreadBySession[s.id] ?? 0}
       onSelect={() => onSelectSession(s.id)}
       onTogglePin={() => onTogglePinSession(s)}
@@ -1686,12 +1718,14 @@ function SessionRowIcon({ providerId, className }: { providerId: string; classNa
 }
 
 function SessionRow({
-  session, active, isRunning, unreadCount, onSelect, onTogglePin, onArchive, onDelete, onNewWorktreeSession, hideWorktreeBadge, registerNode, onContext,
+  session, active, isRunning, backgroundActive, unreadCount, onSelect, onTogglePin, onArchive, onDelete, onNewWorktreeSession, hideWorktreeBadge, registerNode, onContext,
   bulkMode, bulkChecked, onBulkToggle,
 }: {
   session: Session;
   active: boolean;
   isRunning: boolean;
+  /** Background work running while the turn is over (amber pulsing dot). */
+  backgroundActive?: boolean;
   /** Unread event count for this session (0 = no badge). Only rendered when
    *  the row is idle (not running) and the count is > 0. */
   unreadCount: number;
@@ -2007,12 +2041,17 @@ function SessionRow({
       )}
 
       {/* Running spinner — always visible at the far right when a turn is live. */}
-      {isRunning && (
+      {isRunning ? (
         <IconLoader2
           size={12}
           className="shrink-0 animate-spin text-accent"
         />
-      )}
+      ) : backgroundActive ? (
+        // Background work running past the turn's end — an amber pulse
+        // (deliberately NOT a spinner: the turn isn't active; something it
+        // started still is).
+        <span className="apple-live-dot bg-warning shrink-0" title={t("layout.stream.statusBackground", { dur: "" })} />
+      ) : null}
     </li>
   );
 }

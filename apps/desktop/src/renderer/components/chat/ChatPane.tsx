@@ -81,7 +81,8 @@ import { TagPopover } from "./TagPopover.js";
 import { FileMentionPicker, type FileMentionPickerMode } from "./FileMentionPicker.js";
 import { EmptyThreadWelcome } from "./EmptyThreadWelcome.js";
 import { SlashCommandPicker } from "./SlashCommandPicker.js";
-import { ActivityCluster } from "./ActivityCluster.js";
+import { ActivityCluster, type ActivityClusterHandle } from "./ActivityCluster.js";
+import { BackgroundTasksBar } from "./BackgroundTasksBar.js";
 import { StreamAnchorPauseContext } from "./streamAnchorPause.js";
 import { isInFlightAutomation } from "@renderer/components/automation/automationFormat.js";
 import { MessageTimeline, type UserItemIndexMap } from "./MessageTimeline.js";
@@ -1743,6 +1744,9 @@ function ChatPaneForSession({
     (s) => (s.subagentsBySession[sessionId] ?? EMPTY_SUBAGENTS).some((a) => a.status === "running"),
   );
   const sessionBusy = isRunning || hasRunningSubagents;
+  // Imperative handle to the composer-top activity cluster: the in-stream
+  // background bar's rows open the console on the matching node via this.
+  const activityClusterHandle = useRef<ActivityClusterHandle | null>(null);
   // Latest-value mirror for callbacks that must read busyness without
   // re-creating on every flip (the turn-end focus settle timer reads this).
   const sessionBusyRef = useRef(sessionBusy);
@@ -4580,25 +4584,34 @@ function ChatPaneForSession({
   // Footer rendered after all message items. The plan card and per-turn
   // modified-files card used to live here as session-global singletons; both
   // now render INLINE in the stream as per-turn blocks (kind: "plan" and
-  // kind: "turn-files"). The footer's sole remaining job: show a loading
-  // spinner when the main agent's turn has ended (turn.done cleared
-  // isRunning) but backgrounded subagents are still running. While the main
-  // turn is in flight the stream carries its own spinner (pendingTurn /
-  // turnActive), so we stay out of the way then. Memoized so LegendList sees
-  // a stable element reference across renders that don't change the busy
-  // state (avoids needless list re-renders).
+  // kind: "turn-files"). The footer's remaining job: the BACKGROUND TASKS
+  // BAR — an honest account of work still running after the turn's logical
+  // end (backgrounded bash commands, background subagents — provider
+  // neutral, OpenCode server-side jobs included), with per-task stop
+  // controls; folds into a settled summary once everything finishes. While
+  // the main turn is in flight the stream carries its own spinner
+  // (pendingTurn / turnActive), so we stay out of the way then. Memoized so
+  // LegendList sees a stable element reference across renders that don't
+  // change the visible state (avoids needless list re-renders).
   const listFooter = useMemo(() => {
-    if (isRunning || orchBlocking || !hasRunningSubagents) return null;
+    if (isRunning || orchBlocking) return null;
+    if (bashTasks.length === 0 && subagents.length === 0) return null;
     return (
-      <div className="px-[var(--chat-gutter)]">
-        <div className="mx-auto max-w-5xl">
-          <div className="mt-1.5 flex items-center gap-1.5">
-            <IconLoader2 size={12} className="animate-spin text-accent" />
-          </div>
-        </div>
-      </div>
+      <BackgroundTasksBar
+        bashTasks={bashTasks}
+        subagents={subagents}
+        turnEnded={!isRunning && !orchBlocking}
+        onStopBashTask={stopBashTask ? (task) => void stopBashTask(sessionId, task.taskId) : undefined}
+        onStopSubagent={
+          stopBashTask
+            ? (agent) => void stopBashTask(sessionId, agent.taskId).catch(() => undefined)
+            : undefined
+        }
+        onOpenNode={(kind) => activityClusterHandle.current?.openNode(kind)}
+      />
     );
-  }, [isRunning, orchBlocking, hasRunningSubagents]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRunning, orchBlocking, bashTasks, subagents, sessionId, stopBashTask]);
 
   // Older-messages loading indicator. Shown only when a paginated fetch is in
   // flight for this session. A thin row at the very top of the stream.
@@ -4994,6 +5007,7 @@ function ChatPaneForSession({
               onRenameBookmark={(b, title) => void renameBookmark(sessionId, b.id, title)}
               onPickPlan={(p) => openPlanDrawer(sessionId, p)}
               bookmarkNodeRef={bookmarkNodeRef}
+              handleRef={activityClusterHandle}
             />
           )}
           <div

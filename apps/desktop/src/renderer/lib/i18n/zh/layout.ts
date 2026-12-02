@@ -106,6 +106,7 @@ export const zh = {
   "layout.stream.statusInput": "等待输入",
   "layout.stream.statusFailed": "失败",
   "layout.stream.statusDone": "完成",
+  "layout.stream.statusBackground": "后台运行 {dur}",
   "layout.stream.unmerged": "未合并",
   "layout.stream.empty": "暂无打开的会话",
   "layout.stream.emptyInScope": "当前筛选范围下暂无打开的会话",

@@ -65,7 +65,7 @@ import { useTheme, applyThemeClass } from "@renderer/lib/theme.js";
 import { Button, ConfirmDialog } from "@renderer/components/ui/index.js";
 import { api } from "@renderer/lib/api.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
-import { useSessionStore, orchRunningAnchors } from "@renderer/stores/sessionStore.js";
+import { useSessionStore, orchRunningAnchors, backgroundActivityKey } from "@renderer/stores/sessionStore.js";
 import { WorktreeMergeBackDialog, WorktreeRemoveDialog } from "@renderer/components/chat/WorktreeMergeBack.js";
 import { ProjectManageMenuPopup, type ManageMenuState } from "./ProjectManageMenu.js";
 import { MobileConnectButton } from "./MobileConnectDialog.js";
@@ -171,6 +171,7 @@ export function LeftBarTopHeader({ onAddProject }: { onAddProject: () => void })
 
 type StreamStatus =
   | { kind: "working"; startedAt: number }
+  | { kind: "background"; startedAt: number }
   | { kind: "input" }
   | { kind: "failed" }
   | { kind: "done" }
@@ -185,6 +186,9 @@ interface StreamStatusSignals {
   pendingQuestionBySession: Record<string, unknown>;
   turnErrorBySession: Record<string, boolean>;
   unreadBySession: Record<string, number>;
+  /** 回合已结束但仍有后台任务在跑(后台命令/子代理,provider 中立名单)。
+   *  字符串签名 "<bash><sub>"(backgroundActivityKey),选中行再展开 Set。 */
+  backgroundActiveAt: Record<string, number>;
 }
 
 function statusOf(s: Session, sig: StreamStatusSignals): StreamStatus {
@@ -194,6 +198,9 @@ function statusOf(s: Session, sig: StreamStatusSignals): StreamStatus {
   if (sig.orchRunningAt[s.id] != null) {
     return { kind: "working", startedAt: sig.orchRunningAt[s.id] };
   }
+  if (sig.backgroundActiveAt[s.id] != null) {
+    return { kind: "background", startedAt: sig.backgroundActiveAt[s.id]! };
+  }
   if (sig.pendingQuestionBySession[s.id] != null) return { kind: "input" };
   if (sig.turnErrorBySession[s.id]) return { kind: "failed" };
   if ((sig.unreadBySession[s.id] ?? 0) > 0) return { kind: "done" };
@@ -201,6 +208,33 @@ function statusOf(s: Session, sig: StreamStatusSignals): StreamStatus {
 }
 
 /* ── The sidebar ── */
+
+/** Session ids with background work running while their turn is over. Derived
+ *  from a per-session string signature (backgroundActivityKey) so the
+ *  selector stays a primitive — the returned Set only changes identity when
+ *  some roster actually flips (selector-stability rule). */
+function useBackgroundActiveTick(
+  sessions: Session[],
+  runningBySession: Record<string, boolean>,
+): Set<string> {
+  const sig = useSessionStore((s) =>
+    sessions
+      .filter((x) => !runningBySession[x.id])
+      .map((x) => `${x.id}:${backgroundActivityKey(s, x.id)}`)
+      .join("|"),
+  );
+  return useMemo(() => {
+    const out = new Set<string>();
+    for (const part of sig.split("|")) {
+      if (!part) continue;
+      const idx = part.lastIndexOf(":");
+      const id = part.slice(0, idx);
+      const key = part.slice(idx + 1);
+      if (key !== "00") out.add(id);
+    }
+    return out;
+  }, [sig]);
+}
 
 function StreamSidebarBase() {
   const { t } = useI18n();
@@ -517,10 +551,14 @@ function StreamSidebarBase() {
   const pinnedList = useMemo(() => openTabSessions.filter((s) => s.pinnedAt != null), [openTabSessions]);
   const liveSessions = useMemo(() => openTabSessions.filter((s) => s.pinnedAt == null), [openTabSessions]);
 
-  // ── Live duration ticker: only ticks while something is running.
+  // ── Live duration ticker: only ticks while something is running (turn,
+  //  orchestration, OR background work — the background status row carries a
+  //  duration too).
+  const anyBackground = useBackgroundActiveTick(openTabSessions, runningBySession);
   const anyRunning =
     liveSessions.some((s) => runningBySession[s.id] || orchRunningAt[s.id] != null) ||
-    pinnedList.some((s) => runningBySession[s.id] || orchRunningAt[s.id] != null);
+    pinnedList.some((s) => runningBySession[s.id] || orchRunningAt[s.id] != null) ||
+    anyBackground.size > 0;
   const [nowTick, setNowTick] = useState(() => Date.now());
   useEffect(() => {
     if (!anyRunning) return;
@@ -528,10 +566,22 @@ function StreamSidebarBase() {
     return () => clearInterval(id);
   }, [anyRunning]);
 
+  // Background-activity anchors (stable across renders: derived from string
+  // signatures, recomputed only when a roster actually flips).
+  const backgroundActiveAt = useMemo(() => {
+    const out: Record<string, number> = {};
+    if (anyBackground.size === 0) return out;
+    for (const s of openTabSessions) {
+      if (anyBackground.has(s.id)) out[s.id] = s.updatedAt;
+    }
+    return out;
+  }, [anyBackground, openTabSessions]);
+
   const statusSignals: StreamStatusSignals = {
     runningBySession,
     runningTurnStartedAt,
     orchRunningAt,
+    backgroundActiveAt,
     pendingQuestionBySession,
     turnErrorBySession,
     unreadBySession,
@@ -1104,6 +1154,14 @@ function StreamCard({
         <span className="flex items-center gap-1 font-semibold text-[#0369a1] dark:text-[#38bdf8]">
           <IconLoader2 size={11} className="animate-spin" />
           {t("layout.stream.statusWorking", { dur: formatRunningDuration(now - status.startedAt) })}
+        </span>
+      );
+    }
+    if (status.kind === "background") {
+      return (
+        <span className="flex items-center gap-1 font-semibold text-warning">
+          <span className="apple-live-dot bg-warning" />
+          {t("layout.stream.statusBackground", { dur: formatRunningDuration(now - status.startedAt) })}
         </span>
       );
     }

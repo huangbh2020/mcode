@@ -298,9 +298,11 @@ export interface TurnHandle {
    *  started) without aborting the whole turn — backed by the SDK's
    *  `stop_task` control request. Optional capability: providers without
    *  task-level control omit it and the UI hides per-task stop controls.
-   *  Rejects when the turn already finished (the CLI process is gone, so
-   *  there is nothing left to stop). */
-  stopTask?(taskId: string): Promise<void>;
+   *  Resolves false when there is nothing that can stop the task (unknown
+   *  id, no live target); a thrown error surfaces as a stop failure.
+   *  OpenCode's session-scoped watcher keeps this valid AFTER turn.done
+   *  (its background jobs outlive the turn on the server). */
+  stopTask?(taskId: string): Promise<boolean>;
 }
 
 /** One GUI user row, reduced to what revision alignment needs. `text` is the

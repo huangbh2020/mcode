@@ -1331,6 +1331,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
           throw new Error("回合已结束,无法停止任务(turn already finished)");
         }
         await transport.query.stopTask(taskId);
+        return true;
       },
     };
   }
@@ -1555,6 +1556,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
           throw new Error("回合已结束,无法停止任务(turn already finished)");
         }
         await transport.query.stopTask(taskId);
+        return true;
       },
     };
   }

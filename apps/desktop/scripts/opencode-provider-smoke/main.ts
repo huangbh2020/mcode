@@ -38,6 +38,8 @@ import {
 } from "@main/providers/opencode-sdk/opencodeModels.js";
 import { toOpenCodeMcpEntry } from "@main/providers/opencode-sdk/opencodeMcp.js";
 import { reconcileOpenCodeTerminalSessionId } from "@main/lib/opencodeSession.js";
+import { OpencodeBackgroundWatcher } from "@main/providers/opencode-sdk/opencodeBackground.js";
+import { askBelongsToSession } from "@main/providers/opencode-sdk/OpencodeProvider.js";
 import { fixture, SessionRepo } from "./stub-repositories.js";
 
 let passed = 0;
@@ -428,6 +430,50 @@ console.log("C. permission/question ask handlers");
     });
     ok(client.__questionRejects.length === 1, "C9 dismissed question rejected");
   }
+  // C10 (2026-12-01): ask ownership — a FOREIGN session's ask is ignored
+  // (no reply, no approval card). Red-green: revert the askOwnedBySession
+  // gate in opencodePermissionBridge and this goes red (the legacy bridge
+  // answered every ask on the global bus — the 404 double-reply bug).
+  {
+    const replies: Array<{ reply?: string }> = [];
+    let approvalCalls = 0;
+    const client = fakeFetch(replies as never);
+    await handleOpenCodePermissionAsked(
+      askEvent({ action: "edit", resources: [INSIDE], sessionID: "oc-foreign" }),
+      {
+        ctx: fakeCtx({
+          requestApproval: async () => {
+            approvalCalls++;
+            return { allow: true } as ProviderApprovalDecision;
+          },
+        }),
+        sessionId: "gui-1",
+        cwd: PROJ,
+        fetchRaw: client.fetchRaw,
+        getToolCall: () => undefined,
+        noteToolName: () => {},
+        ownsSession: (sid) => sid === "oc-sess-1" || sid === "oc-child-1",
+        // resolveSessionOwner deliberately ABSENT → unknown ids stay foreign.
+      },
+    );
+    ok(approvalCalls === 0 && replies.length === 0, "C10 foreign session's ask ignored (no reply, no card)");
+    // And an owned ask still flows through the full decision path.
+    const replies2: Array<{ reply?: string }> = [];
+    const client2 = fakeFetch(replies2 as never);
+    await handleOpenCodePermissionAsked(
+      askEvent({ action: "edit", resources: [OUTSIDE], sessionID: "oc-sess-1" }),
+      {
+        ctx: fakeCtx(),
+        sessionId: "gui-1",
+        cwd: PROJ,
+        fetchRaw: client2.fetchRaw,
+        getToolCall: () => undefined,
+        noteToolName: () => {},
+        ownsSession: (sid) => sid === "oc-sess-1",
+      },
+    );
+    ok(replies2[0]?.body?.["decision"] === "reject", "C11 owned ask still guard-rejected under the wired bridge");
+  }
 }
 
 /* ═══════════ D. message adapter ═══════════ */
@@ -606,6 +652,65 @@ console.log("D. message adapter (CLI 2.1.1 wire contract)");
     // interrupt (mirrors the Claude side; 472ae0e).
     ok(bash[bash.length - 1]?.tasks?.[0]?.status === "killed", "D11b running bash settled at finalize");
   }
+  // D12 (2026-12-01): BACKGROUND semantics — a bash tool whose result says
+  // "still running" must stay running, get rekeyed onto the shell id, and
+  // survive finalize; the session.shell.ended edge settles it.
+  {
+    const sink: RuntimeEvent[] = [];
+    const shellIds: Array<{ callID: string; shellId?: string }> = [];
+    const ad = new OpencodeMessageAdapter({
+      ctx: { emit: (e) => sink.push(e), log: { info: () => {}, warn: () => {}, error: () => {} } } as any,
+      sessionId: "gui-1",
+      opencodeSessionId: "oc-sess-1",
+      snapshot: fakeSnapshot(),
+      onBackgroundedShell: (callID, shellId) => shellIds.push({ callID, shellId }),
+    });
+    ad.dispatch(ev("session.tool.called", { sessionID: "oc-sess-1", assistantMessageID: "am-1", id: "call-bg-1", input: { command: "python collect.py" } }));
+    ad.dispatch(ev("session.tool.success", {
+      sessionID: "oc-sess-1",
+      id: "call-bg-1",
+      content: [{ type: "text", text: "Script collect.py is still running; its result will arrive in this session." }],
+      metadata: { status: "running", shellID: "sp_bg1" },
+    }));
+    const last = (sink.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ status: string; isBackgrounded?: boolean; taskId: string; shellId?: string }> }>).pop();
+    ok(last?.tasks[0]?.status === "running", "D12a backgrounded tool result keeps the roster running");
+    ok(last?.tasks[0]?.isBackgrounded === true, "D12b entry flagged isBackgrounded");
+    ok(last?.tasks[0]?.taskId === "sp_bg1" && last?.tasks[0]?.shellId === "sp_bg1", "D12c entry rekeyed onto the shell id");
+    ok(shellIds.some((x) => x.callID === "call-bg-1" && x.shellId === "sp_bg1"), "D12d onBackgroundedShell carries the call→shell correlation");
+    // finalize must NOT settle the backgrounded entry...
+    ad.finalizeTurn("end_turn");
+    const afterFinal = (sink.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ status: string }> }>).pop();
+    ok(afterFinal?.tasks[0]?.status === "running", "D12e finalize leaves the backgrounded entry running");
+    // ...and the shell.ended edge settles it completed with output.
+    ad.dispatch(ev("session.shell.ended", {
+      sessionID: "oc-sess-1",
+      shell: { id: "sp_bg1", status: "completed", exit: 0, time: { completed: 1796135000000 }, metadata: {} },
+      output: "line1\nline2 done",
+    }));
+    const ended = (sink.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ status: string; endedAt?: number; output?: string }> }>).pop();
+    ok(ended?.tasks[0]?.status === "completed" && ended?.tasks[0]?.endedAt === 1796135000000, "D12f shell.ended settles the entry with the server's timestamp");
+    ok((ended?.tasks[0]?.output ?? "").includes("line2 done"), "D12g shell.ended output attached");
+  }
+  // D13: background:true on the Task tool detaches the child — finalize leaves it running.
+  {
+    const sink: RuntimeEvent[] = [];
+    const ad = adapter({ events: sink });
+    ad.dispatch(ev("session.tool.called", { sessionID: "oc-sess-1", assistantMessageID: "am-1", id: "call-task-bg", tool: "task", input: { description: "pilot scoring", background: true } }));
+    ad.dispatch(ev("session.created", { sessionID: "child-bg", info: { parentID: "oc-sess-1" } }));
+    ad.finalizeTurn("end_turn");
+    const roster = (sink.filter((e) => e.type === "subagent.update") as Array<{ agents: Array<{ taskId: string; status: string; isBackgrounded?: boolean }> }>).pop();
+    ok(roster?.agents[0]?.taskId === "child-bg" && roster?.agents[0]?.status === "running", "D13a detached child survives finalize as running");
+    ok(roster?.agents[0]?.isBackgrounded === true, "D13b detached child flagged isBackgrounded");
+  }
+  // D14: foreground bash (no backgrounding) still settles at finalize (regression).
+  {
+    const sink: RuntimeEvent[] = [];
+    const ad = adapter({ events: sink });
+    ad.dispatch(ev("session.tool.called", { sessionID: "oc-sess-1", assistantMessageID: "am-1", id: "c9", input: { command: "sleep 100" } }));
+    ad.finalizeTurn("end_turn");
+    const bash = (sink.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ status: string }> }>).pop();
+    ok(bash?.tasks[0]?.status === "completed", "D14 foreground bash settles completed at finalize");
+  }
 }
 
 /* ═══════════ E. model projection ═══════════ */
@@ -691,6 +796,193 @@ console.log("G. terminal adoption exclusion (GUI ids are claimed)");
   fixture.providerIds = {};
   const adopted2 = reconcileOpenCodeTerminalSessionId(termRow, PROJ, ":memory:", true);
   ok(adopted2 === null, "G2 empty db → no adoption (no crash)");
+}
+
+/* ═══════════ H. background watcher + ask ownership ═══════════ */
+console.log("H. background watcher (job roster projection + settle + stop)");
+{
+  /** Fake server fetch: serves a mutable job list + per-shell detail/output.
+   *  Records DELETE calls (the stop route) and child interrupts. */
+  function fakeServer(jobs: unknown[], shells: Map<string, { pid?: number; status?: string; output?: string }>) {
+    const deletes: string[] = [];
+    const interrupts: string[] = [];
+    return {
+      fetch: async (path: string, init?: RequestInit): Promise<Response> => {
+        if (path.startsWith("/api/experimental/job")) {
+          return new Response(JSON.stringify({ data: jobs }), { status: 200 });
+        }
+        const shellMatch = path.match(/^\/api\/shell\/([^/?]+)/);
+        if (shellMatch) {
+          const id = decodeURIComponent(shellMatch[1]);
+          if (init?.method === "DELETE") {
+            deletes.push(id);
+            return new Response(null, { status: 204 });
+          }
+          if (path.includes("/output")) {
+            const sh = shells.get(id);
+            return new Response(JSON.stringify({ output: sh?.output ?? "", truncated: false }), { status: 200 });
+          }
+          const sh = shells.get(id);
+          if (!sh) return new Response(null, { status: 404 });
+          return new Response(
+            JSON.stringify({ data: { id, status: sh.status ?? "running", pid: sh.pid, command: "x", time: {} } }),
+            { status: 200 },
+          );
+        }
+        const childMatch = path.match(/^\/api\/session\/([^/]+)\/interrupt$/);
+        if (childMatch) {
+          interrupts.push(decodeURIComponent(childMatch[1]));
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 404 });
+      },
+      __deletes: deletes,
+      __interrupts: interrupts,
+    };
+  }
+
+  // H1: job list → roster projection (shell backgrounded + subagent running),
+  // completion flips status, watcher releases when idle.
+  {
+    const events: RuntimeEvent[] = [];
+    const jobs: unknown[] = [
+      { kind: "shell", id: "job-sh1", sessionID: "oc-9", status: "running", title: "collect", time: { started: 1000 }, shellID: "sp1", command: "python collect.py" },
+      { kind: "subagent", id: "job-sa1", sessionID: "oc-9", status: "running", time: { started: 2000 }, childSessionID: "child-9", agent: "General", description: "pilot scoring" },
+    ];
+    const shells = new Map([["sp1", { pid: 4242, status: "running", output: "step 3/54 done\nprogress 80%" }]]);
+    const server = fakeServer(jobs, shells);
+    const watcher = new OpencodeBackgroundWatcher({
+      sessionId: "gui-9",
+      opencodeSessionId: "oc-9",
+      cwd: PROJ,
+      server,
+      emit: (e) => events.push(e),
+      onEvent: () => () => {},
+      isPidAlive: (pid) => pid === 4242,
+      pollMs: 10,
+      now: () => 50_000,
+    });
+    watcher.start();
+    await new Promise((r) => setTimeout(r, 40));
+    const bash = (events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ taskId: string; status: string; isBackgrounded?: boolean; shellId?: string; pid?: number; output?: string }> }>).pop();
+    ok(bash?.tasks.some((t) => t.taskId === "job-sh1" && t.status === "running" && t.isBackgrounded === true), "H1a shell job → backgrounded bash roster entry");
+    const sh1 = bash?.tasks.find((t) => t.taskId === "job-sh1");
+    ok(sh1?.shellId === "sp1" && sh1?.pid === 4242, "H1b entry carries shellId + pid from Shell.Info");
+    ok((sh1?.output ?? "").includes("progress 80%"), "H1c output tail attached");
+    const subs = (events.filter((e) => e.type === "subagent.update") as Array<{ agents: Array<{ taskId: string; status: string; isBackgrounded?: boolean }> }>).pop();
+    ok(subs?.agents.some((a) => a.taskId === "job-sa1" && a.status === "running" && a.isBackgrounded === true), "H1d subagent job → backgrounded subagent roster entry");
+
+    (jobs[0] as { status: string }).status = "completed";
+    (jobs[1] as { status: string }).status = "error";
+    await new Promise((r) => setTimeout(r, 40));
+    const doneBash = (events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ taskId: string; status: string }> }>).pop();
+    const doneSubs = (events.filter((e) => e.type === "subagent.update") as Array<{ agents: Array<{ taskId: string; status: string }> }>).pop();
+    ok(doneBash?.tasks.find((t) => t.taskId === "job-sh1")?.status === "completed", "H1e completed job → roster completed");
+    ok(doneSubs?.agents.find((a) => a.taskId === "job-sa1")?.status === "failed", "H1f error job → roster failed");
+    await new Promise((r) => setTimeout(r, 40));
+    ok(!watcher.hasRunning(), "H1g watcher idle after all jobs settle");
+  }
+
+  // H2: zombie cross-check — running claim with a dead pid settles killed.
+  {
+    const events: RuntimeEvent[] = [];
+    const jobs: unknown[] = [
+      { kind: "shell", id: "job-z", sessionID: "oc-9", status: "running", time: { started: 1 }, shellID: "spz", command: "orphaned" },
+    ];
+    const shells = new Map([["spz", { pid: 999_999, status: "running" }]]);
+    const server = fakeServer(jobs, shells);
+    const watcher = new OpencodeBackgroundWatcher({
+      sessionId: "gui-9", opencodeSessionId: "oc-9", cwd: PROJ, server,
+      emit: (e) => events.push(e),
+      onEvent: () => () => {},
+      isPidAlive: () => false,
+      pollMs: 10,
+      now: () => 50_000,
+    });
+    watcher.start();
+    await new Promise((r) => setTimeout(r, 40));
+    const bash = (events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ taskId: string; status: string }> }>).pop();
+    ok(bash?.tasks.find((t) => t.taskId === "job-z")?.status === "killed", "H2 dead-pid job settles killed (server-restart orphan)");
+  }
+
+  // H3: missing experimental endpoint degrades to bus-only without crashing.
+  {
+    const events: RuntimeEvent[] = [];
+    const server = {
+      fetch: async () => new Response(null, { status: 404 }),
+    };
+    const watcher = new OpencodeBackgroundWatcher({
+      sessionId: "gui-9", opencodeSessionId: "oc-9", cwd: PROJ, server,
+      emit: (e) => events.push(e),
+      onEvent: () => () => {},
+      now: () => 50_000,
+    });
+    watcher.start();
+    await new Promise((r) => setTimeout(r, 40));
+    ok(events.some((e) => e.type === "bash-tasks.update"), "H3a job-less flush still emitted (empty roster)");
+    ok(!watcher.hasRunning(), "H3b watcher releases without the job API");
+    watcher.handleBusEventPublic({ type: "session.shell.started", data: { sessionID: "oc-9", shell: { id: "spE", command: "x", status: "running", time: {}, metadata: { background: true } } } });
+    const bash = (events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ taskId: string; status: string }> }>).pop();
+    ok(bash?.tasks.find((t) => t.taskId === "spE")?.status === "running", "H3c bus shell.started tracked without the job API");
+    watcher.handleBusEventPublic({ type: "session.shell.ended", data: { sessionID: "oc-9", shell: { id: "spE", status: "completed", time: {}, metadata: {} } } });
+    const bash2 = (events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ taskId: string; status: string }> }>).pop();
+    ok(bash2?.tasks.find((t) => t.taskId === "spE")?.status === "completed", "H3d bus shell.ended settles");
+  }
+
+  // H4: stopJob routes — shell → DELETE /api/shell/:id, subagent → child interrupt.
+  {
+    const events: RuntimeEvent[] = [];
+    const jobs: unknown[] = [
+      { kind: "shell", id: "job-s", sessionID: "oc-9", status: "running", time: { started: 1 }, shellID: "sps", command: "dev server" },
+      { kind: "subagent", id: "job-a", sessionID: "oc-9", status: "running", time: { started: 1 }, childSessionID: "child-a", description: "d" },
+    ];
+    const shells = new Map([["sps", { pid: 555, status: "running" }]]);
+    const server = fakeServer(jobs, shells);
+    const watcher = new OpencodeBackgroundWatcher({
+      sessionId: "gui-9", opencodeSessionId: "oc-9", cwd: PROJ, server,
+      emit: (e) => events.push(e),
+      onEvent: () => () => {},
+      isPidAlive: () => false, // DELETE already killed it — no tree-kill fallback
+      now: () => 50_000,
+    });
+    watcher.start();
+    await new Promise((r) => setTimeout(r, 30));
+    ok(await watcher.stopJob("job-s"), "H4a shell stop resolves true for a known id");
+    ok((server as unknown as { __deletes: string[] }).__deletes.includes("sps"), "H4b shell stop hits DELETE /api/shell/:id");
+    ok(await watcher.stopJob("job-a"), "H4c subagent stop resolves true");
+    ok((server as unknown as { __interrupts: string[] }).__interrupts.includes("child-a"), "H4d subagent stop interrupts the child session");
+    ok(!(await watcher.stopJob("nope")), "H4e unknown id resolves false");
+    const bash = (events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ taskId: string; status: string }> }>).pop();
+    ok(bash?.tasks.find((t) => t.taskId === "job-s")?.status === "killed", "H4f stopped shell settles killed");
+  }
+
+  // H5: absorb() picks up the turn adapter's running rosters at the handoff.
+  {
+    const events: RuntimeEvent[] = [];
+    const server = fakeServer([], new Map());
+    const watcher = new OpencodeBackgroundWatcher({
+      sessionId: "gui-9", opencodeSessionId: "oc-9", cwd: PROJ, server,
+      emit: (e) => events.push(e),
+      onEvent: () => () => {},
+      now: () => 50_000,
+    });
+    watcher.absorb(
+      [{ taskId: "sp_bg1", shellId: "sp_bg1", description: "collect", status: "running", isBackgrounded: true, startedAt: 42 } as never],
+      [{ taskId: "child-9", description: "pilot", status: "running", isBackgrounded: true, startedAt: 43 } as never],
+    );
+    watcher.flush();
+    const bash = events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ taskId: string; startedAt?: number }> }>;
+    const subs = events.filter((e) => e.type === "subagent.update") as Array<{ agents: Array<{ taskId: string }> }>;
+    ok(bash[bash.length - 1]?.tasks[0]?.taskId === "sp_bg1" && bash[bash.length - 1]?.tasks[0]?.startedAt === 42, "H5a absorbed bash entry survives the handoff with its start time");
+    ok(subs[subs.length - 1]?.agents[0]?.taskId === "child-9", "H5b absorbed subagent entry survives the handoff");
+  }
+}
+
+/* ═══════════ I. ask ownership (concurrent-session guard) ═══════════ */
+console.log("I. ask ownership");
+{
+  ok(askBelongsToSession("gui-1", "oc-sess-1") === false, "I1 unregistered session is foreign (pre-turn)");
+  ok(askBelongsToSession("gui-2", "oc-sess-1") === false, "I2 unknown ask claimed by nobody");
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

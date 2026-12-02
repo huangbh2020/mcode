@@ -31,6 +31,12 @@ import { isInFlightAutomation } from "@renderer/components/automation/automation
 
 type ChipTone = "default" | "accent" | "warning" | "success";
 
+/** Imperative handle letting other surfaces (the in-stream background bar)
+ *  open the console on a node without going through a chip. */
+export interface ActivityClusterHandle {
+  openNode: (kind: ActivityNodeKey) => void;
+}
+
 function TrayChip({
   active,
   tone = "default",
@@ -105,6 +111,7 @@ export function ActivityCluster({
   onOpenSchedPanel,
   onNewSched,
   bookmarkNodeRef,
+  handleRef,
 }: {
   subagents: SubagentSnapshot[];
   todos: TodoItem[];
@@ -130,6 +137,8 @@ export function ActivityCluster({
   onOpenSchedPanel?: () => void;
   onNewSched?: () => void;
   bookmarkNodeRef?: RefObject<HTMLDivElement | null>;
+  /** Imperative handle (openNode) for the in-stream background bar. */
+  handleRef?: RefObject<ActivityClusterHandle | null>;
 }) {
   const { t } = useI18n();
   const now = useNow();
@@ -139,6 +148,22 @@ export function ActivityCluster({
   const { tabs, setTab } = useActivityTabs();
   const panelRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+
+  // Publish the imperative opener (desktop opens the popover console; the
+  // mobile sheet fallback toggles the sheet node). Keep the ref fresh on
+  // every render — consumers call it after mount, not during.
+  useEffect(() => {
+    if (!handleRef) return;
+    handleRef.current = {
+      openNode: (kind) => {
+        if (!isElectron) setSheetNode((prev) => (prev === kind ? null : kind));
+        else setOpenKind(kind);
+      },
+    };
+    return () => {
+      handleRef.current = null;
+    };
+  }, [handleRef]);
 
   // Escape / outside-press dismissal (capture phase) — desktop inline popover
   // ONLY. The mobile `ActivitySheet` portals to `document.body` (outside

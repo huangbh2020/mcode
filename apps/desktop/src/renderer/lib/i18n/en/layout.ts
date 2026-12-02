@@ -103,6 +103,7 @@ export const en = {
   "layout.stream.statusInput": "Needs input",
   "layout.stream.statusFailed": "Failed",
   "layout.stream.statusDone": "Done",
+  "layout.stream.statusBackground": "background {dur}",
   "layout.stream.unmerged": "Unmerged",
   "layout.stream.empty": "No open sessions",
   "layout.stream.emptyInScope": "No open sessions in the selected scope",

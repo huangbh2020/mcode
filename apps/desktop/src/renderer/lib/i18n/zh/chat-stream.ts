@@ -293,6 +293,15 @@ export const zh = {
   "chatStream.bashTask.unitCommands": "条",
   "chatStream.bashTask.footer": "模型通过 Bash 工具启动的命令（服务、脚本等）；关闭应用时会一并结束",
 
+  // ── In-stream background tasks bar（流内后台任务条，回合结束后仍可见）──
+  "chatStream.background.runningCount": "{n} 个后台任务运行中",
+  "chatStream.background.command": "命令",
+  "chatStream.background.subagent": "子代理",
+  "chatStream.background.lastOutput": "最新输出",
+  "chatStream.background.settledSummary": "{done} 个已完成 · {failed} 个失败/停止",
+  "chatStream.background.settledTitle": "本轮后台任务（已全部结束）",
+  "chatStream.background.openConsole": "查看详情",
+
   // ── Agent-started services（活动区「服务」节点，端口扫描发现）──
   "chatStream.service.statusRunning": "运行中",
   "chatStream.service.stop": "停止",

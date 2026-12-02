@@ -3006,6 +3006,29 @@ export const EMPTY_SERVICES: ServiceSnapshot[] = [];
 export const EMPTY_USAGE: TurnUsageRecord[] = [];
 /** Stable empty bookmark-list reference (selector-stability rule). */
 export const EMPTY_BOOKMARKS: SessionBookmark[] = [];
+
+/**
+ * Background-activity signature for ONE session, as a compact string —
+ * the Zustand selector-stability pattern for per-session derived booleans
+ * (a fresh Set per store write would loop; a string compares by value).
+ * Format: "<bashRunning><subRunning>" ("10" = bash running, subs idle).
+ *
+ * "Background activity" = a running bash command (backgrounded rosters) or
+ * a running subagent WHILE the turn itself is not running — i.e. work that
+ * outlives the turn (Claude's backgrounded tasks / OpenCode's server-side
+ * jobs). Surfaces: the in-stream background bar, sidebar status and tab dots.
+ */
+export function backgroundActivityKey(s: SessionState, sessionId: string): string {
+  const bash = s.bashTasksBySession[sessionId]?.some((t) => t.status === "running") ? "1" : "0";
+  const subs = s.subagentsBySession[sessionId]?.some((a) => a.status === "running") ? "1" : "0";
+  return `${bash}${subs}`;
+}
+
+/** True when the session has background work running while its turn is over.
+ *  Call with `backgroundActivityKey`'s output. */
+export function isBackgroundActive(sig: string, turnRunning: boolean): boolean {
+  return !turnRunning && sig !== "00";
+}
 /** Stable cleared-plan reference — used both as the initial state and as
  *  the "not in plan mode" placeholder returned by selectors. */
 export const EMPTY_PLAN: PlanDraft = { plan: "", phase: "cleared" };

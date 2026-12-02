@@ -26,7 +26,7 @@ import {
 } from "@renderer/lib/icons.js";
 import { Menu } from "@base-ui/react/menu";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
-import { useSessionStore, orchRunningAnchors } from "@renderer/stores/sessionStore.js";
+import { useSessionStore, orchRunningAnchors, backgroundActivityKey } from "@renderer/stores/sessionStore.js";
 import { NewSessionMenu } from "./NewSessionMenu.js";
 import { TabBarChevronButton, TabBarOverflowMenu, TabInverseCorners } from "./TabBarChrome.js";
 import { SortableSessionTab, findSession } from "./SessionTabs.js";
@@ -119,6 +119,24 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
   const streamSessions = useSessionStore((s) => s.streamSessions);
   const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
   const runningBySession = useSessionStore((s) => s.runningBySession);
+  // Per-tab background activity — drives the amber chip dot when the turn is
+  // over but work isn't. The selector returns a STRING signature (a fresh
+  // object per evaluation would loop useSyncExternalStore — the project's
+  // selector-stability rule); the keyed record is derived in a memo.
+  const backgroundSig = useSessionStore((s) =>
+    Object.keys({ ...s.bashTasksBySession, ...s.subagentsBySession })
+      .map((id) => `${id}:${backgroundActivityKey(s, id)}`)
+      .join("|"),
+  );
+  const backgroundKeyBySession = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const part of backgroundSig.split("|")) {
+      if (!part) continue;
+      const idx = part.lastIndexOf(":");
+      out[part.slice(0, idx)] = part.slice(idx + 1);
+    }
+    return out;
+  }, [backgroundSig]);
   const orchRunsBySession = useSessionStore((s) => s.orchRunsBySession);
   const orchAnchors = useMemo(() => orchRunningAnchors(orchRunsBySession), [orchRunsBySession]);
   const unreadBySession = useSessionStore((s) => s.unreadBySession);
@@ -407,6 +425,11 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
                     isFirst={flushLeft && !canScrollLeft && idx === 0}
                     isActive={isTabActive(id) && !editorFocused}
                     running={!!runningBySession[displayId] || orchAnchors[displayId] != null}
+                    backgroundActive={
+                      !runningBySession[displayId] &&
+                      orchAnchors[displayId] == null &&
+                      backgroundKeyBySession[displayId] !== "00"
+                    }
                     unreadCount={unreadBySession[displayId] ?? 0}
                     sessionCount={splitGroupsBySession[id]?.length}
                     registerNode={(node) => {
@@ -605,9 +628,12 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
                 key: id,
                 label: sess?.title ?? t("layout.tabUnknownSession"),
                 active: isTabActive(id) && !editorFocused,
-                dotClass: runningBySession[displayId] || orchAnchors[displayId] != null
-                  ? "bg-accent animate-pulse"
-                  : "bg-content-subtle/50",
+                dotClass:
+                  runningBySession[displayId] || orchAnchors[displayId] != null
+                    ? "bg-accent animate-pulse"
+                    : backgroundKeyBySession[displayId] !== "00"
+                      ? "bg-warning animate-pulse"
+                      : "bg-content-subtle/50",
               };
             }),
             ...openFiles.map((path) => ({

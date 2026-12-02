@@ -217,7 +217,7 @@ export interface OpenCodeBridgeDeps {
   sessionId: string;
   /** Project root (guard base). */
   cwd: string;
-  /** Authenticated raw fetch to the embedded server (serverManager handle).
+  /** Authenticated raw fetch against the embedded server (serverManager handle).
    *  Used where SDK request shapes lag the installed CLI — the 2.1.1
    *  permission reply takes {decision} (SDK sends {reply}); verified live. */
   fetchRaw: (path: string, init?: RequestInit) => Promise<Response>;
@@ -226,6 +226,40 @@ export interface OpenCodeBridgeDeps {
   /** Teach the adapter the callID's real tool name (asked actions carry it
    *  — tool.called events on 2.1.1 do not). */
   noteToolName: (callID: string, toolName: string) => void;
+  /** Synchronous ask-ownership check against the provider's session-family
+   *  registry: true when `askSessionId` is this Mcode session or one of its
+   *  known children (background-job child sessions included). The GLOBAL bus
+   *  delivers every live session's asks to every listener — answering a
+   *  foreign ask 404s and, worse, judges it under the WRONG permission mode
+   *  (a bypass session would auto-approve a default session's tool). */
+  ownsSession?: (askSessionId: string | undefined) => boolean;
+  /** Async ownership resolution for ids the registry doesn't know yet (a
+   *  background subagent spawned by an earlier turn): verify via the
+   *  server's session.get parentID and cache on hit. Absent (tests) = the
+   *  synchronous check's verdict is final. */
+  resolveSessionOwner?: (askSessionId: string) => Promise<boolean>;
+}
+
+/** Shared ownership gate for the ask bridges. Returns false (ignore the ask)
+ *  only when an owner check RUN and said foreign. When the provider never
+ *  wired ownership (`ownsSession` absent — legacy callers / tests) the gate
+ *  stays open: legacy behavior is preserved, and a false negative here would
+ *  hang real turns on questions nobody answers. */
+export async function askOwnedBySession(
+  deps: OpenCodeBridgeDeps,
+  askSessionId: string | undefined,
+): Promise<boolean> {
+  if (!deps.ownsSession) return true; // ownership not wired — legacy behavior
+  if (!askSessionId) return true; // no id → legacy shape; keep legacy behavior
+  if (deps.ownsSession(askSessionId)) return true;
+  if (deps.resolveSessionOwner) {
+    try {
+      return await deps.resolveSessionOwner(askSessionId);
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 /** Handle one permission ask (`permission.asked` on CLI 2.1.1; the SDK type
@@ -243,6 +277,12 @@ export async function handleOpenCodePermissionAsked(
   const action = data.action ?? "";
   const resources = data.resources ?? [];
   const source = data.source;
+  // Ask ownership: a concurrent session's asks must not be answered under
+  // this session's mode (the 404 double-reply spam in main.log came from
+  // exactly this). Unknown ids resolve once via session.get.
+  if (!(await askOwnedBySession(deps, sessionID))) {
+    return;
+  }
   if (!sessionID || !requestID) return;
   // 2.1.1's source carries the call id under `id` (the SDK type says callID).
   const rawSource = (source ?? {}) as { type?: string; callID?: string; id?: string };
@@ -345,6 +385,9 @@ export async function handleOpenCodeQuestionAsked(
 ): Promise<void> {
   const data = ((ev as { data?: QuestionAskData }).data ?? {}) as QuestionAskData;
   const { sessionID, id: requestID, questions: raw, tool } = data;
+  if (!(await askOwnedBySession(deps, sessionID))) {
+    return;
+  }
   const questions: AskUserQuestionItem[] = (raw ?? []).map((q) => ({
     header: (q.header || q.question).slice(0, 30),
     question: q.question,
@@ -415,6 +458,9 @@ export async function handleOpenCodeFormCreated(
 
   const sessionID = form?.sessionID;
   const formID = form?.id;
+  if (!(await askOwnedBySession(deps, sessionID))) {
+    return;
+  }
   if (!sessionID || !formID) return;
 
   const fields = form.fields ?? [];

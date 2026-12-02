@@ -48,6 +48,7 @@ import { resolveOpenCodeCliPath } from "./opencodeBinaryResolve.js";
 import { collectOpenCodeMcpConfig } from "./opencodeMcp.js";
 import { resolveOpenCodeModelContext } from "./opencodeModels.js";
 import { OpencodeMessageAdapter } from "./OpencodeMessageAdapter.js";
+import { OpencodeBackgroundWatcher } from "./opencodeBackground.js";
 import { alignOpencodeMessages, positionalOpencodeMessage } from "./opencodeRevise.js";
 import {
   handleOpenCodePermissionAsked,
@@ -90,6 +91,66 @@ export function parseOpenCodeModelId(
   if (slash <= 0 || slash >= model.length - 1) return null;
   return { providerID: model.slice(0, slash), id: model.slice(slash + 1) };
 }
+
+/* ── session-family registry (ask-ownership + background watcher) ──
+ *
+ * The event bus is GLOBAL: every opencode session's asks and edges reach
+ * every live turn listener. Two Mcode sessions with concurrent turns (the
+ * 2026-12-01 screenshot window had two) would otherwise each answer the
+ * other's permission asks — the second reply 404s (PermissionNotFoundError
+ * spam in main.log) and the first session's approval card / permission mode
+ * / recordPre land on the WRONG session. This registry maps every session
+ * id this provider is currently driving (main + known children, including
+ * background-job child sessions) to the Mcode session that owns it, so the
+ * ask bridges can ignore foreign asks deterministically.
+ */
+const sessionFamily = new Map<string, { mcodeSessionId: string; opencodeSessionId: string }>();
+
+/** Record a session id as owned by an Mcode session. Main sessions stay
+ *  until dispose; child entries are additive and idempotent. */
+function claimSessionFamily(mcodeSessionId: string, ...opencodeIds: string[]): void {
+  for (const id of opencodeIds) {
+    if (!id) continue;
+    const cur = sessionFamily.get(id);
+    if (cur && cur.mcodeSessionId === mcodeSessionId) continue;
+    sessionFamily.set(id, { mcodeSessionId, opencodeSessionId: id });
+  }
+}
+
+/** Drop every family entry pointing at the Mcode session (dispose). */
+function releaseSessionFamily(mcodeSessionId: string): void {
+  for (const [id, entry] of sessionFamily) {
+    if (entry.mcodeSessionId === mcodeSessionId) sessionFamily.delete(id);
+  }
+}
+
+/** Ownership check for ask bridges: the ask belongs to this Mcode session
+ *  when it targets the session itself, one of its known children, or an id
+ *  whose recorded owner IS this session (children discovered by another
+ *  turn of the same session land here). */
+export function askBelongsToSession(
+  mcodeSessionId: string,
+  askSessionId: string | undefined,
+): boolean {
+  if (!askSessionId) return false;
+  const owner = sessionFamily.get(askSessionId);
+  if (!owner) return false;
+  return owner.mcodeSessionId === mcodeSessionId;
+}
+
+/** Known child session ids of an Mcode session (family entries whose
+ *  opencode id != the session's own main id). */
+function knownChildIds(mcodeSessionId: string): string[] {
+  const out: string[] = [];
+  for (const entry of sessionFamily.values()) {
+    if (entry.mcodeSessionId === mcodeSessionId) out.push(entry.opencodeSessionId);
+  }
+  return out;
+}
+
+/* ── background watcher registry (one watcher per opencode session) ── */
+
+const backgroundWatchers = new Map<string, OpencodeBackgroundWatcher>();
 
 export class OpencodeProvider implements AgentProvider {
   readonly id = "opencode-sdk";
@@ -300,8 +361,26 @@ export class OpencodeProvider implements AgentProvider {
       return failTurn(ctx, req.sessionId, "OPENCODE_SESSION_CREATE", "OpenCode 会话创建未返回 id");
     }
     ctx.onProviderSessionId?.(opencodeSessionId);
+    claimSessionFamily(req.sessionId, opencodeSessionId);
 
-    /* ── 3. Adapter + bridges on the global event bus ── */
+    /* ── 3. Background watcher: session-scoped, survives the turn ──
+     *  Adopt the watcher (creating on first turn) BEFORE the adapter: it
+     *  keeps rendering the rosters after turn.done while any job runs, and
+     *  the ask-ownership family includes its job child sessions. */
+    let watcher = backgroundWatchers.get(opencodeSessionId);
+    if (!watcher) {
+      watcher = new OpencodeBackgroundWatcher({
+        sessionId: req.sessionId,
+        opencodeSessionId,
+        cwd: req.cwd,
+        server: server,
+        emit: ctx.emit,
+        onEvent: (handler) =>
+          onOpenCodeEvent((ev) => handler(ev as { type?: string; data?: Record<string, unknown> })),
+      });
+      backgroundWatchers.set(opencodeSessionId, watcher);
+    }
+
     const contextWindow = await resolveOpenCodeModelContext(req.model, req.cwd);
     const adapter = new OpencodeMessageAdapter({
       ctx,
@@ -312,6 +391,11 @@ export class OpencodeProvider implements AgentProvider {
       model: req.model && req.model !== "default" ? req.model : undefined,
       snapshot: getFileSnapshot(req.sessionId),
       abortSignal: ac.signal,
+      onBackgroundedShell: (callID, shellId) => {
+        // Correlation only; the watcher's roster absorbs the running entry at
+        // the end of the turn (absorb) and tracks it from there.
+        if (shellId) claimSessionFamily(req.sessionId, shellId);
+      },
     });
     const bridgeDeps: OpenCodeBridgeDeps = {
       ctx,
@@ -320,6 +404,33 @@ export class OpencodeProvider implements AgentProvider {
       fetchRaw: server.fetch,
       getToolCall: (callID) => adapter.getToolCall(callID),
       noteToolName: (callID, toolName) => adapter.noteToolName(callID, toolName),
+      /** Ask ownership: the global bus reaches every live turn — only answer
+       *  asks that belong to THIS session family (main + its children,
+       *  background-job child sessions included). Foreign asks are the
+       *  concurrent session's business; answering them 404s and, worse,
+       *  auto-approves under this session's permission mode. */
+      ownsSession: (askSessionId) => askBelongsToSession(req.sessionId, askSessionId),
+      /** A child id we don't know yet (e.g. a background subagent created by
+       *  an earlier turn): verify via session.get's parentID, cache on hit. */
+      resolveSessionOwner: async (askSessionId) => {
+        try {
+          const res = await client.v2.session.get({ sessionID: askSessionId });
+          const record = (res as { data?: unknown })?.data ?? res;
+          const info = ((record as { data?: unknown })?.data ?? record) as Record<string, unknown> | undefined;
+          const parentID = typeof info?.["parentID"] === "string" ? (info["parentID"] as string) : undefined;
+          const owner = sessionFamily.get(askSessionId);
+          if (parentID) {
+            const parentOwner = sessionFamily.get(parentID);
+            if (parentOwner && parentOwner.mcodeSessionId === req.sessionId) {
+              claimSessionFamily(req.sessionId, askSessionId);
+              return true;
+            }
+          }
+          return owner?.mcodeSessionId === req.sessionId;
+        } catch {
+          return sessionFamily.get(askSessionId)?.mcodeSessionId === req.sessionId;
+        }
+      },
     };
     const offEvents = onOpenCodeEvent((ev) => {
       const type = (ev as { type?: unknown }).type as string | undefined;
@@ -327,21 +438,54 @@ export class OpencodeProvider implements AgentProvider {
         // CLI 2.1.1 says "permission.asked" (verified live); the SDK type
         // still names it permission.v2.asked — accept both spellings.
         case "permission.asked":
-        case "permission.v2.asked":
+        case "permission.v2.asked": {
           if (adapter.hasTurnEnded) return;
+          const sid = ((ev as { data?: { sessionID?: string } }).data?.sessionID ?? "") as string;
+          // Ask-ownership guard: foreign sessions' asks are answered by their
+          // own turn's bridge (or nobody, if that session is closed) — never
+          // double-answered here under the wrong permission mode.
+          if (sid && !askBelongsToSession(req.sessionId, sid)) {
+            void bridgeDeps
+              .resolveSessionOwner?.(sid)
+              .then((owned) => {
+                if (!owned) return;
+                return handleOpenCodePermissionAsked(
+                  ev as unknown as Parameters<typeof handleOpenCodePermissionAsked>[0],
+                  bridgeDeps,
+                );
+              })
+              .catch(() => undefined);
+            return;
+          }
           void handleOpenCodePermissionAsked(
             ev as unknown as Parameters<typeof handleOpenCodePermissionAsked>[0],
             bridgeDeps,
           );
           return;
+        }
         case "question.asked":
-        case "question.v2.asked":
+        case "question.v2.asked": {
           if (adapter.hasTurnEnded) return;
+          const sid = ((ev as { data?: { sessionID?: string } }).data?.sessionID ?? "") as string;
+          if (sid && !askBelongsToSession(req.sessionId, sid)) {
+            void bridgeDeps
+              .resolveSessionOwner?.(sid)
+              .then((owned) => {
+                if (!owned) return;
+                return handleOpenCodeQuestionAsked(
+                  ev as unknown as Parameters<typeof handleOpenCodeQuestionAsked>[0],
+                  bridgeDeps,
+                );
+              })
+              .catch(() => undefined);
+            return;
+          }
           void handleOpenCodeQuestionAsked(
             ev as unknown as Parameters<typeof handleOpenCodeQuestionAsked>[0],
             bridgeDeps,
           );
           return;
+        }
         case "form.created":
           if (adapter.hasTurnEnded) return;
           void handleOpenCodeFormCreated(
@@ -352,6 +496,19 @@ export class OpencodeProvider implements AgentProvider {
         default:
           adapter.dispatch(ev);
           return;
+      }
+    });
+
+    // Feed the turn adapter's edges to the background watcher as well: its
+    // shell started/ended handling and the adoption hook keep the rosters
+    // consistent across the turn→watcher handoff.
+    const offWatcherBridge = onOpenCodeEvent((ev) => {
+      const type = (ev as { type?: unknown }).type as string | undefined;
+      if (type === "session.shell.started" || type === "session.shell.ended") {
+        watcher.handleBusEventPublic({
+          type,
+          data: (ev as { data?: Record<string, unknown> }).data,
+        });
       }
     });
 
@@ -413,7 +570,17 @@ export class OpencodeProvider implements AgentProvider {
         }
       } finally {
         offEvents();
+        offWatcherBridge();
         finished = true;
+        // Hand the still-running rosters over to the session-scoped watcher:
+        // it keeps polling + emitting while anything runs, and releases the
+        // bus hold once the last job settles (idle shutdown can then fire).
+        watcher.absorb(
+          adapter.exportBashTasks().filter((t) => t.status === "running"),
+          adapter.exportRunningChildren(),
+        );
+        watcher.start();
+        watcher.maybeStop();
       }
     })();
 
@@ -423,6 +590,14 @@ export class OpencodeProvider implements AgentProvider {
         ac.abort();
       },
       isRunning: () => !finished && !ac.signal.aborted,
+      /** Stop ONE background job without touching the turn (the 运行命令
+       *  panel's stop button; valid after turn.done too). Routes through the
+       *  session watcher: shell → server remove route (+ pid-tree fallback),
+       *  subagent → child session interrupt. */
+      stopTask: (taskId: string) => {
+        const w = backgroundWatchers.get(opencodeSessionId!) ?? watcher;
+        return w ? w.stopJob(taskId) : Promise.resolve(false);
+      },
     };
   }
 
@@ -436,6 +611,19 @@ export class OpencodeProvider implements AgentProvider {
     const variant =
       req.effort && req.effort !== "default" && req.effort !== "auto" ? req.effort : undefined;
     return { providerID: parsed.providerID, id: parsed.id, ...(variant ? { variant } : {}) };
+  }
+
+  /** Release the Mcode session's ask-family entries and background watcher.
+   *  Jobs of a deleted session keep running server-side by design (the CLI's
+   *  own lifecycle) — we just stop watching/rendering them. */
+  disposeSession(sessionId: string): void {
+    releaseSessionFamily(sessionId);
+    for (const [opencodeId, watcher] of [...backgroundWatchers]) {
+      if (!sessionFamily.has(opencodeId)) {
+        watcher.stop();
+        backgroundWatchers.delete(opencodeId);
+      }
+    }
   }
 
   /** Version probe for the settings UI (same shape as codex's). */

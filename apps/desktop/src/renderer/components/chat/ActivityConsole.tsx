@@ -487,7 +487,9 @@ const BASH_TASK_STATUS_ICON: Record<BashTaskSnapshot["status"], ComponentType<Ta
   killed: IconX,
 };
 
-function BashTaskRow({
+/** Shared with the in-stream background tasks bar (BackgroundTasksBar) so
+ *  both surfaces render a command row identically. */
+export function BashTaskRow({
   task,
   now,
   t,

@@ -286,13 +286,22 @@ async function startServer(fingerprint: string): Promise<OpenCodeServerHandle> {
 
 /** Ensure the singleton server is up with the given config fingerprint.
  *  Restarts in place on fingerprint drift (MCP settings change). Concurrent
- *  callers share one startup promise. */
+ *  callers share one startup promise.
+ *
+ *  The idle shutdown must not leak here: this call site is NOT necessarily a
+ *  turn (model-list probes call it too). A turn's bus listener is the hold
+ *  (onOpenCodeEvent cancels/rearms), so when no listener is registered the
+ *  timer is REARMED instead of left cancelled — the pre-fix behavior kept
+ *  the ~300 MB child alive forever after any model-list call (the timer was
+ *  cancelled on every ensure and only re-armed by a turn's listener
+ *  unregister). */
 export async function ensureOpenCodeServer(mcp?: Record<string, unknown>): Promise<OpenCodeServerHandle> {
   const fingerprint = openCodeServerFingerprint(mcp);
-  // A turn is about to use the server — a pending idle shutdown must not fire
-  // in the middle of it.
+  // A caller is about to use the server — a pending idle shutdown must not
+  // fire in the middle of it.
   cancelIdleShutdown();
   if (alive() && state.client && state.fingerprint === fingerprint) {
+    if (state.listeners.size === 0) armIdleShutdown();
     return handleOf(state.fingerprint);
   }
   if (alive() && state.client && state.fingerprint !== fingerprint) {
@@ -303,6 +312,8 @@ export async function ensureOpenCodeServer(mcp?: Record<string, unknown>): Promi
   state.starting = startServer(fingerprint)
     .then((handle) => {
       runEventHub();
+      // No turn listener yet (model-list style call) — don't linger forever.
+      if (state.listeners.size === 0) armIdleShutdown();
       return handle;
     })
     .finally(() => {

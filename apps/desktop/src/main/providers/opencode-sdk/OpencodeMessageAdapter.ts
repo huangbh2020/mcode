@@ -43,6 +43,7 @@ import type {
   TurnDoneReason,
 } from "@contracts/runtime";
 import type { FileSnapshot } from "@main/lib/fileSnapshot.js";
+import { stripAnsiEscapes } from "@main/lib/taskOutputFile.js";
 import { parseQuestions } from "@main/lib/askQuestion.js";
 
 const ASK_BEGIN = "<<<ASK_USER_QUESTION>>>";
@@ -308,6 +309,11 @@ export interface OpencodeAdapterDeps {
   snapshot: FileSnapshot;
   /** Abort signal from TurnHandle. Set when user interrupts the turn. */
   abortSignal?: AbortSignal;
+  /** Called when a bash tool call turns out to be BACKGROUNDED (its tool
+   *  result returned while the process keeps running server-side). The
+   *  session-scoped background watcher records the callID → shellID
+   *  correlation; absent in tests. */
+  onBackgroundedShell?: (callID: string, shellId?: string) => void;
 }
 
 interface ChildSessionState {
@@ -317,12 +323,18 @@ interface ChildSessionState {
   subagentType?: string;
   status: "running" | "completed" | "failed";
   blocks: SubagentTranscriptBlock[];
+  /** True when the child was DETACHED (the background-subagents flow): it
+   *  outlives the parent turn server-side, so finalizeTurn must not settle
+   *  it — the background watcher owns its lifecycle. */
+  isBackgrounded?: boolean;
 }
 
 interface PendingTaskCall {
   callID: string;
   description: string;
   subagentType?: string;
+  /** Task tool ran with background:true — the child detaches. */
+  isBackgrounded?: boolean;
 }
 
 function extractToolFilePath(input: unknown): string | null {
@@ -436,6 +448,7 @@ export class OpencodeMessageAdapter {
       description: task?.description ?? `opencode subagent ${sessionID.slice(0, 8)}`,
       subagentType: task?.subagentType,
       status: "running",
+      isBackgrounded: task?.isBackgrounded,
       blocks: [],
     };
     this.children.set(sessionID, child);
@@ -617,11 +630,19 @@ export class OpencodeMessageAdapter {
           const lowerName = toolName.toLowerCase();
           if (lowerName === "bash" || lowerName === "shell") {
             const command = (input as { command?: unknown } | undefined)?.command;
+            // The bash tool's `background: true` input flag means the command
+            // returns immediately and OpenCode tracks it server-side as a
+            // background job — the roster entry must survive the turn.
+            const backgroundFlag =
+              (input && typeof input === "object"
+                ? (input as Record<string, unknown>)["background"]
+                : undefined) === true;
             this.bashTasks.set(callID, {
               taskId: callID,
               toolUseId: callID,
               description: typeof command === "string" ? command : `bash (${callID})`,
               status: "running",
+              isBackgrounded: backgroundFlag || undefined,
               startedAt: Date.now(),
             });
             this.emitBashTasks();
@@ -646,7 +667,15 @@ export class OpencodeMessageAdapter {
                 : typeof rec["agent"] === "string"
                 ? rec["agent"]
                 : undefined;
-            this.pendingTaskCalls.push({ callID, description: desc, subagentType: subType });
+            // `background: true` on the Task tool detaches the child — it
+            // outlives the turn under the background watcher.
+            const detached = rec["background"] === true;
+            this.pendingTaskCalls.push({
+              callID,
+              description: desc,
+              subagentType: subType,
+              isBackgrounded: detached,
+            });
           }
         } else {
           this.ensureChildSession(sessionID);
@@ -689,13 +718,44 @@ export class OpencodeMessageAdapter {
           });
           const task = this.bashTasks.get(callID);
           if (task) {
-            this.bashTasks.set(callID, {
-              ...task,
-              status: "completed",
-              endedAt: Date.now(),
-              ...(toolContentText(content) ? { output: toolContentText(content)!.slice(-64 * 1024) } : {}),
-            });
-            this.emitBashTasks();
+            // 2.3.x backgrounds a long-running command at its timeout (or via
+            // the tool's background flag): the tool RESULT arrives while the
+            // process keeps running server-side. Signals, most to least
+            // reliable: metadata.status === "running" (the shell record's
+            // live state), a shellID handed over for background tracking,
+            // and the result text the CLI feeds the model. In all three the
+            // roster entry stays RUNNING (backgrounded) — the turn-scoped
+            // completion below must not close it; the background watcher
+            // owns its lifecycle from here.
+            const metadata = (data["metadata"] ?? {}) as Record<string, unknown>;
+            const contentText = toolContentText(content) ?? "";
+            const backgrounded =
+              metadata["status"] === "running" ||
+              typeof metadata["shellID"] === "string" ||
+              contentText.includes("is still running");
+            if (backgrounded) {
+              const shellId = typeof metadata["shellID"] === "string" ? metadata["shellID"] : undefined;
+              this.bashTasks.set(callID, {
+                ...task,
+                status: "running",
+                isBackgrounded: true,
+                ...(shellId ? { shellId } : {}),
+                ...(shellId ? { taskId: shellId } : {}),
+                ...(contentText ? { output: contentText.slice(-8 * 1024) } : {}),
+              });
+              this.emitBashTasks();
+              // Hand the call→shell correlation to the background watcher so
+              // the stop flow and the stream card can find the job again.
+              this.deps.onBackgroundedShell?.(callID, shellId);
+            } else {
+              this.bashTasks.set(callID, {
+                ...task,
+                status: "completed",
+                endedAt: Date.now(),
+                ...(toolContentText(content) ? { output: toolContentText(content)!.slice(-64 * 1024) } : {}),
+              });
+              this.emitBashTasks();
+            }
           }
           for (const [sid, child] of this.children) {
             if (child.toolUseId === callID && child.status === "running") {
@@ -783,6 +843,16 @@ export class OpencodeMessageAdapter {
         // asks are also a turn-activity signal.
         if (this.isMain(ev)) this.sawActivity = true;
         return;
+      case "session.shell.started":
+      case "session.shell.ended":
+        // Server-side shell lifecycle (2.3.x): the shell record carries the
+        // authoritative status/pid/exit. Rekeys the bash roster entry from
+        // the tool callID to the shell id when a call gets backgrounded, and
+        // settles it on the ended edge — including AFTER the turn finished
+        // (the provider keeps dispatching edges to the adapter until the
+        // background watcher takes over).
+        this.handleShellEvent(e.type, data);
+        return;
       default:
         // Unknown/irrelevant (installation, pty, lsp, *.updated meta, …).
         return;
@@ -844,6 +914,7 @@ export class OpencodeMessageAdapter {
         description: child.description ?? `opencode subagent ${child.sessionID.slice(0, 8)}`,
         subagentType: child.subagentType,
         status: child.status,
+        isBackgrounded: child.isBackgrounded,
         lastToolName: toolBlock && toolBlock.kind === "tool_use" ? toolBlock.toolName : undefined,
       });
     }
@@ -871,6 +942,128 @@ export class OpencodeMessageAdapter {
     });
   }
 
+  /** Current bash roster (the background watcher absorbs the still-running
+   *  entries at the turn→watcher handoff). Read-only copy. */
+  exportBashTasks(): BashTaskSnapshot[] {
+    return [...this.bashTasks.values()];
+  }
+
+  /** Still-running DETACHED child sessions (background subagents) — same
+   *  handoff target as {@link exportBashTasks}. */
+  exportRunningChildren(): SubagentSnapshot[] {
+    const out: SubagentSnapshot[] = [];
+    for (const child of this.children.values()) {
+      if (child.status !== "running" || !child.isBackgrounded) continue;
+      out.push({
+        taskId: child.sessionID,
+        toolUseId: child.toolUseId,
+        description: child.description ?? `opencode subagent ${child.sessionID.slice(0, 8)}`,
+        subagentType: child.subagentType,
+        status: "running",
+        isBackgrounded: true,
+      });
+    }
+    return out;
+  }
+
+  /** Fold a `session.shell.started` / `session.shell.ended` bus edge into the
+   *  bash roster. Started with `metadata.background === true` adopts (or
+   *  rekeys) the calling tool's entry under the shell id; ended settles the
+   *  matching entry regardless of which key it sits under (callID pre-adoption
+   *  or shellID after). Events for foreign sessions are ignored. */
+  private handleShellEvent(type: string, data: Record<string, unknown>): void {
+    const sessionID = data["sessionID"] as string | undefined;
+    if (sessionID && sessionID !== this.deps.opencodeSessionId) return;
+    const shell = data["shell"] as Record<string, unknown> | undefined;
+    if (!shell || typeof shell["id"] !== "string") return;
+    const shellId = shell["id"];
+    const meta = (shell["metadata"] ?? {}) as Record<string, unknown>;
+    if (type === "session.shell.started") {
+      // Find the in-turn entry awaiting adoption: by the shell's callID
+      // metadata when present, otherwise the single running non-backgrounded
+      // entry whose command matches (the timeout-backgrounding path doesn't
+      // surface a callID on the shell record).
+      const metaCall =
+        typeof meta["callID"] === "string"
+          ? meta["callID"]
+          : typeof meta["callId"] === "string"
+            ? (meta["callId"] as string)
+            : undefined;
+      let entryId = metaCall && this.bashTasks.has(metaCall) ? metaCall : undefined;
+      if (!entryId) {
+        for (const [id, t] of this.bashTasks) {
+          if (t.status === "running" && !t.isBackgrounded && !t.shellId) {
+            entryId = id;
+            break;
+          }
+        }
+      }
+      const background = meta["background"] === true;
+      if (!background && !entryId) return; // unrelated foreground record
+      const cur = entryId ? this.bashTasks.get(entryId) : undefined;
+      const command =
+        typeof shell["command"] === "string" && shell["command"]
+          ? shell["command"]
+          : (cur?.description ?? "");
+      const shellTime = shell["time"] as Record<string, unknown> | undefined;
+      const startedAt =
+        (typeof shellTime?.["started"] === "number" ? (shellTime["started"] as number) : undefined) ??
+        cur?.startedAt ??
+        Date.now();
+      const pid = typeof shell["pid"] === "number" ? shell["pid"] : undefined;
+      const next: BashTaskSnapshot = {
+        ...(cur ?? { toolUseId: entryId }),
+        taskId: shellId,
+        toolUseId: cur?.toolUseId ?? entryId,
+        description: command,
+        status: "running",
+        isBackgrounded: true,
+        startedAt,
+        shellId,
+        ...(pid ? { pid } : {}),
+      };
+      if (entryId && entryId !== shellId) this.bashTasks.delete(entryId);
+      this.bashTasks.set(shellId, next);
+      this.emitBashTasks();
+      this.deps.onBackgroundedShell?.(entryId ?? shellId, shellId);
+      return;
+    }
+    // ended — settle whichever entry carries this shell (by shellId, or by
+    // callID correlation before the adoption landed).
+    const shellTime = shell["time"] as Record<string, unknown> | undefined;
+    const endedTime =
+      typeof shellTime?.["completed"] === "number" ? (shellTime["completed"] as number) : Date.now();
+    const status = typeof shell["status"] === "string" ? shell["status"] : "";
+    const mapped: BashTaskSnapshot["status"] =
+      status === "error" ? "failed" : status === "cancelled" || status === "killed" ? "killed" : "completed";
+    const exit = typeof shell["exit"] === "number" ? shell["exit"] : undefined;
+    const output = typeof data["output"] === "string" ? data["output"] : undefined;
+    let settled = false;
+    for (const [id, t] of this.bashTasks) {
+      const match =
+        t.shellId === shellId ||
+        t.taskId === shellId ||
+        (!t.shellId && !!t.toolUseId && meta["callID"] === t.toolUseId);
+      if (!match || t.status !== "running") continue;
+      this.bashTasks.set(id, {
+        ...t,
+        taskId: t.shellId ?? shellId,
+        shellId,
+        status: mapped,
+        endedAt: endedTime,
+        ...(exit !== undefined ? { exitCode: exit } : {}),
+        ...(output
+          ? {
+              output: stripAnsiEscapes(output).slice(-8 * 1024),
+              outputTruncated: output.length > 8 * 1024 || undefined,
+            }
+          : {}),
+      });
+      settled = true;
+    }
+    if (settled) this.emitBashTasks();
+  }
+
   /* ── turn finalization ── */
 
   /** Seal the turn. Emits turn.done exactly once; still-open assistant
@@ -889,9 +1082,14 @@ export class OpencodeMessageAdapter {
       this.emit({ type: "message.complete", sessionId: this.deps.sessionId, messageId });
     }
     this.openMessages.clear();
-    // Settle still-running bash entries — the turn is over.
+    // Settle still-running bash entries — the turn is over. BACKGROUNDED
+    // entries are exempt: the process outlives the turn server-side and the
+    // session-scoped background watcher owns its lifecycle from here (same
+    // contract as Claude's finalizeLogical vs flushFinal split). Without the
+    // exemption the roster flipped to "completed" while the command was
+    // still running — the invisible-background bug this whole fix targets.
     for (const [callID, task] of this.bashTasks) {
-      if (task.status === "running") {
+      if (task.status === "running" && !task.isBackgrounded) {
         this.bashTasks.set(callID, {
           ...task,
           status: reason === "error" ? "failed" : reason === "interrupted" ? "killed" : "completed",
@@ -900,9 +1098,10 @@ export class OpencodeMessageAdapter {
       }
     }
     this.emitBashTasks();
-    // Settle still-running child subagents
+    // Settle still-running child subagents; background children (detached via
+    // the background-subagents flow) stay running under the watcher.
     for (const [sid, child] of this.children) {
-      if (child.status === "running") {
+      if (child.status === "running" && !child.isBackgrounded) {
         this.markChildDone(sid, reason === "error" ? "failed" : "completed");
       }
     }

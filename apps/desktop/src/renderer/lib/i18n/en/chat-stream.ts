@@ -288,6 +288,15 @@ export const en = {
   "chatStream.bashTask.unitCommands": "total",
   "chatStream.bashTask.footer": "Commands the agent started via the Bash tool (services, scripts); they are killed when the app quits",
 
+  // ── In-stream background tasks bar (visible after the turn ends) ──
+  "chatStream.background.runningCount": "{n} background task(s) running",
+  "chatStream.background.command": "command",
+  "chatStream.background.subagent": "subagent",
+  "chatStream.background.lastOutput": "latest output",
+  "chatStream.background.settledSummary": "{done} completed · {failed} failed/stopped",
+  "chatStream.background.settledTitle": "Background tasks from this turn (all settled)",
+  "chatStream.background.openConsole": "details",
+
   // ── Agent-started services (activity「Services」node, port-scan discovered) ──
   "chatStream.service.statusRunning": "Running",
   "chatStream.service.stop": "Stop",

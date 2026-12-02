@@ -540,6 +540,10 @@ export interface SubagentSnapshot {
    *  the CLI; the adapter avoids force-completing them at turn end so the
    *  renderer can keep the "busy" signal alive while they remain running. */
   isBackgrounded?: boolean;
+  /** Host-side wall-clock start, when the origin knows it (task_started edge
+   *  or the background watcher's job start time). Feeds the duration ticker
+   *  of the in-stream background bar without deriving it from durationMs. */
+  startedAt?: number;
 }
 
 /**
@@ -582,6 +586,16 @@ export interface BashTaskSnapshot {
   output?: string;
   /** True when `output` is only the tail of a longer file. */
   outputTruncated?: boolean;
+  /** OpenCode shell route id (`sp_…`) — the token the server's
+   *  shell.get/output/remove routes take for jobs the background watcher
+   *  adopted. Absent for Claude/Pi rosters (their taskId IS the token). */
+  shellId?: string;
+  /** OS pid of the running command, when known (OpenCode Shell.Info).
+   *  Lets the renderer-side stop flow hit the process directly if the
+   *  server route is unavailable, and feeds liveness cross-checks. */
+  pid?: number;
+  /** Exit code once the command settled (OpenCode Shell.Info.exit). */
+  exitCode?: number;
 }
 
 /**

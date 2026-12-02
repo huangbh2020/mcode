@@ -648,6 +648,7 @@ export class PiAgentSdkProvider implements AgentProvider {
         if (!bashTracker.stopTask(taskId)) {
           throw new Error(`pi: unknown or settled bash task ${taskId}`);
         }
+        return true;
       },
     };
   }

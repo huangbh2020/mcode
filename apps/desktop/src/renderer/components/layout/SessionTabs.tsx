@@ -31,6 +31,9 @@ interface SortableTabProps {
   /** True when this is the leftmost tab in the strip (flush with card left edge). */
   isFirst?: boolean;
   running: boolean;
+  /** Background work running past the turn's end — amber pulsing dot on the
+   *  chip (deliberately not a spinner: the turn isn't active). */
+  backgroundActive?: boolean;
   /** Unread event count for this session (0 = no badge). Rendered as a small
    *  accent-colored count badge on non-active tabs so the user can see which
    *  background tabs have new activity. */
@@ -56,6 +59,7 @@ export function SortableSessionTab({
   isActive,
   isFirst = false,
   running,
+  backgroundActive,
   unreadCount,
   sessionCount,
   registerNode,
@@ -166,9 +170,11 @@ export function SortableSessionTab({
       {/* Provider icon — which agent drives the session. */}
       <ProviderIcon size={12} className={cn("shrink-0", providerColor)} />
       {/* Running spinner — the only in-flight indicator on the tab. */}
-      {running && (
+      {running ? (
         <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
-      )}
+      ) : backgroundActive ? (
+        <span className="apple-live-dot bg-warning shrink-0" />
+      ) : null}
       {/* Title fills every free pixel of the chip (flex-1) — on inactive
           tabs the close button leaves the layout entirely until hover, so
           the title owns the full tab width. */}
