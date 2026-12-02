@@ -130,7 +130,10 @@ function editorCenterTarget(s: CloseFocusState): "file" | "plan" | null {
 
 /** Internal shape: same as CommandDef but with a dictionary key instead of a
  *  baked label, resolved per-collect against the current UI locale. */
-type StaticCommandDef = Omit<CommandDef, "label"> & { labelKey: MessageId };
+type StaticCommandDef = Omit<CommandDef, "label"> & {
+  labelKey: MessageId;
+  labelParams?: Record<string, string | number>;
+};
 
 const STATIC_COMMANDS: StaticCommandDef[] = [
   // ── 会话 ──
@@ -146,6 +149,47 @@ const STATIC_COMMANDS: StaticCommandDef[] = [
     },
     available: (s) => s.activeProjectId !== null,
   },
+  {
+    id: "session.prev-tab",
+    labelKey: "lib.commands.prevSessionTab",
+    group: "会话",
+    keywords: ["previous", "prev", "session", "tab", "switch", "上一个", "前一个", "切换", "会话", "标签"],
+    icon: IconArrowLeft,
+    defaultAccelerator: DEFAULT_SHORTCUTS["session.prev-tab"],
+    perform: (s) => {
+      s.stepSessionTab(-1);
+    },
+    available: (s) => s.openTabs.length > 1,
+  },
+  {
+    id: "session.next-tab",
+    labelKey: "lib.commands.nextSessionTab",
+    group: "会话",
+    keywords: ["next", "session", "tab", "switch", "下一个", "后一个", "切换", "会话", "标签"],
+    icon: IconArrowRight,
+    defaultAccelerator: DEFAULT_SHORTCUTS["session.next-tab"],
+    perform: (s) => {
+      s.stepSessionTab(1);
+    },
+    available: (s) => s.openTabs.length > 1,
+  },
+  ...Array.from({ length: 9 }, (_, i): StaticCommandDef => {
+    const n = i + 1;
+    const id = `session.tab-${n}`;
+    return {
+      id,
+      labelKey: n === 9 ? "lib.commands.switchTabLast" : "lib.commands.switchTabIndex",
+      labelParams: n === 9 ? undefined : { n },
+      group: "会话",
+      keywords: ["tab", "session", "switch", "jump", String(n), "切换", "会话", "标签", "直达"],
+      icon: IconList,
+      defaultAccelerator: DEFAULT_SHORTCUTS[id],
+      perform: (s) => {
+        s.selectSessionTabByIndex(n);
+      },
+      available: (s) => (n === 9 ? s.openTabs.length > 0 : s.openTabs.length >= n),
+    };
+  }),
   {
     id: "tab.close",
     labelKey: "lib.commands.closeTab",
@@ -509,7 +553,7 @@ function commandLabel(
         return translate(locale, "lib.commands.closeSession");
     }
   }
-  return translate(locale, cmd.labelKey);
+  return translate(locale, cmd.labelKey, cmd.labelParams);
 }
 
 /** Build the full command list for the current store state.
@@ -569,7 +613,23 @@ export function commandDisplayName(
   const cmd = STATIC_COMMANDS.find((c) => c.id === id);
   if (!cmd) return null;
   if (state) return commandLabel(cmd, state, locale);
-  return translate(locale, cmd.labelKey);
+  return translate(locale, cmd.labelKey, cmd.labelParams);
+}
+
+/** Look up a static command's group / icon / defaultAccelerator metadata
+ *  regardless of `available`. Used by settings panels for filtered-out rows. */
+export function staticCommandMeta(
+  id: string,
+): (Pick<CommandDef, "group" | "icon" | "defaultAccelerator"> & { order: number }) | null {
+  const idx = STATIC_COMMANDS.findIndex((c) => c.id === id);
+  if (idx === -1) return null;
+  const cmd = STATIC_COMMANDS[idx];
+  return {
+    order: idx,
+    group: cmd.group,
+    icon: cmd.icon,
+    defaultAccelerator: cmd.defaultAccelerator,
+  };
 }
 
 /** Case-insensitive substring match against a command's label + keywords.

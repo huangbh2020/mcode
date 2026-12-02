@@ -12,6 +12,7 @@
  */
 import type { PickedElement } from "@contracts/ipc";
 import { browserUuid } from "@renderer/lib/uuid.js";
+import { formatAnnotationsPrompt, type MdAnnotation } from "@renderer/lib/mdAnnotations.js";
 
 /** Display char count for a tag's preview text. Single line, whitespace
  *  collapsed; an ellipsis is appended if the original was longer. */
@@ -61,8 +62,9 @@ export const TAG_THRESHOLD_LINES = 3;
 /** Source of the tag: "paste" for bulky clipboard content, "file" for a
  *  file dragged in from the file tree (path reference only - no content
  *  is read), "element" for a DOM element picked from the embedded browser
- *  (selector + outerHTML inlined so the model can see it). */
-export type ContentTagKind = "paste" | "file" | "element";
+ *  (selector + outerHTML inlined so the model can see it), "annotation"
+ *  for a batch of Markdown preview review annotations. */
+export type ContentTagKind = "paste" | "file" | "element" | "annotation";
 
 /** One content tag. `id` is the React key + removal handle. `content` is the
  *  full pasted text (for paste) or the `@path` reference string (for file),
@@ -75,6 +77,12 @@ export interface ContentTag {
   content: string;
   /** Absolute path of the dragged file. Only set when kind === "file". */
   filePath?: string;
+  /** Structured summary metadata when kind === "annotation". */
+  annotationMeta?: {
+    count: number;
+    fileCount: number;
+    firstFileName: string;
+  };
 }
 
 /** Decide whether a pasted string should become a tag rather than be
@@ -163,6 +171,37 @@ export function makeElementTag(el: PickedElement): ContentTag {
   };
 }
 
+/** Build a ContentTag for a batch of Markdown review annotations (single or
+ *  multiple files). Serializes into structured prompt instructions via
+ *  `formatAnnotationsPrompt`. */
+export function makeAnnotationTag(annotations: readonly MdAnnotation[]): ContentTag {
+  const uniqueFiles: string[] = [];
+  const seen = new Set<string>();
+  for (const a of annotations) {
+    if (!seen.has(a.filePath)) {
+      seen.add(a.filePath);
+      uniqueFiles.push(a.filePath);
+    }
+  }
+  const firstSegs = (uniqueFiles[0] ?? "").split(/[/\\]/);
+  const firstFileName = firstSegs[firstSegs.length - 1] || "document.md";
+  const preview =
+    uniqueFiles.length <= 1
+      ? `${firstFileName} (${annotations.length})`
+      : `${firstFileName} +${uniqueFiles.length - 1} (${annotations.length})`;
+  return {
+    id: cryptoRandomId(),
+    kind: "annotation",
+    preview,
+    content: formatAnnotationsPrompt(annotations),
+    annotationMeta: {
+      count: annotations.length,
+      fileCount: uniqueFiles.length,
+      firstFileName,
+    },
+  };
+}
+
 /** Browser-safe UUID — delegates to the shared {@link browserUuid} helper. */
 function cryptoRandomId(): string {
   return browserUuid();
@@ -193,8 +232,8 @@ export function composePromptWithTags(
   for (const tag of tags) {
     if (tag.kind === "file") {
       parts.push(tag.content); // already "@path"
-    } else if (tag.kind === "element") {
-      // Element content is already a fully-formatted delimited block.
+    } else if (tag.kind === "element" || tag.kind === "annotation") {
+      // Element & annotation content are already fully-formatted delimited blocks.
       parts.push(tag.content);
     } else {
       pasteIdx += 1;

@@ -1166,7 +1166,7 @@ function EditorColumn({
   return (
     <>
       {!hideTabsBar && editorMode === "tabs" && <OpenTabsBar />}
-      <div className="min-h-0 flex-1">
+      <div data-file-editor={showPlan ? "true" : undefined} className="min-h-0 flex-1">
         {showPlan ? (
           <Suspense
             fallback={

@@ -213,6 +213,7 @@ export function TerminalView({
   onReady,
   className,
 }: Props) {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -221,7 +222,14 @@ export function TerminalView({
   const terminalIdRef = useRef<string | null>(null);
   const statusRef = useRef<TerminalSessionStatus>("starting");
   const disposedRef = useRef(false);
+  // Serialized FIFO write queue: never drop concurrent onData chunks (e.g. IME
+  // commit bursts, rapid keystrokes, or terminal DSR responses racing input)
+  // while an IPC write is in flight.
+  const writeQueueRef = useRef<string[]>([]);
   const writingRef = useRef(false);
+  // Last geometry actually pushed to the PTY — avoids redundant ConPTY resizes
+  // (which trigger PSReadLine redraws and can scramble the active cursor line).
+  const lastPtySizeRef = useRef<{ cols: number; rows: number } | null>(null);
   // Tracks whether the terminal is in an initial restore / restart state
   // and needs its viewport positioned at the bottom. Cleared once the viewport
   // settles at the bottom or if the user actively scrolls up to inspect history.
@@ -281,6 +289,54 @@ export function TerminalView({
     }
   }, []);
 
+  const flushWriteQueue = useCallback(() => {
+    if (writingRef.current) return;
+    const id = terminalIdRef.current;
+    if (!id || statusRef.current !== "running") {
+      writeQueueRef.current.length = 0;
+      return;
+    }
+    if (writeQueueRef.current.length === 0) return;
+    const data = writeQueueRef.current.join("");
+    writeQueueRef.current.length = 0;
+    writingRef.current = true;
+    void api.terminal
+      .write({ terminalId: id, data })
+      .catch(() => {
+        /* ignore — exited races */
+      })
+      .finally(() => {
+        writingRef.current = false;
+        if (writeQueueRef.current.length > 0 && !disposedRef.current) {
+          flushWriteQueue();
+        }
+      });
+  }, []);
+
+  const enqueueWrite = useCallback(
+    (data: string) => {
+      if (!data) return;
+      const id = terminalIdRef.current;
+      if (!id || statusRef.current !== "running") return;
+      writeQueueRef.current.push(data);
+      flushWriteQueue();
+    },
+    [flushWriteQueue],
+  );
+
+  const syncPtyResize = useCallback((term: Terminal) => {
+    const id = terminalIdRef.current;
+    if (!id || term.cols <= 1 || term.rows <= 1) return;
+    const prev = lastPtySizeRef.current;
+    if (prev && prev.cols === term.cols && prev.rows === term.rows) return;
+    lastPtySizeRef.current = { cols: term.cols, rows: term.rows };
+    void api.terminal.resize({
+      terminalId: id,
+      cols: term.cols,
+      rows: term.rows,
+    });
+  }, []);
+
   // Read the clipboard and write it into the active PTY. Mirrors the
   // `runCommand` line-ending normalization in TerminalPanel: shells commit on
   // "\r" (not "\n"), so bare "\n" from a pasted multi-line block would confuse
@@ -295,13 +351,8 @@ export function TerminalView({
       return;
     }
     if (!text) return;
-    const id = terminalIdRef.current;
-    if (!id || statusRef.current !== "running") return;
-    void api.terminal.write({
-      terminalId: id,
-      data: text.replace(/\r\n|\n|\r/g, "\r"),
-    });
-  }, []);
+    enqueueWrite(text.replace(/\r\n|\n|\r/g, "\r"));
+  }, [enqueueWrite]);
 
   // Intercept copy/paste chords; everything else passes through to xterm so
   // the shell still receives Ctrl+C (SIGINT), Ctrl+D (EOF), Ctrl+L (clear),
@@ -331,12 +382,7 @@ export function TerminalView({
         event.keyCode !== 229
       ) {
         if (event.type === "keydown") {
-          const id = terminalIdRef.current;
-          if (id && statusRef.current === "running") {
-            void api.terminal.write({ terminalId: id, data: "\n" }).catch(() => {
-              /* ignore — exited races */
-            });
-          }
+          enqueueWrite("\n");
         }
         return false;
       }
@@ -351,7 +397,9 @@ export function TerminalView({
         (event.metaKey && !event.ctrlKey && event.key.toLowerCase() === "c" && term.hasSelection()) ||
         (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "c");
       if (isCopy) {
-        void copySelection();
+        if (event.type === "keydown") {
+          void copySelection();
+        }
         return false;
       }
 
@@ -360,21 +408,23 @@ export function TerminalView({
         (event.metaKey && !event.ctrlKey && event.key.toLowerCase() === "v") ||
         (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "v");
       if (isPaste) {
-        void pasteFromClipboard();
+        if (event.type === "keydown") {
+          void pasteFromClipboard();
+        }
         return false;
       }
 
       return true;
     },
-    [copySelection, pasteFromClipboard],
+    [copySelection, enqueueWrite, pasteFromClipboard],
   );
 
   // Right-click = copy if there's a selection, otherwise paste. Mirrors
   // Windows Terminal / iTerm2: one right-click gesture does the obvious thing,
-  // no menu needed. We intercept 'contextmenu' in the CAPTURE phase on the host
-  // so we run BEFORE xterm's own bubble-phase 'contextmenu' listener (which
-  // would otherwise move its hidden textarea under the cursor and let the
-  // browser show the native menu). preventDefault + stopImmediatePropagation
+  // no menu needed. We intercept 'contextmenu' in the CAPTURE phase on the
+  // wrapper so we run BEFORE xterm's own bubble-phase 'contextmenu' listener
+  // (which would otherwise move its hidden textarea under the cursor and let
+  // the browser show the native menu). preventDefault + stopImmediatePropagation
   // keep xterm's rightClickHandler from running at all.
   //
   // hasSelectionRef mirrors the hasSelection state so this native listener
@@ -385,8 +435,8 @@ export function TerminalView({
   }, [hasSelection]);
 
   useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
     const onContextMenu = (e: MouseEvent) => {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -396,8 +446,8 @@ export function TerminalView({
         void pasteFromClipboard();
       }
     };
-    host.addEventListener("contextmenu", onContextMenu, true);
-    return () => host.removeEventListener("contextmenu", onContextMenu, true);
+    wrapper.addEventListener("contextmenu", onContextMenu, true);
+    return () => wrapper.removeEventListener("contextmenu", onContextMenu, true);
   }, [copySelection, pasteFromClipboard]);
 
   // Create xterm once per sessionKey.
@@ -423,6 +473,7 @@ export function TerminalView({
         '"JetBrains Mono Variable", "Cascadia Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
       lineHeight: 1.2,
       scrollback: 5000,
+      rescaleOverlappingGlyphs: true,
       theme: buildTheme(document.documentElement.classList.contains("dark")),
       allowProposedApi: false,
       // Restore geometry — see the props doc: replaying a snapshot at the
@@ -594,22 +645,84 @@ export function TerminalView({
       }, 500);
     }
 
+    let onDataSeq = 0;
     const dataDisp = term.onData((data) => {
+      onDataSeq++;
       // User submission arms the busy detector (Enter only).
       busyRef.current?.userInput(data, Date.now());
-      const id = terminalIdRef.current;
-      if (!id || statusRef.current !== "running") return;
-      if (writingRef.current) return;
-      writingRef.current = true;
-      void api.terminal
-        .write({ terminalId: id, data })
-        .catch(() => {
-          /* ignore — exited races */
-        })
-        .finally(() => {
-          writingRef.current = false;
-        });
+      enqueueWrite(data);
     });
+
+    // Windows Chinese IME Shift-commit recovery:
+    // When composing Pinyin in Windows IMEs (MS Pinyin / Sogou / WeChat IME)
+    // and pressing Shift to commit the raw ASCII Pinyin while toggling to
+    // English mode, Chromium fires keydown(Shift) -> compositionend ->
+    // input(inputType="insertText", composed=true) before keyup. xterm.js 6's
+    // _inputEvent drops it because `(!e.composed || !this._keyDownSeen)` is
+    // false, and CompositionHelper._finalizeComposition can also yield "" if
+    // the textarea value shifted. Watch the composition lifecycle on xterm's
+    // helper textarea and emit the committed text ONLY when xterm itself
+    // emitted nothing (onDataSeq unchanged) after its setTimeout(0) turn.
+    const ta = term.textarea;
+    let imeComposing = false;
+    let imeEndedAt = 0;
+    let imeSeqAtEnd = 0;
+    let imeValAtStart = "";
+    let imeFallbackTimer = 0;
+    const clearImeFallback = () => {
+      if (imeFallbackTimer) {
+        window.clearTimeout(imeFallbackTimer);
+        imeFallbackTimer = 0;
+      }
+    };
+    const scheduleImeRecovery = (candidate: string, seqBaseline: number) => {
+      clearImeFallback();
+      imeFallbackTimer = window.setTimeout(() => {
+        imeFallbackTimer = 0;
+        if (disposedRef.current || imeComposing) return;
+        if (onDataSeq !== seqBaseline) return;
+        let text = candidate;
+        if (!text && ta && ta.value.startsWith(imeValAtStart) && ta.value.length > imeValAtStart.length) {
+          text = ta.value.slice(imeValAtStart.length);
+        }
+        if (!text) return;
+        onDataSeq++;
+        busyRef.current?.userInput(text, Date.now());
+        enqueueWrite(text);
+        if (ta) ta.value = "";
+      }, 20);
+    };
+    const onCompStart = () => {
+      clearImeFallback();
+      imeComposing = true;
+      imeEndedAt = 0;
+      imeValAtStart = ta?.value ?? "";
+    };
+    const onCompEnd = (e: CompositionEvent) => {
+      imeComposing = false;
+      imeEndedAt = performance.now();
+      imeSeqAtEnd = onDataSeq;
+      scheduleImeRecovery(e.data ?? "", imeSeqAtEnd);
+    };
+    const onTaInput = (ev: Event) => {
+      const ie = ev as InputEvent;
+      if (
+        ie.inputType === "insertText" &&
+        typeof ie.data === "string" &&
+        ie.data.length > 0 &&
+        !imeComposing &&
+        imeEndedAt > 0 &&
+        performance.now() - imeEndedAt < 120
+      ) {
+        imeEndedAt = 0;
+        scheduleImeRecovery(ie.data, imeSeqAtEnd);
+      }
+    };
+    if (ta) {
+      ta.addEventListener("compositionstart", onCompStart);
+      ta.addEventListener("compositionend", onCompEnd);
+      ta.addEventListener("input", onTaInput);
+    }
 
     // Keep `hasSelection` in sync so the right-click menu can toggle the
     // "复制" item's disabled state. Cleared on copy (clearSelection) and on
@@ -636,14 +749,7 @@ export function TerminalView({
       fit: () => {
         try {
           fit.fit();
-          const id = terminalIdRef.current;
-          if (id && term.cols > 0 && term.rows > 0) {
-            void api.terminal.resize({
-              terminalId: id,
-              cols: term.cols,
-              rows: term.rows,
-            });
-          }
+          syncPtyResize(term);
         } catch {
           /* ignore */
         }
@@ -657,6 +763,8 @@ export function TerminalView({
       },
       restart: () => {
         pendingScrollBottomRef.current = true;
+        writeQueueRef.current.length = 0;
+        lastPtySizeRef.current = null;
         try {
           term.scrollToBottom();
         } catch {
@@ -665,6 +773,8 @@ export function TerminalView({
         setSpawnGen((g) => g + 1);
       },
       kill: () => {
+        writeQueueRef.current.length = 0;
+        lastPtySizeRef.current = null;
         const id = terminalIdRef.current;
         if (id) {
           terminalIdRef.current = null;
@@ -693,6 +803,14 @@ export function TerminalView({
 
     return () => {
       disposedRef.current = true;
+      clearImeFallback();
+      if (ta) {
+        ta.removeEventListener("compositionstart", onCompStart);
+        ta.removeEventListener("compositionend", onCompEnd);
+        ta.removeEventListener("input", onTaInput);
+      }
+      writeQueueRef.current.length = 0;
+      lastPtySizeRef.current = null;
       dataDisp.dispose();
       selDisp.dispose();
       scrollDisp.dispose();
@@ -729,14 +847,17 @@ export function TerminalView({
   useEffect(() => {
     const term = termRef.current;
     const fit = fitRef.current;
+    const host = hostRef.current;
     if (!term || !fit) return;
     term.options.fontSize = rightPanelFontSize;
+    if (!host || host.offsetWidth < 24 || host.offsetHeight < 24) return;
     try {
       fit.fit();
+      syncPtyResize(term);
     } catch {
       /* host may be display:none while the tab is hidden */
     }
-  }, [rightPanelFontSize]);
+  }, [rightPanelFontSize, syncPtyResize]);
 
   // Spawn / re-spawn PTY whenever spawnGen changes (initial + restart).
   useEffect(() => {
@@ -750,6 +871,8 @@ export function TerminalView({
     // Kill previous PTY if any (restart path).
     const prevId = terminalIdRef.current;
     terminalIdRef.current = null;
+    lastPtySizeRef.current = null;
+    writeQueueRef.current.length = 0;
     if (prevId) {
       void api.terminal.kill({ terminalId: prevId });
     }
@@ -774,6 +897,8 @@ export function TerminalView({
       if (msg.terminalId !== terminalIdRef.current) return;
       busyRef.current?.reset();
       terminalIdRef.current = null;
+      lastPtySizeRef.current = null;
+      writeQueueRef.current.length = 0;
       const code = msg.exitCode;
       setStatus(
         "exited",
@@ -793,10 +918,13 @@ export function TerminalView({
       try {
         // Ensure we have dimensions before spawn so the shell starts at the
         // right size (avoids a garbled first prompt).
-        try {
-          fit.fit();
-        } catch {
-          /* host may be hidden */
+        const host = hostRef.current;
+        if (host && host.offsetWidth >= 24 && host.offsetHeight >= 24) {
+          try {
+            fit.fit();
+          } catch {
+            /* host may be hidden */
+          }
         }
         const cols = Math.max(term.cols || 80, 2);
         const rows = Math.max(term.rows || 24, 2);
@@ -817,19 +945,16 @@ export function TerminalView({
           return;
         }
         terminalIdRef.current = result.terminalId;
+        lastPtySizeRef.current = { cols, rows };
         setStatus("running", undefined, result.shell);
         // Sync size once more after create (layout may have settled).
-        try {
-          fit.fit();
-          if (term.cols > 0 && term.rows > 0) {
-            void api.terminal.resize({
-              terminalId: result.terminalId,
-              cols: term.cols,
-              rows: term.rows,
-            });
+        if (host && host.offsetWidth >= 24 && host.offsetHeight >= 24) {
+          try {
+            fit.fit();
+            syncPtyResize(term);
+          } catch {
+            /* ignore */
           }
-        } catch {
-          /* ignore */
         }
         if (pendingScrollBottomRef.current) {
           try {
@@ -868,29 +993,45 @@ export function TerminalView({
     if (!host) return;
 
     let raf = 0;
-    const doFit = () => {
-      // Hidden hosts (display:none keep-alive) measure 0×0 — fitting then
-      // would collapse the pty to the minimum grid, so skip. Visible but
-      // INACTIVE hosts (a split-view pane that lost focus) are measurable
-      // and DO need the fit: `active` alone can't distinguish the two, so
-      // the box decides.
-      if (host.offsetWidth === 0 || host.offsetHeight === 0) return;
+    let ptyResizeTimer = 0;
+    const schedulePtyResize = (immediate: boolean) => {
+      if (ptyResizeTimer) {
+        window.clearTimeout(ptyResizeTimer);
+        ptyResizeTimer = 0;
+      }
+      const flush = () => {
+        ptyResizeTimer = 0;
+        const term = termRef.current;
+        if (!term || disposedRef.current) return;
+        if (host.offsetWidth < 24 || host.offsetHeight < 24) return;
+        syncPtyResize(term);
+      };
+      if (immediate) {
+        flush();
+      } else {
+        // Debounce PTY resize across CSS width/height transitions (150-200ms)
+        // so Windows ConPTY / PSReadLine is not flooded with intermediate rows
+        // that corrupt the active prompt/cursor line.
+        ptyResizeTimer = window.setTimeout(flush, 60);
+      }
+    };
+
+    const doFit = (immediatePtyResize = false) => {
+      // Hidden hosts (display:none keep-alive) or collapsed-transition frames
+      // measure <24px — fitting then would collapse the PTY to 1 row and
+      // scramble ConPTY cursor/prompt layout, so skip. Visible but INACTIVE
+      // hosts (a split-view pane that lost focus) are measurable and DO need
+      // the fit: `active` alone can't distinguish the two, so the box decides.
+      if (host.offsetWidth < 24 || host.offsetHeight < 24) return;
       const term = termRef.current;
       const fit = fitRef.current;
-      const id = terminalIdRef.current;
       if (!term || !fit) return;
       // Check if user was already at the bottom before resize reflow
       const wasAtBottom =
         term.buffer.active.viewportY >= term.buffer.active.baseY;
       try {
         fit.fit();
-        if (id && term.cols > 0 && term.rows > 0) {
-          void api.terminal.resize({
-            terminalId: id,
-            cols: term.cols,
-            rows: term.rows,
-          });
-        }
+        schedulePtyResize(immediatePtyResize);
         if (wasAtBottom || pendingScrollBottomRef.current) {
           term.scrollToBottom();
         }
@@ -901,14 +1042,14 @@ export function TerminalView({
 
     const ro = new ResizeObserver(() => {
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(doFit);
+      raf = requestAnimationFrame(() => doFit(false));
     });
     ro.observe(host);
 
     // When becoming active again, fit immediately and focus.
     if (active) {
       raf = requestAnimationFrame(() => {
-        doFit();
+        doFit(true);
         if (pendingScrollBottomRef.current) {
           try {
             termRef.current?.scrollToBottom();
@@ -922,18 +1063,21 @@ export function TerminalView({
 
     return () => {
       cancelAnimationFrame(raf);
+      if (ptyResizeTimer) window.clearTimeout(ptyResizeTimer);
       ro.disconnect();
     };
-  }, [active, sessionKey]);
+  }, [active, sessionKey, syncPtyResize]);
 
   return (
     <>
-      {/* xterm host. xterm registers its own native 'contextmenu' listener here
-      during term.open; our capture-phase listener (above) intercepts before it
-      so right-click performs copy/paste directly instead of showing any menu. */}
+      {/* Outer wrapper owns padding, sketch border (`data-terminal-session`),
+      drag-and-drop, and capture-phase right-click copy/paste. The inner
+      `hostRef` stays a pure borderless/paddingless content box so xterm's
+      FitAddon (`getComputedStyle(parentElement).height`) never over-counts
+      rows and clips the bottom cursor line. */}
       <div
-        ref={hostRef}
-        className={cn("h-full min-h-0 w-full overflow-hidden", className)}
+        ref={wrapperRef}
+        className={cn("flex h-full min-h-0 w-full flex-col overflow-hidden", className)}
         data-terminal-session={sessionKey}
         // Exempt from mouse gestures: the terminal's right-click IS its
         // copy/paste interaction and must never be swallowed by a stroke.
@@ -954,14 +1098,15 @@ export function TerminalView({
             payload.kind === "file"
               ? terminalDropInsertText([payload.value], mentionFilesOnDrop === true)
               : `${payload.value} `;
-          const id = terminalIdRef.current;
-          if (!id || statusRef.current !== "running" || !insert) return;
-          void api.terminal.write({ terminalId: id, data: insert }).catch(() => {});
+          if (!insert) return;
+          enqueueWrite(insert);
           termRef.current?.focus();
         }}
         // xterm needs a non-zero box; parent supplies flex-1 min-h-0.
         style={{ padding: "4px 6px 6px" }}
-      />
+      >
+        <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden" />
+      </div>
       {pathPick && projectPathForLinks && (
         <TerminalPathPick
           pick={pathPick}

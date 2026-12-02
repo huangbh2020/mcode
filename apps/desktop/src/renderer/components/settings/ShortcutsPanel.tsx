@@ -17,7 +17,9 @@ import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
 import {
   collectCommands,
+  commandDisplayName,
   COMMAND_GROUPS,
+  staticCommandMeta,
   type CommandDef,
   type CommandGroup,
 } from "@renderer/lib/commands.js";
@@ -30,7 +32,7 @@ import { ShortcutRecorder } from "./ShortcutRecorder.js";
 import { IconRefresh } from "@renderer/lib/icons.js";
 
 export function ShortcutsPanel() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const resetAllShortcuts = useSessionStore((s) => s.resetAllShortcuts);
 
   // Build the display list: every command that has a default binding, plus
@@ -44,44 +46,32 @@ export function ShortcutsPanel() {
       (c) => !c.id.startsWith("session.switch."),
     );
 
-    // Index by id to dedupe; prefer the static definition's metadata but
-    // keep any command that's either in DEFAULT_SHORTCUTS or in overrides.
     const byId = new Map<string, CommandDef>();
     for (const cmd of visible) byId.set(cmd.id, cmd);
 
-    // Ensure every bindable command (default or overridden) is shown even if
-    // `available` currently filters it out — the user should be able to
-    // rebind "close tab" before opening any tabs.
-    for (const id of Object.keys(DEFAULT_SHORTCUTS)) {
-      if (!byId.has(id)) {
-        // Find the static definition (it was filtered by `available`).
-        // collectCommands already applied availability, so re-scan the raw
-        // static list via the same path: collect with a permissive state.
-        // Simplest: synthesize a minimal stub from the id + default accel.
-        byId.set(id, {
-          id,
-          label: t(labelForId(id)),
-          group: groupForId(id),
-          defaultAccelerator: DEFAULT_SHORTCUTS[id],
-          perform: () => {},
-        });
-      }
-    }
-    for (const id of Object.keys(overrides)) {
-      if (!byId.has(id) && !id.startsWith("session.switch.")) {
-        byId.set(id, {
-          id,
-          label: t(labelForId(id)),
-          group: groupForId(id),
-          defaultAccelerator: DEFAULT_SHORTCUTS[id],
-          perform: () => {},
-        });
-      }
-    }
+    const ensure = (id: string) => {
+      if (byId.has(id) || id.startsWith("session.switch.")) return;
+      const meta = staticCommandMeta(id);
+      if (!meta) return;
+      byId.set(id, {
+        id,
+        label: commandDisplayName(id, locale) ?? id,
+        group: meta.group,
+        icon: meta.icon,
+        defaultAccelerator: meta.defaultAccelerator ?? DEFAULT_SHORTCUTS[id],
+        perform: () => {},
+      });
+    };
 
-    return Array.from(byId.values());
-    // t changes identity on locale flip, rebuilding the fallback labels.
-  }, [t]);
+    for (const id of Object.keys(DEFAULT_SHORTCUTS)) ensure(id);
+    for (const id of Object.keys(overrides)) ensure(id);
+
+    return Array.from(byId.values()).sort((a, b) => {
+      const ao = staticCommandMeta(a.id)?.order ?? Number.MAX_SAFE_INTEGER;
+      const bo = staticCommandMeta(b.id)?.order ?? Number.MAX_SAFE_INTEGER;
+      return ao - bo;
+    });
+  }, [locale]);
 
   // Bucket by group, preserving COMMAND_GROUPS order.
   const grouped = useMemo(() => {
@@ -154,34 +144,4 @@ export function ShortcutsPanel() {
       </p>
     </section>
   );
-}
-
-/* ────────── helpers for filtered-out static commands ────────── */
-
-/** A message key for a command id, used when the command is currently
- *  filtered out by `available` (so we can't read its label from the
- *  collected list). Falls back to the id tail. */
-function labelForId(id: string): MessageId {
-  const map: Record<string, MessageId> = {
-    "session.new": "settings.shortcuts.cmdNewSession",
-    "tab.close": "settings.shortcuts.cmdCloseTab",
-    "command.palette": "settings.shortcuts.cmdPalette",
-    "files.search": "settings.shortcuts.cmdSearchFiles",
-    "view.settings": "settings.shortcuts.cmdSettings",
-    "chat.focus-input": "settings.shortcuts.cmdFocusInput",
-    "voice.dictation": "settings.shortcuts.cmdVoiceDictation",
-    "layout.toggle-left": "settings.shortcuts.cmdToggleLeft",
-    "layout.toggle-right": "settings.shortcuts.cmdToggleRight",
-    "layout.toggle-bottom-terminal": "settings.shortcuts.cmdToggleTerminal",
-    "appearance.theme.toggle": "settings.shortcuts.cmdToggleTheme",
-  };
-  return map[id] ?? (id as MessageId);
-}
-
-/** The group a command belongs to, used for the filtered-out fallback. */
-function groupForId(id: string): CommandGroup {
-  if (id.startsWith("session.") || id.startsWith("tab.") || id.startsWith("voice.")) return "会话";
-  if (id.startsWith("layout.")) return "布局";
-  if (id.startsWith("appearance.")) return "外观";
-  return "视图";
 }

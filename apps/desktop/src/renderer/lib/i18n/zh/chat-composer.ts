@@ -296,6 +296,9 @@ export const zh = {
   // ── content tag chip + preview popover ──
   "chat.tag.hidePreview": "收起预览",
   "chat.tag.viewElement": "查看元素内容",
+  "chat.tag.viewAnnotations": "点击预览批注内容",
+  "chat.tag.annotationsSummary": "{count} 条批注 ({files} 个文件)",
+  "chat.tag.annotationsSummarySingle": "{count} 条批注 · {name}",
   "chat.tag.viewContent": "查看内容",
   "chat.tag.removeTitle": "删除此附件",
   "chat.tagPopover.loadingImage": "读取图片…",

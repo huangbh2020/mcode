@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import Editor, { DiffEditor, useMonaco } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import { api } from "@renderer/lib/api.js";
@@ -33,6 +33,29 @@ import { appResourceUrl } from "@renderer/lib/appResource.js";
 import { Menu } from "@base-ui/react/menu";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { Markdown } from "../chat/Markdown.js";
+import {
+  ANNOTATABLE_BLOCK_SELECTOR,
+  applyDomHighlights,
+  captureBlockAnchor,
+  captureSelectionAnchor,
+  clearDomHighlights,
+  scrollToAnnotationMark,
+  setDomAnnotationHighlightState,
+  type MdAnnotation,
+  type SelectionAnchor,
+} from "@renderer/lib/mdAnnotations.js";
+import {
+  MarkdownAnnotationPopover,
+  MarkdownSelectionActionBar,
+  type ActiveAnnotationPopoverState,
+  type PendingSelectionBarState,
+} from "./MarkdownAnnotationOverlay.js";
+import {
+  MarkdownBlockAddButton,
+  MarkdownGutterDots,
+  MarkdownMarginaliaRail,
+  MarkdownReviewHubPill,
+} from "./MarkdownMarginaliaRail.js";
 // LSP provider bridge: registers definition/references/hover providers, syncs
 // documents, and applies diagnostics markers to the model.
 import {
@@ -154,13 +177,14 @@ export function FileEditor({
   const unsupported = isUnsupported(filePath);
 
   return (
-    <div className="flex h-full flex-col">
+    <div data-file-editor="true" className="flex h-full flex-col">
       <EditorToolbar
         filePath={filePath}
         projectPath={projectPath}
         mode={effectiveMode}
         canDiff={diffBefore != null && !historyOnly}
         onToggleMode={() => setViewMode(filePath, effectiveMode === "edit" ? "diff" : "edit")}
+        onOpenDiff={() => setViewMode(filePath, "diff")}
         isMarkdown={markdown}
         isImage={image}
         isVideo={video}
@@ -200,7 +224,10 @@ export function FileEditor({
           ) : unsupported ? (
             <UnsupportedPane filePath={filePath} />
           ) : (
-            <MarkdownPreviewPane filePath={filePath} projectPath={projectPath} />
+            <MarkdownPreviewPane
+              filePath={filePath}
+              projectPath={projectPath}
+            />
           )
         ) : (
           <EditPane filePath={filePath} projectPath={projectPath} />
@@ -221,6 +248,7 @@ function EditorToolbar({
   mode,
   canDiff,
   onToggleMode,
+  onOpenDiff,
   isMarkdown,
   isImage,
   isVideo,
@@ -237,6 +265,7 @@ function EditorToolbar({
   mode: "edit" | "diff" | "preview";
   canDiff: boolean;
   onToggleMode: () => void;
+  onOpenDiff: () => void;
   isMarkdown: boolean;
   isImage: boolean;
   isVideo: boolean;
@@ -448,6 +477,11 @@ function EditorToolbar({
             )}
             {t("ide.editor.lspFailed", { name: LSP_LANGUAGE_DISPLAY[lspLanguageId] })}
           </button>
+        )}
+        {/* Markdown Review Hub Pill — replaces a bottom bar with a compact
+            toolbar hub when previewing `.md` files with annotations. */}
+        {isMarkdown && mode === "preview" && (
+          <MarkdownReviewHubPill canDiff={canDiff} onOpenDiff={onOpenDiff} />
         )}
         {/* Preview/source toggle for files that open in a read-only preview
             (markdown/image/unsupported) — always visible so the mode is one
@@ -1403,35 +1437,319 @@ function GotoActivityPill() {
 
 /* ───────────────────────── Markdown preview ───────────────────────── */
 
-/** Read-only rendered Markdown preview for `.md` files. Loads the file content
- *  via the same `file.readFile` API as EditPane, then renders it with the chat
- *  Markdown renderer (Shiki code highlighting, GFM, math). The outer container
- *  overrides `--chat-font-size` so the rendered text uses an editor-appropriate
- *  size instead of the chat bubble size. Read-only - no save / dirty tracking.
- *  Re-reads on filePath change. */
-function MarkdownPreviewPane({ filePath, projectPath }: { filePath: string; projectPath: string }) {
+const EMPTY_MD_ANNOTATIONS: MdAnnotation[] = [];
+
+/** Read-only rendered Markdown preview for `.md` files with inline review
+ *  annotations. Loads the file content via `file.readFile` (and reloads when
+ *  a turn touches this file), renders with `annotateSourceLines`, and applies
+ *  non-destructive `<mark>` highlights for saved annotations. */
+const NARROW_PANE_THRESHOLD_PX = 820;
+
+function MarkdownPreviewPane({
+  filePath,
+  projectPath,
+}: {
+  filePath: string;
+  projectPath: string;
+}) {
   const { t } = useI18n();
   const [content, setContent] = useState<string | null>(null); // null = loading
-  // The preview pane is a plain scroll container that unmounts on every file
-  // switch (and re-mounts its body on every content read), so without this a
-  // long README the user had scrolled re-opened at the top. Monaco's own
-  // view-state cache doesn't cover this pane - it has no model.
+  const [contentVersion, setContentVersion] = useState(0);
+  const paneRef = useRef<HTMLDivElement>(null);
   const scrollRef = useScrollMemory(`ide-preview:${filePath}`);
+  const scrollInnerRef = useRef<HTMLDivElement>(null);
+  const markdownBodyRef = useRef<HTMLDivElement>(null);
+
+  const [isNarrow, setIsNarrow] = useState(false);
+  const [selectionBar, setSelectionBar] = useState<PendingSelectionBarState | null>(null);
+  const [popoverState, setPopoverState] = useState<ActiveAnnotationPopoverState | null>(null);
+  const [hoveredAnnotationId, setHoveredAnnotationId] = useState<string | null>(null);
+  const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
+  const [hoveredBlock, setHoveredBlock] = useState<{
+    el: HTMLElement;
+    top: number;
+    left: number;
+  } | null>(null);
+
+  const pid = useSessionStore((s) => s.activeProjectId);
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const isRunning = useSessionStore((s) =>
+    activeSessionId ? Boolean(s.runningBySession[activeSessionId]) : false,
+  );
+  const turnFileEntry = useTurnFileFor(filePath);
+  const allProjectAnnotations = useSessionStore((s) =>
+    pid ? s.mdAnnotationsByProject[pid] ?? EMPTY_MD_ANNOTATIONS : EMPTY_MD_ANNOTATIONS,
+  );
+  const pendingAnnotationJump = useSessionStore((s) => s.pendingAnnotationJump);
+  const addMdAnnotation = useSessionStore((s) => s.addMdAnnotation);
+  const updateMdAnnotation = useSessionStore((s) => s.updateMdAnnotation);
+  const removeMdAnnotation = useSessionStore((s) => s.removeMdAnnotation);
+  const markMdAnnotationsStatus = useSessionStore((s) => s.markMdAnnotationsStatus);
+  const clearPendingAnnotationJump = useSessionStore((s) => s.clearPendingAnnotationJump);
+  const setMdAnnotationRailOpen = useSessionStore((s) => s.setMdAnnotationRailOpen);
+
+  const fileAnnotations = useMemo(
+    () => allProjectAnnotations.filter((a) => a.filePath === filePath),
+    [allProjectAnnotations, filePath],
+  );
+
+  // Measure preview pane width directly (not window width) so narrow split
+  // panes switch to zero-squeeze floating glass drawer mode automatically.
+  const prevNarrowRef = useRef<boolean | null>(null);
   useEffect(() => {
-    let cancelled = false;
-    setContent(null);
-    api.file
-      .readFile({ filePath })
-      .then(({ content }) => {
-        if (!cancelled) setContent(content);
-      })
-      .catch(() => {
-        if (!cancelled) setContent(""); // degrade to empty
-      });
-    return () => {
-      cancelled = true;
+    const el = paneRef.current;
+    if (!el) return;
+    const syncWidth = (width: number) => {
+      if (width <= 0) return;
+      const narrow = width < NARROW_PANE_THRESHOLD_PX;
+      setIsNarrow(narrow);
+      if (prevNarrowRef.current === false && narrow) {
+        setMdAnnotationRailOpen(false);
+      }
+      prevNarrowRef.current = narrow;
     };
-  }, [filePath]);
+    syncWidth(el.clientWidth);
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? el.clientWidth;
+      syncWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [content !== null, setMdAnnotationRailOpen]);
+
+  const loadFile = useCallback(
+    (showLoading: boolean) => {
+      let cancelled = false;
+      if (showLoading) setContent(null);
+      api.file
+        .readFile({ filePath })
+        .then(({ content: next }) => {
+          if (cancelled) return;
+          setContent((prev) => {
+            if (prev === next) return prev;
+            setContentVersion((v) => v + 1);
+            return next;
+          });
+        })
+        .catch(() => {
+          if (!cancelled && showLoading) setContent("");
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
+    [filePath],
+  );
+
+  useEffect(() => {
+    setSelectionBar(null);
+    setPopoverState(null);
+    setHoveredAnnotationId(null);
+    setActiveAnnotationId(null);
+    setHoveredBlock(null);
+    return loadFile(true);
+  }, [loadFile]);
+
+  // Reload silently when the active turn touches this file or finishes running.
+  const prevRunningRef = useRef(isRunning);
+  useEffect(() => {
+    const justFinished = prevRunningRef.current && !isRunning;
+    prevRunningRef.current = isRunning;
+    if (turnFileEntry || justFinished) {
+      return loadFile(false);
+    }
+    return undefined;
+  }, [turnFileEntry, isRunning, loadFile]);
+
+  // Apply non-destructive DOM <mark> highlights; cleanup restores raw text
+  // nodes before React re-renders or unmounts so Virtual DOM never desyncs.
+  useLayoutEffect(() => {
+    const container = markdownBodyRef.current;
+    if (!container || content === null) return;
+    const { unmatchedIds } = applyDomHighlights(container, fileAnnotations);
+    if (unmatchedIds.length > 0) {
+      const changedSubmitted = fileAnnotations
+        .filter((a) => a.status === "submitted" && unmatchedIds.includes(a.id))
+        .map((a) => a.id);
+      if (changedSubmitted.length > 0) {
+        markMdAnnotationsStatus(changedSubmitted, "changed");
+      }
+    }
+    return () => {
+      clearDomHighlights(container);
+    };
+  }, [content, contentVersion, fileAnnotations, markMdAnnotationsStatus]);
+
+  // Sync hover / active emphasis onto `<mark>` elements without rebuilding DOM.
+  useEffect(() => {
+    const container = markdownBodyRef.current;
+    if (!container) return;
+    setDomAnnotationHighlightState(container, hoveredAnnotationId, activeAnnotationId);
+  }, [hoveredAnnotationId, activeAnnotationId, content, contentVersion, fileAnnotations]);
+
+  // Consume cross-file jump requests targeting this file.
+  useEffect(() => {
+    if (!pendingAnnotationJump || pendingAnnotationJump.filePath !== filePath || content === null) {
+      return;
+    }
+    const container = markdownBodyRef.current;
+    setActiveAnnotationId(pendingAnnotationJump.annotationId);
+    if (!isNarrow) {
+      setMdAnnotationRailOpen(true);
+    }
+    if (container) {
+      scrollToAnnotationMark(container, pendingAnnotationJump.annotationId);
+    }
+    clearPendingAnnotationJump(pendingAnnotationJump.nonce);
+  }, [pendingAnnotationJump, filePath, content, contentVersion, isNarrow, clearPendingAnnotationJump, setMdAnnotationRailOpen]);
+
+  const handleMouseUp = useCallback(() => {
+    const container = markdownBodyRef.current;
+    if (!container) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    const anchor = captureSelectionAnchor(container, range);
+    if (!anchor) return;
+    const rect = range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return;
+    setPopoverState(null);
+    setSelectionBar({
+      rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
+      anchor,
+    });
+  }, []);
+
+  const handleStartAnnotate = useCallback(() => {
+    if (!selectionBar) return;
+    const next: ActiveAnnotationPopoverState = {
+      kind: "new",
+      rect: selectionBar.rect,
+      anchor: selectionBar.anchor,
+    };
+    setSelectionBar(null);
+    window.getSelection()?.removeAllRanges();
+    setPopoverState(next);
+  }, [selectionBar]);
+
+  const handleCanvasMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    // Keep current hovered block when cursor moves onto the "+" button itself.
+    if (target.closest("[data-no-annotate='true']")) return;
+
+    const mark = target.closest<HTMLElement>("mark[data-md-annotation-id]");
+    const markId = mark?.getAttribute("data-md-annotation-id") ?? null;
+    setHoveredAnnotationId((prev) => (prev === markId ? prev : markId));
+
+    const body = markdownBodyRef.current;
+    const wrapper = scrollInnerRef.current;
+    if (!body || !wrapper) return;
+    const blockEl = target.closest<HTMLElement>(ANNOTATABLE_BLOCK_SELECTOR);
+    if (!blockEl || !body.contains(blockEl)) {
+      setHoveredBlock((prev) => (prev ? null : prev));
+      return;
+    }
+    setHoveredBlock((prev) => {
+      if (prev?.el === blockEl) return prev;
+      const bRect = blockEl.getBoundingClientRect();
+      const wRect = wrapper.getBoundingClientRect();
+      const top = Math.max(0, bRect.top - wRect.top + 2);
+      const left = Math.max(2, bRect.left - wRect.left - 26);
+      return { el: blockEl, top, left };
+    });
+  }, []);
+
+  const handleCanvasMouseLeave = useCallback(() => {
+    setHoveredAnnotationId(null);
+    setHoveredBlock(null);
+  }, []);
+
+  const handleBlockQuickAnnotate = useCallback(() => {
+    const body = markdownBodyRef.current;
+    if (!body || !hoveredBlock) return;
+    const anchor = captureBlockAnchor(body, hoveredBlock.el);
+    if (!anchor) return;
+    const rect = hoveredBlock.el.getBoundingClientRect();
+    setSelectionBar(null);
+    window.getSelection()?.removeAllRanges();
+    setPopoverState({
+      kind: "new",
+      rect: { top: rect.top, bottom: Math.min(rect.bottom, rect.top + 36), left: rect.left, right: rect.right },
+      anchor,
+    });
+  }, [hoveredBlock]);
+
+  const handleBodyClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement | null;
+      const mark = target?.closest<HTMLElement>("mark[data-md-annotation-id]");
+      if (!mark) return;
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) return;
+      const annId = mark.getAttribute("data-md-annotation-id");
+      if (!annId) return;
+      const ann = fileAnnotations.find((a) => a.id === annId);
+      if (!ann) return;
+      setActiveAnnotationId(annId);
+      // In narrow overlay mode or when the rail is closed, open an inline
+      // popover right beside the highlight instead of covering the prose.
+      if (isNarrow || !useSessionStore.getState().mdAnnotationRailOpen) {
+        const rect = mark.getBoundingClientRect();
+        setSelectionBar(null);
+        setPopoverState({
+          kind: "view",
+          rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
+          annotation: ann,
+        });
+      }
+    },
+    [fileAnnotations, isNarrow],
+  );
+
+  const handleLocateLocal = useCallback((annotationId: string) => {
+    setActiveAnnotationId(annotationId);
+    const container = markdownBodyRef.current;
+    if (!container) return;
+    scrollToAnnotationMark(container, annotationId);
+  }, []);
+
+  const handleGutterDotClick = useCallback(
+    (annotationId: string) => {
+      setMdAnnotationRailOpen(true);
+      setActiveAnnotationId(annotationId);
+      const container = markdownBodyRef.current;
+      if (container) scrollToAnnotationMark(container, annotationId);
+    },
+    [setMdAnnotationRailOpen],
+  );
+
+  const handleSaveNew = useCallback(
+    (anchor: SelectionAnchor, comment: string) => {
+      const created = addMdAnnotation(filePath, anchor, comment);
+      if (created) {
+        setActiveAnnotationId(created.id);
+        // Wide mode: open docked rail so the new card appears beside the text.
+        // Narrow mode: keep rail closed so continuous reading isn't blocked.
+        if (!isNarrow) setMdAnnotationRailOpen(true);
+      }
+    },
+    [addMdAnnotation, filePath, isNarrow, setMdAnnotationRailOpen],
+  );
+
+  const handleUpdate = useCallback(
+    (id: string, comment: string) => {
+      updateMdAnnotation(id, { comment });
+    },
+    [updateMdAnnotation],
+  );
+
+  const handleToggleStatus = useCallback(
+    (id: string, nextStatus: "draft" | "submitted") => {
+      markMdAnnotationsStatus([id], nextStatus);
+    },
+    [markMdAnnotationsStatus],
+  );
 
   if (content === null) {
     return (
@@ -1443,15 +1761,80 @@ function MarkdownPreviewPane({ filePath, projectPath }: { filePath: string; proj
   }
   return (
     <div
-      ref={scrollRef}
-      className="h-full overflow-auto bg-surface px-6 py-4 [--chat-font-size:13px]"
+      ref={paneRef}
+      className="relative flex h-full min-h-0 overflow-hidden bg-surface"
     >
-      <Markdown
-        projectPath={projectPath}
-        baseDir={dirname(filePath) || projectPath}
+      {/* Centered Editorial Reading Canvas — protects prose width on narrow panes */}
+      <div
+        ref={scrollRef}
+        onMouseMove={handleCanvasMouseMove}
+        onMouseLeave={handleCanvasMouseLeave}
+        className={cn(
+          "relative min-w-0 flex-1 overflow-auto [--chat-font-size:13.5px]",
+          isNarrow ? "py-5 pl-8 pr-5" : "px-10 py-7",
+        )}
       >
-        {content}
-      </Markdown>
+        <div ref={scrollInnerRef} className="relative mx-auto max-w-[720px]">
+          {hoveredBlock && !popoverState && (
+            <MarkdownBlockAddButton
+              top={hoveredBlock.top}
+              left={hoveredBlock.left}
+              onClick={handleBlockQuickAnnotate}
+            />
+          )}
+          <div
+            ref={markdownBodyRef}
+            onMouseUp={handleMouseUp}
+            onClick={handleBodyClick}
+          >
+            <Markdown
+              key={`${filePath}:${contentVersion}`}
+              projectPath={projectPath}
+              baseDir={dirname(filePath) || projectPath}
+              annotateSourceLines
+            >
+              {content}
+            </Markdown>
+          </div>
+        </div>
+      </div>
+
+      {/* Collapsed-mode right-edge anchor dots */}
+      <MarkdownGutterDots
+        annotations={fileAnnotations}
+        onClickDot={handleGutterDotClick}
+      />
+
+      {/* Adaptive Marginalia Rail (Docked on wide, Floating Glass Drawer on narrow) */}
+      <MarkdownMarginaliaRail
+        filePath={filePath}
+        projectPath={projectPath}
+        overlay={isNarrow}
+        activeId={activeAnnotationId}
+        hoveredId={hoveredAnnotationId}
+        onHover={setHoveredAnnotationId}
+        onSelectLocal={handleLocateLocal}
+        onClose={() => setMdAnnotationRailOpen(false)}
+      />
+
+      {selectionBar && (
+        <MarkdownSelectionActionBar
+          state={selectionBar}
+          onStartAnnotate={handleStartAnnotate}
+          onClose={() => setSelectionBar(null)}
+        />
+      )}
+
+      {popoverState && (
+        <MarkdownAnnotationPopover
+          state={popoverState}
+          onSaveNew={handleSaveNew}
+          onUpdate={handleUpdate}
+          onDelete={removeMdAnnotation}
+          onToggleStatus={handleToggleStatus}
+          onClose={() => setPopoverState(null)}
+        />
+      )}
     </div>
   );
 }

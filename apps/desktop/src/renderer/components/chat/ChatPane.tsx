@@ -32,7 +32,7 @@ import {
 import { ConfirmDialog } from "@renderer/components/ui/confirm-dialog.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
 import { isElectron } from "@renderer/lib/platform.js";
-import { useSessionStore, resolveTurnModel, isSessionChatOnScreen, EMPTY_MESSAGES, EMPTY_TODOS, EMPTY_SUBAGENTS, EMPTY_CHAT_QUEUE, EMPTY_ELEMENT_QUEUE, EMPTY_PROMPT_QUEUE, EMPTY_BOOKMARKS, EMPTY_USAGE, EMPTY_BASH_TASKS, EMPTY_SERVICES, type Block, type ChatMessage, type TodoItem, type TurnMeta, type QueuedPrompt, type StreamRateSnapshot } from "@renderer/stores/sessionStore.js";
+import { useSessionStore, resolveTurnModel, isSessionChatOnScreen, EMPTY_MESSAGES, EMPTY_TODOS, EMPTY_SUBAGENTS, EMPTY_CHAT_QUEUE, EMPTY_ELEMENT_QUEUE, EMPTY_ANNOTATION_QUEUE, EMPTY_PROMPT_QUEUE, EMPTY_BOOKMARKS, EMPTY_USAGE, EMPTY_BASH_TASKS, EMPTY_SERVICES, type Block, type ChatMessage, type TodoItem, type TurnMeta, type QueuedPrompt, type StreamRateSnapshot } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { api, isWebTransport } from "@renderer/lib/api.js";
 import { findNormalizedTextRange, highlightRange } from "@renderer/lib/textFind.js";
@@ -52,6 +52,7 @@ import {
   makeContentTag,
   makeFileTag,
   makeElementTag,
+  makeAnnotationTag,
   shouldPromoteToTag,
   FILE_DRAG_MIME,
 } from "@renderer/lib/contentTag.js";
@@ -61,7 +62,13 @@ import { flattenFileCitations } from "@renderer/lib/fileCitation.js";
 import { MediaLightbox, MediaThumbImage, type MediaBlock, type MediaItem } from "./mediaGallery.js";
 import { CurrentOpTicker } from "./CurrentOpTicker.js";
 import { ModelBadge } from "./ModelAvatar.js";
-import { turnTokenUsage, CUMULATIVE_USAGE_PROVIDER_IDS } from "@renderer/lib/turnTokens.js";
+import { modelDisplayName } from "@renderer/lib/modelAvatar.js";
+import { fmtTokens } from "@renderer/lib/contextWindow.js";
+import {
+  turnUsageDetail,
+  CUMULATIVE_USAGE_PROVIDER_IDS,
+  type TurnUsageDetail,
+} from "@renderer/lib/turnTokens.js";
 import type { TurnUsageRecord } from "@contracts/runtime";
 import { RenderErrorBoundary } from "./RenderErrorBoundary.js";
 import { MicButton } from "./MicButton.js";
@@ -310,27 +317,109 @@ function TurnStatRow({
 }
 
 
-/** 回合底部常驻轻量元信息（模型头像/名称 · 用时），紧贴在复制/分叉按钮右侧。 */
+/** 回合底部文档页脚元信息（方案 C：纯单色文字 · 模型名 · 用时 · 本轮 Token 消耗）。
+ *  鼠标悬浮在 Token 数字上可查看输入 / 输出 / 缓存等细分用量。 */
 function TurnFooterMeta({
   meta,
+  usage,
   className,
 }: {
   meta?: TurnMeta;
+  usage?: TurnUsageDetail | null;
   className?: string;
 }) {
-  if (!meta) return null;
-  const duration = meta.endedAt !== undefined ? Math.max(0, meta.endedAt - meta.startedAt) : null;
-  if (!meta.model && duration === null) return null;
+  const { t } = useI18n();
+  const modelName = modelDisplayName(meta?.model);
+  const duration =
+    meta?.endedAt !== undefined ? Math.max(0, meta.endedAt - meta.startedAt) : null;
+  const hasUsage = usage != null;
+  if (!modelName && duration === null && !hasUsage) return null;
+
+  const items: ReactNode[] = [];
+  if (modelName) {
+    items.push(
+      <span key="model" className="truncate text-content-muted">
+        {modelName}
+      </span>,
+    );
+  }
+  if (duration !== null) {
+    items.push(
+      <span key="duration" className="shrink-0 tabular-nums">
+        {fmtDuration(duration)}
+      </span>,
+    );
+  }
+  if (usage) {
+    const tokenText = t("chatStream.tokensUsed", { n: fmtTokens(usage.totalTokens) });
+    items.push(
+      <span
+        key="tokens"
+        className="group/tok relative inline-flex shrink-0 items-center"
+        aria-label={tokenText}
+      >
+        <span className="cursor-default tabular-nums transition-colors hover:text-content-muted">
+          {tokenText}
+        </span>
+        <span
+          role="tooltip"
+          className="pointer-events-none absolute bottom-full right-0 z-30 mb-2 min-w-[168px] translate-y-0.5 whitespace-nowrap rounded-lg border border-edge/80 bg-surface-card px-2.5 py-2 text-[11px] leading-relaxed text-content opacity-0 shadow-card transition-[opacity,transform] duration-150 group-hover/tok:translate-y-0 group-hover/tok:opacity-100"
+        >
+          <span className="mb-1 block border-b border-edge/60 pb-1 font-medium text-content">
+            {t("chatStream.tokenDetail.title")}
+          </span>
+          <span className="flex justify-between gap-4 tabular-nums">
+            <span className="text-content-subtle">{t("chatStream.tokenDetail.input")}</span>
+            <span>{fmtTokens(usage.inputTokens)}</span>
+          </span>
+          <span className="flex justify-between gap-4 tabular-nums">
+            <span className="text-content-subtle">{t("chatStream.tokenDetail.output")}</span>
+            <span>{fmtTokens(usage.outputTokens)}</span>
+          </span>
+          {usage.cacheReadTokens > 0 && (
+            <span className="flex justify-between gap-4 tabular-nums">
+              <span className="text-content-subtle">{t("chatStream.tokenDetail.cacheRead")}</span>
+              <span>{fmtTokens(usage.cacheReadTokens)}</span>
+            </span>
+          )}
+          {usage.cacheCreationTokens > 0 && (
+            <span className="flex justify-between gap-4 tabular-nums">
+              <span className="text-content-subtle">{t("chatStream.tokenDetail.cacheWrite")}</span>
+              <span>{fmtTokens(usage.cacheCreationTokens)}</span>
+            </span>
+          )}
+          {usage.subagentTokens > 0 && (
+            <span className="flex justify-between gap-4 tabular-nums">
+              <span className="text-content-subtle">{t("chatStream.tokenDetail.subagent")}</span>
+              <span>{fmtTokens(usage.subagentTokens)}</span>
+            </span>
+          )}
+          <span className="mt-1 flex justify-between gap-4 border-t border-edge/60 pt-1 font-medium tabular-nums">
+            <span>{t("chatStream.tokenDetail.total")}</span>
+            <span>{fmtTokens(usage.totalTokens)}</span>
+          </span>
+        </span>
+      </span>,
+    );
+  }
+
   return (
     <span
       className={cn(
-        "inline-flex min-w-0 items-center gap-1.5 text-[11.5px] text-content-subtle opacity-75 transition-opacity group-hover:opacity-100",
+        "inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-none text-content-subtle",
         className,
       )}
     >
-      <ModelBadge model={meta.model} compact />
-      {meta.model && duration !== null && <span className="opacity-55">·</span>}
-      {duration !== null && <span className="shrink-0 tabular-nums">{fmtDuration(duration)}</span>}
+      {items.map((node, idx) => (
+        <span key={idx} className="inline-flex min-w-0 items-center gap-x-2">
+          {idx > 0 && (
+            <span className="shrink-0 opacity-40" aria-hidden>
+              ·
+            </span>
+          )}
+          {node}
+        </span>
+      ))}
     </span>
   );
 }
@@ -3110,6 +3199,19 @@ function ChatPaneForSession({
     setTags((prev) => [...prev, ...els.map(makeElementTag)]);
   }, [chatElementQueue, drainChatElementQueue, sessionId]);
 
+  const chatAnnotationQueue = useSessionStore((s) =>
+    sessionId
+      ? s.chatAnnotationQueueBySession[sessionId] ?? EMPTY_ANNOTATION_QUEUE
+      : EMPTY_ANNOTATION_QUEUE,
+  );
+  const drainChatAnnotationQueue = useSessionStore((s) => s.drainChatAnnotationQueue);
+  useEffect(() => {
+    if (chatAnnotationQueue.length === 0) return;
+    const batches = drainChatAnnotationQueue(sessionId);
+    if (batches.length === 0) return;
+    setTags((prev) => [...prev, ...batches.map((b) => makeAnnotationTag(b))]);
+  }, [chatAnnotationQueue, drainChatAnnotationQueue, sessionId]);
+
   /** Mention picker confirm: drop the @token, add a file tag, refocus. With
    *  the inline-mention setting on (issue #22 follow-up), the token is
    *  replaced by an ATOMIC file pill (`@<basename>`, hover = full path) that
@@ -4331,6 +4433,16 @@ function ChatPaneForSession({
                   tightTop={item.tightTop}
                   beforeMap={beforeMap}
                   hideTurnStat={item.live}
+                  turnFooterUsage={
+                    !isUser && item.isTurnTail
+                      ? turnUsageDetail(
+                          usageHistory,
+                          m.turnMeta?.endedAt,
+                          sessionProviderId != null &&
+                            CUMULATIVE_USAGE_PROVIDER_IDS.has(sessionProviderId),
+                        )
+                      : undefined
+                  }
                   canEdit={isUser && !sessionBusy && (sessionSupportsRevision || m.id === lastUserMessageId)}
                   canRetract={isUser && !sessionBusy && sessionSupportsRevision}
                   isEditing={editingMessageId === m.id}
@@ -4480,19 +4592,19 @@ function ChatPaneForSession({
         }
       }
       // Token usage for THIS turn (null until the turn-end snapshot lands).
-      const turnTokens = turnTokenUsage(
+      // Displayed in the turn footer alongside model & duration.
+      const turnUsage = turnUsageDetail(
         usageHistory,
         item.turnMeta?.endedAt,
         sessionProviderId != null && CUMULATIVE_USAGE_PROVIDER_IDS.has(sessionProviderId),
       );
       const turnStats =
-        stepCount > 0 || turnTokens != null
+        stepCount > 0 || filesTouched > 0
           ? {
               steps: stepCount,
               files: filesTouched,
               adds: statAdds,
               dels: statDels,
-              tokens: turnTokens ?? undefined,
             }
           : undefined;
       const resolvedTurnMeta = item.turnMeta?.model
@@ -4541,6 +4653,7 @@ function ChatPaneForSession({
                 isStreamingTail={item.isStreamingTail && idx === item.textMsgs.length - 1}
                 isTurnTail={item.isTurnTail && idx === lastTextIdx}
                 turnFooterMeta={item.isTurnTail && idx === lastTextIdx ? resolvedTurnMeta : undefined}
+                turnFooterUsage={item.isTurnTail && idx === lastTextIdx ? turnUsage : undefined}
                 beforeMap={beforeMap}
                 hideTurnStat
                 tightTop={idx === 0}
@@ -4550,9 +4663,9 @@ function ChatPaneForSession({
               />
             ));
           })()}
-          {item.isTurnTail && !hasAnyReplyText && resolvedTurnMeta && (
-            <div className="mt-1.5 flex items-center">
-              <TurnFooterMeta meta={resolvedTurnMeta} />
+          {item.isTurnTail && !hasAnyReplyText && (resolvedTurnMeta || turnUsage) && (
+            <div className="mt-3 flex items-center justify-end border-t border-edge/25 pt-2 opacity-70 transition-opacity hover:opacity-100">
+              <TurnFooterMeta meta={resolvedTurnMeta} usage={turnUsage} />
             </div>
           )}
           {turnActive && (
@@ -5684,6 +5797,7 @@ const MessageRow = memo(function MessageRow({
   hideTurnStat,
   tightTop,
   turnFooterMeta,
+  turnFooterUsage,
   projectPath,
 }: {
   msg: ChatMessage;
@@ -5723,9 +5837,10 @@ const MessageRow = memo(function MessageRow({
   hideTurnStat?: boolean;
   /** Tighten the row's top margin to the block-gap tier. */
   tightTop?: boolean;
-  /** Turn-level model + timing metadata rendered permanently on the right side
-   *  of the copy button for completed turns. */
+  /** Turn-level model + timing metadata rendered in the completed turn footer. */
   turnFooterMeta?: TurnMeta;
+  /** Per-turn token usage breakdown rendered in the completed turn footer. */
+  turnFooterUsage?: TurnUsageDetail | null;
   /** Project root for resolving file paths mentioned in the message text /
    *  shown on tool cards. Session-scoped so backgrounded tabs resolve to
    *  their own project. */
@@ -6105,28 +6220,19 @@ const MessageRow = memo(function MessageRow({
           )}
         </div>
         {/* Action row BELOW the content bubble - outside its border.
-            For completed assistant turns, model badge + duration stay permanently
-            and subtly visible to the right of the copy/fork controls. */}
+            User rows keep the compact right-aligned hover icon strip;
+            completed assistant turns render an editorial split footer (方案 C):
+            labeled actions on the left, monochrome model · duration · tokens on the right. */}
         {(() => {
-          const footerMeta = !isUser && isTurnTail ? (turnFooterMeta ?? msg.turnMeta) : undefined;
-          const showFooterMeta =
-            !!footerMeta && (!!footerMeta.model || footerMeta.endedAt !== undefined);
-          if (!showCopy && !showEdit && !showRetract && !showFooterMeta) return null;
-          return (
-            <div
-              className={cn(
-                "mt-1.5 flex items-center gap-1.5",
-                isUser ? "justify-end" : "justify-start",
-              )}
-            >
-              {(showCopy || showEdit || showRetract) && (
+          if (isUser) {
+            if (!showCopy && !showEdit && !showRetract) return null;
+            return (
+              <div className="mt-1.5 flex items-center justify-end gap-1.5">
                 <div
                   className={cn(
                     "flex items-center transition-opacity",
                     isElectron
-                      ? isUser
-                        ? "gap-0.5 opacity-0 group-hover:opacity-100"
-                        : "gap-0.5 opacity-45 group-hover:opacity-100"
+                      ? "gap-0.5 opacity-0 group-hover:opacity-100"
                       : "gap-1.5 opacity-75",
                   )}
                 >
@@ -6174,13 +6280,52 @@ const MessageRow = memo(function MessageRow({
                     </button>
                   )}
                 </div>
+              </div>
+            );
+          }
+
+          const footerMeta = isTurnTail ? (turnFooterMeta ?? msg.turnMeta) : undefined;
+          const footerUsage = isTurnTail ? turnFooterUsage : undefined;
+          const showFooterMeta =
+            (!!footerMeta &&
+              (!!modelDisplayName(footerMeta.model) || footerMeta.endedAt !== undefined)) ||
+            footerUsage != null;
+          if (!showCopy && !showFooterMeta) return null;
+
+          return (
+            <div
+              className={cn(
+                "mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-t border-edge/25 pt-2 transition-opacity",
+                isElectron ? "opacity-70 group-hover:opacity-100" : "opacity-85",
+              )}
+            >
+              {showCopy && (
+                <div className="-ml-1.5 inline-flex items-center gap-1">
+                  <CopyButton text={copyText} labeled />
+                  {onFork && (
+                    <button
+                      type="button"
+                      onClick={() => onFork(msg)}
+                      title={t("chatStream.fork.buttonTooltip")}
+                      aria-label={t("chatStream.fork.buttonTooltip")}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
+                        isElectron
+                          ? "h-6 px-1.5 text-[11.5px]"
+                          : "h-7 px-2 text-xs active:bg-surface-hover",
+                      )}
+                    >
+                      <IconGitFork size={isElectron ? 13.5 : 14} />
+                      <span>{t("chatStream.fork.button")}</span>
+                    </button>
+                  )}
+                </div>
               )}
               {showFooterMeta && (
                 <TurnFooterMeta
                   meta={footerMeta}
-                  className={cn(
-                    (showCopy || showEdit || showRetract) && "ml-0.5 border-l border-edge/55 pl-2",
-                  )}
+                  usage={footerUsage}
+                  className="ml-auto"
                 />
               )}
             </div>
@@ -6216,7 +6361,7 @@ function blocksToText(blocks: Block[]): string {
   return out.join("\n\n").trim();
 }
 
-function CopyButton({ text }: { text: string }) {
+function CopyButton({ text, labeled = false }: { text: string; labeled?: boolean }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const onCopy = async () => {
@@ -6229,15 +6374,46 @@ function CopyButton({ text }: { text: string }) {
       // message stream stays usable.
     }
   };
+  if (labeled) {
+    return (
+      <button
+        type="button"
+        onClick={onCopy}
+        title={copied ? t("common.copied") : t("common.copy")}
+        aria-label={copied ? t("common.copied") : t("common.copy")}
+        className={cn(
+          "inline-flex items-center gap-1 rounded-md transition-colors hover:bg-surface-hover",
+          copied ? "text-accent" : "text-content-subtle hover:text-content",
+          isElectron
+            ? "h-6 px-1.5 text-[11.5px]"
+            : "h-7 px-2 text-xs active:bg-surface-hover",
+        )}
+      >
+        {copied ? (
+          <IconCheck size={isElectron ? 13.5 : 14} />
+        ) : (
+          <IconCopy size={isElectron ? 13.5 : 14} />
+        )}
+        <span>{copied ? t("common.copied") : t("common.copy")}</span>
+      </button>
+    );
+  }
   return (
     <button
       type="button"
       onClick={onCopy}
       title={t("common.copy")}
       aria-label={t("common.copy")}
-      className="inline-flex items-center rounded px-1 py-0.5 text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted"
+      className={cn(
+        "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted",
+        isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-surface-hover",
+      )}
     >
-      {copied ? <IconCheck size={12} className="text-accent" /> : <IconCopy size={12} />}
+      {copied ? (
+        <IconCheck size={isElectron ? 12 : 14} className="text-accent" />
+      ) : (
+        <IconCopy size={isElectron ? 12 : 14} />
+      )}
     </button>
   );
 }

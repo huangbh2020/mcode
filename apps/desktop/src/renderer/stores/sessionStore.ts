@@ -28,6 +28,13 @@ import type {
   OrchestratorEvent,
 } from "@contracts/orchestration";
 import type { ContentTag } from "@renderer/lib/contentTag.js";
+import {
+  createMdAnnotation,
+  parseMdAnnotationsMap,
+  type MdAnnotation,
+  type MdAnnotationStatus,
+  type SelectionAnchor,
+} from "@renderer/lib/mdAnnotations.js";
 import { isValidSnapshot } from "@renderer/lib/contextWindow.js";
 import { getLastCursor, type NavEntry } from "@renderer/lib/editorNav.js";
 import { disposeModel, getDisplayedPath, getModelEntry, updateBaseline } from "@renderer/lib/editorModelCache.js";
@@ -73,6 +80,7 @@ import {
   UI_IDE_OPEN_FILES_SETTING_KEY,
   UI_IDE_ACTIVE_FILE_SETTING_KEY,
   UI_IDE_EXPANDED_DIRS_SETTING_KEY,
+  UI_IDE_MD_ANNOTATIONS_SETTING_KEY,
   UI_IDE_EDITOR_MODE_SETTING_KEY,
   UI_GIT_DIFF_OPEN_MODE_SETTING_KEY,
   UI_DIFF_SHOW_LINE_NUMBERS_SETTING_KEY,
@@ -1595,6 +1603,11 @@ export interface SessionState {
    *  one-shot hand-off pattern as chatFileQueueBySession. NOT persisted. */
   chatElementQueueBySession: Record<string, PickedElement[]>;
 
+  /** Per-session ephemeral queue of Markdown review annotation batches pushed
+   *  from the preview annotation bar. ChatPane drains via
+   *  {@link drainChatAnnotationQueue} and converts them into an annotation tag. */
+  chatAnnotationQueueBySession: Record<string, MdAnnotation[][]>;
+
   /** Per-session FIFO prompt queue. Populated when the user "排队" a prompt
    *  while the session is busy; auto-drained (head sent) when the session
    *  goes fully idle (no running turn AND no running background subagent).
@@ -1686,6 +1699,13 @@ export interface SessionState {
   /** Per-project currently-active file (member of the project's open list,
    *  or null). Persisted as a JSON object keyed by projectId. */
   ideActiveFileByProject: Record<string, string | null>;
+  /** Per-project Markdown preview annotations (can span multiple `.md` files).
+   *  Persisted under UI_IDE_MD_ANNOTATIONS_SETTING_KEY; never mutates source files. */
+  mdAnnotationsByProject: Record<string, MdAnnotation[]>;
+  /** Whether the right-side Marginalia Rail is expanded in Markdown preview. */
+  mdAnnotationRailOpen: boolean;
+  /** One-shot jump target when clicking an annotation in the cross-file drawer. */
+  pendingAnnotationJump: { filePath: string; annotationId: string; nonce: number } | null;
   /** Per-project per-file view mode ("diff" shows before-vs-current; "edit"
    *  is the normal editor). Outer key = projectId, inner key = filePath.
    *  NOT persisted — resets each session, since the `before` snapshot only
@@ -1988,6 +2008,12 @@ export interface SessionState {
    *  unaffected (it keys off the session row, not tab order), and the
    *  order is not persisted (openTabs is in-memory only). */
   reorderTab: (from: number, to: number) => void;
+  /** Step to the previous (-1) or next (+1) open session tab, wrapping
+   *  around at both ends. Resolves split-group members to their owning tab. */
+  stepSessionTab: (delta: -1 | 1) => void;
+  /** Jump to the 1-based open session tab (`1..8` map 1:1; `9` jumps to the
+   *  last open tab). No-op when fewer tabs are open. */
+  selectSessionTabByIndex: (oneBasedIndex: number) => void;
   deleteProject: (id: string) => Promise<void>;
   archiveProject: (id: string, archived: boolean) => Promise<void>;
   /** Assign a project to a group (left-bar "grouped" view). Pass null to
@@ -2545,6 +2571,22 @@ export interface SessionState {
    *  active session or queue is empty. */
   drainChatElementQueue: (sessionId?: string) => PickedElement[];
 
+  /** Enqueue a batch of Markdown annotations into the active session's composer. */
+  enqueueChatAnnotations: (annotations: MdAnnotation[]) => void;
+  /** Read and clear pending annotation batches queued for a session. */
+  drainChatAnnotationQueue: (sessionId?: string) => MdAnnotation[][];
+
+  /** Markdown preview annotation CRUD (scoped to active project). */
+  addMdAnnotation: (filePath: string, anchor: SelectionAnchor, comment: string) => MdAnnotation | null;
+  updateMdAnnotation: (id: string, patch: { comment?: string; status?: MdAnnotationStatus }) => void;
+  removeMdAnnotation: (id: string) => void;
+  clearMdAnnotations: (opts?: { filePath?: string; onlyResolved?: boolean }) => void;
+  markMdAnnotationsStatus: (ids: readonly string[], status: MdAnnotationStatus) => void;
+  jumpToMdAnnotation: (filePath: string, annotationId: string) => void;
+  clearPendingAnnotationJump: (nonce: number) => void;
+  setMdAnnotationRailOpen: (open: boolean) => void;
+  toggleMdAnnotationRail: () => void;
+
   /** Append a prepared prompt to a session's FIFO queue. Called by the
    *  composer's "排队" action while the session is busy. Generates the id;
    *  the caller passes prompt/displayText/attachments. The head is drained
@@ -2976,6 +3018,7 @@ export const EMPTY_TURN_FILES: TurnFileEntry[] = [];
 export const EMPTY_CHAT_QUEUE: string[] = [];
 /** Stable empty chat-element queue reference (selector must return a stable array). */
 export const EMPTY_ELEMENT_QUEUE: PickedElement[] = [];
+export const EMPTY_ANNOTATION_QUEUE: MdAnnotation[][] = [];
 /** Stable empty prompt-queue reference (selector must return a stable array). */
 export const EMPTY_PROMPT_QUEUE: QueuedPrompt[] = [];
 const EMPTY_CUSTOM_MODELS: CustomModelPublic[] = [];
@@ -3118,6 +3161,21 @@ function persistIdeBuckets(get: () => SessionState): void {
         .catch((err) => console.error("setting.set(ideExpandedDirs) failed:", err));
     }
     ideBucketsLastWritten = next;
+  }, IDE_BUCKETS_PERSIST_DEBOUNCE_MS);
+}
+
+let mdAnnotationsPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let mdAnnotationsLastWritten: string | null = null;
+function persistMdAnnotations(get: () => SessionState): void {
+  if (mdAnnotationsPersistTimer) clearTimeout(mdAnnotationsPersistTimer);
+  mdAnnotationsPersistTimer = setTimeout(() => {
+    mdAnnotationsPersistTimer = null;
+    const raw = JSON.stringify(get().mdAnnotationsByProject);
+    if (mdAnnotationsLastWritten === raw) return;
+    mdAnnotationsLastWritten = raw;
+    void api.setting
+      .set({ key: UI_IDE_MD_ANNOTATIONS_SETTING_KEY, value: raw })
+      .catch((err) => console.error("setting.set(mdAnnotations) failed:", err));
   }, IDE_BUCKETS_PERSIST_DEBOUNCE_MS);
 }
 
@@ -3994,6 +4052,8 @@ function dropSessionBuckets(s: SessionState, id: string) {
   delete chatFileQueueBySession[id];
   const chatElementQueueBySession = { ...s.chatElementQueueBySession };
   delete chatElementQueueBySession[id];
+  const chatAnnotationQueueBySession = { ...s.chatAnnotationQueueBySession };
+  delete chatAnnotationQueueBySession[id];
   const contextSnapshotBySession = { ...s.contextSnapshotBySession };
   delete contextSnapshotBySession[id];
   const usageHistoryBySession = { ...s.usageHistoryBySession };
@@ -4051,6 +4111,7 @@ function dropSessionBuckets(s: SessionState, id: string) {
     bookmarksBySession,
     chatFileQueueBySession,
     chatElementQueueBySession,
+    chatAnnotationQueueBySession,
     contextSnapshotBySession,
     usageHistoryBySession,
     pendingPlanApprovalBySession,
@@ -6688,6 +6749,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   bookmarksBySession: {},
   chatFileQueueBySession: {},
   chatElementQueueBySession: {},
+  chatAnnotationQueueBySession: {},
   promptQueueBySession: {},
   composerDraftBySession: {},
   // Side chat (right-panel ask tab). Lists hydrate on demand per parent.
@@ -6723,6 +6785,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   ideOpenFilesByProject: {},
   ideActiveFileByProject: {},
   ideFileViewModeByProject: {},
+  mdAnnotationsByProject: {},
+  mdAnnotationRailOpen: false,
+  pendingAnnotationJump: null,
   ideEditorMode: "tabs",
   gitDiffOpenMode: "center",
   diffShowLineNumbers: true,
@@ -7353,6 +7418,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           UI_IDE_OPEN_FILES_SETTING_KEY,
           UI_IDE_ACTIVE_FILE_SETTING_KEY,
           UI_IDE_EXPANDED_DIRS_SETTING_KEY,
+          UI_IDE_MD_ANNOTATIONS_SETTING_KEY,
           UI_IDE_EDITOR_MODE_SETTING_KEY,
           UI_GIT_DIFF_OPEN_MODE_SETTING_KEY,
           UI_DIFF_SHOW_LINE_NUMBERS_SETTING_KEY,
@@ -7619,10 +7685,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         const filtered = filterProjectPaths(pid, parsedDirs[pid] ?? []);
         if (filtered.length > 0) dirsByProject[pid] = filtered;
       }
+      const parsedAnnotations = parseMdAnnotationsMap(ds[UI_IDE_MD_ANNOTATIONS_SETTING_KEY]);
+      const annotationsByProject: Record<string, MdAnnotation[]> = {};
+      for (const pid of Object.keys(parsedAnnotations)) {
+        const proj = projectById.get(pid);
+        if (!proj) continue;
+        const filtered = parsedAnnotations[pid].filter((a) => isPathWithinRoot(proj.path, a.filePath));
+        if (filtered.length > 0) annotationsByProject[pid] = filtered;
+      }
       set({
         ideOpenFilesByProject: openByProject,
         ideActiveFileByProject: activeByProject,
         ideExpandedDirsByProject: dirsByProject,
+        mdAnnotationsByProject: annotationsByProject,
       });
       // Per-project terminal quick-commands.
       {
@@ -8855,6 +8930,38 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return { openTabs: next };
     }),
 
+  stepSessionTab: (delta) => {
+    const s = get();
+    const len = s.openTabs.length;
+    if (len === 0) return;
+    if (len === 1) {
+      const only = s.openTabs[0];
+      if (s.activeSessionId !== only || s.centerTabFocus === "editor") {
+        void get().selectSession(only);
+      }
+      return;
+    }
+    const root = activeTabsModeSplitRoot(s);
+    const idx = root ? s.openTabs.indexOf(root) : -1;
+    const nextIdx =
+      idx === -1 ? (delta > 0 ? 0 : len - 1) : (idx + delta + len) % len;
+    const target = s.openTabs[nextIdx];
+    if (target) void get().selectSession(target);
+  },
+
+  selectSessionTabByIndex: (oneBasedIndex) => {
+    const s = get();
+    const len = s.openTabs.length;
+    if (len === 0 || oneBasedIndex < 1) return;
+    const idx = oneBasedIndex === 9 ? len - 1 : oneBasedIndex - 1;
+    if (idx >= len) return;
+    const target = s.openTabs[idx];
+    if (!target) return;
+    if (target !== s.activeSessionId || s.centerTabFocus === "editor") {
+      void get().selectSession(target);
+    }
+  },
+
   /** Hard-delete a project; its sessions + messages cascade-delete in the DB.
    *  If it was active, fall back to the first remaining project. */
   deleteProject: async (id) => {
@@ -8893,6 +9000,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const ideActiveFileByProject = { ...s.ideActiveFileByProject };
       const ideFileViewModeByProject = { ...s.ideFileViewModeByProject };
       const ideExpandedDirsByProject = { ...s.ideExpandedDirsByProject };
+      const mdAnnotationsByProject = { ...s.mdAnnotationsByProject };
       const gitDiffByProject = { ...s.gitDiffByProject };
       const navBackByProject = { ...s.navBackByProject };
       const navForwardByProject = { ...s.navForwardByProject };
@@ -8900,6 +9008,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       delete ideActiveFileByProject[id];
       delete ideFileViewModeByProject[id];
       delete ideExpandedDirsByProject[id];
+      delete mdAnnotationsByProject[id];
       delete gitDiffByProject[id];
       delete navBackByProject[id];
       delete navForwardByProject[id];
@@ -8926,7 +9035,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         return {
           projects, sessionsByProject, archivedSessionsByProject: archivedByProject,
           sessionsTotalByProject: totalByProject, sessionsHasMoreByProject: hasMoreByProject,
-          ideOpenFilesByProject, ideActiveFileByProject, ideFileViewModeByProject, ideExpandedDirsByProject, gitDiffByProject,
+          ideOpenFilesByProject, ideActiveFileByProject, ideFileViewModeByProject, ideExpandedDirsByProject, mdAnnotationsByProject, gitDiffByProject,
           navBackByProject, navForwardByProject,
           openTabs, activeSessionId,
           ...(switchedSess ? buildSessionConfigPatch(s, switchedSess) : {}),
@@ -8945,7 +9054,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         archivedSessionsByProject: archivedByProject,
         sessionsTotalByProject: totalByProject,
         sessionsHasMoreByProject: hasMoreByProject,
-        ideOpenFilesByProject, ideActiveFileByProject, ideFileViewModeByProject, ideExpandedDirsByProject, gitDiffByProject,
+        ideOpenFilesByProject, ideActiveFileByProject, ideFileViewModeByProject, ideExpandedDirsByProject, mdAnnotationsByProject, gitDiffByProject,
         navBackByProject, navForwardByProject,
         activeProjectId: next?.id ?? null,
         sessions: nextSessions,
@@ -8954,6 +9063,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         ...(nextSession ? buildSessionConfigPatch(s, nextSession) : {}),
       };
     });
+    persistMdAnnotations(get);
   },
 
   /** Set a project's archived flag (soft-delete; restorable from the archived view). */
@@ -14050,6 +14160,153 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return { chatElementQueueBySession: rest };
     });
     return queued;
+  },
+
+  enqueueChatAnnotations: (annotations) => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId || annotations.length === 0) return;
+    set((s) => {
+      const prev = s.chatAnnotationQueueBySession[sessionId] ?? [];
+      return {
+        chatAnnotationQueueBySession: {
+          ...s.chatAnnotationQueueBySession,
+          [sessionId]: [...prev, annotations],
+        },
+      };
+    });
+  },
+
+  drainChatAnnotationQueue: (sessionIdArg?: string) => {
+    const sessionId = sessionIdArg ?? get().activeSessionId;
+    if (!sessionId) return [];
+    const queued = get().chatAnnotationQueueBySession[sessionId];
+    if (!queued || queued.length === 0) return [];
+    set((s) => {
+      const { [sessionId]: _drop, ...rest } = s.chatAnnotationQueueBySession;
+      return { chatAnnotationQueueBySession: rest };
+    });
+    return queued;
+  },
+
+  addMdAnnotation: (filePath, anchor, comment) => {
+    const pid = get().activeProjectId;
+    if (!pid || !comment.trim()) return null;
+    const item = createMdAnnotation(filePath, anchor, comment);
+    set((s) => {
+      const prev = s.mdAnnotationsByProject[pid] ?? [];
+      return {
+        mdAnnotationsByProject: {
+          ...s.mdAnnotationsByProject,
+          [pid]: [...prev, item],
+        },
+      };
+    });
+    persistMdAnnotations(get);
+    return item;
+  },
+
+  updateMdAnnotation: (id, patch) => {
+    const pid = get().activeProjectId;
+    if (!pid) return;
+    set((s) => {
+      const prev = s.mdAnnotationsByProject[pid];
+      if (!prev) return s;
+      const next = prev.map((a) =>
+        a.id === id
+          ? {
+              ...a,
+              ...(patch.comment !== undefined ? { comment: patch.comment.trim() } : {}),
+              ...(patch.status !== undefined ? { status: patch.status } : {}),
+            }
+          : a,
+      );
+      return {
+        mdAnnotationsByProject: {
+          ...s.mdAnnotationsByProject,
+          [pid]: next,
+        },
+      };
+    });
+    persistMdAnnotations(get);
+  },
+
+  removeMdAnnotation: (id) => {
+    const pid = get().activeProjectId;
+    if (!pid) return;
+    set((s) => {
+      const prev = s.mdAnnotationsByProject[pid];
+      if (!prev) return s;
+      const next = prev.filter((a) => a.id !== id);
+      const map = { ...s.mdAnnotationsByProject };
+      if (next.length > 0) map[pid] = next;
+      else delete map[pid];
+      return { mdAnnotationsByProject: map };
+    });
+    persistMdAnnotations(get);
+  },
+
+  clearMdAnnotations: (opts) => {
+    const pid = get().activeProjectId;
+    if (!pid) return;
+    set((s) => {
+      const prev = s.mdAnnotationsByProject[pid];
+      if (!prev) return s;
+      const next = prev.filter((a) => {
+        if (opts?.filePath && a.filePath !== opts.filePath) return true;
+        if (opts?.onlyResolved) return a.status === "draft";
+        return false;
+      });
+      const map = { ...s.mdAnnotationsByProject };
+      if (next.length > 0) map[pid] = next;
+      else delete map[pid];
+      return { mdAnnotationsByProject: map };
+    });
+    persistMdAnnotations(get);
+  },
+
+  markMdAnnotationsStatus: (ids, status) => {
+    const pid = get().activeProjectId;
+    if (!pid || ids.length === 0) return;
+    const idSet = new Set(ids);
+    let changed = false;
+    set((s) => {
+      const prev = s.mdAnnotationsByProject[pid];
+      if (!prev) return s;
+      const next = prev.map((a) => {
+        if (!idSet.has(a.id) || a.status === status) return a;
+        changed = true;
+        return { ...a, status };
+      });
+      if (!changed) return s;
+      return {
+        mdAnnotationsByProject: {
+          ...s.mdAnnotationsByProject,
+          [pid]: next,
+        },
+      };
+    });
+    if (changed) persistMdAnnotations(get);
+  },
+
+  jumpToMdAnnotation: (filePath, annotationId) => {
+    const nonce = Date.now() + Math.random();
+    set({ pendingAnnotationJump: { filePath, annotationId, nonce } });
+    get().openFileInIde(filePath);
+    get().setIdeFileViewMode(filePath, "preview");
+  },
+
+  clearPendingAnnotationJump: (nonce) => {
+    if (get().pendingAnnotationJump?.nonce === nonce) {
+      set({ pendingAnnotationJump: null });
+    }
+  },
+
+  setMdAnnotationRailOpen: (open) => {
+    set({ mdAnnotationRailOpen: open });
+  },
+
+  toggleMdAnnotationRail: () => {
+    set((s) => ({ mdAnnotationRailOpen: !s.mdAnnotationRailOpen }));
   },
 
   enqueuePrompt: (sessionId, item) => {

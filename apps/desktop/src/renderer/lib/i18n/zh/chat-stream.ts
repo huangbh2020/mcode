@@ -7,6 +7,9 @@ export const zh = {
   "chatStream.timeline.current": "当前",
   "chatStream.timeline.noText": "(无文本内容)",
   "chatStream.timeline.attachmentLine": "[附件] {text}",
+  "chatStream.timeline.outlineTitle": "对话目录",
+  "chatStream.timeline.filterAll": "全部",
+  "chatStream.timeline.filterBookmarks": "书签",
 
   // ── MessageRow: user prompt overflow (5-line collapse) ──
   "chatStream.userMsg.expand": "展开",
@@ -29,6 +32,13 @@ export const zh = {
   "chatStream.thinkingOnly": "已完成思考",
   "chatStream.repliedAt": "已回复",
   "chatStream.tokensUsed": "{n} tokens",
+  "chatStream.tokenDetail.title": "本轮 Token 消耗",
+  "chatStream.tokenDetail.input": "输入",
+  "chatStream.tokenDetail.output": "输出",
+  "chatStream.tokenDetail.cacheRead": "缓存读取",
+  "chatStream.tokenDetail.cacheWrite": "缓存写入",
+  "chatStream.tokenDetail.subagent": "子代理",
+  "chatStream.tokenDetail.total": "合计",
   "chatStream.filesChangedShort": "{n} 文件",
   "chatStream.drawer.copyCmd": "复制命令",
   "chatStream.drawer.copyContent": "复制内容",

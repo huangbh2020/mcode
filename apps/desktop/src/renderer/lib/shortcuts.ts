@@ -33,6 +33,14 @@ export const DEFAULT_SHORTCUTS: ShortcutBindings = {
   "files.search": { key: "f", cmd: true, shift: true, alt: false },
   "view.settings": { key: ",", cmd: true, shift: false, alt: false },
   "session.new": { key: "n", cmd: true, shift: false, alt: false },
+  "session.prev-tab": { key: "arrowleft", cmd: false, shift: false, alt: true },
+  "session.next-tab": { key: "arrowright", cmd: false, shift: false, alt: true },
+  ...Object.fromEntries(
+    Array.from({ length: 9 }, (_, i) => [
+      `session.tab-${i + 1}`,
+      { key: String(i + 1), cmd: true, shift: false, alt: false },
+    ]),
+  ),
   "layout.toggle-left": { key: "b", cmd: true, shift: false, alt: false },
   "layout.toggle-right": { key: "b", cmd: true, shift: true, alt: false },
   "layout.toggle-bottom-terminal": { key: "`", cmd: true, shift: false, alt: false },
@@ -47,6 +55,30 @@ export const DEFAULT_SHORTCUTS: ShortcutBindings = {
   "editor.nav-back": { key: "arrowleft", cmd: false, shift: false, alt: true },
   "editor.nav-forward": { key: "arrowright", cmd: false, shift: false, alt: true },
 };
+
+/**
+ * Shortcut scope used to resolve chords shared between mutually exclusive
+ * contexts (e.g. Alt+←/→ switching session tabs in chat context vs.
+ * navigating editor history inside an editor). `"global"` conflicts with all
+ * scopes; distinct non-global scopes (e.g. `"session"` vs. `"editor"`) may
+ * share the same chord without conflict.
+ */
+export type ShortcutScope = "global" | "session" | "editor";
+
+const COMMAND_SCOPES: Record<string, ShortcutScope> = {
+  "session.prev-tab": "session",
+  "session.next-tab": "session",
+  "editor.nav-back": "editor",
+  "editor.nav-forward": "editor",
+};
+
+export function getCommandShortcutScope(commandId: string): ShortcutScope {
+  return COMMAND_SCOPES[commandId] ?? "global";
+}
+
+export function areScopesDisjoint(a: ShortcutScope, b: ShortcutScope): boolean {
+  return a !== "global" && b !== "global" && a !== b;
+}
 
 /**
  * Resolve the *effective* binding for a command: the user's override if any,
@@ -271,35 +303,59 @@ export function shouldDispatchInEditable(a: Accelerator): boolean {
 }
 
 /**
- * Find the commandId whose effective binding matches a keydown event.
- * Returns the first match (conflicts are prevented at record time, so at
- * most one command binds any given chord). Scans the effective map produced
- * by `resolveAllShortcuts`.
+ * Find every commandId whose effective binding matches a keydown event.
+ * Multiple commands may share a chord when they belong to disjoint scopes
+ * (e.g. `"session"` vs. `"editor"`).
+ */
+export function findMatchingCommands(
+  e: KeyboardEvent,
+  effective: Record<string, Accelerator>,
+): string[] {
+  const matches: string[] = [];
+  for (const [id, accel] of Object.entries(effective)) {
+    if (matchAccelerator(e, accel)) matches.push(id);
+  }
+  return matches;
+}
+
+/**
+ * Find the first commandId whose effective binding matches a keydown event.
  */
 export function findMatchingCommand(
   e: KeyboardEvent,
   effective: Record<string, Accelerator>,
 ): string | null {
-  for (const [id, accel] of Object.entries(effective)) {
-    if (matchAccelerator(e, accel)) return id;
-  }
-  return null;
+  return findMatchingCommands(e, effective)[0] ?? null;
 }
 
 /**
- * Detect a conflict: does `accel` collide with any *other* command's
- * effective binding? Returns the colliding commandId, or null if free.
+ * Detect conflicts: returns every *other* commandId whose effective binding
+ * equals `accel` and whose shortcut scope is not disjoint from `exceptCommandId`.
  * Used by the recorder to warn before overwriting.
+ */
+export function findConflicts(
+  accel: Accelerator,
+  exceptCommandId: string,
+  effective: Record<string, Accelerator>,
+): string[] {
+  const target = acceleratorToString(accel);
+  const exceptScope = getCommandShortcutScope(exceptCommandId);
+  const conflicts: string[] = [];
+  for (const [id, a] of Object.entries(effective)) {
+    if (id === exceptCommandId) continue;
+    if (areScopesDisjoint(exceptScope, getCommandShortcutScope(id))) continue;
+    if (acceleratorToString(a) === target) conflicts.push(id);
+  }
+  return conflicts;
+}
+
+/**
+ * Detect a conflict: returns the first colliding commandId, or null if free.
  */
 export function findConflict(
   accel: Accelerator,
   exceptCommandId: string,
   effective: Record<string, Accelerator>,
 ): string | null {
-  const target = acceleratorToString(accel);
-  for (const [id, a] of Object.entries(effective)) {
-    if (id === exceptCommandId) continue;
-    if (acceleratorToString(a) === target) return id;
-  }
-  return null;
+  return findConflicts(accel, exceptCommandId, effective)[0] ?? null;
 }

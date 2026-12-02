@@ -830,6 +830,13 @@ export const UI_IDE_ACTIVE_FILE_SETTING_KEY = "ui.ideActiveFile";
 export const UI_IDE_EXPANDED_DIRS_SETTING_KEY = "ui.ideExpandedDirs";
 
 /**
+ * Setting key under which per-project Markdown preview review annotations are
+ * persisted. Value is a JSON-encoded `Record<projectId, MdAnnotation[]>`.
+ * Kept strictly in app settings so `.md` source files are never polluted.
+ */
+export const UI_IDE_MD_ANNOTATIONS_SETTING_KEY = "ui.ideMdAnnotations";
+
+/**
  * Setting key under which the IDE editor's open-mode preference is persisted.
  *  - "tabs"    (default): each opened file accumulates as a tab in the editor
  *               area; the user can have several files open and switch between

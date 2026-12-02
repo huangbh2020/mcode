@@ -1,0 +1,1504 @@
+<!doctype html>
+<html lang="zh-CN" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mcode · Markdown 边注审阅系统 — 交互设计稿</title>
+  <style>
+    :root {
+      --bg-app: #f3f5f9;
+      --bg-surface: #ffffff;
+      --bg-muted: #f0f2f6;
+      --bg-card: #f9fafc;
+      --bg-card-hover: #f3f5fa;
+      --bg-pill: rgba(255, 255, 255, 0.85);
+      --border: #dce0e8;
+      --border-strong: #c8ceda;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-subtle: #64748b;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.12);
+      --amber: #d97706;
+      --amber-bg: rgba(245, 158, 11, 0.16);
+      --amber-line: rgba(217, 119, 6, 0.72);
+      --sky: #0284c7;
+      --sky-bg: rgba(14, 165, 233, 0.14);
+      --sky-line: rgba(2, 132, 199, 0.65);
+      --emerald: #059669;
+      --emerald-bg: rgba(16, 185, 129, 0.14);
+      --emerald-line: rgba(5, 150, 105, 0.65);
+      --danger: #dc2626;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 8px 24px -6px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.04);
+      --shadow-lg: 0 18px 40px -12px rgba(15, 23, 42, 0.18), 0 4px 12px rgba(15, 23, 42, 0.06);
+      --code-bg: #f4f6fa;
+      --rail-bg: #fafbfd;
+    }
+
+    html.dark {
+      --bg-app: #111318;
+      --bg-surface: #181b22;
+      --bg-muted: #1e222b;
+      --bg-card: #1f242e;
+      --bg-card-hover: #252b37;
+      --bg-pill: rgba(28, 32, 41, 0.82);
+      --border: #2a2f3b;
+      --border-strong: #394050;
+      --text: #e8eaef;
+      --text-muted: #b4bac6;
+      --text-subtle: #828a99;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --amber: #fbbf24;
+      --amber-bg: rgba(251, 191, 36, 0.16);
+      --amber-line: rgba(251, 191, 36, 0.72);
+      --sky: #38bdf8;
+      --sky-bg: rgba(56, 189, 248, 0.14);
+      --sky-line: rgba(56, 189, 248, 0.65);
+      --emerald: #34d399;
+      --emerald-bg: rgba(52, 211, 153, 0.14);
+      --emerald-line: rgba(52, 211, 153, 0.65);
+      --danger: #f87171;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+      --shadow-md: 0 10px 28px -6px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.25);
+      --shadow-lg: 0 24px 48px -12px rgba(0, 0, 0, 0.65), 0 6px 16px rgba(0, 0, 0, 0.35);
+      --code-bg: #13161c;
+      --rail-bg: #14171d;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg-app);
+      color: var(--text);
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ── Design Showcase Top Bar ── */
+    .showcase-bar {
+      height: 44px;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-muted);
+      flex-shrink: 0;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+    .brand-badge {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+    }
+    .showcase-tip {
+      font-size: 11px;
+      color: var(--text-subtle);
+    }
+    .showcase-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-ghost {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-muted);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 140ms ease;
+    }
+    .btn-ghost:hover {
+      border-color: var(--border-strong);
+      color: var(--text);
+      background: var(--bg-card-hover);
+    }
+    .btn-ghost.active {
+      border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    /* ── App Shell (Simulated IDE Workspace) ── */
+    .workspace {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 1fr 340px;
+      gap: 0;
+      background: var(--bg-surface);
+    }
+    @media (max-width: 1040px) {
+      .workspace { grid-template-columns: 1fr; }
+      .chat-mockup { display: none !important; }
+    }
+
+    /* ── Center Editor Column ── */
+    .editor-pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      border-right: 1px solid var(--border);
+      background: var(--bg-surface);
+      position: relative;
+    }
+
+    /* Tabs + Toolbar */
+    .editor-tabs {
+      height: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-muted);
+      flex-shrink: 0;
+      gap: 8px;
+    }
+    .tab-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+    .file-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      color: var(--text-subtle);
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 140ms ease;
+      user-select: none;
+    }
+    .file-tab:hover { color: var(--text); background: color-mix(in srgb, var(--bg-surface) 50%, transparent); }
+    .file-tab.active {
+      background: var(--bg-surface);
+      color: var(--text);
+      border-color: var(--border);
+      font-weight: 500;
+      box-shadow: var(--shadow-sm);
+    }
+    .tab-dot {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      background: var(--amber-bg);
+      color: var(--amber);
+    }
+
+    /* Top-right Review Hub Pill (Replaces ordinary bottom bar!) */
+    .review-hub-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 27px;
+      padding: 2px 3px 2px 9px;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+      flex-shrink: 0;
+    }
+    .hub-status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--amber);
+      box-shadow: 0 0 0 3px var(--amber-bg);
+    }
+    .hub-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      padding: 0 4px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .hub-label strong { color: var(--text); font-weight: 600; }
+    .hub-sep { width: 1px; height: 12px; background: var(--border); margin: 0 2px; }
+    .hub-toggle {
+      height: 21px;
+      padding: 0 7px;
+      border-radius: 999px;
+      border: none;
+      background: transparent;
+      color: var(--text-subtle);
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 120ms ease;
+    }
+    .hub-toggle:hover { color: var(--text); background: var(--bg-muted); }
+    .hub-toggle.active { color: var(--text); background: var(--bg-muted); font-weight: 500; }
+    .hub-cta {
+      height: 21px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: none;
+      background: var(--accent);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: transform 100ms ease, opacity 140ms ease;
+    }
+    html.dark .hub-cta { color: #08121a; }
+    .hub-cta:hover { opacity: 0.92; }
+    .hub-cta:active { transform: scale(0.97); }
+    .hub-cta:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    /* ── Main Split Stage: Centered Document + Right Marginalia Rail ── */
+    .stage {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Document Canvas */
+    .doc-scroll {
+      flex: 1;
+      min-width: 0;
+      overflow-y: auto;
+      padding: 36px 40px 80px;
+      scroll-behavior: smooth;
+      position: relative;
+    }
+    .doc-paper {
+      max-width: 680px;
+      margin: 0 auto;
+      line-height: 1.75;
+      color: var(--text);
+      font-size: 14px;
+    }
+    .doc-meta-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-subtle);
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: var(--bg-muted);
+      margin-bottom: 16px;
+    }
+    .doc-paper h1 {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.3;
+      margin-bottom: 18px;
+    }
+    .doc-paper h2 {
+      font-size: 16px;
+      font-weight: 650;
+      margin: 28px 0 10px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .doc-paper p {
+      margin-bottom: 14px;
+      color: var(--text-muted);
+    }
+    .doc-paper ul {
+      margin: 0 0 16px 20px;
+      color: var(--text-muted);
+    }
+    .doc-paper li { margin-bottom: 6px; }
+    .doc-paper code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .doc-paper pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.6;
+      overflow-x: auto;
+      margin: 14px 0 18px;
+      color: var(--text-muted);
+    }
+
+    /* Inline Annotated Highlight (Editorial style with superscript index badge) */
+    mark.ann-mark {
+      position: relative;
+      background: var(--amber-bg);
+      color: inherit;
+      border-bottom: 2px solid var(--amber-line);
+      border-radius: 3px;
+      padding: 1px 2px;
+      cursor: pointer;
+      transition: background 150ms ease, box-shadow 150ms ease;
+    }
+    mark.ann-mark[data-status="submitted"] {
+      background: var(--sky-bg);
+      border-bottom-color: var(--sky-line);
+    }
+    mark.ann-mark[data-status="changed"] {
+      background: var(--emerald-bg);
+      border-bottom-color: var(--emerald-line);
+    }
+    mark.ann-mark.is-hovered,
+    mark.ann-mark.is-active {
+      background: color-mix(in srgb, var(--amber) 28%, transparent);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--amber) 35%, transparent);
+    }
+    mark.ann-mark[data-status="submitted"].is-hovered,
+    mark.ann-mark[data-status="submitted"].is-active {
+      background: color-mix(in srgb, var(--sky) 25%, transparent);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--sky) 35%, transparent);
+    }
+    .ann-sup {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 15px;
+      height: 15px;
+      padding: 0 4px;
+      margin-left: 2px;
+      border-radius: 999px;
+      font-size: 9.5px;
+      font-weight: 700;
+      vertical-align: super;
+      line-height: 1;
+      background: var(--amber);
+      color: #fff;
+      user-select: none;
+    }
+    html.dark .ann-sup { color: #181305; }
+    mark.ann-mark[data-status="submitted"] .ann-sup { background: var(--sky); }
+    mark.ann-mark[data-status="changed"] .ann-sup { background: var(--emerald); }
+
+    /* Collapsed Mode: Mini Gutter Anchor Dots on right edge of reading canvas */
+    .gutter-dots {
+      position: absolute;
+      right: 12px;
+      top: 56px;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 10;
+    }
+    .stage.rail-collapsed .gutter-dots { display: flex; }
+    .gutter-dot-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-pill);
+      backdrop-filter: blur(8px);
+      color: var(--amber);
+      font-size: 10.5px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 140ms ease;
+    }
+    .gutter-dot-btn:hover { transform: scale(1.1); border-color: var(--amber); }
+
+    /* ── Right Marginalia Rail (The Hero Design Upgrade!) ── */
+    .marginalia-rail {
+      width: 308px;
+      flex-shrink: 0;
+      border-left: 1px solid var(--border);
+      background: var(--rail-bg);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+    }
+    .stage.rail-collapsed .marginalia-rail {
+      width: 0;
+      border-left-color: transparent;
+      opacity: 0;
+      overflow: hidden;
+    }
+
+    /* Rail Header with Segmented Scope Switch */
+    .rail-header {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .rail-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .rail-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .segmented {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      padding: 2px;
+      border-radius: 8px;
+      background: var(--bg-muted);
+      border: 1px solid var(--border);
+    }
+    .seg-btn {
+      height: 24px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-subtle);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 140ms ease;
+    }
+    .seg-btn.active {
+      background: var(--bg-surface);
+      color: var(--text);
+      box-shadow: var(--shadow-sm);
+    }
+
+    /* Cards List inside Marginalia Rail */
+    .rail-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .file-group-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--text-subtle);
+      padding: 4px 2px 2px;
+      letter-spacing: 0.02em;
+    }
+    .file-group-badge {
+      font-size: 9.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    /* Individual Marginalia Card */
+    .m-card {
+      position: relative;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      padding: 10px 11px;
+      cursor: pointer;
+      transition: all 160ms ease;
+      box-shadow: var(--shadow-sm);
+    }
+    .m-card::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 10px;
+      bottom: 10px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--amber);
+    }
+    .m-card[data-status="submitted"]::before { background: var(--sky); }
+    .m-card[data-status="changed"]::before { background: var(--emerald); }
+
+    .m-card:hover,
+    .m-card.is-hovered {
+      border-color: var(--border-strong);
+      background: var(--bg-card-hover);
+      transform: translateX(-2px);
+      box-shadow: var(--shadow-md);
+    }
+    .m-card.is-active {
+      border-color: color-mix(in srgb, var(--amber) 60%, transparent);
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--amber) 35%, transparent), var(--shadow-md);
+    }
+
+    .m-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .m-card-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .m-idx {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 17px;
+      height: 17px;
+      padding: 0 5px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      background: var(--amber-bg);
+      color: var(--amber);
+    }
+    .m-card[data-status="submitted"] .m-idx { background: var(--sky-bg); color: var(--sky); }
+    .m-card[data-status="changed"] .m-idx { background: var(--emerald-bg); color: var(--emerald); }
+
+    .m-loc {
+      font-size: 10.5px;
+      font-family: ui-monospace, monospace;
+      color: var(--text-subtle);
+      truncate: ellipsis;
+    }
+    .m-status-tag {
+      font-size: 10px;
+      font-weight: 500;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--amber-bg);
+      color: var(--amber);
+    }
+    .m-card[data-status="submitted"] .m-status-tag { background: var(--sky-bg); color: var(--sky); }
+    .m-card[data-status="changed"] .m-status-tag { background: var(--emerald-bg); color: var(--emerald); }
+
+    .m-quote {
+      font-size: 11px;
+      color: var(--text-subtle);
+      border-left: 2px solid var(--border-strong);
+      padding-left: 7px;
+      margin-bottom: 7px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      font-style: italic;
+    }
+    .m-comment {
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--text);
+      word-break: break-word;
+    }
+    .m-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 4px;
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px dashed var(--border);
+      opacity: 0.72;
+      transition: opacity 140ms ease;
+    }
+    .m-card:hover .m-actions { opacity: 1; }
+    .m-act-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-subtle);
+      font-size: 10.5px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .m-act-btn:hover { background: var(--bg-muted); color: var(--text); }
+    .m-act-btn.danger:hover { color: var(--danger); background: rgba(239, 68, 68, 0.1); }
+
+    /* Rail Footer (Subtle Global Action) */
+    .rail-footer {
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .btn-primary-full {
+      flex: 1;
+      height: 32px;
+      border: none;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 30%, transparent);
+      transition: all 140ms ease;
+    }
+    html.dark .btn-primary-full { color: #08121a; }
+    .btn-primary-full:hover { filter: brightness(1.06); transform: translateY(-0.5px); }
+    .btn-primary-full:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+
+    /* ── Simulated Mcode Chat Pane (Right Column) ── */
+    .chat-mockup {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--bg-surface);
+    }
+    .chat-header {
+      height: 36px;
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+    .chat-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .msg-ai {
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: var(--text-muted);
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+    }
+    .msg-user {
+      align-self: flex-end;
+      max-width: 90%;
+      font-size: 12.5px;
+      line-height: 1.5;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: var(--accent-soft);
+      border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+      color: var(--text);
+    }
+    .composer-box {
+      margin: 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      padding: 10px;
+      box-shadow: var(--shadow-sm);
+    }
+    .composer-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .composer-tags:empty { display: none; }
+    .tag-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: 7px;
+      border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+      background: var(--amber-bg);
+      color: var(--text);
+      font-size: 11px;
+      cursor: pointer;
+      animation: popIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes popIn {
+      from { opacity: 0; transform: scale(0.92) translateY(4px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .composer-input {
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      resize: none;
+      outline: none;
+      min-height: 44px;
+    }
+    .composer-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 6px;
+      font-size: 10.5px;
+      color: var(--text-subtle);
+    }
+    .send-btn {
+      height: 26px;
+      padding: 0 12px;
+      border-radius: 7px;
+      border: none;
+      background: var(--accent);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    html.dark .send-btn { color: #08121a; }
+
+    /* ── Selection Floating Bar & Inline Annotation Popover ── */
+    .sel-bar {
+      position: fixed;
+      z-index: 60;
+      display: none;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-pill);
+      backdrop-filter: blur(12px);
+      box-shadow: var(--shadow-lg);
+      transform: translateX(-50%);
+      animation: popIn 120ms ease-out;
+    }
+    .sel-bar button {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .sel-bar button:hover { background: var(--bg-muted); color: var(--text); }
+    .sel-bar button.primary { color: var(--amber); font-weight: 600; }
+
+    .inline-popover {
+      position: fixed;
+      z-index: 70;
+      width: 316px;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-pill);
+      backdrop-filter: blur(16px);
+      box-shadow: var(--shadow-lg);
+      animation: popIn 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .pop-quote {
+      font-size: 11px;
+      color: var(--text-subtle);
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: var(--bg-muted);
+      border-left: 2px solid var(--amber);
+      font-style: italic;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .pop-textarea {
+      width: 100%;
+      min-height: 68px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      padding: 8px 10px;
+      resize: none;
+      outline: none;
+    }
+    .pop-textarea:focus { border-color: var(--accent); }
+    .pop-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .kbd {
+      font-size: 10px;
+      color: var(--text-subtle);
+      font-family: ui-monospace, monospace;
+    }
+
+    /* Tag content modal preview */
+    .tag-preview-box {
+      display: none;
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--code-bg);
+      font-family: ui-monospace, monospace;
+      font-size: 10.5px;
+      line-height: 1.5;
+      color: var(--text-muted);
+      max-height: 150px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+    .tag-preview-box.open { display: block; }
+  </style>
+</head>
+<body>
+  <!-- Showcase Header -->
+  <header class="showcase-bar">
+    <div class="brand">
+      <span>Mcode · 文档批注系统重设计</span>
+      <span class="brand-badge">Marginalia Edge-Rail 设计稿</span>
+      <span class="showcase-tip">提示：可直接在左侧文档<strong>鼠标划选文字</strong>体验「原位添加批注」，也可切换文件或折叠边注轨道</span>
+    </div>
+    <div class="showcase-controls">
+      <button class="btn-ghost" id="toggleThemeBtn">☀️ 切换亮色 / 暗色</button>
+      <button class="btn-ghost active" id="toggleRailShowcaseBtn">◫ 边注轨道：展开</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left/Center: Document Editor & Marginalia System -->
+    <section class="editor-pane">
+      <!-- File Tabs + Floating Review Hub Pill -->
+      <div class="editor-tabs">
+        <div class="tab-group" id="fileTabs">
+          <div class="file-tab active" data-file="docs/architecture.md">
+            <span>📄 architecture.md</span>
+            <span class="tab-dot" id="tabCountA">2</span>
+          </div>
+          <div class="file-tab" data-file="docs/api-spec.md">
+            <span>📄 api-spec.md</span>
+            <span class="tab-dot" id="tabCountB">1</span>
+          </div>
+        </div>
+
+        <!-- Designer Hub Pill replacing bottom bar -->
+        <div class="review-hub-pill">
+          <span class="hub-status-dot"></span>
+          <span class="hub-label" id="hubSummaryText">
+            <strong>3</strong> 待发送 · 2 文件
+          </span>
+          <span class="hub-sep"></span>
+          <button class="hub-toggle active" id="pillToggleRailBtn" title="展开/收起右侧边注轨道">
+            边注面板
+          </button>
+          <button class="hub-cta" id="hubInjectBtn">
+            <span>注入对话</span>
+            <span>→</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Stage: Reading Canvas + Marginalia Rail -->
+      <div class="stage" id="editorStage">
+        <div class="doc-scroll" id="docScroll">
+          <article class="doc-paper" id="docContent">
+            <!-- Dynamically rendered based on active file -->
+          </article>
+        </div>
+
+        <!-- Collapsed mode right-edge anchor dots -->
+        <div class="gutter-dots" id="gutterDots" title="点击展开边注并定位"></div>
+
+        <!-- Right Marginalia Rail -->
+        <aside class="marginalia-rail" id="marginaliaRail">
+          <div class="rail-header">
+            <div class="rail-title-row">
+              <span class="rail-title">
+                <span style="color: var(--amber)">✦</span>
+                <span>文档批注轨道</span>
+              </span>
+              <button class="m-act-btn" id="clearSentBtn" style="display:none">清理已发送</button>
+            </div>
+            <div class="segmented">
+              <button class="seg-btn active" data-scope="file" id="scopeFileBtn">本文件 (2)</button>
+              <button class="seg-btn" data-scope="all" id="scopeAllBtn">全部文件 (3)</button>
+            </div>
+          </div>
+
+          <div class="rail-body" id="railBody">
+            <!-- Marginalia Cards injected here -->
+          </div>
+
+          <div class="rail-footer">
+            <button class="btn-primary-full" id="railInjectBtn">
+              <span>✦ 添加到当前对话 (3)</span>
+            </button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Right: Simulated Mcode Chat Composer (Showing Way A handoff) -->
+    <aside class="chat-mockup">
+      <div class="chat-header">
+        <span>💬 当前 Claude 会话</span>
+        <span style="font-size: 10.5px; color: var(--text-subtle)">Way A · 注入输入区</span>
+      </div>
+      <div class="chat-stream" id="chatStream">
+        <div class="msg-ai">
+          已为您生成 <code style="font-size:11px">docs/architecture.md</code> 与 <code style="font-size:11px">docs/api-spec.md</code>。您可以在左侧预览中随时划选添加批注，攒够后一次性发给我修改。
+        </div>
+      </div>
+      <div class="composer-box">
+        <div class="composer-tags" id="composerTags"></div>
+        <div class="tag-preview-box" id="tagPreviewBox"></div>
+        <textarea class="composer-input" id="composerInput" placeholder="补充整体要求（可选），例如：语气精简一些，保留原有代码示例…"></textarea>
+        <div class="composer-foot">
+          <span>Enter 发送 · 点击芯片预览详情</span>
+          <button class="send-btn" id="mockSendBtn">发送调整</button>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Selection Floating Action Pill -->
+  <div class="sel-bar" id="selBar">
+    <button id="selCopyBtn">复制</button>
+    <span style="width:1px;height:12px;background:var(--border)"></span>
+    <button class="primary" id="selAnnotateBtn">✦ 添加批注</button>
+  </div>
+
+  <!-- Inline New Annotation Popover -->
+  <div class="inline-popover" id="inlinePopover">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <span style="font-size:11.5px;font-weight:600;display:flex;align-items:center;gap:5px">
+        <span style="color:var(--amber)">✦</span> 新建批注
+      </span>
+      <button class="m-act-btn" id="popCloseBtn">✕</button>
+    </div>
+    <div class="pop-quote" id="popQuote"></div>
+    <textarea class="pop-textarea" id="popInput" placeholder="输入希望 AI 如何调整此处内容…"></textarea>
+    <div class="pop-foot">
+      <span class="kbd">Ctrl + Enter 保存</span>
+      <div style="display:flex;gap:6px">
+        <button class="btn-ghost" id="popCancelBtn" style="height:26px">取消</button>
+        <button class="send-btn" id="popSaveBtn">保存批注</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const DOCS = {
+      "docs/architecture.md": {
+        title: "异步消息队列与重试架构设计",
+        meta: "docs/architecture.md · 约 420 字",
+        html: `
+          <div class="doc-meta-chip">📄 docs/architecture.md · Markdown 预览</div>
+          <h1>异步消息队列与重试架构设计</h1>
+          <p>本文档描述 Mcode 后台任务调度器的核心数据流与故障恢复机制，旨在保证长耗时任务在断网或进程重启后仍可安全接续。</p>
+          <h2>1. 核心投递链路</h2>
+          <p>任务提交后首先写入本地 SQLite 持久化表，随后由调度协程拉取并投递到工作线程池。若遇到上游限流（HTTP 429），系统将采用固定 3 秒间隔重试最多 3 次。</p>
+          <ul>
+            <li><strong>幂等键校验</strong>：每个请求携带全局唯一的 <code>idempotency_key</code>，防止重复消费。</li>
+            <li><strong>死信隔离</strong>：超过最大重试次数的任务自动移入死信队列，并向桌面端推送通知。</li>
+          </ul>
+          <h2>2. 本地状态同步策略</h2>
+          <p>渲染进程通过 IPC 订阅主进程的事件流，并在内存中使用 Zustand Store 进行增量合入。为避免频繁重绘，所有流式文本块均经过 16ms 的批处理窗口。</p>
+          <pre>interface TaskDispatchPayload {
+  taskId: string;
+  retryCount: number;
+  timeoutMs: number;
+}</pre>
+        `
+      },
+      "docs/api-spec.md": {
+        title: "批注同步接口规范 (Draft)",
+        meta: "docs/api-spec.md · 约 280 字",
+        html: `
+          <div class="doc-meta-chip">📄 docs/api-spec.md · Markdown 预览</div>
+          <h1>批注同步接口规范 (Draft)</h1>
+          <p>用于在客户端与云端工作区之间同步文档审阅批注，保持源文件纯净不污染 Git 历史。</p>
+          <h2>1. 请求结构</h2>
+          <p>批量拉取指定项目下所有未解决的批注记录，客户端按创建时间倒序展示，并支持传入增量游标减少传输体积。</p>
+          <ul>
+            <li><code>projectId</code>：所属项目的唯一标识。</li>
+            <li><code>includeResolved</code>：是否包含已归档的历史批注，默认为 true。</li>
+          </ul>
+        `
+      }
+    };
+
+    let annotations = [
+      {
+        id: "a1",
+        filePath: "docs/architecture.md",
+        selectedText: "固定 3 秒间隔重试最多 3 次",
+        line: "L14",
+        heading: "## 1. 核心投递链路",
+        comment: "这里改成指数退避（如 1s / 2s / 4s + 随机抖动），并补充最大退避上限说明。",
+        status: "draft"
+      },
+      {
+        id: "a2",
+        filePath: "docs/architecture.md",
+        selectedText: "16ms 的批处理窗口",
+        line: "L23",
+        heading: "## 2. 本地状态同步策略",
+        comment: "明确说明是基于 requestAnimationFrame 对齐刷新帧，而非固定 setTimeout。",
+        status: "draft"
+      },
+      {
+        id: "a3",
+        filePath: "docs/api-spec.md",
+        selectedText: "默认为 true",
+        line: "L12",
+        heading: "## 1. 请求结构",
+        comment: "默认应该改为 false，只拉取活跃批注，减少首屏载荷。",
+        status: "draft"
+      }
+    ];
+
+    let activeFile = "docs/architecture.md";
+    let scope = "file"; // "file" | "all"
+    let railCollapsed = false;
+    let activeAnnId = null;
+    let hoveredAnnId = null;
+    let pendingSelection = null;
+    let stagedTag = null;
+
+    const docContentEl = document.getElementById("docContent");
+    const railBodyEl = document.getElementById("railBody");
+    const gutterDotsEl = document.getElementById("gutterDots");
+    const editorStageEl = document.getElementById("editorStage");
+    const selBarEl = document.getElementById("selBar");
+    const inlinePopoverEl = document.getElementById("inlinePopover");
+
+    function renderDocument() {
+      const doc = DOCS[activeFile];
+      docContentEl.innerHTML = doc.html;
+      applyHighlights();
+      renderGutterDots();
+    }
+
+    function applyHighlights() {
+      const fileAnns = annotations.filter(a => a.filePath === activeFile);
+      const walker = document.createTreeWalker(docContentEl, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      let n;
+      while ((n = walker.nextNode())) nodes.push(n);
+
+      fileAnns.forEach((ann, idx) => {
+        const num = idx + 1;
+        for (const textNode of nodes) {
+          if (!textNode.parentNode || textNode.parentElement.closest("mark")) continue;
+          const pos = textNode.nodeValue.indexOf(ann.selectedText);
+          if (pos === -1) continue;
+          const range = document.createRange();
+          range.setStart(textNode, pos);
+          range.setEnd(textNode, pos + ann.selectedText.length);
+          const mark = document.createElement("mark");
+          mark.className = "ann-mark";
+          mark.dataset.annId = ann.id;
+          mark.dataset.status = ann.status;
+          range.surroundContents(mark);
+          const sup = document.createElement("span");
+          sup.className = "ann-sup";
+          sup.textContent = String(num);
+          mark.appendChild(sup);
+          break;
+        }
+      });
+
+      docContentEl.querySelectorAll("mark.ann-mark").forEach(mark => {
+        mark.addEventListener("mouseenter", () => setHovered(mark.dataset.annId));
+        mark.addEventListener("mouseleave", () => setHovered(null));
+        mark.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const id = mark.dataset.annId;
+          setActive(id);
+          if (railCollapsed) setRailCollapsed(false);
+          const card = railBodyEl.querySelector(`[data-card-id="${id}"]`);
+          card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+      });
+    }
+
+    function renderGutterDots() {
+      const fileAnns = annotations.filter(a => a.filePath === activeFile);
+      gutterDotsEl.innerHTML = "";
+      fileAnns.forEach((ann, idx) => {
+        const btn = document.createElement("button");
+        btn.className = "gutter-dot-btn";
+        btn.textContent = String(idx + 1);
+        btn.title = ann.comment;
+        btn.onclick = () => {
+          setRailCollapsed(false);
+          setActive(ann.id);
+          scrollToMark(ann.id);
+        };
+        gutterDotsEl.appendChild(btn);
+      });
+    }
+
+    function renderRail() {
+      const fileAnns = annotations.filter(a => a.filePath === activeFile);
+      const drafts = annotations.filter(a => a.status === "draft");
+      const sentCount = annotations.filter(a => a.status !== "draft").length;
+      const filesWithDrafts = new Set(drafts.map(a => a.filePath)).size;
+
+      // Update badges & hub pill
+      document.getElementById("tabCountA").textContent = annotations.filter(a => a.filePath === "docs/architecture.md").length;
+      document.getElementById("tabCountB").textContent = annotations.filter(a => a.filePath === "docs/api-spec.md").length;
+      document.getElementById("scopeFileBtn").textContent = `本文件 (${fileAnns.length})`;
+      document.getElementById("scopeAllBtn").textContent = `全部文件 (${annotations.length})`;
+      document.getElementById("hubSummaryText").innerHTML = `<strong>${drafts.length}</strong> 待发送 · ${filesWithDrafts || 0} 文件`;
+      document.getElementById("hubInjectBtn").disabled = drafts.length === 0;
+      const railInjectBtn = document.getElementById("railInjectBtn");
+      railInjectBtn.disabled = drafts.length === 0;
+      railInjectBtn.innerHTML = `<span>✦ 添加到当前对话 (${drafts.length})</span>`;
+      document.getElementById("clearSentBtn").style.display = sentCount > 0 ? "inline-flex" : "none";
+
+      const visible = scope === "file" ? fileAnns : annotations;
+      railBodyEl.innerHTML = "";
+
+      if (visible.length === 0) {
+        railBodyEl.innerHTML = `
+          <div style="padding:36px 16px;text-align:center;color:var(--text-subtle);font-size:12px;line-height:1.7">
+            <div style="font-size:20px;margin-bottom:6px;opacity:.6">✦</div>
+            在左侧文档中划选任意段落<br/>即可在右侧添加批注便签
+          </div>`;
+        return;
+      }
+
+      const groups = new Map();
+      visible.forEach(a => {
+        if (!groups.has(a.filePath)) groups.set(a.filePath, []);
+        groups.get(a.filePath).push(a);
+      });
+
+      for (const [fp, list] of groups.entries()) {
+        if (scope === "all") {
+          const gHead = document.createElement("div");
+          gHead.className = "file-group-label";
+          gHead.innerHTML = `<span>📄 ${fp}</span>${fp === activeFile ? '<span class="file-group-badge">当前</span>' : ""}`;
+          railBodyEl.appendChild(gHead);
+        }
+
+        const fileIndexMap = new Map();
+        annotations.filter(a => a.filePath === fp).forEach((a, i) => fileIndexMap.set(a.id, i + 1));
+
+        list.forEach(ann => {
+          const card = document.createElement("div");
+          card.className = `m-card${ann.id === activeAnnId ? " is-active" : ""}${ann.id === hoveredAnnId ? " is-hovered" : ""}`;
+          card.dataset.cardId = ann.id;
+          card.dataset.status = ann.status;
+          const statusLabel = ann.status === "submitted" ? "已发送" : ann.status === "changed" ? "已变更" : "待发送";
+          card.innerHTML = `
+            <div class="m-card-head">
+              <div class="m-card-meta">
+                <span class="m-idx">${fileIndexMap.get(ann.id) ?? "•"}</span>
+                <span class="m-loc">${ann.line || "L?"}</span>
+              </div>
+              <span class="m-status-tag">${statusLabel}</span>
+            </div>
+            <div class="m-quote">“${escapeHtml(ann.selectedText)}”</div>
+            <div class="m-comment">${escapeHtml(ann.comment)}</div>
+            <div class="m-actions">
+              ${ann.status !== "draft" ? `<button class="m-act-btn" data-act="requeue">重新待发</button>` : ""}
+              <button class="m-act-btn danger" data-act="delete">移除</button>
+            </div>
+          `;
+          card.addEventListener("mouseenter", () => setHovered(ann.id));
+          card.addEventListener("mouseleave", () => setHovered(null));
+          card.addEventListener("click", (e) => {
+            const btn = e.target.closest("button");
+            if (btn) {
+              e.stopPropagation();
+              if (btn.dataset.act === "delete") {
+                annotations = annotations.filter(x => x.id !== ann.id);
+                refreshAll();
+              } else if (btn.dataset.act === "requeue") {
+                ann.status = "draft";
+                refreshAll();
+              }
+              return;
+            }
+            if (ann.filePath !== activeFile) {
+              switchFile(ann.filePath);
+            }
+            setActive(ann.id);
+            setTimeout(() => scrollToMark(ann.id), 40);
+          });
+          railBodyEl.appendChild(card);
+        });
+      }
+    }
+
+    function setHovered(id) {
+      hoveredAnnId = id;
+      docContentEl.querySelectorAll("mark.ann-mark").forEach(m => {
+        m.classList.toggle("is-hovered", m.dataset.annId === id);
+      });
+      railBodyEl.querySelectorAll(".m-card").forEach(c => {
+        c.classList.toggle("is-hovered", c.dataset.cardId === id);
+      });
+    }
+
+    function setActive(id) {
+      activeAnnId = id;
+      docContentEl.querySelectorAll("mark.ann-mark").forEach(m => {
+        m.classList.toggle("is-active", m.dataset.annId === id);
+      });
+      railBodyEl.querySelectorAll(".m-card").forEach(c => {
+        c.classList.toggle("is-active", c.dataset.cardId === id);
+      });
+    }
+
+    function scrollToMark(id) {
+      const mark = docContentEl.querySelector(`mark[data-ann-id="${id}"]`);
+      if (mark) mark.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+
+    function switchFile(fp) {
+      activeFile = fp;
+      document.querySelectorAll(".file-tab").forEach(t => {
+        t.classList.toggle("active", t.dataset.file === fp);
+      });
+      renderDocument();
+      renderRail();
+    }
+
+    function setRailCollapsed(collapsed) {
+      railCollapsed = collapsed;
+      editorStageEl.classList.toggle("rail-collapsed", collapsed);
+      document.getElementById("pillToggleRailBtn").classList.toggle("active", !collapsed);
+      document.getElementById("toggleRailShowcaseBtn").classList.toggle("active", !collapsed);
+      document.getElementById("toggleRailShowcaseBtn").textContent = collapsed ? "◫ 边注轨道：已收起" : "◫ 边注轨道：展开";
+    }
+
+    function refreshAll() {
+      renderDocument();
+      renderRail();
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    // Selection to Annotate flow
+    docContentEl.addEventListener("mouseup", () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+        selBarEl.style.display = "none";
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!docContentEl.contains(range.commonAncestorContainer)) return;
+      const rect = range.getBoundingClientRect();
+      pendingSelection = { text: sel.toString().trim(), rect };
+      selBarEl.style.left = `${Math.min(Math.max((rect.left + rect.right) / 2, 90), window.innerWidth - 90)}px`;
+      selBarEl.style.top = `${Math.max(8, rect.top - 42)}px`;
+      selBarEl.style.display = "flex";
+    });
+
+    document.addEventListener("mousedown", (e) => {
+      if (!selBarEl.contains(e.target)) selBarEl.style.display = "none";
+      if (!inlinePopoverEl.contains(e.target) && !selBarEl.contains(e.target)) {
+        inlinePopoverEl.style.display = "none";
+      }
+    });
+
+    document.getElementById("selCopyBtn").onclick = () => {
+      if (pendingSelection) navigator.clipboard?.writeText(pendingSelection.text);
+      selBarEl.style.display = "none";
+      window.getSelection()?.removeAllRanges();
+    };
+
+    document.getElementById("selAnnotateBtn").onclick = () => {
+      if (!pendingSelection) return;
+      const { text, rect } = pendingSelection;
+      selBarEl.style.display = "none";
+      window.getSelection()?.removeAllRanges();
+      document.getElementById("popQuote").textContent = `“${text}”`;
+      document.getElementById("popInput").value = "";
+      inlinePopoverEl.style.left = `${Math.min(Math.max(rect.left, 12), window.innerWidth - 332)}px`;
+      inlinePopoverEl.style.top = `${Math.min(rect.bottom + 10, window.innerHeight - 210)}px`;
+      inlinePopoverEl.style.display = "flex";
+      setTimeout(() => document.getElementById("popInput").focus(), 20);
+    };
+
+    function saveInlineAnnotation() {
+      const comment = document.getElementById("popInput").value.trim();
+      if (!comment || !pendingSelection) return;
+      const newAnn = {
+        id: "a_" + Date.now(),
+        filePath: activeFile,
+        selectedText: pendingSelection.text,
+        line: "L" + (10 + Math.floor(Math.random() * 25)),
+        heading: "当前章节",
+        comment,
+        status: "draft"
+      };
+      annotations.push(newAnn);
+      inlinePopoverEl.style.display = "none";
+      if (railCollapsed) setRailCollapsed(false);
+      activeAnnId = newAnn.id;
+      refreshAll();
+    }
+
+    document.getElementById("popSaveBtn").onclick = saveInlineAnnotation;
+    document.getElementById("popCancelBtn").onclick = () => { inlinePopoverEl.style.display = "none"; };
+    document.getElementById("popCloseBtn").onclick = () => { inlinePopoverEl.style.display = "none"; };
+    document.getElementById("popInput").addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        saveInlineAnnotation();
+      }
+    });
+
+    // Inject into simulated Composer
+    function injectToComposer() {
+      const drafts = annotations.filter(a => a.status === "draft");
+      if (drafts.length === 0) return;
+      const files = new Set(drafts.map(d => d.filePath)).size;
+      const lines = drafts.map((d, i) => `[批注 ${i + 1}] @${d.filePath} (${d.line})\n原文: "${d.selectedText}"\n意见: ${d.comment}`).join("\n\n");
+      stagedTag = { count: drafts.length, files, content: lines };
+      drafts.forEach(d => { d.status = "submitted"; });
+
+      const tagsEl = document.getElementById("composerTags");
+      const previewEl = document.getElementById("tagPreviewBox");
+      tagsEl.innerHTML = `
+        <span class="tag-chip" id="stagedChip">
+          <span style="color:var(--amber)">✦</span>
+          <span>${drafts.length} 条批注 (${files} 个文件)</span>
+          <span id="removeChipBtn" style="opacity:.7;padding:0 2px">✕</span>
+        </span>`;
+      previewEl.textContent = lines;
+      document.getElementById("stagedChip").onclick = (e) => {
+        if (e.target.id === "removeChipBtn") {
+          tagsEl.innerHTML = "";
+          previewEl.classList.remove("open");
+          stagedTag = null;
+          return;
+        }
+        previewEl.classList.toggle("open");
+      };
+      refreshAll();
+    }
+
+    document.getElementById("hubInjectBtn").onclick = injectToComposer;
+    document.getElementById("railInjectBtn").onclick = injectToComposer;
+    document.getElementById("clearSentBtn").onclick = () => {
+      annotations = annotations.filter(a => a.status === "draft");
+      refreshAll();
+    };
+
+    document.getElementById("mockSendBtn").onclick = () => {
+      const input = document.getElementById("composerInput");
+      const txt = input.value.trim();
+      if (!txt && !stagedTag) return;
+      const stream = document.getElementById("chatStream");
+      const userMsg = document.createElement("div");
+      userMsg.className = "msg-user";
+      userMsg.textContent = (stagedTag ? `[已附带 ${stagedTag.count} 条批注] ` : "") + (txt || "请按批注修改上述文档");
+      stream.appendChild(userMsg);
+      input.value = "";
+      document.getElementById("composerTags").innerHTML = "";
+      document.getElementById("tagPreviewBox").classList.remove("open");
+      stagedTag = null;
+      setTimeout(() => {
+        const aiMsg = document.createElement("div");
+        aiMsg.className = "msg-ai";
+        aiMsg.textContent = "收到！已按 2 个文件的全部批注定位并就地更新完毕，您可以在文档 Diff 或边注轨道中核对每处改动。";
+        stream.appendChild(aiMsg);
+        stream.scrollTop = stream.scrollHeight;
+      }, 450);
+    };
+
+    // Controls
+    document.querySelectorAll(".file-tab").forEach(tab => {
+      tab.onclick = () => switchFile(tab.dataset.file);
+    });
+    document.getElementById("scopeFileBtn").onclick = () => {
+      scope = "file";
+      document.getElementById("scopeFileBtn").classList.add("active");
+      document.getElementById("scopeAllBtn").classList.remove("active");
+      renderRail();
+    };
+    document.getElementById("scopeAllBtn").onclick = () => {
+      scope = "all";
+      document.getElementById("scopeAllBtn").classList.add("active");
+      document.getElementById("scopeFileBtn").classList.remove("active");
+      renderRail();
+    };
+    document.getElementById("pillToggleRailBtn").onclick = () => setRailCollapsed(!railCollapsed);
+    document.getElementById("toggleRailShowcaseBtn").onclick = () => setRailCollapsed(!railCollapsed);
+    document.getElementById("toggleThemeBtn").onclick = () => {
+      document.documentElement.classList.toggle("dark");
+    };
+
+    // Init
+    refreshAll();
+  </script>
+</body>
+</html>

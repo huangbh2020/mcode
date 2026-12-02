@@ -18,6 +18,80 @@
 export interface TurnUsageLike {
   endedAt: number;
   totalProcessedTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  subagentTokens?: number;
+}
+
+/** Normalized per-turn token breakdown (delta-adjusted for cumulative
+ *  providers such as Pi). */
+export interface TurnUsageDetail {
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  subagentTokens: number;
+}
+
+function finiteNonNeg(n: number | undefined): number {
+  return typeof n === "number" && Number.isFinite(n) ? Math.max(0, n) : 0;
+}
+
+function resolveDelta(cur: number | undefined, prev: number | undefined, cumulative: boolean): number {
+  const c = finiteNonNeg(cur);
+  if (!cumulative || prev === undefined || !Number.isFinite(prev)) return c;
+  // Counter reset (e.g. process/session restart) falls back to `c` rather than 0.
+  return c >= prev ? c - prev : c;
+}
+
+function findPrevRecord(
+  history: readonly TurnUsageLike[],
+  endedAt: number,
+): TurnUsageLike | undefined {
+  let prevEnded = Number.NEGATIVE_INFINITY;
+  let prev: TurnUsageLike | undefined;
+  for (const r of history) {
+    if (r.endedAt >= endedAt || r.endedAt <= prevEnded) continue;
+    prevEnded = r.endedAt;
+    prev = r;
+  }
+  return prev;
+}
+
+/** Normalized token breakdown for the turn that ended at `endedAt`, or null
+ *  when the session's history has no record for that turn yet. */
+export function turnUsageDetail(
+  history: readonly TurnUsageLike[] | undefined,
+  endedAt: number | undefined,
+  cumulative: boolean,
+): TurnUsageDetail | null {
+  if (!history || history.length === 0 || endedAt === undefined) return null;
+  const target = history.find((r) => r.endedAt === endedAt);
+  if (!target) return null;
+  if (typeof target.totalProcessedTokens !== "number" || !Number.isFinite(target.totalProcessedTokens)) {
+    return null;
+  }
+  const prev = cumulative ? findPrevRecord(history, endedAt) : undefined;
+  const totalTokens = resolveDelta(target.totalProcessedTokens, prev?.totalProcessedTokens, cumulative);
+  const outputTokens = resolveDelta(target.outputTokens, prev?.outputTokens, cumulative);
+  const cacheReadTokens = resolveDelta(target.cacheReadTokens, prev?.cacheReadTokens, cumulative);
+  const cacheCreationTokens = resolveDelta(
+    target.cacheCreationTokens,
+    prev?.cacheCreationTokens,
+    cumulative,
+  );
+  const subagentTokens = resolveDelta(target.subagentTokens, prev?.subagentTokens, cumulative);
+  const inputTokens = Math.max(0, totalTokens - outputTokens - cacheReadTokens - cacheCreationTokens);
+  return {
+    totalTokens,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
+    subagentTokens,
+  };
 }
 
 /** Token count for the turn that ended at `endedAt`, or null when the session's
@@ -32,22 +106,7 @@ export function turnTokenUsage(
   endedAt: number | undefined,
   cumulative: boolean,
 ): number | null {
-  if (!history || history.length === 0 || endedAt === undefined) return null;
-  const target = history.find((r) => r.endedAt === endedAt);
-  if (!target) return null;
-  const cur = target.totalProcessedTokens;
-  if (typeof cur !== "number" || !Number.isFinite(cur)) return null;
-  if (!cumulative) return Math.max(0, cur);
-  // Cumulative provider: subtract the newest record that ended BEFORE this one.
-  let prevEnded = Number.NEGATIVE_INFINITY;
-  let prevValue: number | undefined;
-  for (const r of history) {
-    if (r.endedAt >= endedAt || r.endedAt <= prevEnded) continue;
-    prevEnded = r.endedAt;
-    prevValue = r.totalProcessedTokens;
-  }
-  if (typeof prevValue !== "number" || !Number.isFinite(prevValue)) return Math.max(0, cur);
-  return Math.max(0, cur - prevValue);
+  return turnUsageDetail(history, endedAt, cumulative)?.totalTokens ?? null;
 }
 
 /** Providers whose usage records carry session-cumulative counters (mirrors

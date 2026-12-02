@@ -3137,3 +3137,14 @@ html.sketch.dark body::after {
   border-radius: 1.5px;
   animation: stream-caret-pulse 0.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
+
+/* ───────────── xterm IME 预编辑框主题适配 ─────────────
+ * xterm.css hardcodes `background: #000; color: #FFF` on `.composition-view`,
+ * which flashes an opaque black block over the cursor in light mode. Theme it
+ * with the active surface/content tokens plus a subtle accent underline.
+ */
+.xterm .composition-view {
+  background: rgb(var(--surface));
+  color: rgb(var(--content));
+  border-bottom: 1.5px solid rgb(var(--accent));
+}

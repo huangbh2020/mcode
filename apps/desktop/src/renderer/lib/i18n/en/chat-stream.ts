@@ -4,6 +4,9 @@ export const en = {
   "chatStream.timeline.current": "Current",
   "chatStream.timeline.noText": "(no text)",
   "chatStream.timeline.attachmentLine": "[Attachment] {text}",
+  "chatStream.timeline.outlineTitle": "Outline",
+  "chatStream.timeline.filterAll": "All",
+  "chatStream.timeline.filterBookmarks": "Bookmarks",
 
   // ── MessageRow: user prompt overflow (5-line collapse) ──
   "chatStream.userMsg.expand": "Expand",
@@ -26,6 +29,13 @@ export const en = {
   "chatStream.thinkingOnly": "Finished thinking",
   "chatStream.repliedAt": "Replied",
   "chatStream.tokensUsed": "{n} tokens",
+  "chatStream.tokenDetail.title": "Turn Token Usage",
+  "chatStream.tokenDetail.input": "Input",
+  "chatStream.tokenDetail.output": "Output",
+  "chatStream.tokenDetail.cacheRead": "Cache read",
+  "chatStream.tokenDetail.cacheWrite": "Cache write",
+  "chatStream.tokenDetail.subagent": "Subagents",
+  "chatStream.tokenDetail.total": "Total",
   "chatStream.filesChangedShort": "{n} files",
   "chatStream.drawer.copyCmd": "Copy command",
   "chatStream.drawer.copyContent": "Copy content",

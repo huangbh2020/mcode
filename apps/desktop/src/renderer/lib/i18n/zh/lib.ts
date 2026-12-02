@@ -34,6 +34,10 @@ export const zh = {
   "lib.commands.themeDark": "主题：深色",
   "lib.commands.themeToggle": "切换深/浅主题",
   "lib.commands.switchToSession": "切换到会话：{title}",
+  "lib.commands.prevSessionTab": "切换到上一个会话标签",
+  "lib.commands.nextSessionTab": "切换到下一个会话标签",
+  "lib.commands.switchTabIndex": "切换到第 {n} 个会话标签",
+  "lib.commands.switchTabLast": "切换到最后一个会话标签",
 
   /* ── lib/contextWindow.ts ── */
   "lib.context.title": "上下文占用",

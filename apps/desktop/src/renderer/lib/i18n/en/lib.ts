@@ -31,6 +31,10 @@ export const en = {
   "lib.commands.themeDark": "Theme: dark",
   "lib.commands.themeToggle": "Toggle light/dark theme",
   "lib.commands.switchToSession": "Switch to session: {title}",
+  "lib.commands.prevSessionTab": "Switch to previous session tab",
+  "lib.commands.nextSessionTab": "Switch to next session tab",
+  "lib.commands.switchTabIndex": "Switch to session tab {n}",
+  "lib.commands.switchTabLast": "Switch to last session tab",
 
   /* ── lib/contextWindow.ts ── */
   "lib.context.title": "Context usage",

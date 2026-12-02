@@ -42,7 +42,6 @@ import { OrchCanvasBlock } from "./OrchCanvasBlock.js";
 import { OrchSynthBlock } from "./OrchSynthBlock.js";
 import { useFoldHold } from "./streamAnchorPause.js";
 import { CurrentOpTicker } from "./CurrentOpTicker.js";
-import { fmtTokens } from "@renderer/lib/contextWindow.js";
 import { RenderErrorBoundary } from "./RenderErrorBoundary.js";
 import { lineDiff, diffSummary, parseUnifiedDiff, analyzeCompactDiff } from "@renderer/lib/lineDiff.js";
 import { FileLink } from "./FileLink.js";
@@ -1314,10 +1313,6 @@ export function TurnPanel({
     files?: number;
     adds?: number;
     dels?: number;
-    /** Tokens this turn processed (ChatPane resolves it from the session's
-     *  usage history — it only exists once the turn-end snapshot lands, so the
-     *  receipt shows no token figure until then). */
-    tokens?: number;
   };
   /** Forwarded to BlockView for plan blocks (opens the PlanDrawer). */
   onOpenPlan?: (plan: string) => void;
@@ -1553,14 +1548,6 @@ export function TurnPanel({
             )}
             {!!stats?.dels && stats.dels > 0 && (
               <span className="font-semibold text-danger">−{stats.dels}</span>
-            )}
-            {stats?.tokens != null && (
-              <>
-                <span className="opacity-50">·</span>
-                <span className="tabular-nums text-content-subtle">
-                  {t("chatStream.tokensUsed", { n: fmtTokens(stats.tokens) })}
-                </span>
-              </>
             )}
           </span>
         )}

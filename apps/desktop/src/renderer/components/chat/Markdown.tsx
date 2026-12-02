@@ -217,14 +217,64 @@ function CopyButton({ text }: { text: string }) {
 // This is the standard unified/rehype pattern — the same approach used by
 // rehype-katex, rehype-autolink-headings, etc.
 
-/** Minimal hast node shape — we only need these three fields. */
+/** Minimal hast node shape — we only need these fields. */
 interface HastNode {
   type: string;
   value?: string;
   tagName?: string;
   properties?: Record<string, unknown>;
   children?: HastNode[];
+  position?: { start?: { line?: number }; end?: { line?: number } };
 }
+
+const SOURCE_LINE_TAGS = new Set([
+  "p",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "li",
+  "ul",
+  "ol",
+  "blockquote",
+  "pre",
+  "table",
+  "tr",
+  "th",
+  "td",
+]);
+
+function walkSourceLines(nodes: HastNode[]): void {
+  for (const node of nodes) {
+    if (
+      node.type === "element" &&
+      node.tagName &&
+      SOURCE_LINE_TAGS.has(node.tagName) &&
+      node.position?.start?.line != null
+    ) {
+      node.properties = {
+        ...(node.properties ?? {}),
+        dataSourceStart: node.position.start.line,
+        dataSourceEnd: node.position.end?.line ?? node.position.start.line,
+      };
+    }
+    if (node.children) walkSourceLines(node.children);
+  }
+}
+
+/** Annotates block elements with `data-source-start` / `data-source-end` from
+ *  remark's AST position so preview annotations map back to exact .md lines. */
+function rehypeSourceLines() {
+  return function sourceLinesPlugin() {
+    return function transformer(tree: HastNode) {
+      if (tree.children) walkSourceLines(tree.children);
+    };
+  };
+}
+
+const SOURCE_LINES_PLUGIN = rehypeSourceLines();
 
 /** True when the element is a `<code>` or `<pre>` — text inside should
  *  never be linkified. */
@@ -574,10 +624,12 @@ function ShikiCodeBlock({
   className,
   rawCode,
   childProps,
+  sourceProps,
 }: {
   className: string;
   rawCode: string;
   childProps?: { className?: string; children?: unknown };
+  sourceProps?: Record<string, unknown>;
 }) {
   const lang = resolveLang(extractLanguage(className));
   const streaming = useContext(MarkdownStreamingContext);
@@ -663,8 +715,14 @@ function ShikiCodeBlock({
   }, [rawCode, lang, html, expanded]);
 
   return (
-    <pre className="my-[var(--chat-md-gap-md)] overflow-hidden rounded-lg border border-edge/80 bg-surface-card shadow-[var(--shadow-card)]">
-      <div className="flex items-center justify-between gap-2 border-b border-edge/70 bg-surface-card-header px-2 py-0.5 text-content-subtle [font-size:var(--chat-fs-xxs)]">
+    <pre
+      {...sourceProps}
+      className="my-[var(--chat-md-gap-md)] overflow-hidden rounded-lg border border-edge/80 bg-surface-card shadow-[var(--shadow-card)]"
+    >
+      <div
+        data-no-annotate="true"
+        className="flex items-center justify-between gap-2 border-b border-edge/70 bg-surface-card-header px-2 py-0.5 text-content-subtle [font-size:var(--chat-fs-xxs)]"
+      >
         <span className="truncate font-mono">{lang}</span>
         <span className="flex shrink-0 items-center gap-1">
           {clippable && expanded && (
@@ -697,6 +755,7 @@ function ShikiCodeBlock({
           <>
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-surface-card/95 to-transparent" />
             <button
+              data-no-annotate="true"
               onClick={() => setExpanded(true)}
               className="absolute bottom-1.5 left-1/2 inline-flex -translate-x-1/2 items-center gap-1 rounded-full border border-edge bg-surface px-2.5 py-0.5 text-content-muted shadow-sm transition-colors hover:bg-surface-hover hover:text-content"
               title={t("chatStream.code.expand")}
@@ -739,7 +798,13 @@ const TABLE_ACTION_BTN_CLASS = cn(
   "text-content-subtle hover:border-edge hover:bg-surface-hover/70 hover:text-content",
 );
 
-function MarkdownTable({ children }: { children?: React.ReactNode }) {
+function MarkdownTable({
+  children,
+  sourceProps,
+}: {
+  children?: React.ReactNode;
+  sourceProps?: Record<string, unknown>;
+}) {
   const { t } = useI18n();
   const tableRef = useRef<HTMLTableElement>(null);
   const copyTimerRef = useRef<number | undefined>(undefined);
@@ -770,10 +835,13 @@ function MarkdownTable({ children }: { children?: React.ReactNode }) {
   };
 
   return (
-    <div className="my-[var(--chat-md-gap-md)]">
+    <div {...sourceProps} className="my-[var(--chat-md-gap-md)]">
       {/* Compact top-right action strip outside the horizontal scroll container
           so controls never cover header cells or scroll out of view. */}
-      <div className="mb-1 flex items-center justify-end gap-1 [font-size:var(--chat-fs-xxs)]">
+      <div
+        data-no-annotate="true"
+        className="mb-1 flex items-center justify-end gap-1 [font-size:var(--chat-fs-xxs)]"
+      >
         <button
           type="button"
           onClick={handleCopy}
@@ -869,6 +937,16 @@ function MarkdownTable({ children }: { children?: React.ReactNode }) {
  * (see above), which operates at the hast level because react-markdown v10
  * does not call a `text` component override.
  */
+function sourceLineProps(props: Record<string, unknown>): Record<string, unknown> {
+  const s = props["data-source-start"];
+  const e = props["data-source-end"];
+  if (s == null && e == null) return {};
+  return {
+    ...(s != null ? { "data-source-start": s } : {}),
+    ...(e != null ? { "data-source-end": e } : {}),
+  };
+}
+
 function buildComponents(): Components {
   return {
   // Inline code - styled inline, no highlighting needed. Paths inside are
@@ -949,7 +1027,7 @@ function buildComponents(): Components {
 
   // Fenced code block: highlighted via shiki with copy button + lang label,
   // or custom-rendered for special interactive formats (e.g. scheduled_task_proposal).
-  pre({ children }) {
+  pre({ children, ...rest }) {
     const child = Array.isArray(children) ? children[0] : children;
     const childProps = (child as { props?: { className?: string; children?: unknown } })?.props;
     const className = childProps?.className ?? "";
@@ -961,7 +1039,14 @@ function buildComponents(): Components {
     if (rawLang === "mermaid") {
       return <MermaidBlock rawCode={rawCode} className={className} />;
     }
-    return <ShikiCodeBlock className={className} rawCode={rawCode} childProps={childProps} />;
+    return (
+      <ShikiCodeBlock
+        className={className}
+        rawCode={rawCode}
+        childProps={childProps}
+        sourceProps={sourceLineProps(rest as Record<string, unknown>)}
+      />
+    );
   },
 
   a({ children, href }) {
@@ -1049,14 +1134,14 @@ function buildComponents(): Components {
       </span>
     );
   },
-  ul({ children }) {
-    return <ul className="my-[var(--chat-md-gap-sm)] list-disc space-y-[var(--chat-md-gap-xs)] pl-5 text-content-muted marker:text-content-subtle">{children}</ul>;
+  ul({ children, ...rest }) {
+    return <ul {...sourceLineProps(rest as Record<string, unknown>)} className="my-[var(--chat-md-gap-sm)] list-disc space-y-[var(--chat-md-gap-xs)] pl-5 text-content-muted marker:text-content-subtle">{children}</ul>;
   },
-  ol({ children }) {
-    return <ol className="my-[var(--chat-md-gap-sm)] list-decimal space-y-[var(--chat-md-gap-xs)] pl-5 text-content-muted marker:text-content-subtle">{children}</ol>;
+  ol({ children, ...rest }) {
+    return <ol {...sourceLineProps(rest as Record<string, unknown>)} className="my-[var(--chat-md-gap-sm)] list-decimal space-y-[var(--chat-md-gap-xs)] pl-5 text-content-muted marker:text-content-subtle">{children}</ol>;
   },
-  blockquote({ children }) {
-    return <blockquote className="my-[var(--chat-md-gap-md)] border-l-2 border-edge pl-3 text-content-muted">{children}</blockquote>;
+  blockquote({ children, ...rest }) {
+    return <blockquote {...sourceLineProps(rest as Record<string, unknown>)} className="my-[var(--chat-md-gap-md)] border-l-2 border-edge pl-3 text-content-muted">{children}</blockquote>;
   },
   hr() {
     // Model-emitted "---". Without an override the browser default renders
@@ -1079,13 +1164,14 @@ function buildComponents(): Components {
   // look), and the per-cell max-width cap makes long prose wrap at a readable
   // measure instead of rendering one enormous unbroken line. The overflow-x-auto
   // wrapper scrolls whatever still exceeds the pane.
-  table({ children }) {
-    return <MarkdownTable>{children}</MarkdownTable>;
+  table({ children, ...rest }) {
+    return <MarkdownTable sourceProps={sourceLineProps(rest as Record<string, unknown>)}>{children}</MarkdownTable>;
   },
-  th({ children }) {
+  th({ children, ...rest }) {
     const inModal = useContext(TableModalContext);
     return (
       <th
+        {...sourceLineProps(rest as Record<string, unknown>)}
         className={cn(
           "border border-edge text-left font-semibold text-content",
           inModal
@@ -1097,10 +1183,11 @@ function buildComponents(): Components {
       </th>
     );
   },
-  td({ children }) {
+  td({ children, ...rest }) {
     const inModal = useContext(TableModalContext);
     return (
       <td
+        {...sourceLineProps(rest as Record<string, unknown>)}
         className={cn(
           "border border-edge text-content-muted",
           inModal ? "max-w-[52ch] px-3 py-2 align-top" : "max-w-[32ch] px-2 py-1.5",
@@ -1110,14 +1197,14 @@ function buildComponents(): Components {
       </td>
     );
   },
-  h1({ children }) {
-    return <h1 className="mb-[var(--chat-md-gap-md)] mt-[var(--chat-md-gap-lg)] font-bold text-content [font-size:var(--chat-fs-lg)]">{children}</h1>;
+  h1({ children, ...rest }) {
+    return <h1 {...sourceLineProps(rest as Record<string, unknown>)} className="mb-[var(--chat-md-gap-md)] mt-[var(--chat-md-gap-lg)] font-bold text-content [font-size:var(--chat-fs-lg)]">{children}</h1>;
   },
-  h2({ children }) {
-    return <h2 className="mb-[var(--chat-md-gap-sm)] mt-[var(--chat-md-gap-lg)] font-bold text-content [font-size:var(--chat-font-size)]">{children}</h2>;
+  h2({ children, ...rest }) {
+    return <h2 {...sourceLineProps(rest as Record<string, unknown>)} className="mb-[var(--chat-md-gap-sm)] mt-[var(--chat-md-gap-lg)] font-bold text-content [font-size:var(--chat-font-size)]">{children}</h2>;
   },
-  h3({ children }) {
-    return <h3 className="mb-[var(--chat-md-gap-xs)] mt-[var(--chat-md-gap-md)] font-semibold text-content [font-size:var(--chat-font-size)]">{children}</h3>;
+  h3({ children, ...rest }) {
+    return <h3 {...sourceLineProps(rest as Record<string, unknown>)} className="mb-[var(--chat-md-gap-xs)] mt-[var(--chat-md-gap-md)] font-semibold text-content [font-size:var(--chat-font-size)]">{children}</h3>;
   },
   };
 }
@@ -1233,6 +1320,7 @@ export const Markdown = memo(function Markdown({
   baseDir,
   streaming = false,
   showCaret,
+  annotateSourceLines = false,
 }: {
   children: string;
   /** Project root — bare file paths in prose (and inline code) that fall
@@ -1262,6 +1350,9 @@ export const Markdown = memo(function Markdown({
    *  Defaults to `streaming`; callers whose live spine already renders a
    *  caret pass `showCaret={false}` so two carets never stack. */
   showCaret?: boolean;
+  /** Annotate block elements with `data-source-start`/`data-source-end` for
+   *  preview review annotations. Disabled in chat streams to avoid overhead. */
+  annotateSourceLines?: boolean;
 }) {
   // Build a single regex matching any known `/skillName` at its boundary.
   // Sorted longest-first so a skill named `pdf` doesn't shadow `pdf-generator`.
@@ -1292,15 +1383,16 @@ export const Markdown = memo(function Markdown({
   // root to resolve against — contexts without one (GitHub panel, unopened
   // views) keep plain text.
   const rehypePlugins = useMemo(() => {
-    if (!skillRe && !fileMention && !projectPath) return DEFAULT_REHYPE_PLUGINS;
+    if (!skillRe && !fileMention && !projectPath && !annotateSourceLines) return DEFAULT_REHYPE_PLUGINS;
     return [
       rehypeKatex,
       FILE_CITATIONS_PLUGIN,
       ...(skillRe ? [rehypeSkillInline(skillRe)] : []),
       ...(fileMention ? [rehypeFileInline(fileMention.re, fileMention.titleByMarker)] : []),
       ...(projectPath ? [rehypePathInline()] : []),
+      ...(annotateSourceLines ? [SOURCE_LINES_PLUGIN] : []),
     ];
-  }, [skillRe, fileMention, projectPath]);
+  }, [skillRe, fileMention, projectPath, annotateSourceLines]);
   // File citations are lifted out before parsing (see FileCitationContext).
   // A source without any comes back as the same string, so a memoized
   // <Markdown> keeps handing react-markdown the identical children.

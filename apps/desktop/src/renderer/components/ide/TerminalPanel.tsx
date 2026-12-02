@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
-import { useSessionStore, selectActiveEnvPath } from "@renderer/stores/sessionStore.js";
+import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { cn } from "@renderer/lib/cn.js";
 import { api } from "@renderer/lib/api.js";
 import {
@@ -450,26 +450,29 @@ export function TerminalPanel({ active }: { active: boolean }) {
 
       {/* Terminal hosts — keep ALL terminals across ALL projects mounted so
           PTYs + scrollback survive both intra-project tab switches and
-          inter-project switches. Only the current project's active tab is
-          visible; everything else is hidden via CSS (invisible) and its
-          TerminalView is fed active=false so it skips fit/focus. */}
+          inter-project switches. Only the current project's active tab (while
+          the panel itself is open) is visible; everything else uses display:none
+          (`hidden`, matching TerminalSessionPane) so collapse/resize animations
+          never force background PTYs to reflow or shrink to 1 row. */}
       <div className="relative min-h-0 flex-1 bg-surface">
         {allTermEntries.map(({ s, path: p }) => {
           const st = termsRef.current.get(p);
           const isActive = p === projectPath && s.key === st?.activeKey;
+          const isVisible = active && isActive;
           return (
             <div
               key={s.key}
               className={cn(
                 "absolute inset-0",
-                isActive ? "z-10" : "pointer-events-none invisible z-0",
+                isVisible ? "z-10" : "hidden",
               )}
-              aria-hidden={!isActive}
+              aria-hidden={!isVisible}
             >
               <TerminalView
                 sessionKey={s.key}
                 projectPath={p}
-                active={active && isActive}
+                projectPathForLinks={p}
+                active={isVisible}
                 onStatusChange={(status, detail, shell) => {
                   updateStatus(s.key, status, detail, shell);
                   // Drain any command queued by runCommandInNewTerminal once the

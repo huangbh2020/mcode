@@ -17,7 +17,9 @@ import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
 import {
   collectCommands,
+  commandDisplayName,
   COMMAND_GROUPS,
+  staticCommandMeta,
   type CommandDef,
   type CommandGroup,
 } from "@renderer/lib/commands.js";
@@ -30,7 +32,7 @@ import { GestureRecorder } from "./GestureRecorder.js";
 import { IconRefresh } from "@renderer/lib/icons.js";
 
 export function GesturesPanel() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const gestureSettings = useSessionStore((s) => s.gestureSettings);
   const setGestureEnabled = useSessionStore((s) => s.setGestureEnabled);
   const setGestureTrigger = useSessionStore((s) => s.setGestureTrigger);
@@ -43,25 +45,29 @@ export function GesturesPanel() {
     const state = useSessionStore.getState();
     const overrides = state.gestureSettings.overrides;
     const visible = collectCommands(state).filter(
-      (c) => !c.id.startsWith("session.switch."),
+      (c) => !c.id.startsWith("session.switch.") && !c.id.startsWith("session.tab-"),
     );
     const byId = new Map<string, CommandDef>();
     for (const cmd of visible) byId.set(cmd.id, cmd);
     const ensure = (id: string) => {
-      if (byId.has(id)) return;
-      const fallback = FALLBACK_LABELS[id];
+      if (byId.has(id) || id.startsWith("session.switch.") || id.startsWith("session.tab-")) return;
+      const meta = staticCommandMeta(id);
       byId.set(id, {
         id,
-        label: fallback ? t(fallback) : id,
-        group: groupForId(id),
+        label: commandDisplayName(id, locale) ?? id,
+        group: meta?.group ?? groupForId(id),
+        icon: meta?.icon,
         perform: () => {},
       });
     };
     for (const id of Object.keys(DEFAULT_GESTURES)) ensure(id);
     for (const id of Object.keys(overrides)) ensure(id);
-    return Array.from(byId.values());
-    // t changes identity on locale flip, rebuilding the fallback labels.
-  }, [t]);
+    return Array.from(byId.values()).sort((a, b) => {
+      const ao = staticCommandMeta(a.id)?.order ?? Number.MAX_SAFE_INTEGER;
+      const bo = staticCommandMeta(b.id)?.order ?? Number.MAX_SAFE_INTEGER;
+      return ao - bo;
+    });
+  }, [locale]);
 
   // Bucket by group, preserving COMMAND_GROUPS order.
   const grouped = useMemo(() => {
@@ -185,21 +191,6 @@ export function GesturesPanel() {
   );
 }
 
-/* ────────── helpers for filtered-out static commands ────────── */
-
-/** Dictionary keys for the commands that carry a default gesture — used when
- *  `available` filters the command out of the collected list so the row still
- *  shows a translated label. Mirrors ShortcutsPanel's labelForId. */
-const FALLBACK_LABELS: Record<string, MessageId> = {
-  "session.close": "lib.commands.closeSession",
-  "session.new": "layout.newSession",
-  "layout.toggle-left": "lib.commands.toggleLeft",
-  "layout.toggle-right": "lib.commands.toggleRight",
-  "layout.toggle-bottom-terminal": "lib.commands.toggleTerminal",
-};
-
-/** The group a command belongs to, used for the filtered-out fallback.
- *  Mirrors ShortcutsPanel's groupForId. */
 function groupForId(id: string): CommandGroup {
   if (id.startsWith("session.") || id.startsWith("tab.") || id.startsWith("voice.")) return "会话";
   if (id.startsWith("layout.")) return "布局";

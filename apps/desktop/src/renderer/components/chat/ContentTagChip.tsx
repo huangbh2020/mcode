@@ -1,7 +1,7 @@
 import { forwardRef } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { IconClipboard, IconFile, IconCode, IconPhoto, IconX } from "@renderer/lib/icons.js";
+import { IconClipboard, IconFile, IconCode, IconMessage, IconPhoto, IconX } from "@renderer/lib/icons.js";
 import { isImageFile, type ContentTag } from "@renderer/lib/contentTag.js";
 
 /**
@@ -31,6 +31,19 @@ export const ContentTagChip = forwardRef<
   const { t } = useI18n();
   const isFile = tag.kind === "file";
   const isElement = tag.kind === "element";
+  const isAnnotation = tag.kind === "annotation";
+  const labelText =
+    isAnnotation && tag.annotationMeta
+      ? tag.annotationMeta.fileCount <= 1
+        ? t("chat.tag.annotationsSummarySingle", {
+            count: tag.annotationMeta.count,
+            name: tag.annotationMeta.firstFileName,
+          })
+        : t("chat.tag.annotationsSummary", {
+            count: tag.annotationMeta.count,
+            files: tag.annotationMeta.fileCount,
+          })
+      : tag.preview;
   return (
     <span
       ref={ref}
@@ -49,9 +62,11 @@ export const ContentTagChip = forwardRef<
         title={
           isFile
             ? (tag.filePath ?? tag.preview)
-            : isElement
-              ? (open ? t("chat.tag.hidePreview") : t("chat.tag.viewElement"))
-              : open ? t("chat.tag.hidePreview") : t("chat.tag.viewContent")
+            : isAnnotation
+              ? (open ? t("chat.tag.hidePreview") : t("chat.tag.viewAnnotations"))
+              : isElement
+                ? (open ? t("chat.tag.hidePreview") : t("chat.tag.viewElement"))
+                : open ? t("chat.tag.hidePreview") : t("chat.tag.viewContent")
         }
         className="flex items-center gap-1.5"
       >
@@ -61,12 +76,14 @@ export const ContentTagChip = forwardRef<
           ) : (
             <IconFile size={12} className="shrink-0 text-blue-500 opacity-90" />
           )
+        ) : isAnnotation ? (
+          <IconMessage size={12} className="shrink-0 text-amber-500 opacity-90" />
         ) : isElement ? (
           <IconCode size={12} className="shrink-0 text-amber-500 opacity-90" />
         ) : (
           <IconClipboard size={12} className="shrink-0 text-emerald-500 opacity-90" />
         )}
-        <span className="max-w-[160px] truncate font-normal text-content">{tag.preview}</span>
+        <span className="max-w-[180px] truncate font-normal text-content">{labelText}</span>
       </button>
       <button
         type="button"

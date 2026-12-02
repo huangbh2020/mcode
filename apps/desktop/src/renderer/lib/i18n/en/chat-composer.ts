@@ -290,6 +290,9 @@ export const en = {
   // ── content tag chip + preview popover ──
   "chat.tag.hidePreview": "Hide preview",
   "chat.tag.viewElement": "View element content",
+  "chat.tag.viewAnnotations": "Click to preview annotations",
+  "chat.tag.annotationsSummary": "{count} annotations ({files} files)",
+  "chat.tag.annotationsSummarySingle": "{count} annotations · {name}",
   "chat.tag.viewContent": "View content",
   "chat.tag.removeTitle": "Remove this attachment",
   "chat.tagPopover.loadingImage": "Loading image…",

@@ -27,16 +27,16 @@ import {
   resolveAllShortcuts,
   eventToAccelerator,
   acceleratorToDisplayTokens,
-  findConflict,
+  findConflicts,
 } from "@renderer/lib/shortcuts.js";
-import { collectCommands } from "@renderer/lib/commands.js";
+import { commandDisplayName } from "@renderer/lib/commands.js";
 import type { Accelerator } from "@contracts/ipc";
 import { IconRefresh, IconCheck } from "@renderer/lib/icons.js";
 
 type Mode = "idle" | "recording" | "conflict";
 
 export function ShortcutRecorder({ commandId }: { commandId: string }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const overrides = useSessionStore((s) => s.shortcutOverrides);
   const setShortcutOverride = useSessionStore((s) => s.setShortcutOverride);
 
@@ -68,13 +68,13 @@ export function ShortcutRecorder({ commandId }: { commandId: string }) {
   const commit = useCallback(
     (accel: Accelerator) => {
       const all = resolveAllShortcuts(overrides);
-      const conflictId = findConflict(accel, commandId, all);
-      if (conflictId) {
-        // Resolve the colliding command's label for the prompt.
-        const cmd = collectCommands(useSessionStore.getState()).find(
-          (c) => c.id === conflictId,
+      const conflictIds = findConflicts(accel, commandId, all);
+      if (conflictIds.length > 0) {
+        const state = useSessionStore.getState();
+        const labels = conflictIds.map(
+          (id) => commandDisplayName(id, locale, state) ?? id,
         );
-        setConflictLabel(cmd?.label ?? conflictId);
+        setConflictLabel(labels.join(" / "));
         setPending(accel);
         setMode("conflict");
       } else {
@@ -82,7 +82,7 @@ export function ShortcutRecorder({ commandId }: { commandId: string }) {
         setMode("idle");
       }
     },
-    [commandId, overrides, setShortcutOverride],
+    [commandId, locale, overrides, setShortcutOverride],
   );
 
   /** Confirm an overwrite: clear the other command's override first (so it
@@ -90,8 +90,7 @@ export function ShortcutRecorder({ commandId }: { commandId: string }) {
   const confirmOverwrite = useCallback(() => {
     if (!pending) return;
     const all = resolveAllShortcuts(overrides);
-    const conflictId = findConflict(pending, commandId, all);
-    if (conflictId) {
+    for (const conflictId of findConflicts(pending, commandId, all)) {
       // Clear the colliding command's override. If it had no default, it ends
       // up unbound; if it had a default, it reverts to that. Either way the
       // new chord is freed for this command.
