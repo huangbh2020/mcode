@@ -64,6 +64,7 @@ export function FileLink({
   display,
   asLink = false,
   chip = false,
+  plain = false,
   title,
   line,
   endLine,
@@ -81,6 +82,9 @@ export function FileLink({
   asLink?: boolean;
   /** Chip face (see {@link CHIP_CLASS}) instead of the underlined span. */
   chip?: boolean;
+  /** Neutral subdued link face for process-panel tool rows (no bright blue
+   *  until hovered, keeping the process surface calm). */
+  plain?: boolean;
   /** Hover tooltip. Defaults to the "click to open" hint; pass the full
    *  path when the visible text is only a file name. */
   title?: string;
@@ -207,9 +211,11 @@ export function FileLink({
             "cursor-pointer",
             chip
               ? CHIP_CLASS
-              : // accent-strong: small accent TEXT must sit at the 700 stop in
-                // light theme (≥4.5:1); dark theme's strong === default accent.
-                FILE_LINK_FACE_CLASS,
+              : plain
+                ? "text-content-subtle transition-colors group-hover:text-content hover:text-accent-strong hover:underline hover:decoration-dotted underline-offset-2"
+                : // accent-strong: small accent TEXT must sit at the 700 stop in
+                  // light theme (≥4.5:1); dark theme's strong === default accent.
+                  FILE_LINK_FACE_CLASS,
             loading && "opacity-60",
           )}
         >

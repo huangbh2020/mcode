@@ -18,10 +18,20 @@ export const en = {
   "chatStream.filesChanged": "{n} files changed",
   "chatStream.waitingModel": "Waiting for model…",
 
-  // ── Running ledger (borderless form) header ──
+  // ── Running ledger (Plan B editorial rail) header ──
   "chatStream.ledgerRunning": "Running",
+  "chatStream.liveStepProgress": "Running step {n}",
+  "chatStream.thoughtAndSteps": "Thought & ran {n} steps",
+  "chatStream.stepsOnly": "Ran {n} steps",
+  "chatStream.thinkingOnly": "Finished thinking",
+  "chatStream.repliedAt": "Replied",
   "chatStream.tokensUsed": "{n} tokens",
   "chatStream.filesChangedShort": "{n} files",
+  "chatStream.drawer.copyCmd": "Copy command",
+  "chatStream.drawer.copyContent": "Copy content",
+  "chatStream.drawer.copied": "Copied",
+  "chatStream.drawer.multiFilesTitle": "Read {n} files in sequence",
+  "chatStream.drawer.multiCallsTitle": "Grouped {n} calls",
 
   // ── Live streaming generation rate (running headers, estimated) ──
   "chatStream.streamRate": "{n} tok/s",

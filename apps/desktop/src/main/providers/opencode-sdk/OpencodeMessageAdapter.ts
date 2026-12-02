@@ -320,6 +320,7 @@ interface ChildSessionState {
   sessionID: string;
   toolUseId?: string;
   description?: string;
+  prompt?: string;
   subagentType?: string;
   status: "running" | "completed" | "failed";
   blocks: SubagentTranscriptBlock[];
@@ -332,6 +333,7 @@ interface ChildSessionState {
 interface PendingTaskCall {
   callID: string;
   description: string;
+  prompt?: string;
   subagentType?: string;
   /** Task tool ran with background:true — the child detaches. */
   isBackgrounded?: boolean;
@@ -446,6 +448,7 @@ export class OpencodeMessageAdapter {
       sessionID,
       toolUseId: task?.callID,
       description: task?.description ?? `opencode subagent ${sessionID.slice(0, 8)}`,
+      prompt: task?.prompt,
       subagentType: task?.subagentType,
       status: "running",
       isBackgrounded: task?.isBackgrounded,
@@ -670,9 +673,11 @@ export class OpencodeMessageAdapter {
             // `background: true` on the Task tool detaches the child — it
             // outlives the turn under the background watcher.
             const detached = rec["background"] === true;
+            const prompt = typeof rec["prompt"] === "string" && rec["prompt"].trim() ? rec["prompt"] : undefined;
             this.pendingTaskCalls.push({
               callID,
               description: desc,
+              prompt,
               subagentType: subType,
               isBackgrounded: detached,
             });
@@ -912,6 +917,7 @@ export class OpencodeMessageAdapter {
         taskId: child.sessionID,
         toolUseId: child.toolUseId,
         description: child.description ?? `opencode subagent ${child.sessionID.slice(0, 8)}`,
+        prompt: child.prompt,
         subagentType: child.subagentType,
         status: child.status,
         isBackgrounded: child.isBackgrounded,
@@ -958,6 +964,7 @@ export class OpencodeMessageAdapter {
         taskId: child.sessionID,
         toolUseId: child.toolUseId,
         description: child.description ?? `opencode subagent ${child.sessionID.slice(0, 8)}`,
+        prompt: child.prompt,
         subagentType: child.subagentType,
         status: "running",
         isBackgrounded: true,

@@ -421,12 +421,11 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       { value: "isolated", label: "Isolated", icon: "lock", color: "text-success", hint: "项目隔离:读写与文件操作仅限当前项目目录" },
       { value: "bypassPermissions", label: "Bypass", icon: "shieldLock", color: "text-danger", hint: "跳过所有权限检查(慎用)" },
     ],
-    builtinModels: [
-      { id: "default", label: "Auto", hint: "让 Claude 自选" },
-      { id: "sonnet", label: "Sonnet", hint: "claude-sonnet" },
-      { id: "opus", label: "Opus", hint: "claude-opus" },
-      { id: "fable", label: "Fable", hint: "claude-fable" },
-    ],
+    // Claude models come from user-configured custom endpoints (customModels);
+    // exposing an "Auto" ("default") builtin caused ModelDropdown to render
+    // "Auto · High" on fresh installs with no configured models instead of
+    // prompting the user to pick/configure a model.
+    builtinModels: [],
     supportsCustomEndpoint: true,
     // Conversation-level revision (edit/retract of sent messages): the CLI's
     // transcript is a local jsonl under CLAUDE_CONFIG_DIR that Mcode can

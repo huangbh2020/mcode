@@ -146,14 +146,42 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
     }
   }
 
+  const isSide = input.kind === "side";
+
+  // Side chat reuse: if the parent already has an unused "Quick ask" shell,
+  // re-aim its transcript & settings to this fresh fork snapshot instead of
+  // stacking empty rows.
+  if (isSide) {
+    const fresh = SessionRepo.findFreshSideByParent(source.id);
+    if (fresh) {
+      SessionRepo.updateClaudeSessionId(fresh.id, newClaudeSessionId);
+      SessionRepo.updateSettings(fresh.id, {
+        providerId: source.providerId,
+        model: source.model,
+        effort: source.effort,
+        permissionMode: source.permissionMode,
+        customModelId: source.customModelId ?? null,
+      });
+      const updated = SessionRepo.get(fresh.id) ?? {
+        ...fresh,
+        claudeSessionId: newClaudeSessionId,
+      };
+      runtimeManager.bindSession(updated);
+      log.info(
+        `side chat forked (reused): ${updated.id} from ${source.id} (transcript=${newClaudeSessionId ? "cloned" : "none"})`,
+      );
+      return { session: updated };
+    }
+  }
+
   const now = Date.now();
-  const defaultTitle = `${source.title || "Chat"} (分叉)`;
+  const defaultTitle = isSide ? "Quick ask" : `${source.title || "Chat"} (分叉)`;
   const newSession: Session = {
     id: newSessionId,
     projectId: source.projectId,
     providerId: source.providerId,
     claudeSessionId: newClaudeSessionId,
-    kind: "chat",
+    kind: isSide ? "side" : "chat",
     parentSessionId: source.id,
     title: input.title?.trim() || defaultTitle,
     status: "idle",
@@ -163,35 +191,41 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
     customModelId: source.customModelId,
     archived: false,
     pinnedAt: null,
-    contextSnapshot: source.contextSnapshot,
-    todos: source.todos ? JSON.parse(JSON.stringify(source.todos)) : null,
+    contextSnapshot: isSide ? null : source.contextSnapshot,
+    todos: isSide ? null : source.todos ? JSON.parse(JSON.stringify(source.todos)) : null,
     subagents: null,
-    planDraft: source.planDraft ? JSON.parse(JSON.stringify(source.planDraft)) : null,
-    usageHistory: source.usageHistory ? JSON.parse(JSON.stringify(source.usageHistory)) : null,
+    planDraft: isSide ? null : source.planDraft ? JSON.parse(JSON.stringify(source.planDraft)) : null,
+    usageHistory: isSide ? null : source.usageHistory ? JSON.parse(JSON.stringify(source.usageHistory)) : null,
     turnFiles: null,
-    envMode: input.useWorktree ? "worktree" : "local",
-    wtStyle: input.useWorktree ? (source.wtStyle ?? "detached") : null,
-    worktreePath: null,
+    envMode: isSide ? (source.envMode ?? "local") : input.useWorktree ? "worktree" : "local",
+    wtStyle: isSide ? (source.wtStyle ?? null) : input.useWorktree ? (source.wtStyle ?? "detached") : null,
+    worktreePath: isSide ? (source.worktreePath ?? null) : null,
     bookmarks: null,
     subagentTranscripts: null,
     createdAt: now,
     updatedAt: now,
   };
 
-  const clonedMessages: MessageRecord[] = keepMessages.map((m) => ({
-    id: uid("msg_"),
-    sessionId: newSessionId,
-    role: m.role,
-    content: m.content,
-    createdAt: m.createdAt,
-  }));
-
   SessionRepo.create(newSession);
-  MessageRepo.replaceAll(newSessionId, clonedMessages);
 
-  runtimeManager.bindSession(newSession);
-  broadcastSessionChanged(newSession);
-  log.info(`session ${source.id} forked to ${newSession.id} (${clonedMessages.length} messages copied)`);
+  if (!isSide) {
+    const clonedMessages: MessageRecord[] = keepMessages.map((m) => ({
+      id: uid("msg_"),
+      sessionId: newSessionId,
+      role: m.role,
+      content: m.content,
+      createdAt: m.createdAt,
+    }));
+    MessageRepo.replaceAll(newSessionId, clonedMessages);
+    runtimeManager.bindSession(newSession);
+    broadcastSessionChanged(newSession);
+    log.info(`session ${source.id} forked to ${newSession.id} (${clonedMessages.length} messages copied)`);
+  } else {
+    runtimeManager.bindSession(newSession);
+    log.info(
+      `side chat forked: ${newSession.id} from ${source.id} (transcript=${newClaudeSessionId ? "cloned" : "none"})`,
+    );
+  }
 
   return { session: newSession };
 }

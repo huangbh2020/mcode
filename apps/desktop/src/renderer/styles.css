@@ -838,50 +838,43 @@ body {
   color: rgb(var(--content-muted));
 }
 
-/* ── 运行台账（2026-09-11 起为无框形态）──────────────────────────────────
- * 「过程」卡不再是一张有边框的盒子：整个面就是一行安静的元信息台头
- * （模型 · 状态/时钟 · 用时 · 回执统计），右侧一枚可展开箭头，无边框无底色、
- * 与下方回复正文同缘对齐、紧贴回复内容。明细展开后台头下方浮现一条分隔发丝线，
- * 收起时隐藏。运行中台头随计时走字、底部一条扫描光带表示"还在继续"；
- * 回合后台头翻成回执、光带收掉。data-phase 是回合阶段，data-open 是折叠状态；
- * data-empty = 无过程明细（纯文本回合）——展开体不渲染、分隔线永藏。 */
+/* ── 运行台账（方案 B · 极简社论导轨）─────────────────────────────────────
+ * 紧凑内联触发器台头（仅步骤汇总 + 次级统计，模型与用时移至正文底部复制按钮右侧）；
+ * 展开体移除多余圆点，仅保留 1.5px 淡雅左侧导轨，保持极致呼吸感与视觉秩序。 */
 .chat-ledger {
   position: relative;
   margin-top: var(--chat-block-gap);
+  container-type: inline-size;
 }
 
-/* 台头 / 回执：同一行槽位，两态切换内容。负 margin + 对称 padding 让 hover
- * 底色向两侧各探出 7px，而文字仍与正文左缘对齐（同 TurnStatRow 的
- * -ml-[7px] px-[7px] py-1 形态）。 */
+/* 紧凑型胶囊/行内触发器：自适应内容宽度，hover 时柔和浮现底色。 */
 .chat-ledger-head {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 7px;
-  width: calc(100% + 14px);
-  margin: 0 -7px;
-  padding: 4px 7px;
+  max-width: calc(100% + 12px);
+  margin: 0 -6px;
+  padding: 4px 10px 4px 6px;
   border: none;
-  border-bottom: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 9px;
   background: none;
   text-align: left;
   font-size: var(--chat-fs-xs);
   color: rgb(var(--content-subtle));
-  transition: border-color 260ms var(--chat-ease-out), background 0.16s ease, color 0.16s ease;
+  transition: background 0.16s ease, color 0.16s ease;
 }
 
 button.chat-ledger-head:hover {
-  background: rgb(var(--surface-hover) / 0.6);
-  color: rgb(var(--content-muted));
+  background: rgb(var(--surface-hover) / 0.45);
+  color: rgb(var(--content));
 }
 
-/* 展开时分隔台头与明细；收起 / 无明细时保持透明。 */
-.chat-ledger[data-open="true"] .chat-ledger-head {
-  border-bottom-color: rgb(var(--edge) / 0.6);
+.chat-ledger[data-empty="true"] button.chat-ledger-head {
+  cursor: default;
 }
-
-.chat-ledger[data-empty="true"] .chat-ledger-head {
-  border-bottom-color: transparent;
+.chat-ledger[data-empty="true"] button.chat-ledger-head:hover {
+  background: none;
+  color: rgb(var(--content-subtle));
 }
 
 /* 运行中的呼吸圆点。 */
@@ -902,23 +895,18 @@ button.chat-ledger-head:hover {
 .chat-ledger-live {
   font-weight: 600;
   color: rgb(var(--accent-strong));
-  /* 状态词（"运行中"）永不收缩/换行：CJK 逐字可断，flex 挤压时会变成一字一行。
-   * flex:none 对运行台账头的直接子项（无 flex-wrap）防挤压；对回执头里
-   * flex-wrap 容器内的同款标签则是整体换行而非压扁。 */
   white-space: nowrap;
   flex: none;
 }
 
-/* 底部扫描光带：运行中表示"还在继续"，结清后收掉。光带固定在台账宽度内，
- * 靠 background-position 滑动渐变图（背景绘制天然裁剪在元素内）——台账已是
- * 无框形态、没有 overflow:hidden 可依赖，transform 平移会让光带溢出正文列。 */
+/* 底部扫描光带：运行中表示"还在继续"，结清后收掉。 */
 .chat-ledger-scan {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
   height: 1.5px;
-  background: linear-gradient(90deg, transparent, rgb(var(--accent) / 0.85), transparent) no-repeat;
+  background: linear-gradient(90deg, transparent, rgb(var(--accent) / 0.75), transparent) no-repeat;
   background-size: 45% 100%;
   animation: chat-ledger-scan 1.9s ease-in-out infinite;
   transition: opacity 0.35s ease;
@@ -936,28 +924,8 @@ button.chat-ledger-head:hover {
   100% { background-position: 130% 0; opacity: 0; }
 }
 
-/* 台头是一行摘要（模型 · 状态 · 时钟 · 用时 · 步数 · 文件 ± · tokens）。条目
- * 多了它会在窄处折成两行，读起来像"两条摘要"——所以按信息价值依次让位，而不
- * 是让它换行。
- *
- * 查询容器就是台头自身（container-type: inline-size），量的是卡片的真实宽度，
- * 而不是面板宽度：卡片宽度 = 面板宽 − 两侧 gutter（gutter 最多 128px），用面板
- * 宽度做阈值会在 gutter 宽时误判"放得下"。台头自己就是被约束的那一行，拿它做
- * 容器得到的判断永远和实际排版一致（侧栏子会话、宽屏 3:7 等宿主同样成立）。
- *
- * 让位顺序（阈值按实测所需宽度定，留 ~20px 余量）：
- *   全量 ≈620px 卡片宽 → 收时钟（时间线位置本身已提供上下文，价值最低）
- *                       → 收模型名（保留首字母头像，身份不丢）
- *                       → 压缩"改 N 个文件"的措辞
- *                       → 最后收耗时。 */
-.chat-ledger-head {
-  container-type: inline-size;
-}
-
-/* 时钟槽的布局归这里管（组件侧不给 Tailwind 的 display 工具类）：否则同一
- * 优先级下 .flex 与下面的 display:none 谁生效取决于产物顺序，降级会时灵时不灵。 */
 .chat-ledger-clock {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
 }
@@ -967,34 +935,17 @@ button.chat-ledger-head:hover {
 }
 
 @container (width < 37.5rem) {
-  /* ≈600px：先省掉时钟。 */
   .chat-ledger-clock {
     display: none;
   }
 }
 
-@container (width < 33.75rem) {
-  /* ≈540px：模型名收起，只留首字母头像。 */
-  .chat-model-name {
-    display: none;
-  }
-}
-
 @container (width < 29.5rem) {
-  /* ≈470px：措辞压缩。 */
   .chat-ledger-files-long {
     display: none;
   }
   .chat-ledger-files-short {
     display: inline;
-  }
-}
-
-@container (width < 25rem) {
-  /* ≈400px（手机壳 / 子会话面板）：最后让位的是耗时。信息优先级
-   * 状态 > 步数/文件± > tokens > 耗时 > 时钟，到这里前两项和时钟都已处理过。 */
-  .chat-ledger-duration {
-    display: none;
   }
 }
 

@@ -124,7 +124,7 @@ export function createMainWindow(): BrowserWindow {
     minHeight: 640,
     show: false,
     autoHideMenuBar: true,
-    title: "Mcode",
+    title: is.dev ? "Mcode (Dev)" : "Mcode",
     // Window/taskbar icon. In dev the build/ tree sits two levels up from
     // out/main; in packaged builds electron-builder injects the icon from
     // build/icon.ico/.icns into the executable itself, so this is mainly for
@@ -157,6 +157,14 @@ export function createMainWindow(): BrowserWindow {
     logStartup("ready-to-show");
     mainWindow?.show();
   });
+
+  // Keep the "(Dev)" suffix visible in dev builds instead of letting
+  // index.html's static <title>Mcode</title> overwrite it.
+  if (is.dev) {
+    mainWindow.on("page-title-updated", (event) => {
+      event.preventDefault();
+    });
+  }
 
   // Forward window focus/blur to the renderer so it can make notification
   // decisions (OS notification vs in-app toast vs silent badge). The renderer

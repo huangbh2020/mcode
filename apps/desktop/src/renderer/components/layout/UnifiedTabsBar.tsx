@@ -121,19 +121,19 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
   const runningBySession = useSessionStore((s) => s.runningBySession);
   // Per-tab background activity — drives the amber chip dot when the turn is
   // over but work isn't. The selector returns a STRING signature (a fresh
-  // object per evaluation would loop useSyncExternalStore — the project's
-  // selector-stability rule); the keyed record is derived in a memo.
+  // Set/object per evaluation would loop useSyncExternalStore — the project's
+  // selector-stability rule); the active Set is derived in a memo.
   const backgroundSig = useSessionStore((s) =>
     Object.keys({ ...s.bashTasksBySession, ...s.subagentsBySession })
       .map((id) => `${id}:${backgroundActivityKey(s, id)}`)
       .join("|"),
   );
-  const backgroundKeyBySession = useMemo(() => {
-    const out: Record<string, string> = {};
+  const backgroundActiveSet = useMemo(() => {
+    const out = new Set<string>();
     for (const part of backgroundSig.split("|")) {
       if (!part) continue;
       const idx = part.lastIndexOf(":");
-      out[part.slice(0, idx)] = part.slice(idx + 1);
+      if (part.slice(idx + 1) !== "00") out.add(part.slice(0, idx));
     }
     return out;
   }, [backgroundSig]);
@@ -428,7 +428,7 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
                     backgroundActive={
                       !runningBySession[displayId] &&
                       orchAnchors[displayId] == null &&
-                      backgroundKeyBySession[displayId] !== "00"
+                      backgroundActiveSet.has(displayId)
                     }
                     unreadCount={unreadBySession[displayId] ?? 0}
                     sessionCount={splitGroupsBySession[id]?.length}
@@ -631,7 +631,7 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
                 dotClass:
                   runningBySession[displayId] || orchAnchors[displayId] != null
                     ? "bg-accent animate-pulse"
-                    : backgroundKeyBySession[displayId] !== "00"
+                    : backgroundActiveSet.has(displayId)
                       ? "bg-warning animate-pulse"
                       : "bg-content-subtle/50",
               };

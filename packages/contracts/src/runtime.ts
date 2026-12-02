@@ -516,6 +516,8 @@ export interface SubagentSnapshot {
   toolUseId?: string;
   /** Human description (SDK task_started.description or Task tool_use input). */
   description: string;
+  /** Full prompt / task input sent to the subagent, when available. */
+  prompt?: string;
   /** Subagent type label (e.g. "general-purpose", "code-reviewer"). */
   subagentType?: string;
   /** Lifecycle status. `running` is the steady state until task_updated. */

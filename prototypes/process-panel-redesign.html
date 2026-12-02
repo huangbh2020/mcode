@@ -1,0 +1,1849 @@
+<!doctype html>
+<html lang="zh-CN" class="dark" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mcode 过程数据区重设计 · 交互设计稿</title>
+<style>
+/* ============================================================================
+ * Mcode 过程数据区（TurnPanel / Activity Timeline）重设计 · 高保真交互设计稿
+ *
+ * 1. 严格复用真实应用 apps/desktop/src/renderer/styles.css 的语义色板：
+ *    - 深色模式：方案 4 · 通透雾灰 (#20232a / #2a2e37 / #333843 / #3f4552)
+ *    - 浅色模式：极简纸白 (#ffffff / #f0f2f6 / #f9fafc)
+ * 2. 提供三套业界标杆设计方向供对比与微调：
+ *    - 方案 A：Linear / Cursor 精密仪器风（微框秩序 · 右对齐矩阵 · 克制配色）
+ *    - 方案 B：Claude Desktop 极简社论风（无框呼吸 · 单导轨无圆点 · 灰度叙事）
+ *    - 方案 C：Vercel v0 / o3 阶段叙事流（语义归纳 · 终结流水账 · 命令降噪）
+ * ========================================================================= */
+
+:root {
+  --surface: 255 255 255;
+  --surface-muted: 240 242 246;
+  --surface-hover: 226 229 235;
+  --surface-card: 249 250 252;
+  --surface-card-header: 243 245 249;
+  --surface-card-well: 244 246 250;
+  --surface-card-item: 255 255 255;
+  --content: 9 9 11;
+  --content-muted: 63 63 70;
+  --content-subtle: 92 97 108;
+  --edge: 208 212 220;
+  --panel-edge: 216 220 227;
+  --accent: 2 132 199;
+  --accent-strong: 3 105 161;
+  --danger: 220 38 38;
+  --warning: 180 83 9;
+  --info: 124 58 237;
+  --success: 4 120 87;
+  --shadow-card: 0 1px 3px rgb(15 23 42 / 0.06), 0 1px 2px rgb(15 23 42 / 0.04);
+  --shadow-elevated: 0 8px 24px -8px rgb(15 23 42 / 0.12), 0 2px 6px rgb(15 23 42 / 0.04);
+}
+
+html.dark {
+  --surface: 42 46 55;            /* #2a2e37 主面板 */
+  --surface-muted: 32 35 42;      /* #20232a 底壳/凹槽 */
+  --surface-hover: 63 69 82;      /* #3f4552 悬停 */
+  --surface-card: 51 56 67;       /* #333843 卡片 */
+  --surface-card-header: 57 63 75;/* #393f4b 头部 */
+  --surface-card-well: 36 40 48;  /* #242830 内嵌凹槽 */
+  --surface-card-item: 59 65 78;  /* #3b414e 条目 */
+  --content: 244 246 250;         /* #f4f6fa */
+  --content-muted: 204 209 219;   /* #ccd1db */
+  --content-subtle: 156 163 178;  /* #9ca3b2 */
+  --edge: 75 82 98;               /* #4b5262 */
+  --panel-edge: 75 82 98;
+  --accent: 56 189 248;           /* #38bdf8 */
+  --accent-strong: 56 189 248;
+  --danger: 248 113 113;
+  --warning: 251 191 36;
+  --info: 167 139 250;
+  --success: 16 185 129;
+  --shadow-card: 0 2px 10px rgb(0 0 0 / 0.24), 0 1px 2px rgb(0 0 0 / 0.16);
+  --shadow-elevated: 0 12px 32px -10px rgb(0 0 0 / 0.45), 0 2px 8px rgb(0 0 0 / 0.25);
+}
+
+:root {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: rgb(var(--surface-muted));
+  color: rgb(var(--content));
+  font-family: var(--sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+button { font-family: inherit; color: inherit; cursor: pointer; }
+.tnum { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--mono); }
+
+/* ═══════════════ 原型工作台外框 ═══════════════ */
+.studio-shell {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 20px 24px 72px;
+}
+
+.studio-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.studio-title {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.studio-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(var(--accent) / 0.14);
+  color: rgb(var(--accent-strong));
+  border: 1px solid rgb(var(--accent) / 0.28);
+}
+.studio-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: rgb(var(--content-subtle));
+  max-width: 720px;
+}
+
+/* 吸顶控制台 */
+.ctrl-bar {
+  position: sticky;
+  top: 10px;
+  z-index: 60;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 18px;
+  border-radius: 14px;
+  background: rgb(var(--surface) / 0.88);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgb(var(--edge) / 0.8);
+  box-shadow: var(--shadow-elevated);
+}
+.ctrl-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ctrl-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgb(var(--content-subtle));
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.ctrl-sep {
+  width: 1px;
+  height: 20px;
+  background: rgb(var(--edge) / 0.7);
+}
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgb(var(--surface-muted));
+  border: 1px solid rgb(var(--edge) / 0.6);
+  gap: 2px;
+}
+.seg button {
+  border: none;
+  background: transparent;
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgb(var(--content-muted));
+  transition: all 150ms ease;
+  white-space: nowrap;
+}
+.seg button:hover {
+  color: rgb(var(--content));
+}
+.seg button.active {
+  background: rgb(var(--surface-card));
+  color: rgb(var(--content));
+  box-shadow: var(--shadow-card);
+  font-weight: 600;
+}
+
+/* 方案说明卡 */
+.design-brief {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 18px;
+}
+@media (max-width: 900px) {
+  .design-brief { grid-template-columns: 1fr; }
+}
+.brief-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgb(var(--surface));
+  border: 1px solid rgb(var(--edge) / 0.65);
+  cursor: pointer;
+  transition: all 160ms var(--ease-out);
+  text-align: left;
+  position: relative;
+}
+.brief-card:hover {
+  border-color: rgb(var(--accent) / 0.5);
+  transform: translateY(-1px);
+}
+.brief-card.active {
+  background: rgb(var(--surface-card));
+  border-color: rgb(var(--accent) / 0.85);
+  box-shadow: 0 0 0 1px rgb(var(--accent) / 0.25), var(--shadow-card);
+}
+.brief-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgb(var(--accent-strong));
+  margin-bottom: 4px;
+}
+.brief-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: rgb(var(--content));
+  margin-bottom: 4px;
+}
+.brief-desc {
+  font-size: 11.5px;
+  color: rgb(var(--content-subtle));
+  line-height: 1.5;
+}
+
+/* 模拟聊天主画布 */
+.chat-viewport {
+  background: rgb(var(--surface));
+  border: 1px solid rgb(var(--edge) / 0.75);
+  border-radius: 16px;
+  box-shadow: var(--shadow-elevated);
+  overflow: hidden;
+}
+.chat-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 18px;
+  border-bottom: 1px solid rgb(var(--panel-edge) / 0.65);
+  background: rgb(var(--surface));
+  font-size: 12px;
+  color: rgb(var(--content-subtle));
+}
+.chat-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: rgb(var(--content-muted));
+}
+.chat-stream {
+  padding: 24px 40px 34px;
+  max-width: 960px;
+  margin: 0 auto;
+}
+@media (max-width: 720px) {
+  .chat-stream { padding: 18px 16px 26px; }
+}
+
+/* 模拟用户气泡 */
+.user-turn {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 22px;
+}
+.user-bubble {
+  max-width: 78%;
+  padding: 9px 14px;
+  border-radius: 14px 14px 4px 14px;
+  background: rgb(113 113 122 / 0.22);
+  color: rgb(var(--content));
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+html:not(.dark) .user-bubble {
+  background: rgb(82 82 91 / 0.12);
+}
+
+/* 回复正文模拟 */
+.reply-prose {
+  margin-top: 14px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: rgb(var(--content));
+}
+.reply-prose p { margin: 0 0 10px; }
+.reply-prose strong { font-weight: 600; color: rgb(var(--content)); }
+.reply-prose code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgb(var(--surface-muted));
+  border: 1px solid rgb(var(--edge) / 0.5);
+}
+.reply-prose ul { margin: 6px 0 0; padding-left: 20px; color: rgb(var(--content-muted)); }
+.reply-prose li { margin-bottom: 4px; }
+
+/* ═══════════════ 回复底部操作栏（复制 + 分叉 + 模型/用时） ═══════════════ */
+.reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  min-height: 24px;
+}
+.reply-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: rgb(var(--content-subtle));
+  font-size: 11.5px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.reply-action-btn:hover {
+  background: rgb(var(--surface-hover) / 0.55);
+  color: rgb(var(--content));
+}
+.reply-meta-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+  padding-left: 8px;
+  border-left: 1px solid rgb(var(--edge) / 0.55);
+  font-size: 11.5px;
+  color: rgb(var(--content-subtle));
+  font-variant-numeric: tabular-nums;
+}
+.reply-meta-inline .model-avatar {
+  width: 15px;
+  height: 15px;
+  font-size: 9.5px;
+  border-radius: 4px;
+}
+
+/* ═══════════════ 共用原子组件与动画 ═══════════════ */
+.chevron {
+  width: 14px;
+  height: 14px;
+  color: rgb(var(--content-subtle));
+  transition: transform 200ms var(--ease-out), color 150ms ease;
+  flex-shrink: 0;
+}
+[data-open="true"] > .chevron,
+button[aria-expanded="true"] .chevron {
+  transform: rotate(180deg);
+}
+.chevron-right {
+  transform: rotate(-90deg);
+}
+button[aria-expanded="true"] .chevron-right {
+  transform: rotate(0deg);
+}
+
+/* 平滑折叠 */
+.fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 260ms var(--ease-out);
+}
+.fold[data-open="false"] {
+  grid-template-rows: 0fr;
+}
+.fold-inner {
+  overflow: hidden;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 190ms ease, transform 240ms var(--ease-out);
+}
+.fold[data-open="false"] .fold-inner {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* Shimmer 扫光动画 */
+.shimmer {
+  --s-base: rgb(var(--content-muted));
+  --s-hi: rgb(var(--content));
+  color: transparent;
+  background-image: linear-gradient(90deg, var(--s-base) 0%, var(--s-base) 38%, var(--s-hi) 50%, var(--s-base) 62%, var(--s-base) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: shimmer-move 2s linear infinite;
+}
+@keyframes shimmer-move {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* 呼吸状态点 */
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgb(var(--accent));
+  box-shadow: 0 0 0 0 rgb(var(--accent) / 0.45);
+  animation: pulse-ring 1.9s ease-in-out infinite;
+  flex-shrink: 0;
+}
+@keyframes pulse-ring {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgb(var(--accent) / 0.45); }
+  50% { transform: scale(0.88); box-shadow: 0 0 0 4px rgb(var(--accent) / 0); }
+}
+
+/* 模型小徽标 */
+.model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgb(var(--content));
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.model-avatar {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+/* 展开后的内嵌详情抽屉（命令 / 文件列表 / Diff） */
+.drawer-box {
+  margin: 4px 0 8px;
+  border-radius: 10px;
+  background: rgb(var(--surface-card-well));
+  border: 1px solid rgb(var(--edge) / 0.7);
+  overflow: hidden;
+  font-size: 12px;
+}
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: rgb(var(--surface-card-header) / 0.65);
+  border-bottom: 1px solid rgb(var(--edge) / 0.5);
+  font-size: 11px;
+  color: rgb(var(--content-subtle));
+}
+.drawer-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--mono);
+  color: rgb(var(--content-muted));
+}
+.drawer-copy {
+  border: 1px solid rgb(var(--edge) / 0.6);
+  background: rgb(var(--surface-card-item));
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  color: rgb(var(--content-muted));
+  transition: all 140ms ease;
+}
+.drawer-copy:hover {
+  color: rgb(var(--content));
+  border-color: rgb(var(--accent) / 0.5);
+}
+.drawer-pre {
+  margin: 0;
+  padding: 9px 11px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: rgb(var(--content-muted));
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.drawer-cmd-line {
+  display: flex;
+  gap: 7px;
+  padding: 8px 11px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: rgb(var(--content));
+  border-bottom: 1px dashed rgb(var(--edge) / 0.45);
+}
+.drawer-cmd-prompt {
+  color: rgb(var(--accent-strong));
+  user-select: none;
+  font-weight: 700;
+}
+.drawer-file-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px;
+  padding: 8px 10px;
+}
+.drawer-file-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgb(var(--surface-card-item));
+  border: 1px solid rgb(var(--edge) / 0.55);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: rgb(var(--content));
+  text-decoration: none;
+  transition: all 140ms ease;
+  cursor: pointer;
+}
+.drawer-file-item:hover {
+  border-color: rgb(var(--accent) / 0.7);
+  color: rgb(var(--accent-strong));
+}
+.drawer-file-item span.fname {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Diff 行模拟 */
+.diff-view {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  padding: 6px 0;
+}
+.diff-line {
+  display: flex;
+  padding: 0 10px;
+}
+.diff-line.add { background: rgb(var(--success) / 0.13); color: rgb(var(--success)); }
+.diff-line.del { background: rgb(var(--danger) / 0.12); color: rgb(var(--danger)); }
+.diff-line.ctx { color: rgb(var(--content-subtle)); }
+.diff-sign { width: 16px; flex-shrink: 0; user-select: none; opacity: 0.85; }
+
+/* ═══════════════ 方案 A：Linear / Cursor 精密仪器风 ═══════════════ */
+.scheme-a-shell {
+  position: relative;
+  border-radius: 12px;
+  background: rgb(var(--surface-card) / 0.72);
+  border: 1px solid rgb(var(--edge) / 0.65);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  transition: border-color 200ms ease, background-color 200ms ease;
+}
+html:not(.dark) .scheme-a-shell {
+  background: rgb(var(--surface-card));
+}
+.scheme-a-shell[data-phase="running"] {
+  border-color: rgb(var(--accent) / 0.45);
+}
+
+.scheme-a-head {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 13px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  transition: background-color 150ms ease;
+}
+.scheme-a-head:hover {
+  background: rgb(var(--surface-hover) / 0.45);
+}
+.scheme-a-head-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.scheme-a-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(var(--accent) / 0.13);
+  color: rgb(var(--accent-strong));
+  font-size: 11px;
+  font-weight: 600;
+}
+.scheme-a-ticker {
+  font-size: 12px;
+  color: rgb(var(--content-muted));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scheme-a-ticker code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: rgb(var(--content));
+}
+
+.scheme-a-metrics {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.metric-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgb(var(--surface-muted) / 0.75);
+  border: 1px solid rgb(var(--edge) / 0.45);
+  font-size: 11px;
+  color: rgb(var(--content-subtle));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.metric-chip.diff-plus { color: rgb(var(--success)); border-color: rgb(var(--success) / 0.25); background: rgb(var(--success) / 0.08); font-weight: 600; }
+.metric-chip.diff-minus { color: rgb(var(--danger)); border-color: rgb(var(--danger) / 0.25); background: rgb(var(--danger) / 0.08); font-weight: 600; }
+
+.scheme-a-body {
+  border-top: 1px solid rgb(var(--edge) / 0.55);
+  padding: 6px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 方案 A 思考块：独立质感推理卡片 */
+.a-thinking-card {
+  margin: 4px 4px 2px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: rgb(var(--surface-muted) / 0.5);
+  border: 1px solid rgb(var(--edge) / 0.4);
+  border-left: 2.5px solid rgb(var(--info) / 0.75);
+  transition: background-color 150ms ease;
+}
+.a-thinking-btn {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+}
+.a-thinking-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgb(var(--info));
+  margin-bottom: 3px;
+}
+.a-thinking-preview {
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgb(var(--content-subtle));
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.a-thinking-card[data-expanded="true"] .a-thinking-preview {
+  display: block;
+  color: rgb(var(--content-muted));
+  -webkit-line-clamp: unset;
+}
+
+/* 方案 A 工具行：三段式严格对齐 */
+.a-step-row {
+  border-radius: 8px;
+  transition: background-color 140ms ease;
+}
+.a-step-btn {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 18px 66px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  transition: background-color 140ms ease;
+}
+.a-step-btn:hover {
+  background: rgb(var(--surface-hover) / 0.45);
+}
+.a-step-btn[aria-expanded="true"] {
+  background: rgb(var(--surface-hover) / 0.35);
+}
+.a-step-icon {
+  display: grid;
+  place-items: center;
+  color: rgb(var(--content-subtle));
+}
+.a-step-verb {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgb(var(--content-muted));
+  white-space: nowrap;
+}
+.a-step-target {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: rgb(var(--content));
+  overflow: hidden;
+}
+.a-step-target .cmd-prefix {
+  color: rgb(var(--content-subtle));
+  opacity: 0.7;
+  user-select: none;
+}
+.a-step-target .ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.a-step-target .file-link {
+  color: rgb(var(--content));
+  text-decoration: none;
+  border-bottom: 1px dotted transparent;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+.a-step-btn:hover .file-link {
+  color: rgb(var(--accent-strong));
+  border-bottom-color: rgb(var(--accent) / 0.5);
+}
+.a-step-target .secondary-list {
+  color: rgb(var(--content-subtle));
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.a-step-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+.count-pill {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgb(var(--surface-muted));
+  border: 1px solid rgb(var(--edge) / 0.5);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgb(var(--content-subtle));
+  font-variant-numeric: tabular-nums;
+}
+.diff-stat {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  gap: 5px;
+}
+.diff-stat .add { color: rgb(var(--success)); }
+.diff-stat .del { color: rgb(var(--danger)); }
+
+/* 运行中扫描底边 */
+.scan-line {
+  height: 2px;
+  width: 100%;
+  background: linear-gradient(90deg, transparent, rgb(var(--accent)), transparent);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: scan-slide 1.8s ease-in-out infinite;
+}
+@keyframes scan-slide {
+  0% { background-position: -40% 0; }
+  100% { background-position: 140% 0; }
+}
+
+/* ═══════════════ 方案 B：Claude Desktop 极简社论风 ═══════════════ */
+.scheme-b-wrap {
+  position: relative;
+}
+.scheme-b-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 5px 10px 5px 6px;
+  margin-left: -6px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  font-size: 12.5px;
+  color: rgb(var(--content-subtle));
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.scheme-b-head:hover {
+  background: rgb(var(--surface-hover) / 0.45);
+  color: rgb(var(--content));
+}
+.scheme-b-head-summary {
+  font-weight: 500;
+  color: rgb(var(--content-muted));
+  white-space: nowrap;
+}
+.scheme-b-head-meta {
+  font-size: 11.5px;
+  color: rgb(var(--content-subtle));
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 无圆点纯导轨 */
+.scheme-b-rail {
+  margin-top: 6px;
+  margin-left: 7px;
+  padding-left: 16px;
+  border-left: 1.5px solid rgb(var(--edge) / 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.b-thought {
+  padding: 4px 8px 8px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: rgb(var(--content-subtle));
+}
+.b-thought-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgb(var(--content-muted));
+  margin-bottom: 4px;
+}
+.b-thought-btn:hover { color: rgb(var(--content)); }
+.b-thought-text {
+  color: rgb(var(--content-subtle));
+  font-size: 12.5px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  cursor: pointer;
+}
+.b-thought[data-expanded="true"] .b-thought-text {
+  display: block;
+  -webkit-line-clamp: unset;
+  color: rgb(var(--content-muted));
+}
+
+.b-step-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+  transition: background-color 140ms ease;
+}
+.b-step-btn:hover {
+  background: rgb(var(--surface-hover) / 0.35);
+}
+.b-step-ico {
+  color: rgb(var(--content-subtle));
+  opacity: 0.75;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}
+.b-step-label {
+  font-size: 12.5px;
+  color: rgb(var(--content-muted));
+  flex-shrink: 0;
+}
+.b-step-val {
+  min-width: 0;
+  flex: 1;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: rgb(var(--content-subtle));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.b-step-btn:hover .b-step-val {
+  color: rgb(var(--content));
+}
+.b-step-times {
+  font-size: 11px;
+  color: rgb(var(--content-subtle));
+  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+/* ═══════════════ 方案 C：Vercel v0 / o3 阶段叙事流 ═══════════════ */
+.scheme-c-card {
+  border-radius: 13px;
+  background: rgb(var(--surface-card) / 0.65);
+  border: 1px solid rgb(var(--edge) / 0.6);
+  overflow: hidden;
+}
+.scheme-c-head {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+.scheme-c-head:hover {
+  background: rgb(var(--surface-hover) / 0.4);
+}
+.scheme-c-phases {
+  border-top: 1px solid rgb(var(--edge) / 0.5);
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.c-phase {
+  position: relative;
+  padding-left: 24px;
+}
+.c-phase::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 22px;
+  bottom: -12px;
+  width: 1px;
+  background: rgb(var(--edge) / 0.65);
+}
+.c-phase:last-child::before {
+  display: none;
+}
+.c-phase-node {
+  position: absolute;
+  left: 0;
+  top: 2px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: rgb(var(--surface-card-item));
+  border: 1px solid rgb(var(--edge));
+  display: grid;
+  place-items: center;
+  color: rgb(var(--content-muted));
+}
+.c-phase[data-kind="thinking"] .c-phase-node {
+  border-color: rgb(var(--info) / 0.5);
+  color: rgb(var(--info));
+  background: rgb(var(--info) / 0.12);
+}
+.c-phase[data-kind="edit"] .c-phase-node {
+  border-color: rgb(var(--success) / 0.5);
+  color: rgb(var(--success));
+  background: rgb(var(--success) / 0.12);
+}
+.c-phase[data-running="true"] .c-phase-node {
+  border-color: rgb(var(--accent));
+  color: rgb(var(--accent));
+  box-shadow: 0 0 0 3px rgb(var(--accent) / 0.15);
+}
+
+.c-phase-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  margin-bottom: 6px;
+}
+.c-phase-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgb(var(--content));
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.c-phase-sub {
+  font-size: 11px;
+  font-weight: 400;
+  color: rgb(var(--content-subtle));
+}
+
+/* 聚合阶段里的高级文件芯片与命令摘要 */
+.c-summary-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 4px;
+}
+.c-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgb(var(--surface-muted) / 0.8);
+  border: 1px solid rgb(var(--edge) / 0.55);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: rgb(var(--content-muted));
+}
+.c-chip b {
+  font-weight: 600;
+  color: rgb(var(--content));
+}
+.c-chip .c-chip-n {
+  color: rgb(var(--content-subtle));
+  font-size: 10px;
+}
+.c-phase-list {
+  margin-top: 6px;
+  padding: 4px;
+  border-radius: 9px;
+  background: rgb(var(--surface-muted) / 0.45);
+  border: 1px solid rgb(var(--edge) / 0.45);
+}
+
+/* ═══════════════ 前后对比小条 ═══════════════ */
+.compare-note {
+  margin-top: 18px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: rgb(var(--surface-card) / 0.55);
+  border: 1px dashed rgb(var(--edge));
+  font-size: 12px;
+  color: rgb(var(--content-muted));
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+}
+.compare-points {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+.compare-points span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.check-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgb(var(--success));
+}
+</style>
+</head>
+<body>
+<div class="studio-shell">
+  <div class="studio-header">
+    <div>
+      <h1 class="studio-title">
+        过程数据区（TurnPanel）重设计方案
+        <span class="studio-badge">高保真交互设计稿</span>
+      </h1>
+      <p class="studio-sub">
+        基于截图里的真实会话数据构建。你可以切换 <b>深/浅主题</b>、模拟 <b>完成态 / 实时运行态</b>，并直接点击每一行过程记录展开终端、文件或 Diff 抽屉体验交互细节。
+      </p>
+    </div>
+  </div>
+
+  <!-- 吸顶控制栏 -->
+  <div class="ctrl-bar">
+    <div class="ctrl-group">
+      <span class="ctrl-label">主题</span>
+      <div class="seg" id="theme-seg">
+        <button data-theme="dark" class="active">深色 · 通透雾灰</button>
+        <button data-theme="light">浅色 · 极简白</button>
+      </div>
+    </div>
+    <div class="ctrl-sep"></div>
+    <div class="ctrl-group">
+      <span class="ctrl-label">回合状态</span>
+      <div class="seg" id="phase-seg">
+        <button data-phase="done-open" class="active">已完成（展开查看）</button>
+        <button data-phase="done-closed">已完成（默认收起）</button>
+        <button data-phase="running">实时运行中（Live）</button>
+      </div>
+    </div>
+    <div class="ctrl-sep"></div>
+    <div class="ctrl-group" id="live-controls" style="display:none">
+      <button class="drawer-copy" id="next-step-btn" style="padding:5px 10px;font-size:12px;">▶ 模拟推进下一步</button>
+    </div>
+  </div>
+
+  <!-- 3 套方案切换卡 -->
+  <div class="design-brief" id="scheme-cards">
+    <button class="brief-card" data-scheme="A">
+      <div class="brief-tag">备选方案 · Cursor / Linear 风格</div>
+      <div class="brief-title">方案 A：精密仪器卡片（Precision Card）</div>
+      <div class="brief-desc">柔和微框包裹过程区，单列图标对齐 + 计数徽章严格右对齐 + 降噪中性配色 + 独立质感思考卡，秩序感最强。</div>
+    </button>
+    <button class="brief-card active" data-scheme="B">
+      <div class="brief-tag">当前选定 · 已按你的意见调整</div>
+      <div class="brief-title">方案 B：极简社论导轨（Editorial Rail）</div>
+      <div class="brief-desc">无框呼吸感 + 去除圆点保留 1px 淡导轨 + 原始命令行；台头仅留步骤汇总，模型名与用时移至正文底部复制按钮右侧。</div>
+    </button>
+    <button class="brief-card" data-scheme="C">
+      <div class="brief-tag">备选方案 · Vercel v0 / o3 风格</div>
+      <div class="brief-title">方案 C：阶段叙事流（Phase Timeline）</div>
+      <div class="brief-desc">自动把连续零碎探索归纳为「目录探索」「策略推理」「代码修改」，命令行语义化精简，告别长长的流水账。</div>
+    </button>
+  </div>
+
+  <!-- 聊天流视口 -->
+  <div class="chat-viewport">
+    <div class="chat-topbar">
+      <div class="chat-topbar-left">
+        <span style="width:8px;height:8px;border-radius:50%;background:rgb(var(--success));display:inline-block"></span>
+        <span>GEO 诊断项目 · 官网 AI 友好度审计分析</span>
+      </div>
+      <span class="tnum" id="topbar-scheme-label">当前预览：方案 A · 精密仪器卡片</span>
+    </div>
+
+    <div class="chat-stream">
+      <!-- 用户提问 -->
+      <div class="user-turn">
+        <div class="user-bubble">
+          帮我盘点当前工作区的 GEO 诊断报告、判分要点与待整理原始数据目录，并结合客户反馈给出两周执行排期建议。
+        </div>
+      </div>
+
+      <!-- 过程区渲染槽 -->
+      <div id="process-mount"></div>
+
+      <!-- 最终回复正文（展示过程区与正文之间的视觉对比与衔接） -->
+      <div class="reply-prose" id="reply-prose">
+        <p>已完成对工作区目录与核心文档的盘点。结合 <strong>官网AI友好度技术审计报告.md</strong> 与 <strong>GEO诊断判分要点_v6_已确认.md</strong>，核心结论与两周排期建议如下：</p>
+        <ul>
+          <li><strong>待整理原料</strong>：<code>data/raw/2026_10_27_shockwave_剩余待整理</code> 下包含最新批次原始样本，建议优先纳入 Week 1 清洗管线。</li>
+          <li><strong>判分口径对齐</strong>：已锁定 <code>v6</code> 版本指标权重，后续报告生成脚本需同步更新模板占位符。</li>
+        </ul>
+        <div class="reply-actions" id="reply-actions"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="compare-note">
+    <div class="compare-points">
+      <span><i class="check-dot"></i> 移除双列冗余圆点</span>
+      <span><i class="check-dot"></i> 告别满屏高饱和亮蓝</span>
+      <span><i class="check-dot"></i> 计数/Diff 徽章严格右对齐</span>
+      <span><i class="check-dot"></i> 思考块与工具行视觉分层</span>
+      <span><i class="check-dot"></i> 点击单行展开内嵌代码/终端抽屉</span>
+    </div>
+    <span style="font-size:11.5px;color:rgb(var(--content-subtle))">提示：可直接点击设计稿中任意条目查看展开态</span>
+  </div>
+</div>
+
+<script>
+/* ── SVG 图标库（14px 精致线性风格） ─────────────────────────────── */
+const ICONS = {
+  terminal: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7l5 5-5 5"/><path d="M12 19h7"/></svg>`,
+  fileRead: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z"/><path d="M9 13h6"/><path d="M9 17h3"/></svg>`,
+  files: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3v4a1 1 0 0 0 1 1h4"/><path d="M18 17h-7a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h4l5 5v7a2 2 0 0 1 -2 2z"/><path d="M16 17v2a2 2 0 0 1 -2 2h-7a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h2"/></svg>`,
+  edit: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h-1a2 2 0 0 0 -2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2 -2v-1"/><path d="M20.385 6.585a2.1 2.1 0 0 0 -2.97 -2.97l-8.415 8.385v3h3l8.385 -8.415z"/></svg>`,
+  brain: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 13a3.5 3.5 0 0 0 -3.5 3.5v1a3.5 3.5 0 0 0 7 0v-1.8"/><path d="M8.5 13a3.5 3.5 0 0 1 3.5 3.5v1a3.5 3.5 0 0 1 -7 0v-1.8"/><path d="M17.5 16a3.5 3.5 0 0 0 0 -7h-.5"/><path d="M19 9.3v-2.8a3.5 3.5 0 0 0 -7 0"/><path d="M6.5 16a3.5 3.5 0 0 1 0 -7h.5"/><path d="M5 9.3v-2.8a3.5 3.5 0 0 1 7 0"/></svg>`,
+  search: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="M21 21l-6 -6"/></svg>`,
+  copy: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8v-2a2 2 0 0 0 -2 -2h-8a2 2 0 0 0 -2 2v8a2 2 0 0 0 2 2h2"/></svg>`,
+  fork: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="2"/><circle cx="7" cy="6" r="2"/><circle cx="17" cy="6" r="2"/><path d="M7 8v2a2 2 0 0 0 2 2h6a2 2 0 0 0 2 -2v-2"/><path d="M12 12v4"/></svg>`,
+  steps: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11"/><path d="M9 12h11"/><path d="M9 18h11"/><path d="M5 6v.01"/><path d="M5 12v.01"/><path d="M5 18v.01"/></svg>`,
+  chevron: `<svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6l6 -6"/></svg>`,
+  chevronRight: `<svg class="chevron chevron-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6l6 -6"/></svg>`,
+};
+
+/* ── 真实业务数据集（对照截图） ─────────────────────────────────────── */
+const TURN_META = {
+  model: "gemini-4-hydrogen",
+  clock: "10:34:58",
+  duration: "4m 07s",
+  steps: 36,
+  tokens: "41.1k tokens",
+  filesCount: 1,
+  adds: 42,
+  dels: 18,
+};
+
+const STEPS = [
+  {
+    id: "s1",
+    type: "cmd",
+    verb: "执行命令",
+    shortVerb: "列出目录",
+    semanticTarget: "根目录 2 级结构（FullName, Mode）",
+    target: "Get-ChildItem -Depth 2 | Select-Object FullName, Mode",
+    count: 3,
+    duration: "0.8s",
+    output: `FullName                                                Mode\n--------                                                ----\nD:\\work\\geo-audit\\data                                  d-----\nD:\\work\\geo-audit\\GEO诊断                               d-----\nD:\\work\\geo-audit\\README.md                             -a----\nD:\\work\\geo-audit\\PLACEHOLDER-REGISTRY.md               -a----`,
+  },
+  {
+    id: "s2",
+    type: "read",
+    verb: "读取",
+    shortVerb: "读取文档",
+    target: "官网AI友好度技术审计报告.md",
+    fullPath: "GEO诊断/诊断报告/官网AI友好度技术审计报告.md",
+    count: 3,
+    duration: "0.3s",
+    output: `# 官网 AI 友好度技术审计报告\n\n## 一、核心抓取与结构化评分\n- llms.txt 覆盖率：未部署（扣 15 分）\n- Schema.org JSON-LD 完整度：68%（缺失 Product / FAQ 节点）\n- 首屏静态可索引文本占比：84%`,
+  },
+  {
+    id: "s3",
+    type: "cmd",
+    verb: "执行命令",
+    shortVerb: "递归检索",
+    semanticTarget: "data\\output, GEO诊断\\诊断报告, data\\kb",
+    target: 'Get-ChildItem -Path "data\\output", "GEO诊断\\诊断报告", "data\\kb" -Recurse -File | Select-Object FullName, LastWriteTime',
+    count: 3,
+    duration: "1.1s",
+    output: `已扫描 3 个目录，共匹配 19 个文件：\n- data\\kb\\industry_benchmarks.json (2026-11-18)\n- GEO诊断\\诊断报告\\官网AI友好度技术审计报告.md (2026-11-29)`,
+  },
+  {
+    id: "s4",
+    type: "read-multi",
+    verb: "读取",
+    shortVerb: "批量读取",
+    files: [
+      { name: "README.md", path: "README.md" },
+      { name: "PLACEHOLDER-REGISTRY.md", path: "PLACEHOLDER-REGISTRY.md" },
+      { name: "GEO诊断判分要点_v6_已确认.md", path: "GEO诊断/判分要点/GEO诊断判分要点_v6_已确认.md" },
+      { name: "data_schema.json", path: "data/kb/data_schema.json" },
+      { name: "audit_rules.yaml", path: "data/kb/audit_rules.yaml" },
+      { name: "output_template.md", path: "data/output/output_template.md" },
+    ],
+    duration: "0.9s",
+  },
+  {
+    id: "s5",
+    type: "cmd",
+    verb: "执行命令",
+    shortVerb: "检索目录",
+    semanticTarget: "GEO诊断\\判分要点, 诊断报告, data\\raw",
+    target: 'Get-ChildItem -Path "GEO诊断\\判分要点", "GEO诊断\\诊断报告", "data\\raw" -File | Select-Object FullName, LastWriteTime',
+    count: 3,
+    duration: "0.7s",
+    output: `GEO诊断\\判分要点\\GEO诊断判分要点_v6_已确认.md\nGEO诊断\\判分要点\\历史版本归档_v5.md\ndata\\raw\\2026_10_27_shockwave_剩余待整理`,
+  },
+  {
+    id: "s6",
+    type: "read",
+    verb: "读取",
+    shortVerb: "读取文档",
+    target: "GEO诊断判分要点_v6_已确认.md",
+    fullPath: "GEO诊断/判分要点/GEO诊断判分要点_v6_已确认.md",
+    count: 3,
+    duration: "0.2s",
+    output: `## GEO 诊断判分要点 v6（已确认）\n1. 技术可抓取性（30%）：robots.txt / sitemap / llms.txt\n2. 语义结构化（40%）：Entity 清晰度、权威信源引用\n3. 内容可引用性（30%）：问答结构、数据事实密度`,
+  },
+  {
+    id: "s7",
+    type: "cmd",
+    verb: "执行命令",
+    shortVerb: "检查原料",
+    semanticTarget: "data\\raw\\2026_10_27_shockwave_剩余待整理",
+    target: 'Get-ChildItem -Path "data\\raw\\2026_10_27_shockwave_剩余待整理" -File | Select-Object Name',
+    count: 3,
+    duration: "0.5s",
+    output: `batch_01_crawl.csv\nbatch_02_serp_citations.json\nclient_feedback_notes.txt`,
+  },
+  {
+    id: "s8",
+    type: "thinking",
+    verb: "深度思考",
+    duration: "14.2s",
+    text: "Client feedback highlights a lack of visibility into progress and planning, hindering their engagement. Addressing this requires structuring a two-week execution roadmap with clear Week 1 (raw data ingestion + v6 scoring calibration) and Week 2 (template alignment + client milestone review) deliverables.",
+  },
+  {
+    id: "s9",
+    type: "edit",
+    verb: "修改",
+    shortVerb: "更新模板",
+    target: "execution_roadmap.md",
+    fullPath: "data/output/execution_roadmap.md",
+    adds: 42,
+    dels: 18,
+    diff: [
+      { t: "ctx", s: " ", c: "## 客户双周执行排期" },
+      { t: "del", s: "-", c: "- Week 1: 整理原始数据并生成初版报告" },
+      { t: "add", s: "+", c: "- Week 1 (D1-D3): 清洗 shockwave 批次原料，对齐 v6 判分权重" },
+      { t: "add", s: "+", c: "- Week 1 (D4-D5): 输出里程碑检查表（同步给客户提升可见度）" },
+      { t: "add", s: "+", c: "- Week 2: 完成技术审计报告终稿与占位符自动校验" },
+    ],
+  },
+];
+
+/* ── 应用状态 ──────────────────────────────────────────────────────── */
+const state = {
+  theme: "dark",
+  scheme: "B",       // A | B | C
+  phase: "done-open",// done-open | done-closed | running
+  liveCount: 4,      // running 模式下展示到第几步
+  panelOpen: true,
+  openRows: new Set(),
+  openPhases: new Set(["p1", "p2", "p3"]),
+};
+
+function isRunning() {
+  return state.phase === "running";
+}
+
+function visibleSteps() {
+  return isRunning() ? STEPS.slice(0, state.liveCount) : STEPS;
+}
+
+/* ── 详情抽屉渲染 ──────────────────────────────────────────────────── */
+function renderDrawer(step) {
+  if (!state.openRows.has(step.id)) return "";
+  if (step.type === "cmd") {
+    return `
+      <div class="drawer-box">
+        <div class="drawer-head">
+          <div class="drawer-head-left">
+            ${ICONS.terminal}
+            <span>PowerShell · 合并展示 ${step.count} 次调用中的最新一次</span>
+          </div>
+          <button class="drawer-copy" onclick="copyText(this, ${escapeAttr(step.target)})">复制命令</button>
+        </div>
+        <div class="drawer-cmd-line">
+          <span class="drawer-cmd-prompt">$</span>
+          <span>${esc(step.target)}</span>
+        </div>
+        <pre class="drawer-pre">${esc(step.output)}</pre>
+      </div>`;
+  }
+  if (step.type === "read") {
+    return `
+      <div class="drawer-box">
+        <div class="drawer-head">
+          <div class="drawer-head-left">
+            ${ICONS.fileRead}
+            <span>${esc(step.fullPath)}</span>
+          </div>
+          <button class="drawer-copy" onclick="copyText(this, ${escapeAttr(step.output)})">复制片段</button>
+        </div>
+        <pre class="drawer-pre">${esc(step.output)}</pre>
+      </div>`;
+  }
+  if (step.type === "read-multi") {
+    return `
+      <div class="drawer-box">
+        <div class="drawer-head">
+          <div class="drawer-head-left">
+            ${ICONS.files}
+            <span>已连续读取 ${step.files.length} 个文件（点击任意文件在编辑器打开）</span>
+          </div>
+        </div>
+        <div class="drawer-file-grid">
+          ${step.files.map(f => `
+            <div class="drawer-file-item" title="${esc(f.path)}">
+              ${ICONS.fileRead}
+              <span class="fname">${esc(f.name)}</span>
+            </div>`).join("")}
+        </div>
+      </div>`;
+  }
+  if (step.type === "edit") {
+    return `
+      <div class="drawer-box">
+        <div class="drawer-head">
+          <div class="drawer-head-left">
+            ${ICONS.edit}
+            <span>${esc(step.fullPath)}</span>
+          </div>
+          <span class="diff-stat"><span class="add">+${step.adds}</span><span class="del">−${step.dels}</span></span>
+        </div>
+        <div class="diff-view">
+          ${step.diff.map(d => `<div class="diff-line ${d.t}"><span class="diff-sign">${d.s}</span><span>${esc(d.c)}</span></div>`).join("")}
+        </div>
+      </div>`;
+  }
+  return "";
+}
+
+/* ── 方案 A：Linear / Cursor 精密仪器风 ──────────────────────────── */
+function renderSchemeA() {
+  const steps = visibleSteps();
+  const running = isRunning();
+  const currentStep = steps[steps.length - 1];
+  const open = state.panelOpen;
+
+  const headLeft = running
+    ? `
+      <div class="scheme-a-head-left">
+        <span class="model-chip"><span class="model-avatar">G</span><span>${TURN_META.model}</span></span>
+        <span class="scheme-a-live-pill"><span class="live-dot"></span>正在执行</span>
+        <span class="scheme-a-ticker">
+          <span class="shimmer">${esc(currentStep.verb)}</span>
+          <code>${esc(currentStep.type === "read-multi" ? `${currentStep.files.length} 个文件` : (currentStep.target || "推理中…"))}</code>
+        </span>
+      </div>`
+    : `
+      <div class="scheme-a-head-left">
+        <span class="model-chip"><span class="model-avatar">G</span><span>${TURN_META.model}</span></span>
+        <span style="font-size:11.5px;color:rgb(var(--content-subtle))" class="tnum">${TURN_META.clock}</span>
+      </div>`;
+
+  const metrics = running
+    ? `
+      <div class="scheme-a-metrics">
+        <span class="metric-chip">${steps.length} / ${STEPS.length} 阶段</span>
+        <span class="metric-chip">0m 28s</span>
+        ${ICONS.chevron}
+      </div>`
+    : `
+      <div class="scheme-a-metrics">
+        <span class="metric-chip">${TURN_META.duration}</span>
+        <span class="metric-chip">${TURN_META.steps} 步</span>
+        <span class="metric-chip"><span style="color:rgb(var(--success));font-weight:600">+${TURN_META.adds}</span> <span style="color:rgb(var(--danger));font-weight:600">−${TURN_META.dels}</span></span>
+        <span class="metric-chip">${TURN_META.tokens}</span>
+        ${ICONS.chevron}
+      </div>`;
+
+  const rowsHtml = steps.map((s, idx) => {
+    const isRowLive = running && idx === steps.length - 1;
+    if (s.type === "thinking") {
+      const expanded = state.openRows.has(s.id);
+      return `
+        <div class="a-thinking-card" data-expanded="${expanded}">
+          <button class="a-thinking-btn" onclick="toggleRow('${s.id}')" aria-expanded="${expanded}">
+            <div style="min-width:0;flex:1">
+              <div class="a-thinking-top">
+                ${ICONS.brain}
+                <span class="${isRowLive ? "shimmer" : ""}">推理思考</span>
+                <span style="font-weight:400;color:rgb(var(--content-subtle))" class="tnum">${s.duration}</span>
+              </div>
+              <div class="a-thinking-preview">${esc(s.text)}</div>
+            </div>
+            ${ICONS.chevron}
+          </button>
+        </div>`;
+    }
+
+    const rowOpen = state.openRows.has(s.id);
+    const ico = s.type === "cmd" ? ICONS.terminal : s.type === "read-multi" ? ICONS.files : s.type === "edit" ? ICONS.edit : ICONS.fileRead;
+    let targetHtml = "";
+    if (s.type === "cmd") {
+      targetHtml = `<span class="cmd-prefix">$</span><span class="ellipsis">${esc(s.target)}</span>`;
+    } else if (s.type === "read-multi") {
+      const preview = s.files.slice(0, 2).map(f => f.name).join("、");
+      targetHtml = `<span class="file-link ellipsis">${esc(preview)}</span><span class="secondary-list" style="flex-shrink:0">等 ${s.files.length} 个文件</span>`;
+    } else {
+      targetHtml = `<span class="file-link ellipsis">${esc(s.target)}</span>`;
+    }
+
+    let rightHtml = "";
+    if (s.count) rightHtml += `<span class="count-pill">×${s.count}</span>`;
+    if (s.type === "read-multi") rightHtml += `<span class="count-pill">${s.files.length} 文件</span>`;
+    if (s.type === "edit") rightHtml += `<span class="diff-stat"><span class="add">+${s.adds}</span><span class="del">−${s.dels}</span></span>`;
+    rightHtml += ICONS.chevronRight;
+
+    return `
+      <div class="a-step-row">
+        <button class="a-step-btn" onclick="toggleRow('${s.id}')" aria-expanded="${rowOpen}">
+          <span class="a-step-icon">${ico}</span>
+          <span class="a-step-verb ${isRowLive ? "shimmer" : ""}">${esc(s.verb)}</span>
+          <span class="a-step-target">${targetHtml}</span>
+          <span class="a-step-right">${rightHtml}</span>
+        </button>
+        ${renderDrawer(s)}
+      </div>`;
+  }).join("");
+
+  return `
+    <div class="scheme-a-shell" data-phase="${running ? "running" : "done"}">
+      <button class="scheme-a-head" onclick="togglePanel()" data-open="${open}">
+        ${headLeft}
+        ${metrics}
+      </button>
+      <div class="fold" data-open="${open}">
+        <div class="fold-inner">
+          <div class="scheme-a-body">
+            ${rowsHtml}
+          </div>
+        </div>
+      </div>
+      ${running ? `<div class="scan-line"></div>` : ""}
+    </div>`;
+}
+
+/* ── 方案 B：Claude Desktop 极简社论风（按反馈调整版） ──────────────── */
+function renderSchemeB() {
+  const steps = visibleSteps();
+  const running = isRunning();
+  const open = state.panelOpen;
+  const currentStep = steps[steps.length - 1];
+
+  // 台头不放模型与用时（模型和用时已移至正文底部复制按钮右侧）
+  const summaryText = running
+    ? `正在执行第 ${steps.length} 步 · ${currentStep.verb}`
+    : `已思考并执行 ${TURN_META.steps} 个步骤`;
+
+  const metaText = running
+    ? (currentStep.type === "cmd" ? currentStep.target : "")
+    : `+${TURN_META.adds} −${TURN_META.dels} · ${TURN_META.tokens}`;
+
+  const bodyHtml = steps.map((s, idx) => {
+    const isRowLive = running && idx === steps.length - 1;
+    if (s.type === "thinking") {
+      const expanded = state.openRows.has(s.id);
+      return `
+        <div class="b-thought" data-expanded="${expanded}">
+          <button class="b-thought-btn" onclick="toggleRow('${s.id}')" aria-expanded="${expanded}">
+            ${ICONS.brain}
+            <span class="${isRowLive ? "shimmer" : ""}">推理过程 · ${s.duration}</span>
+            ${ICONS.chevron}
+          </button>
+          <div class="b-thought-text" onclick="toggleRow('${s.id}')">${esc(s.text)}</div>
+        </div>`;
+    }
+    const rowOpen = state.openRows.has(s.id);
+    const ico = s.type === "cmd" ? ICONS.terminal : s.type === "read-multi" ? ICONS.files : s.type === "edit" ? ICONS.edit : ICONS.fileRead;
+    // 命令展示直接保持原始命令行
+    const val = s.type === "read-multi"
+      ? `${s.files.slice(0, 2).map(f => f.name).join("、")} 等 ${s.files.length} 个文件`
+      : s.target;
+    const suffix = s.count ? `×${s.count}` : s.type === "read-multi" ? `${s.files.length} 文件` : s.type === "edit" ? `+${s.adds} −${s.dels}` : "";
+
+    return `
+      <div>
+        <button class="b-step-btn" onclick="toggleRow('${s.id}')" aria-expanded="${rowOpen}">
+          <span class="b-step-ico">${ico}</span>
+          <span class="b-step-label ${isRowLive ? "shimmer" : ""}">${esc(s.verb)}</span>
+          <span class="b-step-val">${esc(val)}</span>
+          ${suffix ? `<span class="b-step-times">${esc(suffix)}</span>` : ""}
+          ${ICONS.chevronRight}
+        </button>
+        ${renderDrawer(s)}
+      </div>`;
+  }).join("");
+
+  return `
+    <div class="scheme-b-wrap">
+      <button class="scheme-b-head" onclick="togglePanel()" data-open="${open}">
+        ${running ? `<span class="live-dot"></span>` : `<span class="b-step-ico">${ICONS.steps}</span>`}
+        <span class="scheme-b-head-summary ${running ? "shimmer" : ""}">${summaryText}</span>
+        ${metaText ? `<span class="scheme-b-head-meta">${esc(metaText)}</span>` : ""}
+        ${ICONS.chevron}
+      </button>
+      <div class="fold" data-open="${open}">
+        <div class="fold-inner">
+          <div class="scheme-b-rail">
+            ${bodyHtml}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+/* ── 方案 C：Vercel v0 / o3 阶段叙事流 ────────────────────────────── */
+function renderSchemeC() {
+  const steps = visibleSteps();
+  const running = isRunning();
+  const open = state.panelOpen;
+
+  // 将步骤智能收敛为 3 个语义阶段
+  const exploreSteps = steps.filter(s => ["cmd", "read", "read-multi"].includes(s.type));
+  const thinkStep = steps.find(s => s.type === "thinking");
+  const editStep = steps.find(s => s.type === "edit");
+
+  const p1Open = state.openPhases.has("p1");
+  const p2Open = state.openRows.has("s8");
+  const p3Open = state.openRows.has("s9");
+
+  const phasesHtml = `
+    ${exploreSteps.length > 0 ? `
+      <div class="c-phase" data-kind="explore" data-running="${running && !thinkStep}">
+        <span class="c-phase-node">${ICONS.search}</span>
+        <button class="c-phase-header" onclick="togglePhase('p1')" aria-expanded="${p1Open}">
+          <span class="c-phase-title">
+            <span class="${running && !thinkStep ? "shimmer" : ""}">阶段 1 · 探索工作区目录与诊断文档</span>
+            <span class="c-phase-sub">${exploreSteps.length} 组操作</span>
+          </span>
+          ${ICONS.chevron}
+        </button>
+        <div class="c-summary-chips">
+          <span class="c-chip">列出 <b>3 组目录</b> <span class="c-chip-n">4 次检索</span></span>
+          <span class="c-chip">读取 <b>官网AI友好度技术审计报告.md</b></span>
+          <span class="c-chip">读取 <b>GEO诊断判分要点_v6_已确认.md</b> <span class="c-chip-n">+5 文件</span></span>
+        </div>
+        <div class="fold" data-open="${p1Open}">
+          <div class="fold-inner">
+            <div class="c-phase-list">
+              ${exploreSteps.map(s => {
+                const rowOpen = state.openRows.has(s.id);
+                const ico = s.type === "cmd" ? ICONS.terminal : s.type === "read-multi" ? ICONS.files : ICONS.fileRead;
+                const display = s.type === "cmd"
+                  ? s.semanticTarget
+                  : s.type === "read-multi"
+                    ? `${s.files.slice(0, 2).map(f => f.name).join("、")} 等 ${s.files.length} 个文件`
+                    : s.target;
+                return `
+                  <div>
+                    <button class="a-step-btn" style="grid-template-columns:16px 64px minmax(0,1fr) auto;padding:5px 6px" onclick="toggleRow('${s.id}')" aria-expanded="${rowOpen}">
+                      <span class="a-step-icon">${ico}</span>
+                      <span class="a-step-verb">${esc(s.shortVerb || s.verb)}</span>
+                      <span class="a-step-target"><span class="ellipsis">${esc(display)}</span></span>
+                      <span class="a-step-right">
+                        ${s.count ? `<span class="count-pill">×${s.count}</span>` : ""}
+                        ${ICONS.chevronRight}
+                      </span>
+                    </button>
+                    ${renderDrawer(s)}
+                  </div>`;
+              }).join("")}
+            </div>
+          </div>
+        </div>
+      </div>` : ""}
+
+    ${thinkStep ? `
+      <div class="c-phase" data-kind="thinking" data-running="${running && !editStep}">
+        <span class="c-phase-node">${ICONS.brain}</span>
+        <button class="c-phase-header" onclick="toggleRow('s8')" aria-expanded="${p2Open}">
+          <span class="c-phase-title">
+            <span class="${running && !editStep ? "shimmer" : ""}">阶段 2 · 结合客户反馈规划排期</span>
+            <span class="c-phase-sub tnum">${thinkStep.duration}</span>
+          </span>
+          ${ICONS.chevron}
+        </button>
+        <div class="a-thinking-preview" style="cursor:pointer;${p2Open ? "display:block;-webkit-line-clamp:unset;color:rgb(var(--content-muted))" : ""}" onclick="toggleRow('s8')">
+          ${esc(thinkStep.text)}
+        </div>
+      </div>` : ""}
+
+    ${editStep ? `
+      <div class="c-phase" data-kind="edit" data-running="${running}">
+        <span class="c-phase-node">${ICONS.edit}</span>
+        <button class="c-phase-header" onclick="toggleRow('s9')" aria-expanded="${p3Open}">
+          <span class="c-phase-title">
+            <span>阶段 3 · 生成并更新执行计划文档</span>
+            <span class="diff-stat"><span class="add">+${editStep.adds}</span><span class="del">−${editStep.dels}</span></span>
+          </span>
+          ${ICONS.chevron}
+        </button>
+        <div class="c-summary-chips">
+          <span class="c-chip" style="cursor:pointer" onclick="toggleRow('s9')"><b>${esc(editStep.target)}</b></span>
+        </div>
+        ${renderDrawer(editStep)}
+      </div>` : ""}
+  `;
+
+  return `
+    <div class="scheme-c-card">
+      <button class="scheme-c-head" onclick="togglePanel()" data-open="${open}">
+        <div class="scheme-a-head-left">
+          <span class="model-chip"><span class="model-avatar">G</span><span>${TURN_META.model}</span></span>
+          ${running
+            ? `<span class="scheme-a-live-pill"><span class="live-dot"></span>正在推进</span>`
+            : `<span style="font-size:11.5px;color:rgb(var(--content-subtle))">3 个阶段已收官</span>`
+          }
+        </div>
+        <div class="scheme-a-metrics">
+          ${running
+            ? `<span class="metric-chip">0m 28s</span>`
+            : `<span class="metric-chip">${TURN_META.duration}</span>
+               <span class="metric-chip">${TURN_META.steps} 步</span>
+               <span class="metric-chip">${TURN_META.tokens}</span>`
+          }
+          ${ICONS.chevron}
+        </div>
+      </button>
+      <div class="fold" data-open="${open}">
+        <div class="fold-inner">
+          <div class="scheme-c-phases">${phasesHtml}</div>
+        </div>
+      </div>
+      ${running ? `<div class="scan-line"></div>` : ""}
+    </div>`;
+}
+
+/* ── 主渲染与交互控制器 ──────────────────────────────────────────────── */
+function render() {
+  const mount = document.getElementById("process-mount");
+  if (state.scheme === "A") mount.innerHTML = renderSchemeA();
+  else if (state.scheme === "B") mount.innerHTML = renderSchemeB();
+  else mount.innerHTML = renderSchemeC();
+
+  const names = {
+    A: "方案 A · 精密仪器卡片（Linear / Cursor）",
+    B: "方案 B · 极简社论导轨（已按反馈调整：模型/用时移至复制按钮右侧）",
+    C: "方案 C · 阶段叙事流（Vercel v0 / o3）",
+  };
+  document.getElementById("topbar-scheme-label").textContent = "当前预览：" + names[state.scheme];
+  document.getElementById("reply-prose").style.display = isRunning() ? "none" : "block";
+  document.getElementById("live-controls").style.display = isRunning() ? "flex" : "none";
+
+  // 回复底部操作栏：方案 B 下把模型与用时放在复制按钮右边
+  const actionsEl = document.getElementById("reply-actions");
+  if (actionsEl) {
+    const showMetaOnCopyRight = state.scheme === "B";
+    actionsEl.innerHTML = `
+      <button class="reply-action-btn" title="复制" onclick="copyText(this, '已复制回复内容')">
+        ${ICONS.copy}
+      </button>
+      <button class="reply-action-btn" title="从此消息分叉探索">
+        ${ICONS.fork}
+      </button>
+      ${showMetaOnCopyRight ? `
+        <span class="reply-meta-inline">
+          <span class="model-avatar">G</span>
+          <span style="color:rgb(var(--content-muted));font-weight:500">${esc(TURN_META.model)}</span>
+          <span style="opacity:0.6">·</span>
+          <span>${esc(TURN_META.duration)}</span>
+        </span>
+      ` : ""}
+    `;
+  }
+}
+
+window.togglePanel = () => {
+  state.panelOpen = !state.panelOpen;
+  render();
+};
+window.toggleRow = (id) => {
+  if (state.openRows.has(id)) state.openRows.delete(id);
+  else state.openRows.add(id);
+  render();
+};
+window.togglePhase = (pid) => {
+  if (state.openPhases.has(pid)) state.openPhases.delete(pid);
+  else state.openPhases.add(pid);
+  render();
+};
+window.copyText = (btn, text) => {
+  navigator.clipboard?.writeText(text);
+  const old = btn.textContent;
+  btn.textContent = "已复制";
+  setTimeout(() => (btn.textContent = old), 1200);
+};
+
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+function escapeAttr(str) {
+  return JSON.stringify(String(str ?? ""));
+}
+
+/* ── 绑定顶部控件事件 ────────────────────────────────────────────────── */
+document.querySelectorAll("#theme-seg button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#theme-seg button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.theme = btn.dataset.theme;
+    document.documentElement.classList.toggle("dark", state.theme === "dark");
+    document.documentElement.setAttribute("data-theme", state.theme);
+  });
+});
+
+document.querySelectorAll("#phase-seg button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#phase-seg button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.phase = btn.dataset.phase;
+    state.panelOpen = state.phase !== "done-closed";
+    if (state.phase === "running") state.liveCount = 4;
+    render();
+  });
+});
+
+document.querySelectorAll("#scheme-cards .brief-card").forEach(card => {
+  card.addEventListener("click", () => {
+    document.querySelectorAll("#scheme-cards .brief-card").forEach(c => c.classList.remove("active"));
+    card.classList.add("active");
+    state.scheme = card.dataset.scheme;
+    render();
+  });
+});
+
+document.getElementById("next-step-btn").addEventListener("click", () => {
+  state.liveCount = state.liveCount >= STEPS.length ? 1 : state.liveCount + 1;
+  render();
+});
+
+render();
+</script>
+</body>
+</html>

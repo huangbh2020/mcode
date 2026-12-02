@@ -2681,21 +2681,18 @@ export interface SessionState {
   /** Fetch a main session's side chats into sideChatsByParent (idempotent
    *  refresh — also re-syncs titles/status after background changes). */
   hydrateSideChats: (parentSessionId: string) => Promise<void>;
-  /** Create a fresh side chat under the ACTIVE main session, enter its chat
-   *  view. Reuses the composer's global config slots (the user's current
-   *  model/provider), mirroring sendPrompt's send-model guard. */
-  createSideChat: () => Promise<void>;
+  /** Create (or reuse a fresh) side chat under the ACTIVE main session by
+   *  forking its model context without copying parent UI messages. */
+  createSideChat: (opts?: { messageId?: string }) => Promise<void>;
   /** Enter a side chat's chat view (lazy-loads its persisted history). */
   selectSideChat: (sessionId: string) => Promise<void>;
   /** Leave the chat view, back to the ask tab's list view. */
   closeSideChatView: () => void;
   /** Send a main-session text selection to the side chat: ensures an active
-   *  side chat exists for the ACTIVE main session (creating one if needed),
-   *  reveals the right panel's ask tab, and seeds the side chat's composer
-   *  with the text (see sideChatSeedBySession). No-op without an active
-   *  main session or a configured model (createSideChat raises the config
-   *  dialog in that case). */
-  askInSideChat: (text: string) => Promise<void>;
+   *  side chat exists for the ACTIVE main session (forking one from the
+   *  selected message's turn if needed), reveals the right panel's ask tab,
+   *  and seeds the side chat's composer with the text. */
+  askInSideChat: (text: string, messageId?: string) => Promise<void>;
   /** Clear a side chat's pending seed after its ChatPane consumed it. */
   drainSideChatSeed: (sessionId: string) => void;
   /** Open a subagent's read-only transcript in the right panel's sidechat
@@ -4633,7 +4630,11 @@ function hasSelectableModel(
   if (provider?.id === "opencode-sdk") return s.opencodeAvailableModels.length > 0;
   if (provider?.id === "antigravity-acp") return s.antigravityAvailableModels.length > 0;
   if (provider?.id === "claude-sdk") {
-    return s.customModels.some((cfg) => cfg.models.some((m) => m.id.trim()));
+    return s.customModels.some(
+      (cfg) =>
+        cfg.models.some((m) => m.id.trim()) ||
+        (cfg.tierModels ? CLAUDE_MENU_ROLE_KEYS.some((r) => Boolean(cfg.tierModels?.[r]?.trim())) : false),
+    );
   }
   return (provider?.capabilities.builtinModels?.length ?? 0) > 0;
 }
@@ -14685,7 +14686,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
   },
 
-  createSideChat: async () => {
+  createSideChat: async (opts) => {
     const s = get();
     const parentSessionId = s.activeSessionId;
     if (!parentSessionId) return;
@@ -14696,42 +14697,25 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       raiseModelGuard();
       return;
     }
-    // The parent main session's row carries the owning projectId (FK is
-    // NOT NULL); resolve it from the loaded caches.
-    const parentRow =
-      s.sessionsByProject[s.activeProjectId ?? ""]?.find((x) => x.id === parentSessionId) ??
-      s.pinnedSessions.find((x) => x.id === parentSessionId);
-    if (!parentRow) return;
     try {
-      const { session } = await api.claude.startSession({
-        projectId: parentRow.projectId,
+      const { session } = await api.session.fork({
+        sessionId: parentSessionId,
         kind: "side",
-        parentSessionId,
-        providerId: s.providerId,
-        model: resolvedModel.model,
-        effort: s.effort,
-        permissionMode: s.permissionMode,
-        customModelId: resolvedModel.customModelId,
+        ...(opts?.messageId ? { messageId: opts.messageId } : {}),
       });
       set((st) => {
         const existing = st.sideChatsByParent[parentSessionId] ?? [];
         return {
           sideChatsByParent: {
             ...st.sideChatsByParent,
-            // The main process reuses the parent's still-fresh "Quick ask"
-            // shell when one exists — that row is already in the list, so it
-            // updates in place (prepending would duplicate the React key and
-            // teleport an old row to the top; the list is created_at-ordered
-            // like the DB query behind hydrateSideChats). New rows land at
-            // the front, matching listSideByParent's DESC order.
             [parentSessionId]: existing.some((x) => x.id === session.id)
               ? existing.map((x) => (x.id === session.id ? session : x))
               : [session, ...existing],
           },
           activeSideChatId: session.id,
-          // Locally-created — or a reused shell, which by definition has no
-          // messages (the first sent question rewrites the placeholder
-          // title): empty bucket IS the full history (same as startSession).
+          // Side chats intentionally hide inherited parent UI messages so the
+          // narrow panel stays focused on the new Q&A while the underlying
+          // cloned transcript carries the full model context.
           messagesBySession: { ...st.messagesBySession, [session.id]: [] },
           hasMoreMessagesBySession: { ...st.hasMoreMessagesBySession, [session.id]: false },
           historyLoadedBySession: { ...st.historyLoadedBySession, [session.id]: true },
@@ -14750,7 +14734,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   closeSideChatView: () => set({ activeSideChatId: null }),
 
-  askInSideChat: async (text) => {
+  askInSideChat: async (text, messageId) => {
     const trimmed = text.trim();
     if (!trimmed) return;
     const parent = get().activeSessionId;
@@ -14762,7 +14746,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const owned =
       !!target && (get().sideChatsByParent[parent] ?? []).some((s) => s.id === target);
     if (!owned) {
-      await get().createSideChat();
+      await get().createSideChat(messageId ? { messageId } : undefined);
       target = get().activeSideChatId;
       if (!target) return; // no model configured — config dialog is up
     }

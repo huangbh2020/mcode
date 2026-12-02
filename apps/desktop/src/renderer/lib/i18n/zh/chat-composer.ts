@@ -173,6 +173,7 @@ export const zh = {
   "chat.model.manage": "添加 / 管理模型…",
   "chat.model.default": "默认",
   "chat.model.unselected": "选择模型",
+  "chat.model.unconfigured": "未配置模型",
   "chat.model.pickHint": "请先选择模型",
   "chat.model.free": "免费",
   "chat.model.rowLabel": "模型",

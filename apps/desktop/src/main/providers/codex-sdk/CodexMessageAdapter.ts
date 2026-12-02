@@ -603,11 +603,14 @@ export class CodexMessageAdapter {
     for (const tid of item.receiverThreadIds ?? []) {
       const existing = this.subagents.get(tid);
       if (existing) {
-        // Backfill the tool-use correlation id on entries synthesized from
-        // activity edges before the collab call was seen — the side-panel
-        // transcript is keyed by it; without it the row has no data source.
-        if (!existing.toolUseId) {
-          this.subagents.set(tid, { ...existing, toolUseId: item.id });
+        // Backfill the tool-use correlation id (and prompt) on entries
+        // synthesized from activity edges before the collab call was seen.
+        if (!existing.toolUseId || (!existing.prompt && item.prompt)) {
+          this.subagents.set(tid, {
+            ...existing,
+            toolUseId: existing.toolUseId ?? item.id,
+            prompt: existing.prompt ?? (item.prompt || undefined),
+          });
           changed = true;
         }
         continue;
@@ -616,6 +619,7 @@ export class CodexMessageAdapter {
         taskId: tid,
         toolUseId: item.id,
         description: truncateDesc(item.prompt ?? toolName),
+        prompt: item.prompt || undefined,
         status: "running",
       });
       changed = true;

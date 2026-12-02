@@ -29,8 +29,10 @@ export function ToolPathDisplay({
     >
       <span
         className={cn(
-          "truncate font-medium",
-          highlightFileName ? "text-accent-strong" : "text-content",
+          "truncate font-medium transition-colors",
+          highlightFileName
+            ? "text-content-subtle group-hover:text-content"
+            : "text-content",
         )}
       >
         {fileName}

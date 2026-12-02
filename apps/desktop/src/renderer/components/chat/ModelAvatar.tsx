@@ -44,12 +44,23 @@ export function ModelAvatar({
  *  (方案A: the model that produced this turn rides with the summary row).
  *  Collapses to nothing when the turn has no recorded model — turns that
  *  predate the field must render exactly as before. */
-export function ModelBadge({ model, className }: { model?: string | null; className?: string }) {
+export function ModelBadge({
+  model,
+  className,
+  compact = false,
+}: {
+  model?: string | null;
+  className?: string;
+  compact?: boolean;
+}) {
   const name = modelDisplayName(model);
   if (!name) return null;
   return (
     <span className={cn("inline-flex min-w-0 shrink-0 items-center gap-1.5", className)}>
-      <ModelAvatar model={model} />
+      <ModelAvatar
+        model={model}
+        className={compact ? "h-[15px] w-[15px] rounded-[4px] text-[9.5px]" : undefined}
+      />
       <span className="chat-model-name truncate text-content-muted">{name}</span>
     </span>
   );

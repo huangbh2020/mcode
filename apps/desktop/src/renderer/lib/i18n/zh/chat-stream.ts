@@ -21,10 +21,20 @@ export const zh = {
   "chatStream.filesChanged": "改 {n} 个文件",
   "chatStream.waitingModel": "等待模型…",
 
-  // ── 运行台账（无框形态）台头 ──
+  // ── 运行台账（方案 B 极简社论导轨）台头 ──
   "chatStream.ledgerRunning": "运行中",
+  "chatStream.liveStepProgress": "正在执行第 {n} 步",
+  "chatStream.thoughtAndSteps": "已思考并执行 {n} 个步骤",
+  "chatStream.stepsOnly": "已执行 {n} 个步骤",
+  "chatStream.thinkingOnly": "已完成思考",
+  "chatStream.repliedAt": "已回复",
   "chatStream.tokensUsed": "{n} tokens",
   "chatStream.filesChangedShort": "{n} 文件",
+  "chatStream.drawer.copyCmd": "复制命令",
+  "chatStream.drawer.copyContent": "复制内容",
+  "chatStream.drawer.copied": "已复制",
+  "chatStream.drawer.multiFilesTitle": "连续读取 {n} 个文件",
+  "chatStream.drawer.multiCallsTitle": "合并展示 {n} 次调用",
 
   // ── 流式生成速率（运行中台头的实时读数，估算值）──
   "chatStream.streamRate": "{n} tok/s",

@@ -141,6 +141,7 @@ export class SubagentCoordinator {
           taskId: childId,
           toolUseId: childId,
           description: spec.description || spec.prompt.slice(0, 80),
+          prompt: spec.prompt || undefined,
           subagentType: "general-purpose",
           status: "running",
         },

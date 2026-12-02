@@ -462,6 +462,12 @@ export function ModelDropdown({
   const setSettingsOpen = useSessionStore((s) => s.setSettingsOpen);
   const storeProviderId = useSessionStore((s) => s.providerId);
   const providers = useSessionStore((s) => s.providers);
+  const providersLoaded = useSessionStore((s) => s.providersLoaded);
+  const customModelsLoaded = useSessionStore((s) => s.customModelsLoaded);
+  const piModelsLoaded = useSessionStore((s) => s.piModelsLoaded);
+  const codexModelsLoaded = useSessionStore((s) => s.codexModelsLoaded);
+  const opencodeModelsLoaded = useSessionStore((s) => s.opencodeModelsLoaded);
+  const antigravityModelsLoaded = useSessionStore((s) => s.antigravityModelsLoaded);
   const piAvailableModels = useSessionStore((s) => s.piAvailableModels);
   const codexAvailableModels = useSessionStore((s) => s.codexAvailableModels);
   const opencodeAvailableModels = useSessionStore((s) => s.opencodeAvailableModels);
@@ -641,7 +647,7 @@ export function ModelDropdown({
     setOpen(o);
     if (o) {
       setAccountError(null);
-      setView(!hasGroups || listGroup ? "models" : "configs");
+      setView(!hasGroups || listGroup || groups.length === 0 ? "models" : "configs");
       if (isAntigravity) {
         void reloadAntigravityAccounts();
         if (antigravityAvailableModels.length === 0) {
@@ -744,18 +750,36 @@ export function ModelDropdown({
   const activeRoleDisplayName = activeClaudeMenuRole
     ? activeCustom?.tierModels?.roleMeta?.[activeClaudeMenuRole]?.displayName?.trim()
     : undefined;
-  const builtin = builtinModels.find((b) => b.id === model);
+  const builtin = !hasGroups ? builtinModels.find((b) => b.id === model) : undefined;
   const piModel = isPi ? piAvailableModels.find((b) => b.id === model) : undefined;
   const codexModel = isCodex ? codexAvailableModels.find((b) => b.id === model) : undefined;
   const opencodeModel = isOpencode ? opencodeAvailableModels.find((b) => b.id === model) : undefined;
   const hasRawControlledModel = Boolean(controller && model && model !== "default");
+  const hasAnySelectableModel = hasGroups
+    ? groups.some((g) => g.models.length > 0)
+    : builtinModels.some((b) => b.id !== "default");
+  const providerModelsLoaded = isClaude
+    ? customModelsLoaded
+    : isPi
+      ? piModelsLoaded
+      : isCodex
+        ? codexModelsLoaded
+        : isOpencode
+          ? opencodeModelsLoaded
+          : isAntigravity
+            ? antigravityModelsLoaded
+            : providersLoaded;
+  const noConfiguredModels = providerModelsLoaded && !hasAnySelectableModel;
+  const unselectedLabel = noConfiguredModels
+    ? t("chat.model.unconfigured")
+    : t("chat.model.unselected");
   const unselected =
     !(activeCustom
       ? (activeClaudeMenuRole ? true : activeEntry)
       : piModel ?? codexModel ?? opencodeModel ?? builtin) && !hasRawControlledModel;
   const chipLabel = activeCustom
-    ? (activeRoleDisplayName || activeEntry?.displayName?.trim() || (activeClaudeMenuRole ? model : activeEntry?.id) || (hasRawControlledModel ? model : t("chat.model.unselected")))
-    : piModel?.label ?? codexModel?.label ?? opencodeModel?.label ?? builtin?.label ?? (hasRawControlledModel ? model : t("chat.model.unselected"));
+    ? (activeRoleDisplayName || activeEntry?.displayName?.trim() || (activeClaudeMenuRole ? model : activeEntry?.id) || (hasRawControlledModel ? model : unselectedLabel))
+    : piModel?.label ?? codexModel?.label ?? opencodeModel?.label ?? builtin?.label ?? (hasRawControlledModel ? model : unselectedLabel);
 
   const activeLevel = levels?.find((l) => l.value === effort);
   const effortLabel = activeLevel?.label ?? effort;
@@ -869,7 +893,7 @@ export function ModelDropdown({
           )}
           style={!stacked && unselected ? { color: "rgb(var(--accent))" } : undefined}
           ref={triggerRef}
-          title={t("chat.model.selectTitle")}
+          title={unselected && noConfiguredModels ? t("chat.model.notConfigured") : t("chat.model.selectTitle")}
         >
           {stacked ? (
             <>
@@ -1122,7 +1146,7 @@ export function ModelDropdown({
                       (the historical behavior). */}
                   {hasGroups && !listGroup && (
                     <div className="px-3 py-2 text-[13px] text-content-subtle">
-                      {isClaude || isPi || isCodex
+                      {!controller && (isClaude || isPi || isCodex)
                         ? t("chat.model.notConfigured")
                         : t("chat.model.noneAvailable")}
                     </div>
@@ -1139,14 +1163,20 @@ export function ModelDropdown({
               {view === "configs" && (
                 <>
                   <div className="px-1 pt-0.5">
-                    <Menu.Item
-                      closeOnClick={false}
-                      onClick={() => setView("models")}
-                      className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[12.5px] font-semibold text-content outline-none select-none transition-colors duration-100 data-[highlighted]:bg-surface-muted"
-                    >
-                      <IconChevronLeft size={14} className="shrink-0 opacity-70" />
-                      {t("chat.model.configsTitle")}
-                    </Menu.Item>
+                    {listGroup ? (
+                      <Menu.Item
+                        closeOnClick={false}
+                        onClick={() => setView("models")}
+                        className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[12.5px] font-semibold text-content outline-none select-none transition-colors duration-100 data-[highlighted]:bg-surface-muted"
+                      >
+                        <IconChevronLeft size={14} className="shrink-0 opacity-70" />
+                        {t("chat.model.configsTitle")}
+                      </Menu.Item>
+                    ) : (
+                      <div className="px-2 py-1.5 text-[12.5px] font-semibold text-content select-none">
+                        {t("chat.model.configsTitle")}
+                      </div>
+                    )}
                   </div>
                   <div className="my-1 border-t border-edge/60" />
                   {groups.map((g) => {

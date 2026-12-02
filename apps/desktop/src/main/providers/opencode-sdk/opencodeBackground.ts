@@ -154,6 +154,7 @@ export class OpencodeBackgroundWatcher {
     {
       childSessionId: string;
       description: string;
+      prompt?: string;
       agent?: string;
       status: SubagentSnapshot["status"];
       startedAt: number;
@@ -210,6 +211,7 @@ export class OpencodeBackgroundWatcher {
       this.subagents.set(a.taskId, {
         childSessionId: a.taskId,
         description: a.description,
+        prompt: a.prompt,
         agent: a.subagentType,
         status: "running",
         startedAt: a.startedAt ?? this.now(),
@@ -666,6 +668,7 @@ export class OpencodeBackgroundWatcher {
         taskId: jobId,
         toolUseId: a.childSessionId,
         description: a.description,
+        prompt: a.prompt,
         subagentType: a.agent,
         status: a.status,
         startedAt: a.startedAt,

@@ -26,7 +26,7 @@ import { logStartup } from "@main/lib/startupTimer.js";
 import { log } from "@main/lib/logger.js";
 import { removeOrphanedClaudeRuntime, setManagedRuntimeRoot } from "@main/runtimes/managedRuntimeRoots.js";
 import { killDescendants } from "@main/lib/procTree.js";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 // App identity for OS-level surfaces (desktop notifications, taskbar grouping,
 // Windows AUMID). setName("Mcode") makes the system notification card title
@@ -41,8 +41,18 @@ import { join } from "node:path";
 // builds where exe metadata is "Mcode"), prevUserData == current path and this
 // just rewrites the same value (a no-op).
 const prevUserData = app.getPath("userData");
-app.setName("Mcode");
-app.setPath("userData", prevUserData);
+const customUserData = process.env["MCODE_USER_DATA_DIR"]?.trim();
+// Dev builds isolate their userData into `<userData>-dev` so a local `pnpm dev`
+// session can run side-by-side with an installed Mcode instance without
+// colliding on the single-instance lock, SQLite DB, or Chromium profile.
+// MCODE_USER_DATA_DIR allows overriding the profile dir explicitly when needed.
+const targetUserData = customUserData
+  ? resolve(customUserData)
+  : is.dev
+    ? `${prevUserData}-dev`
+    : prevUserData;
+app.setName(is.dev ? "Mcode (Dev)" : "Mcode");
+app.setPath("userData", targetUserData);
 // Managed agent runtimes (codex/pi download-on-demand) live under
 // userData/runtimes. Register the root early so the binary/library resolvers
 // can find installed runtimes from the very first turn.
@@ -56,7 +66,7 @@ void removeOrphanedClaudeRuntime().then((removed) => {
 // Windows: AppUserModelId drives taskbar grouping + the AUMID the toast center
 // uses to attribute notifications. Harmless on macOS/Linux (ignored).
 if (process.platform === "win32") {
-  app.setAppUserModelId("Mcode");
+  app.setAppUserModelId(is.dev ? "Mcode.Dev" : "Mcode");
 }
 
 // Global exception handlers — install BEFORE anything else. Without these, an

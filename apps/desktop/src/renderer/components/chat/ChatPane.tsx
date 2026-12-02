@@ -310,18 +310,34 @@ function TurnStatRow({
 }
 
 
-/** 运行台账的台头（运行中态）。与 TurnPanel 的回执头同一行槽位：
- *  [模型徽标] ● 运行中 时钟 · 走时 · 实时操作 ……………………… N 步 ▸
- *
- *  整行是一个开关按钮（2026-09-30）：运行中过程明细默认收拢，正文只留展示
- *  内容（叙述/回复/计划/问询卡），点击台头展开全量流——与完成态 TurnPanel
- *  「点击回执头展开明细」同一交互语言，右侧箭头共用 Chevron。
- *
- *  必须是有 hook 的组件：走时用全应用共享的 useNow（1s 一跳），实时操作是一个
- *  自带滚动动画的 CurrentOpTicker。渲染它的地方（wrapLiveSpine）是普通函数，
- *  拼的是 JSX 而不是定义组件，所以这里能正常挂 hook。 */
+/** 回合底部常驻轻量元信息（模型头像/名称 · 用时），紧贴在复制/分叉按钮右侧。 */
+function TurnFooterMeta({
+  meta,
+  className,
+}: {
+  meta?: TurnMeta;
+  className?: string;
+}) {
+  if (!meta) return null;
+  const duration = meta.endedAt !== undefined ? Math.max(0, meta.endedAt - meta.startedAt) : null;
+  if (!meta.model && duration === null) return null;
+  return (
+    <span
+      className={cn(
+        "inline-flex min-w-0 items-center gap-1.5 text-[11.5px] text-content-subtle opacity-75 transition-opacity group-hover:opacity-100",
+        className,
+      )}
+    >
+      <ModelBadge model={meta.model} compact />
+      {meta.model && duration !== null && <span className="opacity-55">·</span>}
+      {duration !== null && <span className="shrink-0 tabular-nums">{fmtDuration(duration)}</span>}
+    </span>
+  );
+}
+
+/** 运行台账的台头（运行中态，方案 B 极简社论导轨）。
+ *  模型与用时已移至正文底部复制按钮右侧，台头只保留状态点 + 步数 + 实时操作 + 折叠箭头。 */
 function LiveLedgerHead({
-  turnMeta,
   blocks,
   open,
   onToggle,
@@ -332,9 +348,6 @@ function LiveLedgerHead({
   onToggle: () => void;
 }) {
   const { t } = useI18n();
-  const now = useNow();
-  const startedAt = turnMeta?.startedAt ?? now;
-  const duration = Math.max(0, now - startedAt);
   const runningTool = newestRunningTool(blocks);
   const stepCount = blocks.filter((b) => b.kind === "tool_use").length;
 
@@ -345,24 +358,14 @@ function LiveLedgerHead({
       onClick={onToggle}
       aria-expanded={open}
     >
-      <ModelBadge model={turnMeta?.model} />
       <span className="chat-ledger-dot" aria-hidden />
-      <span className="chat-ledger-live">{t("chatStream.ledgerRunning")}</span>
-      {/* 时钟/走时复用回执头的降级槽位（styles.css 的 @container 规则：窄处先收
-          时钟、最后收走时），shrink-0 保证两档之间不被 flex 压到换行——「运行中」
-          与「29m 37s」曾在此被逐字竖排挤压。弹性由可截断的 ticker 独自吸收。 */}
-      <span className="chat-ledger-clock shrink-0">
-        <span className="tabular-nums">{fmtClock(startedAt)}</span>
-        <span className="opacity-60">·</span>
+      <span className="chat-ledger-live shimmer-text">
+        {stepCount > 0
+          ? t("chatStream.liveStepProgress", { n: stepCount })
+          : t("chatStream.ledgerRunning")}
       </span>
-      <span className="chat-ledger-duration shrink-0 tabular-nums">{fmtDuration(duration)}</span>
       <CurrentOpTicker op={runningTool} turnActive />
-      {stepCount > 0 && (
-        <span className="ml-auto shrink-0 tabular-nums opacity-70">
-          {t("chatStream.stepCount", { n: stepCount })}
-        </span>
-      )}
-      <Chevron open={open} className={stepCount > 0 ? undefined : "ml-auto"} />
+      <Chevron open={open} className="shrink-0" />
     </button>
   );
 }
@@ -2409,6 +2412,18 @@ function ChatPaneForSession({
   // Staged user-attached images (paste / OS picker) — thumbnail chips above
   // the editor, sent inline with the prompt as base64 content blocks.
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+  // Active lightbox index for previewing staged composer images; null = closed.
+  const [pendingImagePreviewIdx, setPendingImagePreviewIdx] = useState<number | null>(null);
+  const pendingImageMediaItems = useMemo<MediaItem[]>(
+    () =>
+      pendingImages.map((img) => ({
+        kind: "image",
+        src: img.dataUrl,
+        alt: img.name,
+        name: img.name,
+      })),
+    [pendingImages],
+  );
   // Whether a file-tree drag is currently hovering over the composer —
   // drives a highlight ring so the drop target is discoverable.
   const [dragOver, setDragOver] = useState(false);
@@ -2690,7 +2705,7 @@ function ChatPaneForSession({
    *  The panel opening is itself the feedback — no toast. */
   const handleAskSideChat = useCallback(
     (sel: SelectionToolbarState) => {
-      void askInSideChat(sel.text);
+      void askInSideChat(sel.text, sel.messageId);
       window.getSelection()?.removeAllRanges();
       setSelectionToolbar(null);
     },
@@ -3432,6 +3447,7 @@ function ChatPaneForSession({
 
   const removePendingImage = useCallback((id: string) => {
     setPendingImages((prev) => prev.filter((img) => img.id !== id));
+    setPendingImagePreviewIdx(null);
   }, []);
 
   /** Paste of external files/images (copied from the OS — Finder, browser,
@@ -4479,24 +4495,24 @@ function ChatPaneForSession({
               tokens: turnTokens ?? undefined,
             }
           : undefined;
+      const resolvedTurnMeta = item.turnMeta?.model
+        ? item.turnMeta
+        : item.turnMeta
+          ? { ...item.turnMeta, model: sessionModel ?? undefined }
+          : (sessionModel ? { startedAt: Date.now(), model: sessionModel } : undefined);
+      const hasAnyReplyText = item.textMsgs.some((m) =>
+        m.blocks.some((b) => b.kind === "text" && b.text.trim().length > 0),
+      );
       const body = (
         <>
           {/* The process panel renders for EVERY turn — turns with no process
-              data (pure-text replies) show the header line only (model ·
-              clock · duration, chevron at the right), keeping the same
-              process-card surface the turn had while it streamed. */}
+              data (pure-text replies) keep the compact header line. */}
           <RenderErrorBoundary>
             <TurnPanel
               blocks={item.panelBlocks}
               beforeMap={beforeMap}
               turnActive={turnActive}
-              turnMeta={
-                item.turnMeta?.model
-                  ? item.turnMeta
-                  : item.turnMeta
-                    ? { ...item.turnMeta, model: sessionModel ?? undefined }
-                    : (sessionModel ? { startedAt: Date.now(), model: sessionModel } : undefined)
-              }
+              turnMeta={resolvedTurnMeta}
               stats={turnStats}
               onOpenPlan={onOpenPlan}
               onToggleCollapse={pauseBottomAnchor}
@@ -4504,22 +4520,7 @@ function ChatPaneForSession({
             />
           </RenderErrorBoundary>
           {/* Text replies (and plan / turn-files / error blocks) stay visible
-              below the panel. hideTurnStat is ALWAYS set: the panel header
-              now renders for every turn and already shows the turn's
-              开始/用时, so a second timing line above the reply would be
-              redundant. tightTop on the FIRST textMsg tucks the reply right
-              under the panel header at block-gap tier (紧贴回复内容) instead
-              of a full row gap. */}
-          {/*
-              isTurnTail is given to the LAST textMsg that has non-empty text,
-              not the array-last item: the turn-files extraction above re-
-              emits the "本轮修改了 N 个文件" card as a standalone trailing
-              textMsg (no text block), so the array-last index would hand
-              tail status to the card and strip it from the real text reply -
-              hiding that reply's copy button (showCopy gates on isTurnTail).
-              Falling back to the last text-bearing message restores the copy
-              affordance; the card itself never had one (hasTextContent=false).
-          */}
+              below the panel. hideTurnStat is ALWAYS set. */}
           {(() => {
             let lastTextIdx = -1;
             for (let i = item.textMsgs.length - 1; i >= 0; i--) {
@@ -4539,6 +4540,7 @@ function ChatPaneForSession({
                 msg={msg}
                 isStreamingTail={item.isStreamingTail && idx === item.textMsgs.length - 1}
                 isTurnTail={item.isTurnTail && idx === lastTextIdx}
+                turnFooterMeta={item.isTurnTail && idx === lastTextIdx ? resolvedTurnMeta : undefined}
                 beforeMap={beforeMap}
                 hideTurnStat
                 tightTop={idx === 0}
@@ -4548,6 +4550,11 @@ function ChatPaneForSession({
               />
             ));
           })()}
+          {item.isTurnTail && !hasAnyReplyText && resolvedTurnMeta && (
+            <div className="mt-1.5 flex items-center">
+              <TurnFooterMeta meta={resolvedTurnMeta} />
+            </div>
+          )}
           {turnActive && (
             <div className="mt-1.5 flex items-center gap-1.5">
               <span className="chat-caret" aria-hidden />
@@ -5286,23 +5293,37 @@ function ChatPaneForSession({
             )}
             {pendingImages.length > 0 && (
               <div className="flex flex-wrap gap-1.5 px-2 pt-2">
-                {pendingImages.map((img) => (
+                {pendingImages.map((img, i) => (
                   <div
                     key={img.id}
-                    className="composer-tag-in group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-edge bg-surface"
-                    title={img.name}
+                    className="composer-tag-in group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-edge bg-surface shadow-xs transition-shadow hover:shadow-md"
                   >
-                    <img
-                      src={img.dataUrl}
-                      alt={img.name}
-                      className="h-full w-full object-cover"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => setPendingImagePreviewIdx(i)}
+                      title={img.name}
+                      aria-label={img.name}
+                      className="block h-full w-full cursor-zoom-in"
+                    >
+                      <img
+                        src={img.dataUrl}
+                        alt={img.name}
+                        draggable={false}
+                        className="h-full w-full object-cover"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 hidden items-center justify-center bg-black/35 text-white group-hover:flex"
+                      >
+                        <IconArrowsMaximize size={14} />
+                      </span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => removePendingImage(img.id)}
                       aria-label={t("chat.removeImageName", { name: img.name })}
                       className={cn(
-                        "absolute right-0.5 top-0.5 items-center justify-center rounded-full bg-black/70 text-white transition-colors hover:bg-black/85",
+                        "absolute right-0.5 top-0.5 z-10 items-center justify-center rounded-full bg-black/70 text-white transition-colors hover:bg-black/85",
                         isElectron ? "hidden h-5 w-5 group-hover:flex" : "flex h-6 w-6",
                       )}
                     >
@@ -5310,6 +5331,15 @@ function ChatPaneForSession({
                     </button>
                   </div>
                 ))}
+                {pendingImagePreviewIdx !== null &&
+                  pendingImagePreviewIdx < pendingImageMediaItems.length && (
+                    <MediaLightbox
+                      items={pendingImageMediaItems}
+                      index={pendingImagePreviewIdx}
+                      onNavigate={setPendingImagePreviewIdx}
+                      onClose={() => setPendingImagePreviewIdx(null)}
+                    />
+                  )}
               </div>
             )}
             {/* Editor-level boundary: a Tiptap render crash here used to take
@@ -5653,6 +5683,7 @@ const MessageRow = memo(function MessageRow({
   onOpenPlan,
   hideTurnStat,
   tightTop,
+  turnFooterMeta,
   projectPath,
 }: {
   msg: ChatMessage;
@@ -5688,19 +5719,13 @@ const MessageRow = memo(function MessageRow({
   /** Called when the user clicks an inline plan block - opens the plan in
    *  the editor column via openPlanDrawer. */
   onOpenPlan?: (plan: string) => void;
-  /** Suppress the per-turn "开始 · 用时" stat row. Set when this row is a
-   *  textMsg inside a turnGroup AND a TurnPanel is rendered for that turn
-   *  (i.e. the turn had tool calls) - the panel header already shows the
-   *  turn's timing, so a second stat line above the reply would be
-   *  redundant. Left false for pure-text turns (no panel) so the first reply
-   *  message still shows its own stat row. Defaults to false (standalone
-   *  single items keep their own). */
+  /** Suppress the per-turn "开始 · 用时" stat row. */
   hideTurnStat?: boolean;
-  /** Tighten the row's top margin to the block-gap tier. Set on live-turn
-   *  flat rows after the turn's first: the seam between a tool card and the
-   *  next narration message then equals the intra-row text→card gap instead
-   *  of reading one tier larger every other row. */
+  /** Tighten the row's top margin to the block-gap tier. */
   tightTop?: boolean;
+  /** Turn-level model + timing metadata rendered permanently on the right side
+   *  of the copy button for completed turns. */
+  turnFooterMeta?: TurnMeta;
   /** Project root for resolving file paths mentioned in the message text /
    *  shown on tool cards. Session-scoped so backgrounded tabs resolve to
    *  their own project. */
@@ -6080,65 +6105,87 @@ const MessageRow = memo(function MessageRow({
           )}
         </div>
         {/* Action row BELOW the content bubble - outside its border.
-            Icon-only, revealed on row hover. User messages right-align the
-            buttons (under the right-aligned bubble); assistant messages
-            left-align. For user messages the copy + edit buttons sit
-            side-by-side; for assistant messages only copy is shown. */}
-        {(showCopy || showEdit || showRetract) && (
-          <div
-            className={cn(
-              "mt-1 flex items-center transition-opacity",
-              isElectron
-                ? "gap-0.5 opacity-0 group-hover:opacity-100"
-                : "gap-1.5 opacity-75",
-              isUser ? "justify-end" : "justify-start",
-            )}
-          >
-            {showCopy && <CopyButton text={copyText} />}
-            {showCopy && onFork && (
-              <button
-                type="button"
-                onClick={() => onFork(msg)}
-                title={t("chatStream.fork.buttonTooltip")}
-                aria-label={t("chatStream.fork.buttonTooltip")}
-                className={cn(
-                  "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted",
-                  isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-surface-hover",
-                )}
-              >
-                <IconGitFork size={isElectron ? 12 : 14} />
-              </button>
-            )}
-            {showEdit && (
-              <button
-                type="button"
-                onClick={() => onStartEdit?.(msg)}
-                title={t("common.edit")}
-                aria-label={t("common.edit")}
-                className={cn(
-                  "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted",
-                  isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-surface-hover",
-                )}
-              >
-                <IconPencil size={isElectron ? 12 : 14} />
-              </button>
-            )}
-            {showRetract && (
-              <button
-                type="button"
-                onClick={() => onRetract?.(msg)}
-                title={t("chatStream.retract.button")}
-                aria-label={t("chatStream.retract.button")}
-                className={cn(
-                  "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-danger/10 hover:text-danger",
-                  isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-danger/10",
-                )}
-              >
-                <IconArrowBackUp size={isElectron ? 12 : 14} />
-              </button>
-            )}
-          </div>
-        )}
+            For completed assistant turns, model badge + duration stay permanently
+            and subtly visible to the right of the copy/fork controls. */}
+        {(() => {
+          const footerMeta = !isUser && isTurnTail ? (turnFooterMeta ?? msg.turnMeta) : undefined;
+          const showFooterMeta =
+            !!footerMeta && (!!footerMeta.model || footerMeta.endedAt !== undefined);
+          if (!showCopy && !showEdit && !showRetract && !showFooterMeta) return null;
+          return (
+            <div
+              className={cn(
+                "mt-1.5 flex items-center gap-1.5",
+                isUser ? "justify-end" : "justify-start",
+              )}
+            >
+              {(showCopy || showEdit || showRetract) && (
+                <div
+                  className={cn(
+                    "flex items-center transition-opacity",
+                    isElectron
+                      ? isUser
+                        ? "gap-0.5 opacity-0 group-hover:opacity-100"
+                        : "gap-0.5 opacity-45 group-hover:opacity-100"
+                      : "gap-1.5 opacity-75",
+                  )}
+                >
+                  {showCopy && <CopyButton text={copyText} />}
+                  {showCopy && onFork && (
+                    <button
+                      type="button"
+                      onClick={() => onFork(msg)}
+                      title={t("chatStream.fork.buttonTooltip")}
+                      aria-label={t("chatStream.fork.buttonTooltip")}
+                      className={cn(
+                        "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted",
+                        isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-surface-hover",
+                      )}
+                    >
+                      <IconGitFork size={isElectron ? 12 : 14} />
+                    </button>
+                  )}
+                  {showEdit && (
+                    <button
+                      type="button"
+                      onClick={() => onStartEdit?.(msg)}
+                      title={t("common.edit")}
+                      aria-label={t("common.edit")}
+                      className={cn(
+                        "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted",
+                        isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-surface-hover",
+                      )}
+                    >
+                      <IconPencil size={isElectron ? 12 : 14} />
+                    </button>
+                  )}
+                  {showRetract && (
+                    <button
+                      type="button"
+                      onClick={() => onRetract?.(msg)}
+                      title={t("chatStream.retract.button")}
+                      aria-label={t("chatStream.retract.button")}
+                      className={cn(
+                        "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-danger/10 hover:text-danger",
+                        isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-danger/10",
+                      )}
+                    >
+                      <IconArrowBackUp size={isElectron ? 12 : 14} />
+                    </button>
+                  )}
+                </div>
+              )}
+              {showFooterMeta && (
+                <TurnFooterMeta
+                  meta={footerMeta}
+                  className={cn(
+                    (showCopy || showEdit || showRetract) && "ml-0.5 border-l border-edge/55 pl-2",
+                  )}
+                />
+              )}
+            </div>
+          );
+        })()}
       </div>
     </div>
   );
@@ -6262,6 +6309,16 @@ function UserMessageEditor({
         mimeType: b.mimeType,
       })),
   );
+  const [previewImageIdx, setPreviewImageIdx] = useState<number | null>(null);
+  const editImageMediaItems = useMemo<MediaItem[]>(
+    () =>
+      images.map((img, i) => ({
+        kind: "image",
+        src: `data:${img.mimeType};base64,${img.data}`,
+        alt: t("chat.imageN", { n: i + 1 }),
+      })),
+    [images, t],
+  );
 
   // Focus + auto-resize on mount.
   useEffect(() => {
@@ -6340,20 +6397,37 @@ function UserMessageEditor({
           {images.map((img, i) => (
             <div
               key={img.id}
-              className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-edge bg-surface"
-              title={t("chat.imageN", { n: i + 1 })}
+              className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-edge bg-surface shadow-xs transition-shadow hover:shadow-md"
             >
-              <img
-                src={`data:${img.mimeType};base64,${img.data}`}
-                alt={t("chat.imageN", { n: i + 1 })}
-                className="h-full w-full object-cover"
-              />
               <button
                 type="button"
-                onClick={() => setImages((prev) => prev.filter((p) => p.id !== img.id))}
+                onClick={() => setPreviewImageIdx(i)}
+                title={t("chat.imageN", { n: i + 1 })}
+                aria-label={t("chat.imageN", { n: i + 1 })}
+                className="block h-full w-full cursor-zoom-in"
+              >
+                <img
+                  src={`data:${img.mimeType};base64,${img.data}`}
+                  alt={t("chat.imageN", { n: i + 1 })}
+                  draggable={false}
+                  className="h-full w-full object-cover"
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 hidden items-center justify-center bg-black/35 text-white group-hover:flex"
+                >
+                  <IconArrowsMaximize size={14} />
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setImages((prev) => prev.filter((p) => p.id !== img.id));
+                  setPreviewImageIdx(null);
+                }}
                 aria-label={t("chat.removeImageN", { n: i + 1 })}
                 className={cn(
-                  "absolute right-0.5 top-0.5 items-center justify-center rounded-full bg-black/70 text-white transition-colors hover:bg-black/85",
+                  "absolute right-0.5 top-0.5 z-10 items-center justify-center rounded-full bg-black/70 text-white transition-colors hover:bg-black/85",
                   isElectron ? "hidden h-5 w-5 group-hover:flex" : "flex h-6 w-6",
                 )}
               >
@@ -6361,6 +6435,14 @@ function UserMessageEditor({
               </button>
             </div>
           ))}
+          {previewImageIdx !== null && previewImageIdx < editImageMediaItems.length && (
+            <MediaLightbox
+              items={editImageMediaItems}
+              index={previewImageIdx}
+              onNavigate={setPreviewImageIdx}
+              onClose={() => setPreviewImageIdx(null)}
+            />
+          )}
         </div>
       )}
       <textarea

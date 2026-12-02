@@ -1586,6 +1586,10 @@ export const ForkSessionSchema = z.object({
   messageId: z.string().optional(),
   title: z.string().optional(),
   useWorktree: z.boolean().optional(),
+  /** "chat" (default) = full visible forked main session;
+   *  "side" = hidden side chat inheriting the parent's model transcript
+   *  without copying parent UI messages into the side chat pane. */
+  kind: z.enum(["chat", "side"]).optional(),
 });
 export type ForkSessionInput = z.infer<typeof ForkSessionSchema>;
 

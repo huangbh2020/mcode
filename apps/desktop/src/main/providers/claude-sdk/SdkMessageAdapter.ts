@@ -58,6 +58,7 @@ interface TaskStartedEnvelope {
   task_id: string;
   tool_use_id?: string;
   description?: string;
+  prompt?: string;
   subagent_type?: string;
   /** CLI-internal task kind. Verified against the bundled binary (2.1.x):
    *  `local_agent` = Task-tool subagent, `local_bash` = background/foreground
@@ -81,6 +82,7 @@ interface TaskProgressEnvelope {
   task_id: string;
   tool_use_id?: string;
   description?: string;
+  prompt?: string;
   subagent_type?: string;
   usage?: { total_tokens?: number; tool_uses?: number; duration_ms?: number };
   last_tool_name?: string;
@@ -1189,13 +1191,20 @@ export class SdkMessageAdapter {
       return;
     }
     this.state.ignoredTaskIds.delete(m.task_id);
+    const existing =
+      this.state.subagents.get(m.task_id) ??
+      (m.tool_use_id ? this.findSubagentByToolUseId(m.tool_use_id) : undefined);
+    if (existing && existing.taskId !== m.task_id && existing.taskId.startsWith("synthetic:")) {
+      this.state.subagents.delete(existing.taskId);
+    }
     const snapshot: SubagentSnapshot = {
       taskId: m.task_id,
-      toolUseId: m.tool_use_id,
-      description: m.description ?? "",
-      subagentType: m.subagent_type,
+      toolUseId: m.tool_use_id ?? existing?.toolUseId,
+      description: m.description || existing?.description || "",
+      prompt: m.prompt || existing?.prompt,
+      subagentType: m.subagent_type ?? existing?.subagentType,
       status: "running",
-      isBackgrounded: m.is_backgrounded ?? false,
+      isBackgrounded: m.is_backgrounded ?? existing?.isBackgrounded ?? false,
     };
     this.state.subagents.set(m.task_id, snapshot);
     // Open the transcript bucket so forwarded subagent messages have a home
@@ -1956,38 +1965,40 @@ export class SdkMessageAdapter {
           // question card and lose the requestId correlation. The sentinel
           // fallback path (when native tool is unavailable) is handled in
           // handleStreamEvent.
-        } else if (b.name === "Task") {
+        } else if (b.name === "Task" || b.name === "Agent") {
           // Task tool (a.k.a. Agent) spawns a subagent. The SDK normally
           // emits a paired `task_started` system message; if that arrives
           // later it will merge/upgrade this snapshot. If not (e.g. the
           // SDK skipped the edge for a system-internal task), the snapshot
           // we create here is the only entry — better than nothing, and
-          // it carries the user-supplied `description` which is the most
-          // informative label we have.
+          // it carries the user-supplied `description` and `prompt` which are
+          // the most informative labels we have.
           const input = (b.input ?? {}) as Record<string, unknown>;
           const description = readStr(input.description);
+          const prompt = readStr(input.prompt) || undefined;
           const subagentType = readStr(input.subagent_type) || undefined;
           const existing = this.findSubagentByToolUseId(b.id);
           if (existing) {
             // Refine: SDK already opened a snapshot, just attach the
-            // user-supplied description if the SDK didn't provide one.
+            // user-supplied description / prompt if the SDK didn't provide one.
             this.state.subagents.set(existing.taskId, {
               ...existing,
               description: existing.description || description,
+              prompt: existing.prompt || prompt,
               subagentType: existing.subagentType ?? subagentType,
             });
             this.flushSubagents();
-          } else if (description || subagentType) {
+          } else if (description || subagentType || prompt) {
             // Synthesize a placeholder keyed by the tool_use_id (we don't
-            // know the SDK task_id yet). If a later task_started arrives
-            // with a different task_id, it will create its own snapshot
-            // and this one becomes orphaned — the renderer's roster is
-            // REPLACE-based, so it'll just disappear. Acceptable.
+            // know the SDK task_id yet). When a later task_started arrives
+            // with the real task_id, handleTaskStarted replaces this synthetic
+            // entry and preserves its prompt/description.
             const syntheticId = `synthetic:${b.id}`;
             this.state.subagents.set(syntheticId, {
               taskId: syntheticId,
               toolUseId: b.id,
               description: description || "(subagent)",
+              prompt,
               subagentType,
               status: "running",
             });

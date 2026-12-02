@@ -21,12 +21,14 @@ import { cn } from "@renderer/lib/cn.js";
 import { formatRelativeTime } from "@renderer/lib/time.js";
 import {
   IconArrowLeft,
+  IconChevronDown,
+  IconChevronUp,
   IconMessages,
   IconPlus,
   IconTrash,
 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { useSessionStore, type Block } from "@renderer/stores/sessionStore.js";
+import { useSessionStore, type Block, type ChatMessage } from "@renderer/stores/sessionStore.js";
 import { ConfirmDialog } from "@renderer/components/ui/index.js";
 import { ChatPane } from "@renderer/components/chat/ChatPane.js";
 import { MessageBlocks } from "./MessageBlocks.js";
@@ -368,6 +370,131 @@ function mapTranscriptBlock(b: SubagentTranscriptBlock): Block {
   };
 }
 
+const SUBAGENT_PROMPT_VISIBLE_LINES = 5;
+
+/** Fallback lookup for historical subagents persisted before SubagentSnapshot.prompt
+ *  existed: locates the originating Task/Agent tool_use block in the parent
+ *  session's message stream and reads its `prompt` (or `task`) input. */
+function findPromptInMessages(
+  messages: ReadonlyArray<ChatMessage> | undefined,
+  toolUseId: string | undefined,
+): string | undefined {
+  if (!messages || !toolUseId) return undefined;
+  const hashIdx = toolUseId.indexOf("#");
+  const baseId = hashIdx >= 0 ? toolUseId.slice(0, hashIdx) : toolUseId;
+  const batchIdx = hashIdx >= 0 ? Number(toolUseId.slice(hashIdx + 1)) : -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    for (const b of messages[i].blocks) {
+      if (b.kind !== "tool_use" || b.toolCallId !== baseId) continue;
+      const input = b.input;
+      if (!input || typeof input !== "object") continue;
+      const rec = input as Record<string, unknown>;
+      if (batchIdx >= 0 && Array.isArray(rec.tasks)) {
+        const item = rec.tasks[batchIdx] as Record<string, unknown> | undefined;
+        if (typeof item?.prompt === "string" && item.prompt.trim()) return item.prompt;
+        if (typeof item?.task === "string" && item.task.trim()) return item.task;
+      }
+      if (typeof rec.prompt === "string" && rec.prompt.trim()) return rec.prompt;
+      if (typeof rec.task === "string" && rec.task.trim()) return rec.task;
+    }
+  }
+  return undefined;
+}
+
+/** Right-aligned user-style bubble displaying the prompt sent to the subagent
+ *  (mirrors ChatPane's MessageRow user bubble: tinted fill, 5-line fold for
+ *  long prompts with click-to-expand). */
+function SubagentPromptBubble({ text }: { text: string }) {
+  const { t } = useI18n();
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflow, setOverflow] = useState(false);
+  const promptBlocks = useMemo<Block[]>(() => [{ kind: "text", text }], [text]);
+
+  useEffect(() => {
+    setExpanded(false);
+  }, [text]);
+
+  useEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    const measure = () => {
+      const style = getComputedStyle(el);
+      const fs = parseFloat(style.fontSize) || 14;
+      const lh = parseFloat(style.lineHeight) || fs * 1.65;
+      setOverflow(el.scrollHeight > lh * SUBAGENT_PROMPT_VISIBLE_LINES + 1);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [text]);
+
+  const onBubbleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!overflow) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("a,button,input,textarea,select,[role='button']")) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    setExpanded((v) => !v);
+  };
+
+  return (
+    <div className="mb-3 flex justify-end">
+      <div className="max-w-[90%] min-w-0">
+        <div
+          onClick={overflow ? onBubbleClick : undefined}
+          className={cn(
+            "relative user-bubble-fill overflow-hidden rounded-[13px_13px_5px_13px] px-3 py-2 text-content [font-size:var(--chat-font-size)]",
+            overflow && "cursor-pointer",
+          )}
+        >
+          <div
+            ref={contentRef}
+            className="relative"
+            style={
+              overflow && !expanded
+                ? {
+                    maxHeight: `calc(${SUBAGENT_PROMPT_VISIBLE_LINES} * var(--chat-md-leading) * var(--chat-font-size))`,
+                    overflow: "hidden",
+                    WebkitMaskImage:
+                      "linear-gradient(to bottom, black calc(100% - 2.25em), transparent)",
+                    maskImage:
+                      "linear-gradient(to bottom, black calc(100% - 2.25em), transparent)",
+                  }
+                : undefined
+            }
+          >
+            <MessageBlocks blocks={promptBlocks} />
+          </div>
+          {overflow &&
+            (expanded ? (
+              <div className="mt-1 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setExpanded(false)}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-content-muted [font-size:var(--chat-fs-xxs)]"
+                  title={t("chatStream.userMsg.collapse")}
+                >
+                  <IconChevronUp size={10} /> {t("chatStream.userMsg.collapse")}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setExpanded(true)}
+                className="absolute bottom-1.5 left-1/2 inline-flex -translate-x-1/2 items-center gap-1 rounded-full border border-edge bg-surface px-2.5 py-0.5 text-content-muted shadow-sm transition-colors hover:bg-surface-hover hover:text-content [font-size:var(--chat-fs-xxs)]"
+                title={t("chatStream.userMsg.expand")}
+              >
+                <IconChevronDown size={12} /> {t("chatStream.userMsg.expand")}
+              </button>
+            ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function SubagentView({
   agent,
   sessionId,
@@ -384,6 +511,12 @@ function SubagentView({
       (agent.toolUseId ? s.subagentTranscriptsBySession[sessionId]?.[agent.toolUseId] : undefined) ??
       s.subagentTranscriptsBySession[sessionId]?.[agent.taskId],
   );
+  const fallbackPrompt = useSessionStore((s) =>
+    agent.prompt || !agent.toolUseId
+      ? undefined
+      : findPromptInMessages(s.messagesBySession[sessionId], agent.toolUseId),
+  );
+  const promptText = agent.prompt || fallbackPrompt;
   const blocks = useMemo(
     () => (rawBlocks ?? []).map(mapTranscriptBlock),
     [rawBlocks],
@@ -433,10 +566,11 @@ function SubagentView({
         </div>
       </div>
 
-      {/* Read-only transcript — MessageBlocks is a pure presentational
-          component (no composer, no send path, no per-session store buckets);
-          the subagent is model-driven, the user only watches. */}
+      {/* Read-only transcript — mirrors a normal conversation: the prompt sent
+          to the subagent renders as a right-aligned user bubble on top,
+          followed by the subagent's own output via MessageBlocks. */}
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
+        {promptText && <SubagentPromptBubble text={promptText} />}
         {blocks.length === 0 ? (
           <p className="px-2 py-4 text-xs text-content-subtle">
             {t("sideChat.subagentWaiting")}

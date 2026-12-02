@@ -25,6 +25,9 @@ import {
   IconWorldSearch,
   IconHelpCircle,
   IconStack2,
+  IconListDetails,
+  IconCopy,
+  IconCheck,
 } from "@renderer/lib/icons.js";
 import { useNow } from "@renderer/hooks/useNow.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
@@ -39,7 +42,6 @@ import { OrchCanvasBlock } from "./OrchCanvasBlock.js";
 import { OrchSynthBlock } from "./OrchSynthBlock.js";
 import { useFoldHold } from "./streamAnchorPause.js";
 import { CurrentOpTicker } from "./CurrentOpTicker.js";
-import { ModelBadge } from "./ModelAvatar.js";
 import { fmtTokens } from "@renderer/lib/contextWindow.js";
 import { RenderErrorBoundary } from "./RenderErrorBoundary.js";
 import { lineDiff, diffSummary, parseUnifiedDiff, analyzeCompactDiff } from "@renderer/lib/lineDiff.js";
@@ -1074,6 +1076,7 @@ function MultiBatchToolGroup({
                           <FileLink
                             token={fp}
                             projectPath={projectPath}
+                            plain
                             display={<ToolPathDisplay filePath={fp} highlightFileName />}
                           />
                         </span>
@@ -1476,72 +1479,71 @@ export function TurnPanel({
   const startedAt = turnMeta?.startedAt ?? now;
   const duration = Math.max(0, (turnMeta?.endedAt ?? now) - startedAt);
 
-  // 明细里的工具调用数 —— 运行中台头右侧的"N 步"用它显示。
+  // 明细里的工具调用数与思考数 —— 台头摘要汇总用。
   const liveStepCount = toolBlocks.length;
+  const hasThinking = blocks.some((b) => b.kind === "thinking");
+  const hasProcess = blocks.length > 0;
   const running = !completed;
+
+  const doneSummaryText = (() => {
+    if (!hasProcess) {
+      return `${t("chatStream.repliedAt")} ${fmtClock(startedAt)}`;
+    }
+    const steps = stats?.steps ?? liveStepCount;
+    if (steps > 0) {
+      return hasThinking
+        ? t("chatStream.thoughtAndSteps", { n: steps })
+        : t("chatStream.stepsOnly", { n: steps });
+    }
+    return t("chatStream.thinkingOnly");
+  })();
 
   return (
     <div className="[font-size:var(--chat-fs-sm)]">
-      {/* 无框形态（2026-09-11，替代旧方案B 的带边框卡）：外层不再是有边框/
-          底色的盒，只剩一行安静的元信息台头（模型 · 时钟 · 用时 · 回执统计，
-          右端展开箭头）紧贴回复内容；运行中台头数着步子，结束后翻成回执。
-          data-empty = 无过程明细（纯文本回合）——展开体不渲染、分隔线永藏。
-          onToggleCollapse pauses LegendList's bottom-anchoring BEFORE toggling
-          so it doesn't snap-scroll against the fold. */}
+      {/* 方案 B「极简社论导轨」：紧凑行内/胶囊触发器台头（仅步骤汇总 + 次级统计，
+          模型与用时已移至正文底部复制按钮右侧）；展开体去掉多余圆点，仅保留
+          1.5px 淡雅左侧导轨，保持极致呼吸感。 */}
       <div
         className="chat-ledger"
         data-phase={completed ? "done" : "running"}
         data-open={open ? "true" : "false"}
-        data-empty={blocks.length === 0 || undefined}
+        data-empty={!hasProcess || undefined}
       >
       <button
         type="button"
+        disabled={!hasProcess}
         onClick={(e) => {
+          if (!hasProcess) return;
           onToggleCollapse?.();
           toggleHoldPosition(e, setOpen);
         }}
         className="chat-ledger-head"
       >
-        {/* Model that produced this turn — avatar + name on the LEFT, ahead of
-            the timing/stats. Renders nothing for turns without a recorded
-            model (everything before this field existed). */}
-        <ModelBadge model={turnMeta?.model} />
         {running ? (
-          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <span className="flex min-w-0 items-center gap-1.5">
             <span className="chat-ledger-dot" aria-hidden />
-            <span className="chat-ledger-live">{t("chatStream.ledgerRunning")}</span>
-            <span className="chat-ledger-clock">
-              <span className="tabular-nums">{fmtClock(startedAt)}</span>
-              <span className="opacity-60">·</span>
+            <span className="chat-ledger-live shimmer-text">
+              {liveStepCount > 0
+                ? t("chatStream.liveStepProgress", { n: liveStepCount })
+                : t("chatStream.ledgerRunning")}
             </span>
-            <span className="chat-ledger-duration tabular-nums">{fmtDuration(duration)}</span>
-            {/* Live current-operation ticker — rolls like a slot machine as
-                the agent moves between commands. Clears when the turn ends so
-                historical cards never show a stale operation. */}
             <CurrentOpTicker op={runningTool} turnActive />
           </span>
         ) : (
           <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-            {/* 时钟在窄栏让位（见 styles.css 的窄栏降级规则）——时间线位置
-                本身已提供上下文，它是这一行里价值最低的一项。 */}
-            <span className="chat-ledger-clock">
-              <span className="tabular-nums">{fmtClock(startedAt)}</span>
-              <span className="opacity-60">·</span>
-            </span>
-            <span className="chat-ledger-duration tabular-nums">{fmtDuration(duration)}</span>
-            {stats && stats.steps > 0 && (
-              <>
-                <span className="opacity-60">·</span>
-                <span>{t("chatStream.stepCount", { n: stats.steps })}</span>
-              </>
+            {hasProcess ? (
+              <IconListDetails size={13} className="shrink-0 text-content-subtle/80" />
+            ) : (
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-content-subtle/50" aria-hidden />
             )}
+            <span className="font-medium text-content-muted">{doneSummaryText}</span>
             {!!stats?.files && stats.files > 0 && (
               <>
-                <span className="opacity-60">·</span>
-                <span className="chat-ledger-files-long">
+                <span className="opacity-50">·</span>
+                <span className="chat-ledger-files-long text-content-subtle">
                   {t("chatStream.filesChanged", { n: stats.files })}
                 </span>
-                <span className="chat-ledger-files-short">
+                <span className="chat-ledger-files-short text-content-subtle">
                   {t("chatStream.filesChangedShort", { n: stats.files })}
                 </span>
               </>
@@ -1554,38 +1556,21 @@ export function TurnPanel({
             )}
             {stats?.tokens != null && (
               <>
-                <span className="opacity-60">·</span>
-                <span className="tabular-nums">
+                <span className="opacity-50">·</span>
+                <span className="tabular-nums text-content-subtle">
                   {t("chatStream.tokensUsed", { n: fmtTokens(stats.tokens) })}
                 </span>
               </>
             )}
           </span>
         )}
-        {/* Chevron as a direct flex child of the button so ml-auto pins it to
-            the row's right edge in both states (inside the wrapping spans it
-            would only reach the end of their content width). */}
-        <Chevron open={open} className="ml-auto" />
+        {hasProcess && <Chevron open={open} className="shrink-0" />}
       </button>
-      {/* Smooth height transition via the grid-template-rows 0fr→1fr trick
-          (see .chat-fold / .chat-fold-inner in styles.css): the outer grid
-          animates its single track between 0 and 1fr, the inner overflow-hidden
-          wrapper is what lets the 0fr track actually collapse to zero (grid
-          items default to min-height:auto, which overflow:hidden zeroes out),
-          and the inner block additionally fades / lifts so the fold reads as
-          content receding instead of a hard clip edge. Content stays mounted in
-          both states — it's just clipped — so remounting mid-stream never
-          re-flashes the blocks. */}
-      {/* 无过程明细的回合（纯文本回复）没有展开体可渲染：跳过整个 fold,
-          避免展开时出现一条悬空分隔线 + 一段空 padding。
-          `bodyMounted` additionally drops the whole body once the fold has
-          finished (see the note at the state declaration) — a collapsed turn
-          keeps no tool cards in the DOM. */}
-      {blocks.length > 0 && bodyMounted && (
+      {hasProcess && bodyMounted && (
       <div className="chat-fold" data-open={open ? "true" : "false"}>
         <div className="chat-fold-inner">
           <div className="chat-ledger-body">
-            <div className="relative ml-2 border-l border-edge pl-4 space-y-2 py-1">
+            <div className="ml-[7px] border-l-[1.5px] border-edge/55 pl-4 space-y-1 py-1">
               {(() => {
                 const segments = groupBlocks(blocks);
                 const segKeys = segmentKeys(segments);
@@ -1596,7 +1581,7 @@ export function TurnPanel({
                   if (seg.kind === "single" && seg.block.kind === "text") {
                     return (
                       <RenderErrorBoundary key={segKeys[i]}>
-                        <div className="pl-1.5 text-content-muted">
+                        <div className="px-2 py-0.5 text-content-muted">
                           <BlockView
                             block={seg.block}
                             defaultOpen={seg.defaultOpen}
@@ -1610,37 +1595,9 @@ export function TurnPanel({
                       </RenderErrorBoundary>
                     );
                   }
-                  const isThinkingNode =
-                    (seg.kind === "single" && seg.block.kind === "thinking") ||
-                    (seg.kind === "batch" && seg.blocks.every((b) => b.kind === "thinking"));
-                  const isNodeRunning =
-                    turnActive &&
-                    i === segments.length - 1 &&
-                    ((seg.kind === "single" &&
-                      (seg.block.kind === "thinking" ||
-                        (seg.block.kind === "tool_use" && seg.block.status === "running"))) ||
-                      ((seg.kind === "batch" || seg.kind === "editRun" || seg.kind === "readRun" || seg.kind === "bashRun" || seg.kind === "toolRun") &&
-                        seg.blocks.some((b) => b.kind === "tool_use" && b.status === "running")));
-                  const showDot = seg.kind !== "media" && seg.kind !== "attachments";
                   return (
                     <RenderErrorBoundary key={segKeys[i]}>
-                      <div className="relative">
-                        {showDot && (
-                          <span
-                            aria-hidden
-                            className={cn(
-                              "pointer-events-none absolute -left-[20.5px] top-2 h-2 w-2 rounded-full ring-4 ring-surface",
-                              isThinkingNode
-                                ? isNodeRunning
-                                  ? "bg-accent animate-pulse"
-                                  : "bg-content-subtle/50"
-                                : cn(
-                                    "border bg-surface",
-                                    isNodeRunning ? "border-accent" : "border-content-subtle",
-                                  ),
-                            )}
-                          />
-                        )}
+                      <div>
                         {seg.kind === "single" ? (
                           <BlockView
                             block={seg.block}
@@ -2480,8 +2437,72 @@ function isOrchPlanToolBlock(toolName: string): boolean {
  *  画布才是它的可读形态,卡片只留过程痕迹。 */
 const TOOL_CARD_SHELL_CLASS = "[font-size:var(--chat-fs-sm)]";
 const TOOL_CARD_BTN_CLASS =
-  "group flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-surface-muted/45";
-const TOOL_CARD_BODY_CLASS = "mt-1 ml-1.5 space-y-2 border-l border-edge/60 py-1.5 pl-2.5";
+  "group flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-surface-hover/35";
+const TOOL_CARD_BODY_CLASS = "mt-1 mb-1.5 ml-1.5 space-y-2";
+
+/** 统一内嵌详情抽屉：用于命令行、输入参数、执行输出等过程详情展开区。 */
+function ToolDetailDrawer({
+  icon,
+  headerTitle,
+  copyText,
+  copyLabel,
+  headerRight,
+  commandText,
+  children,
+}: {
+  icon?: ReactNode;
+  headerTitle: ReactNode;
+  copyText?: string;
+  copyLabel?: string;
+  headerRight?: ReactNode;
+  commandText?: string | null;
+  children?: ReactNode;
+}) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    if (!copyText) return;
+    try {
+      await navigator.clipboard.writeText(copyText);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    } catch {
+      // clipboard may be unavailable in restricted contexts
+    }
+  };
+
+  return (
+    <div className="mt-1 mb-1.5 overflow-hidden rounded-[10px] border border-edge/65 bg-surface-card-well text-xs">
+      <div className="flex items-center justify-between gap-2 border-b border-edge/50 bg-surface-card-header/65 px-2.5 py-1.5 text-[11px] text-content-subtle">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-content-muted">
+          {icon}
+          <span className="min-w-0 truncate">{headerTitle}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {headerRight}
+          {copyText && (
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className="inline-flex items-center gap-1 rounded-md border border-edge/60 bg-surface-card-item px-2 py-0.5 text-[10.5px] text-content-muted transition-colors hover:border-accent/50 hover:text-content"
+            >
+              {copied ? <IconCheck size={11} className="text-accent" /> : <IconCopy size={11} />}
+              <span>{copied ? t("chatStream.drawer.copied") : (copyLabel ?? t("chatStream.drawer.copyContent"))}</span>
+            </button>
+          )}
+        </div>
+      </div>
+      {commandText && (
+        <div className="flex items-start gap-2 border-b border-dashed border-edge/45 px-3 py-2 font-mono text-[11.5px] leading-relaxed text-content">
+          <span className="select-none font-bold text-accent-strong">$</span>
+          <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">{commandText}</span>
+        </div>
+      )}
+      {children}
+    </div>
+  );
+}
 
 function OrchPlanToolCard({
   block,
@@ -2528,7 +2549,7 @@ function OrchPlanToolCard({
         </span>
       </button>
       {open && (
-        <div className={TOOL_CARD_BODY_CLASS}>
+        <div className="mt-1 mb-1.5 ml-1.5 space-y-2 rounded-[10px] border border-edge/65 bg-surface-card-well p-2.5">
           {goal && (
             <div>
               <div className="mb-0.5 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">{t("orch.tool.goal")}</div>
@@ -3193,6 +3214,8 @@ function CollapsibleRunGroup<TItem extends RunChipItem<TOp>, TOp extends { block
   renderDrawerHeader,
   renderDrawerSummary,
   renderDrawerBody,
+  getCommandText,
+  getCopyText,
   renderOp,
 }: {
   headToolName: string;
@@ -3205,6 +3228,8 @@ function CollapsibleRunGroup<TItem extends RunChipItem<TOp>, TOp extends { block
   renderDrawerHeader: (item: TItem) => ReactNode;
   renderDrawerSummary?: (item: TItem) => ReactNode;
   renderDrawerBody?: (item: TItem, defaultRender: () => ReactNode) => ReactNode;
+  getCommandText?: (item: TItem) => string | undefined;
+  getCopyText?: (item: TItem) => string | undefined;
   renderOp: (op: TOp, idx: number, totalOps: number) => ReactNode;
 }) {
   const [listOpen, setListOpen] = useState(false);
@@ -3241,73 +3266,62 @@ function CollapsibleRunGroup<TItem extends RunChipItem<TOp>, TOp extends { block
       <button
         type="button"
         onClick={toggleList}
-        className={cn(TOOL_CARD_BTN_CLASS, listOpen && "bg-surface-muted/50")}
+        className={cn(TOOL_CARD_BTN_CLASS, listOpen && "bg-surface-hover/35")}
       >
-        <ToolIcon name={headToolName} className="shrink-0 text-content-subtle" />
+        <ToolIcon name={headToolName} className="shrink-0 text-content-subtle/80" />
         <span className={cn("shrink-0 font-medium text-content-muted", anyRunning && !!live && "shimmer-text")}>
           {toolDisplayName(t, headToolName)}
         </span>
         {singleItem ? (
-          <>
-            <span
-              className="min-w-0 truncate font-mono font-medium text-accent-strong"
-              title={singleItem.title}
-            >
-              {singleItem.label}
-            </span>
-            {singleItem.ops.length > 1 && (
-              <span className="shrink-0 rounded bg-surface-muted/80 px-1 font-mono tabular-nums leading-[15px] text-content-subtle [font-size:var(--chat-fs-xxs)]">
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-[12px] text-content-subtle transition-colors group-hover:text-content"
+            title={singleItem.title}
+          >
+            {singleItem.label}
+          </span>
+        ) : (
+          <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-content-subtle transition-colors group-hover:text-content">
+            {previewText}
+          </span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap font-mono [font-size:var(--chat-fs-xxs)]">
+          {singleItem ? (
+            singleItem.ops.length > 1 && (
+              <span className="tabular-nums text-content-subtle/85">
                 {t("chatStream.editGroup.count", { n: singleItem.ops.length })}
               </span>
-            )}
-          </>
-        ) : (
-          <>
-            <span className="shrink-0 rounded-full border border-edge/60 bg-surface-muted/70 px-1.5 py-0 font-normal tabular-nums text-content-muted [font-size:var(--chat-fs-xxs)]">
+            )
+          ) : (
+            <span className="tabular-nums text-content-subtle/85">
               {t("chatStream.toolGroup.callCount", { n: totalCalls })}
             </span>
-            <span className="min-w-0 flex-1 truncate font-mono text-content-subtle/85">
-              {previewText}
-            </span>
-          </>
-        )}
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono [font-size:var(--chat-fs-xxs)]">
+          )}
           {headerSummary}
           <Chevron open={listOpen} />
         </span>
       </button>
 
       {listOpen && singleItem && (
-        <div className="mt-1 mb-1.5 ml-2.5 space-y-2 rounded-r-lg border-l-2 border-accent/40 bg-surface-card/70 py-2 pl-3 pr-2.5">
-          <div className="flex items-start justify-between gap-2 border-b border-edge/60 pb-1.5">
-            <div className="flex min-w-0 flex-1 items-start gap-1.5 font-mono">
-              <ToolIcon name={headToolName} className="mt-0.5 shrink-0 text-content-subtle" />
-              {renderDrawerHeader(singleItem)}
-            </div>
-            <div className="flex shrink-0 items-center gap-2 [font-size:var(--chat-fs-xxs)]">
-              {renderDrawerSummary?.(singleItem)}
-              <button
-                type="button"
-                onClick={toggleList}
-                className="rounded border border-edge/70 bg-surface-card-item px-1.5 py-0.5 text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
-              >
-                {t("chatStream.attachment.collapse")}
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-2">
+        <ToolDetailDrawer
+          icon={<ToolIcon name={headToolName} className="shrink-0 text-content-subtle" />}
+          headerTitle={renderDrawerHeader(singleItem)}
+          headerRight={renderDrawerSummary?.(singleItem)}
+          commandText={getCommandText?.(singleItem)}
+          copyText={getCopyText?.(singleItem) ?? singleItem.title}
+          copyLabel={getCommandText?.(singleItem) ? t("chatStream.drawer.copyCmd") : t("chatStream.drawer.copyContent")}
+        >
+          <div className="space-y-2 p-2.5">
             {(() => {
               const defaultRender = () =>
                 singleItem.ops.map((op, idx) => renderOp(op, idx, singleItem.ops.length));
               return renderDrawerBody ? renderDrawerBody(singleItem, defaultRender) : defaultRender();
             })()}
           </div>
-        </div>
+        </ToolDetailDrawer>
       )}
 
       {listOpen && !singleItem && (
-        <div className="mt-1 ml-2.5 space-y-0.5 border-l border-edge/70 pl-2.5">
+        <div className="mt-1 ml-2 space-y-0.5 border-l border-edge/55 pl-2.5">
           {items.map((item) => {
             const isActive = expandedKey !== null && sameKey(expandedKey, item.key);
             return (
@@ -3317,66 +3331,49 @@ function CollapsibleRunGroup<TItem extends RunChipItem<TOp>, TOp extends { block
                   title={item.title}
                   onClick={(e) => toggleItem(e, item.key)}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left transition-colors",
+                    "group flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors",
                     isActive
-                      ? "bg-accent/12 text-accent-strong"
-                      : "hover:bg-surface-hover/70",
+                      ? "bg-surface-hover/40 text-content"
+                      : "hover:bg-surface-hover/35",
                   )}
                 >
                   <span
                     className={cn(
-                      "min-w-0 flex-1 truncate font-mono font-medium",
-                      item.anyError ? "text-danger" : "text-accent-strong",
+                      "min-w-0 flex-1 truncate font-mono text-[12px] transition-colors",
+                      item.anyError ? "text-danger" : "text-content-subtle group-hover:text-content",
                       item.anyRunning && !!live && "shimmer-text",
                     )}
                   >
                     {item.label}
                   </span>
-                  {item.ops.length > 1 && (
-                    <span
-                      className={cn(
-                        "shrink-0 rounded px-1 font-mono tabular-nums leading-[15px] [font-size:var(--chat-fs-xxs)]",
-                        isActive
-                          ? "bg-accent/20 text-accent-strong"
-                          : "bg-surface-muted/80 text-content-subtle",
-                      )}
-                    >
-                      {t("chatStream.editGroup.count", { n: item.ops.length })}
-                    </span>
-                  )}
-                  <span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono [font-size:var(--chat-fs-xxs)]">
+                  <span className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap font-mono [font-size:var(--chat-fs-xxs)]">
+                    {item.ops.length > 1 && (
+                      <span className="tabular-nums text-content-subtle/85">
+                        {t("chatStream.editGroup.count", { n: item.ops.length })}
+                      </span>
+                    )}
                     {item.anyError && <span className="text-danger">{t("chatStream.opFailed")}</span>}
                     <Chevron open={isActive} />
                   </span>
                 </button>
 
                 {isActive && (
-                  <div className="mt-1 mb-1.5 ml-2 space-y-2 rounded-r-lg border-l-2 border-accent/40 bg-surface-card/70 py-2 pl-3 pr-2.5">
-                    <div className="flex items-start justify-between gap-2 border-b border-edge/60 pb-1.5">
-                      <div className="flex min-w-0 flex-1 items-start gap-1.5 font-mono">
-                        <ToolIcon name={headToolName} className="mt-0.5 shrink-0 text-content-subtle" />
-                        {renderDrawerHeader(item)}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2 [font-size:var(--chat-fs-xxs)]">
-                        {renderDrawerSummary?.(item)}
-                        <button
-                          type="button"
-                          onClick={(e) => toggleItem(e, item.key)}
-                          className="rounded border border-edge/70 bg-surface-card-item px-1.5 py-0.5 text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
-                        >
-                          {t("chatStream.attachment.collapse")}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
+                  <ToolDetailDrawer
+                    icon={<ToolIcon name={headToolName} className="shrink-0 text-content-subtle" />}
+                    headerTitle={renderDrawerHeader(item)}
+                    headerRight={renderDrawerSummary?.(item)}
+                    commandText={getCommandText?.(item)}
+                    copyText={getCopyText?.(item) ?? item.title}
+                    copyLabel={getCommandText?.(item) ? t("chatStream.drawer.copyCmd") : t("chatStream.drawer.copyContent")}
+                  >
+                    <div className="space-y-2 p-2.5">
                       {(() => {
                         const defaultRender = () =>
                           item.ops.map((op, idx) => renderOp(op, idx, item.ops.length));
                         return renderDrawerBody ? renderDrawerBody(item, defaultRender) : defaultRender();
                       })()}
                     </div>
-                  </div>
+                  </ToolDetailDrawer>
                 )}
               </div>
             );
@@ -3482,41 +3479,43 @@ function FileRunChipGroup<TFile extends AggregatedRunFile<TOp>, TOp extends { bl
       <button
         type="button"
         onClick={toggleList}
-        className={cn(TOOL_CARD_BTN_CLASS, listOpen && "bg-surface-muted/50")}
+        className={cn(TOOL_CARD_BTN_CLASS, listOpen && "bg-surface-hover/35")}
       >
-        <ToolIcon name={headToolName} className="shrink-0 text-content-subtle" />
+        <ToolIcon name={headToolName} className="shrink-0 text-content-subtle/80" />
         <span className={cn("shrink-0 font-medium text-content-muted", anyRunning && !!live && "shimmer-text")}>
           {toolDisplayName(t, headToolName)}
         </span>
         {singleFile ? (
-          <>
-            <span className="min-w-0 truncate font-mono font-medium text-accent-strong" title={singleFile.fullPath}>
-              {singleFile.fileName}
-            </span>
-            {singleFile.ops.length > 1 && (
-              <span className="shrink-0 rounded bg-surface-muted/80 px-1 font-mono tabular-nums leading-[15px] text-content-subtle [font-size:var(--chat-fs-xxs)]">
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-[12px] text-content-subtle transition-colors group-hover:text-content"
+            title={singleFile.fullPath}
+          >
+            {singleFile.fileName}
+          </span>
+        ) : (
+          <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-content-subtle transition-colors group-hover:text-content">
+            {previewText}
+          </span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap font-mono [font-size:var(--chat-fs-xxs)]">
+          {singleFile ? (
+            singleFile.ops.length > 1 && (
+              <span className="tabular-nums text-content-subtle/85">
                 {t("chatStream.editGroup.count", { n: singleFile.ops.length })}
               </span>
-            )}
-          </>
-        ) : (
-          <>
-            <span className="shrink-0 rounded-full border border-edge/60 bg-surface-muted/70 px-1.5 py-0 font-normal tabular-nums text-content-muted [font-size:var(--chat-fs-xxs)]">
+            )
+          ) : (
+            <span className="tabular-nums text-content-subtle/85">
               {t("chatStream.fileGroup.fileCount", { n: files.length })}
             </span>
-            <span className="min-w-0 flex-1 truncate font-mono text-content-subtle/85">
-              {previewText}
-            </span>
-          </>
-        )}
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono [font-size:var(--chat-fs-xxs)]">
+          )}
           {headerSummary}
           <Chevron open={listOpen} />
         </span>
       </button>
 
       {listOpen && (
-        <div className="mt-1 ml-2.5 space-y-0.5 border-l border-edge/70 pl-2.5">
+        <div className="mt-1 ml-2 space-y-0.5 border-l border-edge/55 pl-2.5">
           {files.map((file) => {
             const isActive = expandedKey !== null && sameEditPath(expandedKey, file.key);
             const dirPrefix = dirPrefixes.get(file.key);
@@ -3527,13 +3526,13 @@ function FileRunChipGroup<TFile extends AggregatedRunFile<TOp>, TOp extends { bl
                   title={file.fullPath}
                   onClick={(e) => toggleItem(e, file.key)}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left transition-colors",
+                    "group flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors",
                     isActive
-                      ? "bg-accent/12 text-accent-strong"
-                      : "hover:bg-surface-hover/70",
+                      ? "bg-surface-hover/40 text-content"
+                      : "hover:bg-surface-hover/35",
                   )}
                 >
-                  <span className="flex min-w-0 flex-1 items-baseline truncate font-mono">
+                  <span className="flex min-w-0 flex-1 items-baseline truncate font-mono text-[12px]">
                     {dirPrefix && (
                       <span className="shrink-0 text-content-subtle [font-size:var(--chat-fs-xxs)]">
                         {dirPrefix}
@@ -3541,40 +3540,34 @@ function FileRunChipGroup<TFile extends AggregatedRunFile<TOp>, TOp extends { bl
                     )}
                     <span
                       className={cn(
-                        "min-w-0 truncate font-medium",
-                        file.anyError ? "text-danger" : "text-accent-strong",
+                        "min-w-0 truncate transition-colors",
+                        file.anyError ? "text-danger" : "text-content-subtle group-hover:text-content",
                         file.anyRunning && !!live && "shimmer-text",
                       )}
                     >
                       {file.fileName}
                     </span>
                   </span>
-                  {file.ops.length > 1 && (
-                    <span
-                      className={cn(
-                        "shrink-0 rounded px-1 font-mono tabular-nums leading-[15px] [font-size:var(--chat-fs-xxs)]",
-                        isActive
-                          ? "bg-accent/20 text-accent-strong"
-                          : "bg-surface-muted/80 text-content-subtle",
-                      )}
-                    >
-                      {t("chatStream.editGroup.count", { n: file.ops.length })}
-                    </span>
-                  )}
-                  <span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono [font-size:var(--chat-fs-xxs)]">
+                  <span className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap font-mono [font-size:var(--chat-fs-xxs)]">
+                    {file.ops.length > 1 && (
+                      <span className="tabular-nums text-content-subtle/85">
+                        {t("chatStream.editGroup.count", { n: file.ops.length })}
+                      </span>
+                    )}
                     {renderItemSummary?.(file)}
                     <Chevron open={isActive} />
                   </span>
                 </button>
 
                 {isActive && (
-                  <div className="mt-1 mb-1.5 ml-2 space-y-2 rounded-r-lg border-l-2 border-accent/40 bg-surface-card/70 py-2 pl-3 pr-2.5">
-                    <div className="flex items-start justify-between gap-2 border-b border-edge/60 pb-1.5">
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono">
-                        <ToolIcon name={headToolName} className="shrink-0 text-content-subtle" />
+                  <ToolDetailDrawer
+                    icon={<ToolIcon name={headToolName} className="shrink-0 text-content-subtle" />}
+                    headerTitle={
+                      <span className="flex min-w-0 items-center gap-1.5">
                         <FileLink
                           token={file.fullPath}
                           projectPath={projectPath}
+                          plain
                           title={file.fullPath}
                           display={
                             <span className="truncate font-semibold text-content transition-colors hover:text-accent-strong">
@@ -3587,27 +3580,18 @@ function FileRunChipGroup<TFile extends AggregatedRunFile<TOp>, TOp extends { bl
                             {file.fullPath}
                           </span>
                         )}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2 [font-size:var(--chat-fs-xxs)]">
-                        {renderDrawerSummary?.(file)}
-                        <button
-                          type="button"
-                          onClick={(e) => toggleItem(e, file.key)}
-                          className="rounded border border-edge/70 bg-surface-card-item px-1.5 py-0.5 text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
-                        >
-                          {t("chatStream.attachment.collapse")}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
+                      </span>
+                    }
+                    headerRight={renderDrawerSummary?.(file)}
+                  >
+                    <div className="space-y-2 p-2.5">
                       {(() => {
                         const defaultRender = () =>
                           file.ops.map((op, idx) => renderOp(op, idx, file.ops.length));
                         return renderDrawerBody ? renderDrawerBody(file, defaultRender) : defaultRender();
                       })()}
                     </div>
-                  </div>
+                  </ToolDetailDrawer>
                 )}
               </div>
             );
@@ -3957,11 +3941,13 @@ function BashRunGroup({
       headerSummary={
         anyError ? <span className="text-danger">{t("chatStream.opFailed")}</span> : undefined
       }
-      renderDrawerHeader={(activeCmd) => (
-        <pre className="max-h-24 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-all font-semibold text-content [font-size:var(--chat-fs-xs)]">
-          {activeCmd.fullCommand}
-        </pre>
-      )}
+      renderDrawerHeader={(activeCmd) =>
+        activeCmd.ops.length > 1
+          ? `${toolDisplayName(t, head.toolName)} · ${t("chatStream.drawer.multiCallsTitle", { n: activeCmd.ops.length })}`
+          : toolDisplayName(t, head.toolName)
+      }
+      getCommandText={(activeCmd) => activeCmd.fullCommand}
+      getCopyText={(activeCmd) => activeCmd.fullCommand}
       renderOp={({ block: b }, idx, totalOps) => (
         <div key={b.toolCallId} className="space-y-1">
           {totalOps > 1 && (
@@ -3970,22 +3956,13 @@ function BashRunGroup({
               {b.status === "error" && <span className="text-danger">{t("chatStream.opFailed")}</span>}
             </div>
           )}
-          <div>
-            <div className="mb-0.5 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">
-              {t("chatStream.tool.input")}
-            </div>
-            <pre className="max-h-40 overflow-auto rounded border border-edge/50 bg-surface-card p-2 text-content-muted [font-size:var(--chat-fs-xs)]">
-              {safeStringify(b.input)}
+          {b.result !== undefined ? (
+            <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all font-mono text-content-muted [font-size:var(--chat-fs-xs)]">
+              {resultPreview(b.result)}
             </pre>
-          </div>
-          {b.result !== undefined && (
-            <div>
-              <div className="mb-0.5 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">
-                {t("chatStream.tool.result")}
-              </div>
-              <pre className="max-h-60 overflow-auto rounded border border-edge/50 bg-surface-card p-2 text-content-muted [font-size:var(--chat-fs-xs)]">
-                {resultPreview(b.result)}
-              </pre>
+          ) : (
+            <div className="font-mono text-content-subtle [font-size:var(--chat-fs-xs)]">
+              {t("chatStream.emptyPlaceholder")}
             </div>
           )}
         </div>
@@ -4052,11 +4029,8 @@ function ToolRunGroup({
       headerSummary={
         anyError ? <span className="text-danger">{t("chatStream.opFailed")}</span> : undefined
       }
-      renderDrawerHeader={(activeItem) => (
-        <pre className="max-h-24 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-all font-semibold text-content [font-size:var(--chat-fs-xs)]">
-          {activeItem.fullSummary}
-        </pre>
-      )}
+      renderDrawerHeader={(activeItem) => activeItem.fullSummary}
+      getCopyText={(activeItem) => activeItem.fullSummary}
       renderOp={({ block: b }, idx, totalOps) => (
         <div key={b.toolCallId} className="space-y-1">
           {totalOps > 1 && (
@@ -4125,6 +4099,7 @@ function GenericToolCard({
   // its summary line - linkify it. Bash/Grep/Glob summaries are commands or
   // patterns, not paths, so they stay plain text.
   const summaryToolPath = extractToolFilePath(block.toolName, block.input);
+  const commandText = isCommandToolName(block.toolName) ? extractCommandText(block.input) : null;
   const approvalBroken = isPlanApprovalChannelFailure(block);
 
   return (
@@ -4136,20 +4111,23 @@ function GenericToolCard({
         }}
         className={TOOL_CARD_BTN_CLASS}
       >
-        <ToolIcon name={block.toolName} className="shrink-0 text-content-subtle" />
+        <ToolIcon name={block.toolName} className="shrink-0 text-content-subtle/80" />
         <span className={cn("shrink-0 font-medium text-content-muted", block.status === "running" && !!live && "shimmer-text")}>
           {toolDisplayName(t, block.toolName)}
         </span>
         {summaryToolPath ? (
-          <span className="min-w-0 flex-1 truncate font-mono text-content-subtle">
+          <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-content-subtle transition-colors group-hover:text-content">
             <FileLink
               token={summaryToolPath}
               projectPath={projectPath}
+              plain
               display={<ToolPathDisplay filePath={summaryToolPath} highlightFileName />}
             />
           </span>
         ) : (
-          <span className="min-w-0 flex-1 truncate text-content-subtle">{toolSummary(block.toolName, block.input)}</span>
+          <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-content-subtle transition-colors group-hover:text-content">
+            {toolSummary(block.toolName, block.input)}
+          </span>
         )}
         {block.status === "error" && <span className="shrink-0 text-danger whitespace-nowrap [font-size:var(--chat-fs-xxs)]">{t("chatStream.opFailed")}</span>}
         <Chevron open={open} className="ml-auto shrink-0" />
@@ -4167,29 +4145,40 @@ function GenericToolCard({
         </div>
       )}
       {open && (
-        <div className={TOOL_CARD_BODY_CLASS}>
-          <div>
-            <div className="mb-0.5 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">{t("chatStream.tool.input")}</div>
-            <pre className="max-h-60 overflow-auto rounded bg-surface-muted/60 p-2 text-content-muted [font-size:var(--chat-fs-xs)]">
-              {safeStringify(block.input)}
-            </pre>
+        <ToolDetailDrawer
+          icon={<ToolIcon name={block.toolName} className="shrink-0 text-content-subtle" />}
+          headerTitle={summaryToolPath ?? toolDisplayName(t, block.toolName)}
+          commandText={commandText}
+          copyText={commandText ?? (block.result !== undefined ? resultPreview(block.result) : safeStringify(block.input))}
+          copyLabel={commandText ? t("chatStream.drawer.copyCmd") : t("chatStream.drawer.copyContent")}
+        >
+          <div className="space-y-2 p-2.5">
+            {!commandText && (
+              <div>
+                <div className="mb-1 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">{t("chatStream.tool.input")}</div>
+                <pre className="max-h-60 overflow-auto rounded-md bg-surface-card/60 p-2 font-mono text-content-muted [font-size:var(--chat-fs-xs)]">
+                  {safeStringify(block.input)}
+                </pre>
+              </div>
+            )}
+            {block.result !== undefined && (
+              <div>
+                {!commandText && (
+                  <div className="mb-1 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">{t("chatStream.tool.result")}</div>
+                )}
+                <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all font-mono text-content-muted [font-size:var(--chat-fs-xs)]">
+                  {resultPreview(block.result)}
+                </pre>
+              </div>
+            )}
           </div>
-          {block.result !== undefined && (
-            <div>
-              <div className="mb-0.5 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">{t("chatStream.tool.result")}</div>
-              <pre className="max-h-60 overflow-auto rounded bg-surface-muted/60 p-2 text-content-muted [font-size:var(--chat-fs-xs)]">
-                {resultPreview(block.result)}
-              </pre>
-            </div>
-          )}
-        </div>
+        </ToolDetailDrawer>
       )}
     </div>
   );
 }
 
-/** A collapsible thinking row: quiet one-line summary that expands on click
- *  with a subtle accent-tinted left guide line (no heavy outer box). */
+/** 方案 B「极简社论」思考块：标题 + 2 行柔和摘要预览，点击展开完整推理段落。 */
 function Collapsible({
   label,
   hint,
@@ -4200,42 +4189,47 @@ function Collapsible({
   label: string;
   hint: string;
   defaultOpen?: boolean;
-  /** This thinking segment is streaming right now — the brain glyph stands
-   *  down and the label + live preview carry a left→right shimmer sweep
-   *  instead (2026-11-10: no more spinner icon). */
   running?: boolean;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const holdFold = useFoldHold();
   const bodyText = typeof children === "string" ? children.trim() : "";
-  const preview = (bodyText || hint).replace(/\s+/g, " ");
+  const fullText = bodyText || hint;
+  const preview = fullText.replace(/\s+/g, " ");
 
   return (
-    <div className="[font-size:var(--chat-fs-sm)]">
+    <div className="px-2 py-1 [font-size:var(--chat-fs-sm)]">
       <button
         type="button"
         onClick={(e) => {
           holdFold(!open);
           toggleHoldPosition(e, setOpen);
         }}
-        className="group flex w-full items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-content-muted transition-colors hover:bg-surface-muted/45 hover:text-content"
+        className="group inline-flex items-center gap-1.5 text-left text-[12px] font-medium text-content-muted transition-colors hover:text-content"
       >
-        <IconBrain size={13} className="shrink-0 text-content-subtle" />
-        <span className={cn("shrink-0 whitespace-nowrap font-medium text-content-muted group-hover:text-content", running && "shimmer-text")}>
-          {label}
-        </span>
-        <span
-          className={cn("min-w-0 flex-1 truncate text-content-subtle", running && "shimmer-text shimmer-text-subtle")}
+        <IconBrain size={13} className="shrink-0 text-content-subtle/85" />
+        <span className={cn("whitespace-nowrap", running && "shimmer-text")}>{label}</span>
+        <Chevron open={open} className="opacity-65 group-hover:opacity-100" />
+      </button>
+      {open ? (
+        <div className="mt-1 max-h-80 overflow-y-auto whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-content-muted">
+          {fullText}
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={(e) => {
+            holdFold(true);
+            toggleHoldPosition(e, setOpen);
+          }}
+          className={cn(
+            "mt-0.5 block w-full text-left line-clamp-2 text-[12.5px] leading-relaxed text-content-subtle transition-colors hover:text-content-muted",
+            running && "shimmer-text shimmer-text-subtle",
+          )}
         >
           {preview}
-        </span>
-        <Chevron open={open} className={cn("ml-auto", !open && "opacity-50 group-hover:opacity-100")} />
-      </button>
-      {open && (
-        <div className="mt-1 ml-1.5 max-h-80 overflow-y-auto border-l-2 border-accent/40 py-1 pl-2.5 text-content-muted">
-          <p className="whitespace-pre-wrap break-words leading-relaxed">{bodyText || hint}</p>
-        </div>
+        </button>
       )}
     </div>
   );
