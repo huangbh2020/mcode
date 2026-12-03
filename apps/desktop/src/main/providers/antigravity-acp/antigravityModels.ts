@@ -339,7 +339,10 @@ async function fetchAntigravityModels(force: boolean): Promise<AntigravityModelL
     return result;
   }
 
-  const { resolveActiveAntigravityLaunchContext } = await import("./antigravityAccounts.js");
+  const {
+    getAntigravityAccountRevision,
+    resolveActiveAntigravityLaunchContext,
+  } = await import("./antigravityAccounts.js");
   const launchCtx = await resolveActiveAntigravityLaunchContext();
 
   // 1. Primary path: short-lived ACP session returns the full availableModels catalog.
@@ -357,7 +360,9 @@ async function fetchAntigravityModels(force: boolean): Promise<AntigravityModelL
         models: parsed.options,
         loggedIn: true,
       };
-      cachedCatalog = { at: Date.now(), result, parsed };
+      if (getAntigravityAccountRevision() === launchCtx.revision) {
+        cachedCatalog = { at: Date.now(), result, parsed };
+      }
       return result;
     }
   } catch (err) {
@@ -385,7 +390,7 @@ async function fetchAntigravityModels(force: boolean): Promise<AntigravityModelL
       models: parsed.options,
       loggedIn: parsed.options.length > 0,
     };
-    if (parsed.options.length > 0) {
+    if (parsed.options.length > 0 && getAntigravityAccountRevision() === launchCtx.revision) {
       cachedCatalog = { at: Date.now(), result, parsed };
     }
     return result;

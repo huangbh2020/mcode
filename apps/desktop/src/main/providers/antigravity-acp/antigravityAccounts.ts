@@ -19,6 +19,7 @@ import type {
   AntigravityAccountListResult,
   AntigravityAccountPublic,
   AntigravityAuthMethod,
+  AntigravityGoogleLoginProbeResult,
   AntigravitySaveAccountInput,
 } from "@contracts/ipc";
 import { SettingRepo } from "@main/store/repositories.js";
@@ -258,6 +259,25 @@ export function saveAntigravityAccount(
   saveStoredAccounts(accounts);
   if (getActiveAntigravityAccountId() === id) bumpRevision();
   return { ok: true, account: meta };
+}
+
+/** Read-only probe of the host machine's currently signed-in `agy` Google OAuth
+ *  credential (never exposes raw secret bytes to the renderer). */
+export async function probeGoogleAntigravityLogin(): Promise<AntigravityGoogleLoginProbeResult> {
+  try {
+    const credB64 = await readAntigravityWindowsCredentialBase64();
+    if (!credB64) {
+      return { ok: true, found: false };
+    }
+    const hint = extractEmailHintFromCredentialBase64(credB64);
+    return { ok: true, found: true, ...(hint ? { hint } : {}) };
+  } catch (err) {
+    return {
+      ok: false,
+      found: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 /** Capture the host machine's currently signed-in `agy` Google OAuth credential

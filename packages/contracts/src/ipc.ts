@@ -2081,6 +2081,34 @@ export interface AntigravityCliStatus {
   reason?: "not-installed" | "too-old";
 }
 
+/** One quota window bucket reported by `agy -p /usage --output-format json`. */
+export interface AntigravityUsageBucket {
+  id: string;
+  name: string;
+  window: "5h" | "weekly" | string;
+  remainingPercent: number;
+  resetsAt: number | null;
+  description?: string;
+}
+
+/** One model group inside `agy /usage` (e.g. "Gemini Models", "Claude and GPT models"). */
+export interface AntigravityUsageGroup {
+  name: string;
+  description?: string;
+  buckets: AntigravityUsageBucket[];
+}
+
+/** Result of `antigravity.usage` IPC query. */
+export interface AntigravityUsageResult {
+  ok: boolean;
+  groups: AntigravityUsageGroup[];
+  description?: string;
+  fetchedAt: number;
+  error?: string;
+  /** True when the active account uses API-key / GCP billing rather than a subscription quota. */
+  unmetered?: boolean;
+}
+
 /** Authentication method for an Antigravity (`agy acp`) account profile. */
 export type AntigravityAuthMethod =
   | "default"
@@ -2103,6 +2131,15 @@ export interface AntigravityAccountPublic {
 export interface AntigravityAccountListResult {
   accounts: AntigravityAccountPublic[];
   activeAccountId: string;
+}
+
+/** Read-only probe of the host's currently signed-in `agy` Google OAuth credential. */
+export interface AntigravityGoogleLoginProbeResult {
+  ok: boolean;
+  found: boolean;
+  /** Best-effort email hint extracted from the local credential blob (never raw secrets). */
+  hint?: string;
+  error?: string;
 }
 
 export interface AntigravitySaveAccountInput {
@@ -5363,10 +5400,12 @@ export interface RpcMap {
     error?: string;
   }>;
   "antigravity.cliStatus": (input?: { force?: boolean }) => Promise<AntigravityCliStatus>;
+  "antigravity.usage": (input?: { force?: boolean }) => Promise<AntigravityUsageResult>;
   "antigravity.listAccounts": () => Promise<AntigravityAccountListResult>;
   "antigravity.selectAccount": (input: { accountId: string }) => Promise<{ ok: boolean; activeAccountId: string; error?: string }>;
   "antigravity.saveAccount": (input: AntigravitySaveAccountInput) => Promise<{ ok: boolean; account?: AntigravityAccountPublic; error?: string }>;
   "antigravity.captureGoogleAccount": (input: { name: string }) => Promise<{ ok: boolean; account?: AntigravityAccountPublic; error?: string }>;
+  "antigravity.probeGoogleLogin": () => Promise<AntigravityGoogleLoginProbeResult>;
   "antigravity.deleteAccount": (input: { accountId: string }) => Promise<{ ok: boolean; activeAccountId: string; error?: string }>;
   // GitHub integration (PR / issue panel)
   /** Token status + github.com repos discoverable under a project path. */
@@ -6009,10 +6048,12 @@ export const IPC = {
   // Antigravity (`agy acp`)
   ANTIGRAVITY_LIST_MODELS: "antigravity:listModels",
   ANTIGRAVITY_CLI_STATUS: "antigravity:cliStatus",
+  ANTIGRAVITY_USAGE: "antigravity:usage",
   ANTIGRAVITY_LIST_ACCOUNTS: "antigravity:listAccounts",
   ANTIGRAVITY_SELECT_ACCOUNT: "antigravity:selectAccount",
   ANTIGRAVITY_SAVE_ACCOUNT: "antigravity:saveAccount",
   ANTIGRAVITY_CAPTURE_GOOGLE_ACCOUNT: "antigravity:captureGoogleAccount",
+  ANTIGRAVITY_PROBE_GOOGLE_LOGIN: "antigravity:probeGoogleLogin",
   ANTIGRAVITY_DELETE_ACCOUNT: "antigravity:deleteAccount",
   // Theme / color scheme
   THEME_GET: "theme:get",

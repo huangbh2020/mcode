@@ -1461,9 +1461,14 @@ export interface SessionState {
    *  `<family>-<level>` groups). */
   antigravityAvailableModels: AntigravityModelOption[];
   antigravityModelVariants: Record<string, string[]>;
+  antigravityModelsLoading: boolean;
+  antigravityModelsError: string | null;
   /** Saved Antigravity (`agy acp`) account profiles & currently selected id. */
   antigravityAccounts: AntigravityAccountPublic[];
   antigravityActiveAccountId: string;
+  /** Monotonic counter bumped whenever the active Antigravity account changes
+   *  (triggers AntigravityUsageBar to re-fetch quota). */
+  antigravityAccountVersion: number;
   /** Whether each composer config list has landed (initDeferred reloads run
    *  concurrently). validateComposerSelection stays hands-off until ALL are
    *  in — validating against a not-yet-loaded list reads "empty" as "the
@@ -3035,6 +3040,8 @@ const EMPTY_OPENCODE_VARIANTS: Record<string, string[]> = {};
 const EMPTY_ANTIGRAVITY_MODELS: AntigravityModelOption[] = [];
 const EMPTY_ANTIGRAVITY_ACCOUNTS: AntigravityAccountPublic[] = [];
 const EMPTY_ANTIGRAVITY_VARIANTS: Record<string, string[]> = {};
+/** Monotonic sequence guard so stale Antigravity model fetches never overwrite a newer account switch. */
+let antigravityModelsReqSeq = 0;
 const EMPTY_SKILLS: SkillInfo[] = [];
 const EMPTY_SESSIONS: Session[] = [];
 export const EMPTY_SUBAGENTS: SubagentSnapshot[] = [];
@@ -6719,8 +6726,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   opencodeModelVariants: EMPTY_OPENCODE_VARIANTS,
   antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
   antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
+  antigravityModelsLoading: false,
+  antigravityModelsError: null,
   antigravityAccounts: EMPTY_ANTIGRAVITY_ACCOUNTS,
   antigravityActiveAccountId: "default",
+  antigravityAccountVersion: 0,
   providersLoaded: false,
   customModelsLoaded: false,
   piModelsLoaded: false,
@@ -13552,8 +13562,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   reloadAntigravityAvailableModels: async (force = false) => {
+    const seq = ++antigravityModelsReqSeq;
+    set({ antigravityModelsLoading: true, antigravityModelsError: null });
     try {
-      const { models } = await api.antigravity.listModels(force ? { force: true } : {});
+      const res = await api.antigravity.listModels(force ? { force: true } : {});
+      if (seq !== antigravityModelsReqSeq) return;
+      const models = res.models;
       const variants: Record<string, string[]> = {};
       for (const m of models) {
         if (m.variants && m.variants.length > 0) variants[m.id] = m.variants;
@@ -13562,14 +13576,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         antigravityAvailableModels: models,
         antigravityModelVariants: variants,
         antigravityModelsLoaded: true,
+        antigravityModelsLoading: false,
+        antigravityModelsError: res.error ?? null,
       });
       validateComposerSelection(set, get);
     } catch (err) {
+      if (seq !== antigravityModelsReqSeq) return;
       console.error("reloadAntigravityAvailableModels failed:", err);
       set({
-        antigravityAvailableModels: [],
-        antigravityModelVariants: {},
+        antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
+        antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
         antigravityModelsLoaded: true,
+        antigravityModelsLoading: false,
+        antigravityModelsError: err instanceof Error ? err.message : String(err),
       });
     }
   },
@@ -13588,10 +13607,27 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   selectAntigravityAccount: async (accountId: string) => {
     try {
+      const prevAccountId = get().antigravityActiveAccountId;
       const res = await api.antigravity.selectAccount({ accountId });
       if (!res.ok) return { ok: false, error: res.error };
-      set({ antigravityActiveAccountId: res.activeAccountId });
-      void get().reloadAntigravityAvailableModels(true);
+      const accountChanged = res.activeAccountId !== prevAccountId;
+      const shouldReload = accountChanged || get().antigravityAvailableModels.length === 0;
+      set((s) => ({
+        antigravityActiveAccountId: res.activeAccountId,
+        antigravityAccountVersion: s.antigravityAccountVersion + 1,
+        ...(shouldReload
+          ? {
+              antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
+              antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
+              antigravityModelsLoaded: false,
+              antigravityModelsLoading: true,
+              antigravityModelsError: null,
+            }
+          : {}),
+      }));
+      if (shouldReload) {
+        void get().reloadAntigravityAvailableModels(true);
+      }
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -13600,11 +13636,27 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   deleteAntigravityAccount: async (accountId: string) => {
     try {
+      const prevAccountId = get().antigravityActiveAccountId;
       const res = await api.antigravity.deleteAccount({ accountId });
       if (!res.ok) return { ok: false, error: res.error };
       await get().reloadAntigravityAccounts();
-      set({ antigravityActiveAccountId: res.activeAccountId });
-      void get().reloadAntigravityAvailableModels(true);
+      const accountChanged = res.activeAccountId !== prevAccountId;
+      set((s) => ({
+        antigravityActiveAccountId: res.activeAccountId,
+        ...(accountChanged
+          ? {
+              antigravityAccountVersion: s.antigravityAccountVersion + 1,
+              antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
+              antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
+              antigravityModelsLoaded: false,
+              antigravityModelsLoading: true,
+              antigravityModelsError: null,
+            }
+          : {}),
+      }));
+      if (accountChanged) {
+        void get().reloadAntigravityAvailableModels(true);
+      }
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };

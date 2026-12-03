@@ -91,8 +91,23 @@ jobs:
         with:
           arch: x64
 
+      # On Windows runners, the repo (D:\a\...) and pnpm's store share the D:
+      # volume, so pnpm's default `package-import-method=auto` creates NTFS
+      # hardlinks pointing into `.pnpm-store/v11/files/<xx>/<hash>`. Win32's
+      # GetFinalPathNameByHandleW (used by both Vite's `fs.realpathSync.native`
+      # and Python's `os.path.realpath` inside node-gyp) can resolve hardlinked
+      # files back to that content-addressed store path instead of
+      # `node_modules/.pnpm/...`, breaking subpath resolution (e.g. Vite failing
+      # to resolve `react/jsx-runtime` because `pkg.dir` lands in the hash
+      # bucket) and native builds. Copying from the cached store on Windows
+      # gives every file `nlink === 1` and eliminates the entire failure class
+      # without altering the pnpm node_modules layout or lockfile.
       - name: Install dependencies
+        if: runner.os != 'Windows'
         run: pnpm install --frozen-lockfile
+      - name: Install dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: pnpm install --frozen-lockfile --package-import-method=copy
 
       # node-pty is a native addon - rebuild it for the runner's Electron ABI
       # before packaging so the .node binary matches. MCODE_ARCH tells the

@@ -10,7 +10,9 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconCpu,
+  IconLoader2,
   IconPlus,
+  IconRefresh,
   IconTrash,
   IconUser,
 } from "@renderer/lib/icons.js";
@@ -468,6 +470,8 @@ export function ModelDropdown({
   const codexModelsLoaded = useSessionStore((s) => s.codexModelsLoaded);
   const opencodeModelsLoaded = useSessionStore((s) => s.opencodeModelsLoaded);
   const antigravityModelsLoaded = useSessionStore((s) => s.antigravityModelsLoaded);
+  const antigravityModelsLoading = useSessionStore((s) => s.antigravityModelsLoading);
+  const antigravityModelsError = useSessionStore((s) => s.antigravityModelsError);
   const piAvailableModels = useSessionStore((s) => s.piAvailableModels);
   const codexAvailableModels = useSessionStore((s) => s.codexAvailableModels);
   const opencodeAvailableModels = useSessionStore((s) => s.opencodeAvailableModels);
@@ -502,6 +506,7 @@ export function ModelDropdown({
   const isCodex = provider?.id === "codex-sdk";
   const isOpencode = provider?.id === "opencode-sdk";
   const isAntigravity = provider?.id === "antigravity-acp";
+  const agyLoading = isAntigravity && antigravityModelsLoading;
   const isClaude = provider?.id === "claude-sdk";
   // Group-bearing providers drill between the group list and a group's model
   // list; builtin-only and Antigravity render a flat list with no header.
@@ -650,7 +655,7 @@ export function ModelDropdown({
       setView(!hasGroups || listGroup || groups.length === 0 ? "models" : "configs");
       if (isAntigravity) {
         void reloadAntigravityAccounts();
-        if (antigravityAvailableModels.length === 0) {
+        if (antigravityAvailableModels.length === 0 && !antigravityModelsLoading) {
           void reloadAntigravityAvailableModels(true);
         }
       }
@@ -679,6 +684,14 @@ export function ModelDropdown({
 
   const handleSelectAgyAccount = async (accountId: string): Promise<void> => {
     if (switchingAccountId) return;
+    if (
+      accountId === antigravityActiveAccountId &&
+      antigravityAvailableModels.length > 0 &&
+      !antigravityModelsLoading
+    ) {
+      setView("models");
+      return;
+    }
     setAccountError(null);
     setSwitchingAccountId(accountId);
     try {
@@ -774,12 +787,16 @@ export function ModelDropdown({
     ? t("chat.model.unconfigured")
     : t("chat.model.unselected");
   const unselected =
+    !agyLoading &&
     !(activeCustom
       ? (activeClaudeMenuRole ? true : activeEntry)
-      : piModel ?? codexModel ?? opencodeModel ?? builtin) && !hasRawControlledModel;
-  const chipLabel = activeCustom
-    ? (activeRoleDisplayName || activeEntry?.displayName?.trim() || (activeClaudeMenuRole ? model : activeEntry?.id) || (hasRawControlledModel ? model : unselectedLabel))
-    : piModel?.label ?? codexModel?.label ?? opencodeModel?.label ?? builtin?.label ?? (hasRawControlledModel ? model : unselectedLabel);
+      : piModel ?? codexModel ?? opencodeModel ?? builtin) &&
+    !hasRawControlledModel;
+  const chipLabel = agyLoading
+    ? t("chat.agyAccount.loadingModelsShort")
+    : activeCustom
+      ? (activeRoleDisplayName || activeEntry?.displayName?.trim() || (activeClaudeMenuRole ? model : activeEntry?.id) || (hasRawControlledModel ? model : unselectedLabel))
+      : piModel?.label ?? codexModel?.label ?? opencodeModel?.label ?? builtin?.label ?? (hasRawControlledModel ? model : unselectedLabel);
 
   const activeLevel = levels?.find((l) => l.value === effort);
   const effortLabel = activeLevel?.label ?? effort;
@@ -788,7 +805,7 @@ export function ModelDropdown({
     return key ? t(key, { provider: provider?.displayName ?? "" }) : (m.hint ?? "");
   };
   const sliderLevels = levels && levels.length >= 2 ? levels : undefined;
-  const showEffort = (!controller || hasControlledEffort) && !!levels?.length && !unselected;
+  const showEffort = !agyLoading && (!controller || hasControlledEffort) && !!levels?.length && !unselected;
 
   // Send-time "no model picked" guard: the store bumps `modelGuardPulse`
   // instead of firing a global toast, and the chip answers in place — a short
@@ -898,7 +915,11 @@ export function ModelDropdown({
           {stacked ? (
             <>
               <span className="flex min-w-0 items-center gap-2">
-                <IconCpu size={14} className="shrink-0 opacity-80" />
+                {agyLoading ? (
+                  <IconLoader2 size={14} className="shrink-0 animate-spin opacity-80" />
+                ) : (
+                  <IconCpu size={14} className="shrink-0 opacity-80" />
+                )}
                 <span className="shrink-0 font-medium text-content">{t("chat.model.rowLabel")}</span>
               </span>
               <span className="flex min-w-0 items-center gap-1">
@@ -910,7 +931,11 @@ export function ModelDropdown({
             </>
           ) : (
             <>
-              <IconCpu size={13} className="shrink-0 opacity-80" />
+              {agyLoading ? (
+                <IconLoader2 size={13} className="shrink-0 animate-spin opacity-80" />
+              ) : (
+                <IconCpu size={13} className="shrink-0 opacity-80" />
+              )}
               <span className="composer-lblwrap">
                 <span className="flex min-w-0 max-w-[160px] items-center gap-1">
                   <span className="truncate">{chipLabel}</span>
@@ -988,11 +1013,24 @@ export function ModelDropdown({
                       <div className="my-1 border-t border-edge/60" />
                     </>
                   )}
+                  {/* Antigravity model loading skeleton — hides previous account's models during switch */}
+                  {!hasGroups && agyLoading && (
+                    <div className="px-3 py-3">
+                      <div className="flex items-center gap-2 text-xs text-content-muted">
+                        <IconLoader2 size={14} className="shrink-0 animate-spin text-accent" />
+                        <span>{t("chat.agyAccount.loadingModels")}</span>
+                      </div>
+                      <div className="mt-2.5 space-y-1.5">
+                        <div className="h-7 w-full animate-pulse rounded-lg bg-surface-muted/70" />
+                        <div className="h-7 w-4/5 animate-pulse rounded-lg bg-surface-muted/50" />
+                      </div>
+                    </div>
+                  )}
                   {/* Built-in aliases (provider-declared, no group concept).
                       Claude/Pi/Codex/OpenCode all use the grouped surface
                       instead; future providers that declare builtinModels
                       surface them here. */}
-                  {!hasGroups && builtinModels.length > 0 && (
+                  {!hasGroups && !agyLoading && builtinModels.length > 0 && (
                     <>
                       <div className="pb-1">
                         <div className="px-3 py-1 text-xs uppercase tracking-wide text-content-subtle">
@@ -1151,10 +1189,26 @@ export function ModelDropdown({
                         : t("chat.model.noneAvailable")}
                     </div>
                   )}
-                  {!hasGroups && builtinModels.length === 0 && (
-                    <div className="px-3 py-2 text-[13px] text-content-subtle">
-                      {t("chat.model.noneAvailable")}
-                    </div>
+                  {!hasGroups && !agyLoading && builtinModels.length === 0 && (
+                    isAntigravity ? (
+                      <div className="space-y-2 px-3 py-2.5">
+                        <div className="text-xs text-content-subtle">
+                          {antigravityModelsError || t("chat.model.noneAvailable")}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void reloadAntigravityAvailableModels(true)}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-edge bg-surface-muted/60 px-2.5 py-1 text-xs font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+                        >
+                          <IconRefresh size={12} />
+                          <span>{t("chat.agyAccount.retryModels")}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="px-3 py-2 text-[13px] text-content-subtle">
+                        {t("chat.model.noneAvailable")}
+                      </div>
+                    )
                   )}
                 </>
               )}
@@ -1261,7 +1315,8 @@ export function ModelDropdown({
                           className={cn(
                             rowCls(isActive),
                             "group cursor-pointer hover:bg-surface-muted",
-                            isSwitching && "opacity-60",
+                            switchingAccountId != null && !isSwitching && "pointer-events-none opacity-60",
+                            isSwitching && "pointer-events-none bg-surface-muted/80",
                           )}
                         >
                           <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -1291,7 +1346,7 @@ export function ModelDropdown({
                             </span>
                           </span>
                           <span className="flex shrink-0 items-center gap-1">
-                            {acc.method !== "default" && (
+                            {acc.method !== "default" && !isSwitching && (
                               <button
                                 type="button"
                                 onClick={(e) => void handleDeleteAgyAccount(e, acc.id)}
@@ -1301,7 +1356,11 @@ export function ModelDropdown({
                                 <IconTrash size={12} />
                               </button>
                             )}
-                            {isActive && <IconCheck size={14} className="shrink-0 text-accent" />}
+                            {isSwitching ? (
+                              <IconLoader2 size={14} className="shrink-0 animate-spin text-accent" />
+                            ) : (
+                              isActive && <IconCheck size={14} className="shrink-0 text-accent" />
+                            )}
                           </span>
                         </div>
                       );

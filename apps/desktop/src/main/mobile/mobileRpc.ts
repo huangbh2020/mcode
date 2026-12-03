@@ -97,6 +97,10 @@ import {
   listAntigravityModels,
 } from "@main/providers/antigravity-acp/antigravityModels.js";
 import {
+  getAntigravityUsage,
+  invalidateAntigravityUsageCache,
+} from "@main/providers/antigravity-acp/antigravityUsage.js";
+import {
   listAntigravityAccounts,
   selectAntigravityAccount,
 } from "@main/providers/antigravity-acp/antigravityAccounts.js";
@@ -263,12 +267,20 @@ const HANDLERS: Record<string, RpcHandler> = {
     return listAntigravityModels(force);
   },
 
+  "antigravity:usage": async (raw) => {
+    const force = Boolean(raw && typeof raw === "object" && (raw as { force?: unknown }).force === true);
+    return getAntigravityUsage(force);
+  },
+
   "antigravity:listAccounts": () => listAntigravityAccounts(),
 
   "antigravity:selectAccount": async (raw) => {
     const { accountId } = SelectAntigravityAccountSchema.parse(raw);
     const res = await selectAntigravityAccount(accountId);
-    if (res.ok) invalidateAntigravityModelsCache();
+    if (res.ok) {
+      invalidateAntigravityModelsCache();
+      invalidateAntigravityUsageCache();
+    }
     return res;
   },
 

@@ -20,9 +20,14 @@ import {
   listAntigravityModels,
 } from "@main/providers/antigravity-acp/antigravityModels.js";
 import {
+  getAntigravityUsage,
+  invalidateAntigravityUsageCache,
+} from "@main/providers/antigravity-acp/antigravityUsage.js";
+import {
   captureGoogleAntigravityAccount,
   deleteAntigravityAccount,
   listAntigravityAccounts,
+  probeGoogleAntigravityLogin,
   saveAntigravityAccount,
   selectAntigravityAccount,
 } from "@main/providers/antigravity-acp/antigravityAccounts.js";
@@ -46,6 +51,11 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
     return listAntigravityModels(force);
   });
 
+  ipcMain.handle(IPC.ANTIGRAVITY_USAGE, async (_evt, raw) => {
+    const force = Boolean(raw && typeof raw === "object" && (raw as { force?: unknown }).force === true);
+    return getAntigravityUsage(force);
+  });
+
   ipcMain.handle(IPC.ANTIGRAVITY_LIST_ACCOUNTS, () => listAntigravityAccounts());
 
   ipcMain.handle(IPC.ANTIGRAVITY_SELECT_ACCOUNT, async (_evt, raw) => {
@@ -53,6 +63,7 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
     const res = await selectAntigravityAccount(accountId);
     if (res.ok) {
       invalidateAntigravityModelsCache();
+      invalidateAntigravityUsageCache();
     }
     return res;
   });
@@ -62,6 +73,7 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
     const res = saveAntigravityAccount(parsed);
     if (res.ok) {
       invalidateAntigravityModelsCache();
+      invalidateAntigravityUsageCache();
     }
     return res;
   });
@@ -71,11 +83,14 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
     return captureGoogleAntigravityAccount(name);
   });
 
+  ipcMain.handle(IPC.ANTIGRAVITY_PROBE_GOOGLE_LOGIN, () => probeGoogleAntigravityLogin());
+
   ipcMain.handle(IPC.ANTIGRAVITY_DELETE_ACCOUNT, async (_evt, raw) => {
     const { accountId } = DeleteAccountSchema.parse(raw);
     const res = await deleteAntigravityAccount(accountId);
     if (res.ok) {
       invalidateAntigravityModelsCache();
+      invalidateAntigravityUsageCache();
     }
     return res;
   });
