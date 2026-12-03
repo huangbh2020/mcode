@@ -32,6 +32,7 @@ import { AcpTransport } from "@main/providers/antigravity-acp/acpTransport.js";
 import { AntigravityMessageAdapter } from "@main/providers/antigravity-acp/AntigravityMessageAdapter.js";
 import {
   AcpAuthRequiredError,
+  AcpPromptResponseSchema,
   AcpRpcError,
 } from "@main/providers/antigravity-acp/acpProtocol.js";
 import { FileSnapshot } from "@main/lib/fileSnapshot.js";
@@ -123,10 +124,13 @@ async function run(): Promise<void> {
     abortSignal: ac.signal,
   });
 
-  await transport.request("session/prompt", {
+  const rawPromptRes = await transport.request("session/prompt", {
     sessionId: sess.sessionId,
     prompt: [{ type: "text", text: "hello" }],
   });
+  const parsedPromptRes = AcpPromptResponseSchema.safeParse(rawPromptRes);
+  assert.ok(parsedPromptRes.success && parsedPromptRes.data.usage, "session/prompt must parse usage payload");
+  adapter.handlePromptUsage(parsedPromptRes.data.usage);
   await adapter.finalize("end_turn");
   transport.close();
 
@@ -134,7 +138,17 @@ async function run(): Promise<void> {
   assert.ok(events.some((e) => e.type === "upstream.issue" && e.kind === "retry"));
   assert.ok(events.some((e) => e.type === "text.delta" && e.text.includes("gemini-4-hydrogen-xhigh")));
   assert.ok(events.some((e) => e.type === "plan.update" && e.phase === "drafting"));
-  assert.ok(events.some((e) => e.type === "token-usage.updated" && e.snapshot.pct === 15));
+  const usageEvents = events.filter((e) => e.type === "token-usage.updated");
+  assert.equal(usageEvents.length, 2, "should emit mid-turn usage_update + turn-end merged prompt usage");
+  const finalUsage = usageEvents[usageEvents.length - 1];
+  assert.ok(finalUsage && finalUsage.type === "token-usage.updated");
+  assert.equal(finalUsage.snapshot.usedTokens, 15000, "window occupancy must stay at usage_update.used");
+  assert.equal(finalUsage.snapshot.maxTokens, 100000);
+  assert.equal(finalUsage.snapshot.totalProcessedTokens, 24500, "throughput must come from result.usage.totalTokens");
+  assert.equal(finalUsage.snapshot.outputTokens, 800);
+  assert.equal(finalUsage.snapshot.cacheReadTokens, 19500);
+  assert.equal(finalUsage.snapshot.cacheCreationTokens, 0);
+  assert.equal(finalUsage.snapshot.pct, 15);
   assert.ok(approvalDesc.includes("Executes shell command"));
   assert.equal(userInputCalls, 2);
   const toolUse = events.find((e) => e.type === "tool.use");
@@ -496,6 +510,69 @@ async function run(): Promise<void> {
     { content: "Inspect files", status: "completed", priority: "medium" },
     { content: "Apply patch", status: "completed", priority: "medium" },
   ]);
+
+  // 11. Verify usage_update used=0 skip, 1M window size retention, round1 pct & warning thresholds
+  const usageTestEvents: RuntimeEvent[] = [];
+  const usageAdapter = new AntigravityMessageAdapter({
+    sessionId: "s-usage",
+    acpSessionId: "agy-sess-usage",
+    cwd: process.cwd(),
+    model: "gemini-4-neon",
+    permissionMode: "default",
+    ctx: {
+      emit: (e) => usageTestEvents.push(e),
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    },
+    snapshot: new FileSnapshot(),
+    abortSignal: new AbortController().signal,
+  });
+  // Initial { used: 0, size: 1048576 } must record window size but NOT emit a ghost 0% snapshot.
+  usageAdapter.handleSessionNotification({
+    sessionId: "agy-sess-usage",
+    update: { sessionUpdate: "usage_update", used: 0, size: 1048576 },
+  });
+  assert.equal(usageTestEvents.length, 0, "used=0 usage_update must not emit ghost 0% snapshot");
+  assert.equal(usageAdapter.lastWindowSize, 1048576, "used=0 usage_update must still record window size");
+
+  // Turn-end usage without a second usage_update must inherit recorded 1048576 window and round1 pct.
+  usageAdapter.handlePromptUsage({
+    inputTokens: 2148,
+    outputTokens: 13,
+    cachedReadTokens: 9070,
+    cachedWriteTokens: 0,
+    thoughtTokens: 11,
+    totalTokens: 11231,
+  });
+  assert.equal(usageTestEvents.length, 1);
+  const snap1 = usageTestEvents[0]?.type === "token-usage.updated" ? usageTestEvents[0].snapshot : null;
+  assert.ok(snap1);
+  assert.equal(snap1.maxTokens, 1048576);
+  assert.equal(snap1.usedTokens, 11218, "fallback window occupancy = input + cacheRead + cacheWrite");
+  assert.equal(snap1.totalProcessedTokens, 11231);
+  assert.equal(snap1.outputTokens, 13);
+  assert.equal(snap1.cacheReadTokens, 9070);
+  assert.equal(snap1.pct, 1.1, "pct must keep 1 decimal place (round1)");
+  assert.equal(snap1.warning, "ok");
+  assert.deepEqual(snap1.warnings, []);
+
+  // Warning threshold parity: 75% → warning="near-window", warnings=[]; 82% → warnings=["near-window"].
+  usageAdapter.handleSessionNotification({
+    sessionId: "agy-sess-usage",
+    update: { sessionUpdate: "usage_update", used: 750_000, size: 1_000_000 },
+  });
+  const snap75 = usageTestEvents[1]?.type === "token-usage.updated" ? usageTestEvents[1].snapshot : null;
+  assert.ok(snap75);
+  assert.equal(snap75.warning, "near-window");
+  assert.deepEqual(snap75.warnings, [], "granular near-window warning triggers at >= 80%");
+
+  usageAdapter.handleSessionNotification({
+    sessionId: "agy-sess-usage",
+    update: { sessionUpdate: "usage_update", used: 820_000, size: 1_000_000 },
+  });
+  const snap82 = usageTestEvents[2]?.type === "token-usage.updated" ? usageTestEvents[2].snapshot : null;
+  assert.ok(snap82);
+  assert.equal(snap82.warning, "near-window");
+  assert.deepEqual(snap82.warnings, ["near-window"]);
 
   console.log("antigravity-acp-smoke: ALL ASSERTIONS PASSED");
 }

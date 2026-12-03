@@ -64,8 +64,13 @@ export class AcpTransport {
   private exited = false;
   private stderrTail = "";
   private graceTimer?: ReturnType<typeof setTimeout>;
+  private readonly exitDone: Promise<void>;
+  private markExited!: () => void;
 
   constructor(private readonly options: AcpTransportOptions) {
+    this.exitDone = new Promise<void>((resolve) => {
+      this.markExited = resolve;
+    });
     this.child = spawn(options.command, options.args, {
       cwd: options.cwd,
       env: options.env,
@@ -97,11 +102,14 @@ export class AcpTransport {
     }
 
     this.child.on("error", (err) => {
+      this.exited = true;
+      this.markExited();
       this.terminate(new AcpConnectionClosedError(err.message, this.stderrTail.trim() || undefined));
     });
 
     this.child.on("exit", (code, signal) => {
       this.exited = true;
+      this.markExited();
       if (this.graceTimer) clearTimeout(this.graceTimer);
       const detail = this.stderrTail.trim();
       const msg = detail || `ACP process exited (code=${code ?? "null"}, signal=${signal ?? "null"})`;
@@ -115,6 +123,12 @@ export class AcpTransport {
 
   get isClosed(): boolean {
     return this.closedError !== null;
+  }
+
+  /** Resolves once the underlying child process has actually exited (so
+   *  Windows file handles like temp SQLite DBs are released). */
+  get exitedPromise(): Promise<void> {
+    return this.exitDone;
   }
 
   request<T = unknown>(
@@ -239,6 +253,21 @@ export class AcpTransport {
       parsedJson = JSON.parse(trimmed);
     } catch {
       this.options.onOtherLine?.(trimmed);
+      return;
+    }
+
+    // Fast path for high-frequency JSON-RPC notifications (`session/update`
+    // text/thought chunks) — avoids running a full Zod envelope parse on every
+    // streamed token across concurrent Antigravity sessions.
+    if (
+      parsedJson !== null &&
+      typeof parsedJson === "object" &&
+      !Array.isArray(parsedJson) &&
+      typeof (parsedJson as Record<string, unknown>).method === "string" &&
+      (parsedJson as Record<string, unknown>).id === undefined
+    ) {
+      const rec = parsedJson as { method: string; params?: unknown };
+      this.handleIncomingNotification(rec.method, rec.params);
       return;
     }
 

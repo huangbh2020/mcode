@@ -674,6 +674,10 @@ export async function pushRepo(
 
 /* ───────────────────────── handler registration ───────────────────────── */
 
+const DISCOVER_REPOS_CACHE_TTL_MS = 5_000;
+const discoverReposCache = new Map<string, { at: number; repos: GitRepo[] }>();
+const discoverReposInFlight = new Map<string, Promise<GitRepo[]>>();
+
 export function registerGitHandlers(ipcMain: IpcMain): void {
   /* ── git:discoverRepos — find all git repos under a project root ── */
   ipcMain.handle(IPC.GIT_DISCOVER_REPOS, async (_evt, raw) => {
@@ -686,26 +690,42 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
       log.warn(`git.discoverRepos refused — unknown projectPath: ${input.projectPath}`);
       return { repos: [] };
     }
-    try {
-      // rootOnly → depth 0: findGitRepos returns [root] iff `.git` exists at
-      // the root level itself, skipping the recursive scan entirely.
-      const repoPaths = await findGitRepos(
-        input.projectPath,
-        input.rootOnly ? 0 : MAX_SCAN_DEPTH,
-      );
-      const repos: GitRepo[] = repoPaths.map((p) => {
-        const rel = relative(input.projectPath, p);
-        const name = rel === "" ? input.projectPath.split(/[/\\]/).pop() || p : rel;
-        return { path: p, name, isRepo: true as const };
-      });
-      // Sort by name for stable display order.
-      repos.sort((a, b) => a.name.localeCompare(b.name));
-      log.info(`git.discoverRepos found ${repos.length} repo(s) under ${input.projectPath}`);
-      return { repos };
-    } catch (err) {
-      log.error(`git.discoverRepos failed: ${(err as Error).message}`);
-      return { repos: [] };
+    const cacheKey = `${input.projectPath}\0${input.rootOnly ? "1" : "0"}`;
+    const cached = discoverReposCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < DISCOVER_REPOS_CACHE_TTL_MS) {
+      return { repos: cached.repos };
     }
+    const existing = discoverReposInFlight.get(cacheKey);
+    if (existing) {
+      return { repos: await existing };
+    }
+    const scanPromise = (async (): Promise<GitRepo[]> => {
+      try {
+        // rootOnly → depth 0: findGitRepos returns [root] iff `.git` exists at
+        // the root level itself, skipping the recursive scan entirely.
+        const repoPaths = await findGitRepos(
+          input.projectPath,
+          input.rootOnly ? 0 : MAX_SCAN_DEPTH,
+        );
+        const repos: GitRepo[] = repoPaths.map((p) => {
+          const rel = relative(input.projectPath, p);
+          const name = rel === "" ? input.projectPath.split(/[/\\]/).pop() || p : rel;
+          return { path: p, name, isRepo: true as const };
+        });
+        // Sort by name for stable display order.
+        repos.sort((a, b) => a.name.localeCompare(b.name));
+        discoverReposCache.set(cacheKey, { at: Date.now(), repos });
+        log.info(`git.discoverRepos found ${repos.length} repo(s) under ${input.projectPath}`);
+        return repos;
+      } catch (err) {
+        log.error(`git.discoverRepos failed: ${(err as Error).message}`);
+        return [];
+      } finally {
+        discoverReposInFlight.delete(cacheKey);
+      }
+    })();
+    discoverReposInFlight.set(cacheKey, scanPromise);
+    return { repos: await scanPromise };
   });
 
   /* ── git:status — status of a single repo ── */

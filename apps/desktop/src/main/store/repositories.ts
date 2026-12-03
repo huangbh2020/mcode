@@ -224,6 +224,7 @@ interface SessionRow {
   claude_session_id: string | null;
   kind: string;
   parent_session_id: string | null;
+  has_parent_context?: number;
   title: string;
   status: string;
   model: string;
@@ -268,6 +269,7 @@ function rowToSession(r: SessionRow): Session {
             ? "terminal"
             : "chat",
     parentSessionId: r.parent_session_id ?? null,
+    hasParentContext: !!r.has_parent_context,
     automationId: r.automation_id ?? null,
     title: r.title,
     status: r.status as Session["status"],
@@ -300,14 +302,15 @@ export const SessionRepo = {
   create(s: Session): void {
     run(
       `INSERT INTO sessions
-       (id, project_id, provider_id, claude_session_id, kind, parent_session_id, title, status, model, effort, permission_mode, custom_model_id, archived, pinned_at, context_snapshot, todos, subagents, plan_draft, turn_files, usage_history, bookmarks, subagent_transcripts, orch_meta, env_mode, worktree_path, wt_style, automation_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, project_id, provider_id, claude_session_id, kind, parent_session_id, has_parent_context, title, status, model, effort, permission_mode, custom_model_id, archived, pinned_at, context_snapshot, todos, subagents, plan_draft, turn_files, usage_history, bookmarks, subagent_transcripts, orch_meta, env_mode, worktree_path, wt_style, automation_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       v(s.id),
       v(s.projectId),
       v(s.providerId),
       v(s.claudeSessionId),
       v(s.kind),
       v(s.parentSessionId),
+      v(s.hasParentContext ? 1 : 0),
       v(s.title),
       v(s.status),
       v(s.model),
@@ -709,6 +712,16 @@ export const SessionRepo = {
   updateClaudeSessionId(id: string, claudeSessionId: string | null): void {
     run("UPDATE sessions SET claude_session_id = ?, updated_at = ? WHERE id = ?",
       v(claudeSessionId),
+      v(Date.now()),
+      v(id),
+    );
+    persist();
+  },
+
+  /** Record whether a forked side chat inherited its parent's model context. */
+  updateHasParentContext(id: string, hasParentContext: boolean): void {
+    run("UPDATE sessions SET has_parent_context = ?, updated_at = ? WHERE id = ?",
+      v(hasParentContext ? 1 : 0),
       v(Date.now()),
       v(id),
     );

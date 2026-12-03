@@ -912,29 +912,42 @@ button.chat-ledger-head:hover {
   flex: none;
 }
 
-/* 底部扫描光带：运行中表示"还在继续"，结清后收掉。 */
+/* 底部扫描光带：运行中表示"还在继续"，结清后收掉。
+ * 使用独立伪元素 + transform: translateX 跑纯 GPU 合成层，避免多会话并发输出时
+ * background-position 动画每帧触发 CPU 重绘。 */
 .chat-ledger-scan {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
   height: 1.5px;
-  background: linear-gradient(90deg, transparent, rgb(var(--accent) / 0.75), transparent) no-repeat;
-  background-size: 45% 100%;
-  animation: chat-ledger-scan 1.9s ease-in-out infinite;
-  transition: opacity 0.35s ease;
+  overflow: hidden;
   pointer-events: none;
+  transition: opacity 0.35s ease;
+}
+
+.chat-ledger-scan::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgb(var(--accent) / 0.75), transparent);
+  will-change: transform, opacity;
+  animation: chat-ledger-scan 1.9s ease-in-out infinite;
 }
 
 .chat-ledger[data-phase="done"] .chat-ledger-scan {
   opacity: 0;
+}
+
+.chat-ledger[data-phase="done"] .chat-ledger-scan::after {
   animation: none;
 }
 
 @keyframes chat-ledger-scan {
-  0% { background-position: -30% 0; opacity: 0; }
+  0% { transform: translateX(-100%); opacity: 0; }
   40% { opacity: 1; }
-  100% { background-position: 130% 0; opacity: 0; }
+  100% { transform: translateX(225%); opacity: 0; }
 }
 
 .chat-ledger-clock {
@@ -1030,6 +1043,7 @@ button.chat-ledger-head:hover {
   max-height: clamp(220px, 38vh, 360px);
   overflow-y: auto;
   overscroll-behavior: contain;
+  contain: layout style;
   padding-right: 4px;
   scrollbar-width: thin;
   scrollbar-color: rgb(var(--content-subtle) / 0.28) transparent;
@@ -1105,14 +1119,13 @@ button.chat-ledger-head:hover {
   padding: 4px 10px;
   border-radius: 9999px;
   border: 1px solid rgb(var(--accent) / 0.45);
-  background: rgb(var(--surface-card) / 0.94);
+  background: rgb(var(--surface-card) / 0.96);
   color: rgb(var(--accent-strong));
   font-size: 11.5px;
   font-weight: 600;
   line-height: 1.3;
   cursor: pointer;
   box-shadow: var(--shadow-card);
-  backdrop-filter: blur(8px);
   transition: background-color 0.15s ease, transform 0.15s ease;
 }
 
@@ -1297,7 +1310,7 @@ button.chat-ledger-head:hover {
   }
 
   .chat-ledger-dot,
-  .chat-ledger-scan {
+  .chat-ledger-scan::after {
     animation: none;
   }
 }
@@ -2093,6 +2106,13 @@ button.chat-ledger-head:hover {
 [data-chat-root] .composer-q-in {
   animation: composer-q-in 0.34s var(--composer-ease-out) backwards;
 }
+@keyframes quick-reply-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+[data-chat-root] .quick-reply-bar {
+  animation: quick-reply-in 0.2s var(--composer-ease-out) backwards;
+}
 
 /* ───────────── Split-view drop acknowledgment ─────────────
  * One-shot inset-ring pulse on the split drop host / grid after a session
@@ -2111,7 +2131,8 @@ button.chat-ledger-head:hover {
  * decorative loops (sweep / spin / launch) flatten away; entrance animations
  * degrade to instant appearance so arrival is still perceivable. */
 @media (prefers-reduced-motion: reduce) {
-  .split-drop-flash {
+  .split-drop-flash,
+  [data-chat-root] .quick-reply-bar {
     animation: none;
   }
   [data-chat-root] .composer-lblwrap,

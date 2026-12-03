@@ -91,6 +91,12 @@ export const zh = {
     "在输入框 @ 引用文件时,引用以输入框内的整体标记显示(悬停可见完整路径,退格一次即整条删除),不再于输入框上方显示文件卡片;发出的消息同样在正文原位置内联显示(未命中正文的引用仍显示卡片)。",
   "settings.general.inlineFileMentionOn": "已开启",
   "settings.general.inlineFileMentionOff": "已关闭",
+  "settings.general.quickReplies": "快捷回复建议条",
+  "settings.general.quickRepliesDesc":
+    "在 AI 每轮回复末尾显示置顶的常用回复胶囊（如「同意，开始吧」「继续」「基本同意，不过：」），支持点击直发或填入输入框，也可在回复条右侧直接增删改。",
+  "settings.general.quickRepliesOn": "已开启",
+  "settings.general.quickRepliesOff": "已关闭",
+  "settings.general.quickRepliesReset": "恢复默认词条",
   "settings.general.sectionArchive": "会话自动归档",
   "settings.general.archiveEnabled": "自动归档不活跃会话",
   "settings.general.archiveEnabledDesc":

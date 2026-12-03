@@ -234,7 +234,21 @@ rl.on("line", async (line) => {
       },
     });
 
-    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        stopReason: "end_turn",
+        usage: {
+          inputTokens: 4200,
+          outputTokens: 800,
+          cachedReadTokens: 19500,
+          cachedWriteTokens: 0,
+          thoughtTokens: 300,
+          totalTokens: 24500,
+        },
+      },
+    });
   }
 });
 

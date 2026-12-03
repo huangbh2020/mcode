@@ -284,6 +284,10 @@ class ServiceScanner {
    *  listening before it" even when the baseline snapshot raced the command
    *  (a fast-binding service can beat the baseline's netstat roundtrip). */
   private scanHistory: Array<{ at: number; keys: Set<string> }> = [];
+  /** Listener key set from the previous pass. When a tick sees NO new
+   *  listening sockets and NO live unadopted claims, we skip the expensive
+   *  listProcesses() call (which spawns powershell.exe + WMI on Windows). */
+  private lastSeenListenKeys: Set<string> | null = null;
 
   /** Last liveness check timestamp to rate-limit idle checks to IDLE_LIVENESS_TICK_MS. */
   private lastLivenessAt = 0;
@@ -308,6 +312,7 @@ class ServiceScanner {
     this.claimed.clear();
     this.bashWindows.clear();
     this.scanHistory = [];
+    this.lastSeenListenKeys = null;
   }
 
   private tick(): void {
@@ -419,11 +424,54 @@ class ServiceScanner {
     );
   }
 
-  /** One full pass: snapshot processes + listeners, bind CLIs to sessions,
-   *  refresh the sticky roster, emit per-session changes. Also the immediate
-   *  refresh path after a stop request. */
+  /** One full pass: snapshot listeners first, and only spawn the expensive
+   *  process-tree query (PowerShell + WMI on Windows) when a NEW listening
+   *  socket appeared or a live bash-window claim needs attribution. Also the
+   *  immediate refresh path after a stop request. */
   async scanOnce(): Promise<void> {
-    const [procs, listening] = await Promise.all([listProcesses(), listListening()]);
+    const listening = await listListening();
+    const now = Date.now();
+    const listenKeys = new Set<string>();
+    for (const l of listening) listenKeys.add(socketKey(l.pid, l.port));
+
+    let hasNewListener = this.lastSeenListenKeys === null;
+    if (!hasNewListener) {
+      for (const key of listenKeys) {
+        if (!this.lastSeenListenKeys!.has(key)) {
+          hasNewListener = true;
+          break;
+        }
+      }
+    }
+    let hasLiveClaim = false;
+    for (const key of this.claimed.keys()) {
+      if (listenKeys.has(key) && !this.tracked.has(key)) {
+        hasLiveClaim = true;
+        break;
+      }
+    }
+
+    if (!hasNewListener && !hasLiveClaim) {
+      const next = new Map<string, TrackedService>();
+      for (const [key, svc] of this.tracked) {
+        if (listenKeys.has(key)) {
+          next.set(key, svc);
+        } else {
+          log.info(`service scanner: tracked service stopped listening: ${key} (${svc.name})`);
+        }
+      }
+      this.tracked = next;
+      for (const key of this.claimed.keys()) {
+        if (this.tracked.has(key) || !listenKeys.has(key)) this.claimed.delete(key);
+      }
+      this.lastSeenListenKeys = listenKeys;
+      this.scanHistory.push({ at: now, keys: listenKeys });
+      if (this.scanHistory.length > 13) this.scanHistory.shift();
+      this.emitRoster();
+      return;
+    }
+
+    const procs = await listProcesses();
 
     // 1. Identify live CLI processes; remember them for the activity gate.
     const cliProcs: ProcInfo[] = [];
@@ -486,9 +534,6 @@ class ServiceScanner {
     //    (pid inside a bound CLI's subtree) OR a Bash-window claim (socket
     //    appeared while the session's command ran). Both paths converge into
     //    the same liveness-governed roster; adopted claims are consumed.
-    const now = Date.now();
-    const listenKeys = new Set<string>();
-    for (const l of listening) listenKeys.add(socketKey(l.pid, l.port));
     const next = new Map<string, TrackedService>();
     for (const l of listening) {
       const key = socketKey(l.pid, l.port);
@@ -519,6 +564,7 @@ class ServiceScanner {
       );
     }
     this.tracked = next;
+    this.lastSeenListenKeys = listenKeys;
     // Claims are consumed on adoption; any claim whose socket stopped
     // listening (without ever being adopted) is dropped as stale.
     for (const key of this.claimed.keys()) {

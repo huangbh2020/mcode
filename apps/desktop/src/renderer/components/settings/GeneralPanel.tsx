@@ -70,6 +70,10 @@ export function GeneralPanel() {
   const inlineFileMention = useSessionStore((s) => s.inlineFileMention);
   const setInlineFileMention = useSessionStore((s) => s.setInlineFileMention);
 
+  // ── Stream-tail quick replies ──
+  const quickRepliesConfig = useSessionStore((s) => s.quickRepliesConfig);
+  const setQuickRepliesConfig = useSessionStore((s) => s.setQuickRepliesConfig);
+
   // ── Session auto-archive rules ──
   const autoArchiveConfig = useSessionStore((s) => s.autoArchiveConfig);
   const setAutoArchiveConfig = useSessionStore((s) => s.setAutoArchiveConfig);
@@ -242,6 +246,38 @@ export function GeneralPanel() {
             onCheckedChange={(v) => setInlineFileMention(v)}
             label={inlineFileMention ? t("settings.general.inlineFileMentionOn") : t("settings.general.inlineFileMentionOff")}
           />
+        </SettingRow>
+
+        {/* ── Stream-tail quick replies ── */}
+        <SettingRow
+          title={t("settings.general.quickReplies")}
+          desc={t("settings.general.quickRepliesDesc")}
+        >
+          <div className="flex items-center gap-2">
+            <Switch
+              id="setting-quick-replies"
+              checked={quickRepliesConfig.enabled}
+              onCheckedChange={(v) =>
+                setQuickRepliesConfig({ ...quickRepliesConfig, enabled: v })
+              }
+              label={
+                quickRepliesConfig.enabled
+                  ? t("settings.general.quickRepliesOn")
+                  : t("settings.general.quickRepliesOff")
+              }
+            />
+            {quickRepliesConfig.items !== null && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() =>
+                  setQuickRepliesConfig({ ...quickRepliesConfig, items: null })
+                }
+              >
+                {t("settings.general.quickRepliesReset")}
+              </Button>
+            )}
+          </div>
         </SettingRow>
       </SettingsSection>
 

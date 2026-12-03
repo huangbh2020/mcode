@@ -40,6 +40,9 @@ import { CustomModelStore } from "./secretStore.js";
 export const HEATMAP_DAYS = 366;
 
 const PI_PROVIDER_ID = "pi-sdk";
+const ANTIGRAVITY_PROVIDER_ID = "antigravity-acp";
+const CODEX_PROVIDER_ID = "codex-sdk";
+const OPENCODE_PROVIDER_ID = "opencode-sdk";
 
 /** Vendor label for the built-in Claude path (no custom-model binding). Kept
  *  as a stable identifier — a proper noun, not translated. */
@@ -48,6 +51,9 @@ const ANTHROPIC_VENDOR = "Anthropic";
  *  locally or through the user's own provider config, which the record does
  *  not expose, so Pi is the coarsest honest grouping. */
 const PI_VENDOR = "Pi";
+const ANTIGRAVITY_VENDOR = "Antigravity";
+const CODEX_VENDOR = "Codex";
+const OPENCODE_VENDOR = "OpenCode";
 
 /** Per-turn usage after provider normalization. */
 interface NormalizedTurn {
@@ -124,7 +130,7 @@ function diffCumulative(prev: number | null, cur: number | null): number | null 
 }
 
 /** Vendor label for one session's records:
- *  - Pi sessions → "Pi" (the record carries no provider info beyond that).
+ *  - Pi / Antigravity / Codex / OpenCode sessions → their respective platform name.
  *  - Claude sessions bound to a custom-model config → the config's user-chosen
  *    name (that name IS the user's mental "vendor" — e.g. "浩联云", "ds",
  *    "opencode", "智谱"). null when the binding config no longer exists.
@@ -135,6 +141,9 @@ function vendorFor(
   nameById: Map<string, string>,
 ): string | null {
   if (providerId === PI_PROVIDER_ID) return PI_VENDOR;
+  if (providerId === ANTIGRAVITY_PROVIDER_ID) return ANTIGRAVITY_VENDOR;
+  if (providerId === CODEX_PROVIDER_ID) return CODEX_VENDOR;
+  if (providerId === OPENCODE_PROVIDER_ID) return OPENCODE_VENDOR;
   if (customModelId) return nameById.get(customModelId) ?? null;
   return ANTHROPIC_VENDOR;
 }

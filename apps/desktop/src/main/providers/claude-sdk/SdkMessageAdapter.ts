@@ -1726,13 +1726,15 @@ export class SdkMessageAdapter {
           `lastKnownUsed=${this.state.lastKnownTokenUsage?.usedTokens ?? "none"}`,
       );
       this.state.pendingContextUsage = this.query.getContextUsage().catch((err) => {
-        // Swallow - the await in emitTurnEndSnapshot will see the rejection
-        // via the stored promise and fall back to path C. Logging here helps
-        // diagnose persistent failures (e.g. SDK version regressions).
+        // Resolve to null rather than re-throwing: if a late assistant message
+        // arrives after stdin closed (or after emitTurnEndSnapshot already ran),
+        // re-throwing here leaves an unhandledRejection in the main process.
+        // Downstream callers treat null identically to a timeout/failure and
+        // fall back to path C.
         this.ctx.log.warn(
           `getContextUsage (kickoff) rejected: ${(err as Error).message}`,
         );
-        throw err;
+        return null;
       });
     }
 

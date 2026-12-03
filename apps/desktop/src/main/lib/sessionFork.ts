@@ -147,6 +147,7 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
   }
 
   const isSide = input.kind === "side";
+  const hasParentContext = newClaudeSessionId !== null;
 
   // Side chat reuse: if the parent already has an unused "Quick ask" shell,
   // re-aim its transcript & settings to this fresh fork snapshot instead of
@@ -155,6 +156,7 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
     const fresh = SessionRepo.findFreshSideByParent(source.id);
     if (fresh) {
       SessionRepo.updateClaudeSessionId(fresh.id, newClaudeSessionId);
+      SessionRepo.updateHasParentContext(fresh.id, hasParentContext);
       SessionRepo.updateSettings(fresh.id, {
         providerId: source.providerId,
         model: source.model,
@@ -165,6 +167,7 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
       const updated = SessionRepo.get(fresh.id) ?? {
         ...fresh,
         claudeSessionId: newClaudeSessionId,
+        hasParentContext,
       };
       runtimeManager.bindSession(updated);
       log.info(
@@ -183,6 +186,7 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
     claudeSessionId: newClaudeSessionId,
     kind: isSide ? "side" : "chat",
     parentSessionId: source.id,
+    hasParentContext,
     title: input.title?.trim() || defaultTitle,
     status: "idle",
     model: source.model,

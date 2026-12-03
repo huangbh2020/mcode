@@ -336,6 +336,39 @@ export function createMainWindow(): BrowserWindow {
     log.error(line);
   });
 
+  // Track renderer main-thread freezes (UI hangs without crashing): Electron
+  // fires `unresponsive` when the renderer stops responding to IPC pings and
+  // `responsive` once it recovers. Logging process metrics here leaves a clear
+  // forensic trail in main.log instead of silence during a freeze.
+  let unresponsiveAt: number | null = null;
+  mainWindow.on("unresponsive", () => {
+    unresponsiveAt = Date.now();
+    const mem = process.memoryUsage();
+    const mb = (n: number) => `${(n / 1048576).toFixed(0)}MB`;
+    let rendererSummary = "";
+    try {
+      const metrics = app
+        .getAppMetrics()
+        .filter((m) => m.type === "Tab" || m.type === "Browser")
+        .map(
+          (m) =>
+            `${m.type}(pid=${m.pid},ws=${(m.memory.workingSetSize / 1024).toFixed(0)}MB,cpu=${m.cpu.percentCPUUsage.toFixed(1)}%)`,
+        );
+      rendererSummary = metrics.join(" ");
+    } catch {
+      /* best-effort diagnostics */
+    }
+    log.warn(
+      `[renderer:UNRESPONSIVE] mainRss=${mb(mem.rss)} mainHeap=${mb(mem.heapUsed)} ` +
+        `sysFree=${mb(freemem())} procs=[${rendererSummary}]`,
+    );
+  });
+  mainWindow.on("responsive", () => {
+    const durMs = unresponsiveAt !== null ? Date.now() - unresponsiveAt : 0;
+    unresponsiveAt = null;
+    log.info(`[renderer:RESPONSIVE] recovered after ${durMs}ms`);
+  });
+
   // Open external links in the system browser, never inside the app.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);

@@ -209,6 +209,12 @@ export const en = {
   "sideChat.subagentWaiting": "Waiting for output…",
   "sideChat.deleteChat": "Delete sub-session",
   "sideChat.deleteChatDesc": "Permanently delete sub-session \"{title}\"? Its messages are removed with it. This cannot be undone.",
+  "sideChat.parentContextBadge": "Parent context",
+  "sideChat.parentContextHint": "Inherits conversation context from the main session; ask follow-ups without affecting it",
+  "sideChat.emptyWithContextTitle": "Carries main session context",
+  "sideChat.emptyWithContextDesc": "This sub-session inherits the main session's conversation context. Ask follow-ups on your selection without affecting the main session.",
+  "sideChat.emptyNoContextTitle": "Standalone sub-session",
+  "sideChat.emptyNoContextDesc": "This sub-session has no inherited main session context and runs independently without affecting the main session.",
 
   /* ── center pane ── */
   "layout.loadingPlan": "Loading plan…",

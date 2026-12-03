@@ -32,9 +32,11 @@ export function orchFormatDuration(ms: number): string {
 
 export function OrchWorkerConsole({ task }: { task: TaskNode }) {
   const { t } = useI18n();
-  const messagesBySession = useSessionStore((s) => s.messagesBySession);
   const dispatch = task.dispatches[task.dispatches.length - 1];
   const workerSessionId = task.runner === "agent" ? dispatch?.workerSessionId || undefined : undefined;
+  const workerMessages = useSessionStore((s) =>
+    workerSessionId ? s.messagesBySession[workerSessionId] : undefined,
+  );
   const [open, setOpen] = useState(true);
 
   // worker 会话历史水合(一次性;实时事件由 ingestEvent 持续入桶)。
@@ -43,7 +45,6 @@ export function OrchWorkerConsole({ task }: { task: TaskNode }) {
     void useSessionStore.getState().prefetchSessionMessages(workerSessionId);
   }, [workerSessionId]);
 
-  const workerMessages = workerSessionId ? messagesBySession[workerSessionId] : undefined;
   const blocks = useMemo(
     () => (workerMessages ?? []).filter((m) => m.role === "assistant").flatMap((m) => m.blocks),
     [workerMessages],

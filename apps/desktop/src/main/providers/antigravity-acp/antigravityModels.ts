@@ -184,10 +184,11 @@ export async function discardAgyListingSession(
   const conversationBase = join(agyAppDataRoot, "conversations", sessionId);
   const exists = await stat(`${conversationBase}.db`).catch(() => null);
   if (!exists) return;
+  const rmOpts = { force: true, maxRetries: 6, retryDelay: 150 } as const;
   await Promise.all([
-    ...CONVERSATION_SUFFIXES.map((suffix) => rm(`${conversationBase}${suffix}`, { force: true })),
-    rm(join(agyAppDataRoot, "brain", sessionId), { recursive: true, force: true }),
-    rm(join(agyAppDataRoot, "annotations", `${sessionId}.pbtxt`), { force: true }),
+    ...CONVERSATION_SUFFIXES.map((suffix) => rm(`${conversationBase}${suffix}`, rmOpts)),
+    rm(join(agyAppDataRoot, "brain", sessionId), { recursive: true, ...rmOpts }),
+    rm(join(agyAppDataRoot, "annotations", `${sessionId}.pbtxt`), rmOpts),
   ]);
 }
 
@@ -251,11 +252,6 @@ async function probeModelsViaTempAcpSession(
   env: NodeJS.ProcessEnv,
   appDataRoot: string,
 ): Promise<RawAntigravityModelEntry[]> {
-  let closedResolve: (() => void) | null = null;
-  const closedPromise = new Promise<void>((resolve) => {
-    closedResolve = resolve;
-  });
-
   const probeCwd = tmpdir();
   const transport = new AcpTransport({
     command: exePath,
@@ -264,9 +260,6 @@ async function probeModelsViaTempAcpSession(
     env,
     hardKill: (child) => {
       if (child.pid) void killProcessTree(child.pid);
-    },
-    onClose: () => {
-      closedResolve?.();
     },
     log,
   });
@@ -303,9 +296,12 @@ async function probeModelsViaTempAcpSession(
     }));
   } finally {
     transport.close();
+    // Wait for the child process to actually exit (not `onClose`, which fires
+    // synchronously inside `close()`) so Windows releases SQLite file handles
+    // before we unlink the temp listing session.
     await Promise.race([
-      closedPromise,
-      new Promise<void>((resolve) => setTimeout(resolve, 1_500)),
+      transport.exitedPromise,
+      new Promise<void>((resolve) => setTimeout(resolve, 2_500)),
     ]);
     if (tempSessionId) {
       await discardAgyListingSession(tempSessionId, appDataRoot).catch((err) => {

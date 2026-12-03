@@ -8,6 +8,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { api } from "@renderer/lib/api.js";
 import { cn } from "@renderer/lib/cn.js";
+import { isWindows } from "@renderer/lib/platform.js";
 import { extractDropPayload, terminalDropInsertText } from "@renderer/lib/terminalDrop.js";
 import { createFileLinkProvider } from "@renderer/lib/terminalFileLinks.js";
 import { createBusyDetector, screenIndicatesActivity, type BusyDetector } from "@renderer/lib/terminalBusy.js";
@@ -476,6 +477,15 @@ export function TerminalView({
       rescaleOverlappingGlyphs: true,
       theme: buildTheme(document.documentElement.classList.contains("dark")),
       allowProposedApi: false,
+      // TerminalManager spawns Windows PTYs via node-pty's bundled conpty.dll
+      // (1.23+, equivalent to Win11 >= 21376). Without `windowsPty`, xterm
+      // assumes Unix PTY semantics and pulls scrollback lines back into the
+      // viewport whenever `rows` grows — shifting the prompt down while ConPTY
+      // keeps its cursor at the old row and appends blank rows at the bottom,
+      // leaving PowerShell/PSReadLine typing rows ABOVE the rendered prompt.
+      ...(isWindows
+        ? { windowsPty: { backend: "conpty" as const, buildNumber: 22621 } }
+        : {}),
       // Restore geometry — see the props doc: replaying a snapshot at the
       // wrong width wraps lines differently than capture, which shifts the
       // snapshot's absolute cursor rows into earlier content (the restored
@@ -595,8 +605,10 @@ export function TerminalView({
     }
     // Defer first fit until layout has real size.
     requestAnimationFrame(() => {
+      if (disposedRef.current || host.offsetWidth < 24 || host.offsetHeight < 24) return;
       try {
         fit.fit();
+        syncPtyResize(term);
         if (pendingScrollBottomRef.current) {
           term.scrollToBottom();
         }
@@ -747,6 +759,8 @@ export function TerminalView({
       clear: () => term.clear(),
       focus: () => term.focus(),
       fit: () => {
+        const host = hostRef.current;
+        if (!host || host.offsetWidth < 24 || host.offsetHeight < 24) return;
         try {
           fit.fit();
           syncPtyResize(term);
@@ -987,51 +1001,46 @@ export function TerminalView({
     termRef.current?.options && (termRef.current.options.theme = buildTheme(dark));
   }, [dark]);
 
-  // ResizeObserver + active visibility → fit + pty.resize.
+  // ResizeObserver + active visibility → atomic fit + pty.resize.
+  //
+  // CRITICAL INVARIANT (especially on Windows ConPTY): `fit.fit()` and
+  // `syncPtyResize(term)` MUST stay paired 1-to-1. Running `fit.fit()` eagerly
+  // on intermediate CSS-transition frames while debouncing `pty.resize()`
+  // separately lets xterm experience shrink→grow (pushing lines to scrollback
+  // and shifting `cursorY`) while ConPTY never saw the shrink — permanently
+  // desyncing PowerShell/PSReadLine's cursor row from the rendered prompt.
+  // Debouncing BOTH together (80ms) bridges 60fps CSS width/height transitions
+  // and commits the final geometry once.
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
 
-    let raf = 0;
-    let ptyResizeTimer = 0;
-    const schedulePtyResize = (immediate: boolean) => {
-      if (ptyResizeTimer) {
-        window.clearTimeout(ptyResizeTimer);
-        ptyResizeTimer = 0;
-      }
-      const flush = () => {
-        ptyResizeTimer = 0;
-        const term = termRef.current;
-        if (!term || disposedRef.current) return;
-        if (host.offsetWidth < 24 || host.offsetHeight < 24) return;
-        syncPtyResize(term);
-      };
-      if (immediate) {
-        flush();
-      } else {
-        // Debounce PTY resize across CSS width/height transitions (150-200ms)
-        // so Windows ConPTY / PSReadLine is not flooded with intermediate rows
-        // that corrupt the active prompt/cursor line.
-        ptyResizeTimer = window.setTimeout(flush, 60);
-      }
-    };
+    let focusRaf = 0;
+    let resizeTimer = 0;
 
-    const doFit = (immediatePtyResize = false) => {
+    const commitFit = () => {
+      resizeTimer = 0;
       // Hidden hosts (display:none keep-alive) or collapsed-transition frames
       // measure <24px — fitting then would collapse the PTY to 1 row and
       // scramble ConPTY cursor/prompt layout, so skip. Visible but INACTIVE
       // hosts (a split-view pane that lost focus) are measurable and DO need
       // the fit: `active` alone can't distinguish the two, so the box decides.
-      if (host.offsetWidth < 24 || host.offsetHeight < 24) return;
+      if (disposedRef.current || host.offsetWidth < 24 || host.offsetHeight < 24) return;
       const term = termRef.current;
       const fit = fitRef.current;
       if (!term || !fit) return;
-      // Check if user was already at the bottom before resize reflow
-      const wasAtBottom =
-        term.buffer.active.viewportY >= term.buffer.active.baseY;
       try {
+        const proposed = fit.proposeDimensions();
+        if (!proposed || proposed.cols <= 1 || proposed.rows <= 1) return;
+        if (proposed.cols === term.cols && proposed.rows === term.rows) {
+          syncPtyResize(term);
+          return;
+        }
+        // Check if user was already at the bottom before resize reflow.
+        const wasAtBottom =
+          term.buffer.active.viewportY >= term.buffer.active.baseY;
         fit.fit();
-        schedulePtyResize(immediatePtyResize);
+        syncPtyResize(term);
         if (wasAtBottom || pendingScrollBottomRef.current) {
           term.scrollToBottom();
         }
@@ -1040,30 +1049,62 @@ export function TerminalView({
       }
     };
 
+    const scheduleFit = () => {
+      if (resizeTimer) {
+        window.clearTimeout(resizeTimer);
+      }
+      resizeTimer = window.setTimeout(commitFit, 80);
+    };
+
     const ro = new ResizeObserver(() => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => doFit(false));
+      if (host.offsetWidth < 24 || host.offsetHeight < 24) return;
+      scheduleFit();
     });
     ro.observe(host);
 
-    // When becoming active again, fit immediately and focus.
+    // When becoming active again, keep focus immediate without forcing a
+    // mid-transition resize: if geometry is unchanged, only repaint + sync;
+    // if it changed while hidden (or an ancestor is mid-transition), let the
+    // debounced commitFit settle it cleanly.
     if (active) {
-      raf = requestAnimationFrame(() => {
-        doFit(true);
-        if (pendingScrollBottomRef.current) {
+      focusRaf = requestAnimationFrame(() => {
+        focusRaf = 0;
+        const term = termRef.current;
+        const fit = fitRef.current;
+        if (!term || !fit || disposedRef.current) return;
+        if (host.offsetWidth >= 24 && host.offsetHeight >= 24) {
           try {
-            termRef.current?.scrollToBottom();
+            const proposed = fit.proposeDimensions();
+            if (
+              proposed &&
+              proposed.cols === term.cols &&
+              proposed.rows === term.rows
+            ) {
+              syncPtyResize(term);
+              if (term.rows > 0) {
+                term.refresh(0, term.rows - 1);
+              }
+            } else {
+              scheduleFit();
+            }
           } catch {
             /* ignore */
           }
         }
-        termRef.current?.focus();
+        if (pendingScrollBottomRef.current) {
+          try {
+            term.scrollToBottom();
+          } catch {
+            /* ignore */
+          }
+        }
+        term.focus();
       });
     }
 
     return () => {
-      cancelAnimationFrame(raf);
-      if (ptyResizeTimer) window.clearTimeout(ptyResizeTimer);
+      if (focusRaf) cancelAnimationFrame(focusRaf);
+      if (resizeTimer) window.clearTimeout(resizeTimer);
       ro.disconnect();
     };
   }, [active, sessionKey, syncPtyResize]);

@@ -1320,14 +1320,24 @@ export function ProcessHeightToggle({
   );
 }
 
+function sameBlockList<T>(a: readonly T[], b: readonly T[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /** Single-scroll-surface viewport for procedural steps (thinking + tool runs).
  *  Caps height when `bounded` is true and suppresses inner vertical scrollbars
  *  via CSS (`.chat-process-viewport.is-bounded`), keeping one unified vertical
  *  scrollbar with top/bottom scroll-fade cues and sticky-bottom auto-follow
  *  during live turns. */
-export function ProcessViewport({
+export const ProcessViewport = memo(function ProcessViewport({
   bounded,
   phase,
+  active = true,
   autoFollow = false,
   followKey,
   stepCount = 0,
@@ -1336,6 +1346,8 @@ export function ProcessViewport({
 }: {
   bounded: boolean;
   phase: "running" | "done";
+  /** When false (hidden background tab), skips ResizeObserver / scroll-follow rAFs. */
+  active?: boolean;
   autoFollow?: boolean;
   followKey?: string | number;
   stepCount?: number;
@@ -1348,68 +1360,127 @@ export function ProcessViewport({
   const contentRef = useRef<HTMLDivElement>(null);
   const autoFollowRef = useRef(true);
   const lastOverflowRef = useRef(false);
+  const lastFadeRef = useRef({ top: "false", bottom: "false" });
+  const lastMetricsRef = useRef({ sh: -1, ch: -1, st: -1 });
+  const syncRafRef = useRef<number | null>(null);
+  const followRafRef = useRef<number | null>(null);
+  const programmaticScrollRef = useRef(false);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
 
   useEffect(() => {
     if (autoFollow) autoFollowRef.current = true;
   }, [autoFollow, phase]);
 
-  const syncIndicators = useCallback(() => {
+  const applyIndicatorsNow = useCallback(() => {
     const el = viewportRef.current;
     const shell = shellRef.current;
     if (!el || !shell) return;
     if (!bounded) {
-      shell.dataset.fadeTop = "false";
-      shell.dataset.fadeBottom = "false";
-      setShowJumpLatest(false);
+      if (lastFadeRef.current.top !== "false") {
+        lastFadeRef.current.top = "false";
+        shell.dataset.fadeTop = "false";
+      }
+      if (lastFadeRef.current.bottom !== "false") {
+        lastFadeRef.current.bottom = "false";
+        shell.dataset.fadeBottom = "false";
+      }
+      setShowJumpLatest((prev) => (prev ? false : prev));
       return;
     }
-    const canScroll = el.scrollHeight > el.clientHeight + 4;
+    const sh = el.scrollHeight;
+    const ch = el.clientHeight;
+    const st = el.scrollTop;
+    const prevM = lastMetricsRef.current;
+    if (prevM.sh === sh && prevM.ch === ch && prevM.st === st) return;
+    prevM.sh = sh;
+    prevM.ch = ch;
+    prevM.st = st;
+
+    const canScroll = sh > ch + 4;
     if (lastOverflowRef.current !== canScroll) {
       lastOverflowRef.current = canScroll;
       onOverflowChange?.(canScroll);
     }
-    const nearTop = el.scrollTop <= 6;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
-    shell.dataset.fadeTop = canScroll && !nearTop ? "true" : "false";
-    shell.dataset.fadeBottom = canScroll && !nearBottom ? "true" : "false";
-    setShowJumpLatest(Boolean(autoFollow && canScroll && !nearBottom));
+    const nearTop = st <= 6;
+    const nearBottom = sh - st - ch <= 28;
+    const nextTop = canScroll && !nearTop ? "true" : "false";
+    const nextBottom = canScroll && !nearBottom ? "true" : "false";
+    if (lastFadeRef.current.top !== nextTop) {
+      lastFadeRef.current.top = nextTop;
+      shell.dataset.fadeTop = nextTop;
+    }
+    if (lastFadeRef.current.bottom !== nextBottom) {
+      lastFadeRef.current.bottom = nextBottom;
+      shell.dataset.fadeBottom = nextBottom;
+    }
+    const nextJump = Boolean(autoFollow && canScroll && !nearBottom);
+    setShowJumpLatest((prev) => (prev === nextJump ? prev : nextJump));
   }, [autoFollow, bounded, onOverflowChange]);
 
+  const scheduleSyncIndicators = useCallback(() => {
+    if (!active) return;
+    if (syncRafRef.current !== null) return;
+    syncRafRef.current = requestAnimationFrame(() => {
+      syncRafRef.current = null;
+      applyIndicatorsNow();
+    });
+  }, [active, applyIndicatorsNow]);
+
   const handleScroll = useCallback(() => {
+    if (programmaticScrollRef.current) {
+      programmaticScrollRef.current = false;
+      return;
+    }
     const el = viewportRef.current;
     if (!el || !bounded) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
     autoFollowRef.current = nearBottom;
-    syncIndicators();
-  }, [bounded, syncIndicators]);
+    scheduleSyncIndicators();
+  }, [bounded, scheduleSyncIndicators]);
 
   useEffect(() => {
+    if (!active) return;
     const contentEl = contentRef.current;
     const vpEl = viewportRef.current;
     if (!contentEl || !vpEl) return;
-    syncIndicators();
+    scheduleSyncIndicators();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      syncIndicators();
+      scheduleSyncIndicators();
     });
     ro.observe(contentEl);
     ro.observe(vpEl);
     return () => ro.disconnect();
-  }, [syncIndicators, bounded]);
+  }, [active, scheduleSyncIndicators, bounded]);
 
   useEffect(() => {
-    if (!bounded || !autoFollow || !autoFollowRef.current) return;
+    if (!active || !bounded || !autoFollow || !autoFollowRef.current) return;
     const el = viewportRef.current;
     if (!el) return;
-    const raf = requestAnimationFrame(() => {
-      if (viewportRef.current && autoFollowRef.current) {
-        viewportRef.current.scrollTop = viewportRef.current.scrollHeight;
-        syncIndicators();
+    if (followRafRef.current !== null) cancelAnimationFrame(followRafRef.current);
+    followRafRef.current = requestAnimationFrame(() => {
+      followRafRef.current = null;
+      const cur = viewportRef.current;
+      if (cur && autoFollowRef.current) {
+        programmaticScrollRef.current = true;
+        cur.scrollTop = cur.scrollHeight;
+        applyIndicatorsNow();
       }
     });
-    return () => cancelAnimationFrame(raf);
-  }, [bounded, autoFollow, followKey, syncIndicators]);
+    return () => {
+      if (followRafRef.current !== null) {
+        cancelAnimationFrame(followRafRef.current);
+        followRafRef.current = null;
+      }
+    };
+  }, [active, bounded, autoFollow, followKey, applyIndicatorsNow]);
+
+  useEffect(() => {
+    return () => {
+      if (syncRafRef.current !== null) cancelAnimationFrame(syncRafRef.current);
+      if (followRafRef.current !== null) cancelAnimationFrame(followRafRef.current);
+    };
+  }, []);
 
   const jumpToLatest = useCallback(() => {
     const el = viewportRef.current;
@@ -1451,9 +1522,9 @@ export function ProcessViewport({
       )}
     </div>
   );
-}
+});
 
-export function TurnPanel({
+export const TurnPanel = memo(function TurnPanel({
   blocks,
   beforeMap,
   turnActive = false,
@@ -1644,10 +1715,9 @@ export function TurnPanel({
     return null;
   }, [toolBlocks]);
 
-  // Live duration via the app-wide 1s clock. Frozen turns compute a static
-  // value (endedAt - startedAt) and the useNow subscription is harmless
-  // (returns the same value every tick). This mirrors TurnStatRow's approach.
-  const now = useNow();
+  // Live duration via the app-wide 1s clock (only subscribed while running so
+  // completed TurnPanels never re-render on ticks).
+  const now = useNow(!completed);
   const startedAt = turnMeta?.startedAt ?? now;
   const duration = Math.max(0, (turnMeta?.endedAt ?? now) - startedAt);
 
@@ -1831,7 +1901,19 @@ export function TurnPanel({
       </div>
     </div>
   );
-}
+}, (prev, next) =>
+  sameBlockList(prev.blocks, next.blocks) &&
+  prev.beforeMap === next.beforeMap &&
+  prev.turnActive === next.turnActive &&
+  prev.turnMeta === next.turnMeta &&
+  prev.stats?.steps === next.stats?.steps &&
+  prev.stats?.files === next.stats?.files &&
+  prev.stats?.adds === next.stats?.adds &&
+  prev.stats?.dels === next.stats?.dels &&
+  prev.onOpenPlan === next.onOpenPlan &&
+  prev.onToggleCollapse === next.onToggleCollapse &&
+  prev.projectPath === next.projectPath,
+);
 
 const BlockView = memo(function BlockView({
   block,
@@ -2098,7 +2180,7 @@ export { BlockView };
 /** A compact action capsule for a run of consecutive FOLDABLE blocks.
  *  When the run consists of a single block, it is unwrapped directly
  *  to avoid rendering a redundant outer envelope. */
-export function BatchToolGroup(props: {
+export const BatchToolGroup = memo(function BatchToolGroup(props: {
   blocks: ProceduralBlock[];
   beforeMap?: BeforeContentMap;
   turnActive?: boolean;
@@ -2126,7 +2208,14 @@ export function BatchToolGroup(props: {
       ))}
     </div>
   );
-}
+}, (prev, next) =>
+  sameBlockList(prev.blocks, next.blocks) &&
+  prev.beforeMap === next.beforeMap &&
+  prev.turnActive === next.turnActive &&
+  prev.hasFollowingText === next.hasFollowingText &&
+  prev.thinkingActive === next.thinkingActive &&
+  prev.projectPath === next.projectPath,
+);
 
 /** A pasted-content or file-reference attachment shown as a chip-like card in
  *  the message stream. Mirrors the composer's ContentTagChip visual language
@@ -2810,8 +2899,7 @@ function EditToolCard({
   const hunkDiffs = useMemo(
     () =>
       hunks.map((h) => {
-        const diff = lineDiff(h.oldString, h.newString);
-        const { adds, dels } = diffSummary(diff);
+        const { diff, adds, dels } = analyzeCompactDiff(h.oldString, h.newString);
         return { oldString: h.oldString, newString: h.newString, diff, adds, dels };
       }),
     [hunks],
@@ -3188,14 +3276,14 @@ function computeFileOpStats(
 } | null {
   const edit = isEditToolName(block.toolName) ? getNormalizedEditInput(block.input) : null;
   if (edit) {
-    const diffs = edit.hunks.map((h) => lineDiff(h.oldString, h.newString));
-    const { adds, dels } = diffs.reduce(
-      (acc, d) => {
-        const s = diffSummary(d);
-        return { adds: acc.adds + s.adds, dels: acc.dels + s.dels };
-      },
-      { adds: 0, dels: 0 },
-    );
+    let adds = 0;
+    let dels = 0;
+    const diffs = edit.hunks.map((h) => {
+      const compact = analyzeCompactDiff(h.oldString, h.newString);
+      adds += compact.adds;
+      dels += compact.dels;
+      return compact.diff;
+    });
     return {
       filePath: edit.filePath,
       adds,
@@ -3236,7 +3324,7 @@ function computeFileOpStats(
  *  full path on hover), repeated ops on the same file aggregate with ×N, and
  *  clicking any filename expands that file's diff/content drawer below. A
  *  single-block run delegates to ToolCard so the length-1 path is unchanged. */
-export function EditRunRow({
+export const EditRunRow = memo(function EditRunRow({
   blocks,
   beforeMap,
   live,
@@ -3253,12 +3341,17 @@ export function EditRunRow({
     );
   }
   return <EditRunGroup blocks={blocks} beforeMap={beforeMap} live={live} projectPath={projectPath} />;
-}
+}, (prev, next) =>
+  sameBlockList(prev.blocks, next.blocks) &&
+  prev.beforeMap === next.beforeMap &&
+  prev.live === next.live &&
+  prev.projectPath === next.projectPath,
+);
 
 /** A run of ≥2 consecutive Read rows merged into ONE single-line file-chip
  *  bar, mirroring EditRunRow. A single-block run delegates to ToolCard so
  *  the length-1 path is unchanged. */
-export function ReadRunRow({
+export const ReadRunRow = memo(function ReadRunRow({
   blocks,
   live,
   projectPath,
@@ -3273,11 +3366,15 @@ export function ReadRunRow({
     );
   }
   return <ReadRunGroup blocks={blocks} live={live} projectPath={projectPath} />;
-}
+}, (prev, next) =>
+  sameBlockList(prev.blocks, next.blocks) &&
+  prev.live === next.live &&
+  prev.projectPath === next.projectPath,
+);
 
 /** A run of ≥2 consecutive shell command rows (Bash / bash / PowerShell)
  *  merged into ONE single-line collapsible summary row, matching Edit/Read. */
-export function BashRunRow({
+export const BashRunRow = memo(function BashRunRow({
   blocks,
   live,
 }: {
@@ -3288,12 +3385,15 @@ export function BashRunRow({
     return <ToolCard block={blocks[0]} defaultOpen={false} liveTurn={live} />;
   }
   return <BashRunGroup blocks={blocks} live={live} />;
-}
+}, (prev, next) =>
+  sameBlockList(prev.blocks, next.blocks) &&
+  prev.live === next.live,
+);
 
 /** A run of ≥2 consecutive same-type generic tool rows (Grep, Glob, WebSearch,
  *  WebFetch, ls, Skill, MCP tools, etc.) merged into ONE single-line
  *  collapsible summary row, matching Edit/Read. */
-export function ToolRunRow({
+export const ToolRunRow = memo(function ToolRunRow({
   blocks,
   live,
   projectPath,
@@ -3308,7 +3408,11 @@ export function ToolRunRow({
     );
   }
   return <ToolRunGroup blocks={blocks} live={live} />;
-}
+}, (prev, next) =>
+  sameBlockList(prev.blocks, next.blocks) &&
+  prev.live === next.live &&
+  prev.projectPath === next.projectPath,
+);
 
 interface RunChipItem<TOp extends { block: ToolUseBlock }> {
   key: string;
@@ -4262,7 +4366,7 @@ function isPlanApprovalChannelFailure(block: Extract<Block, { kind: "tool_use" }
   );
 }
 
-function GenericToolCard({
+const GenericToolCard = memo(function GenericToolCard({
   block,
   defaultOpen = false,
   live,
@@ -4360,10 +4464,10 @@ function GenericToolCard({
       )}
     </div>
   );
-}
+});
 
 /** 方案 B「极简社论」思考块：标题 + 2 行柔和摘要预览，点击展开完整推理段落。 */
-function Collapsible({
+const Collapsible = memo(function Collapsible({
   label,
   hint,
   defaultOpen = false,
@@ -4417,7 +4521,7 @@ function Collapsible({
       )}
     </div>
   );
-}
+});
 
 /* ──────────────────────────── helpers ──────────────────────────── */
 

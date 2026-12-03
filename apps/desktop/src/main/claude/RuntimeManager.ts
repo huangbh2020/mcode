@@ -111,9 +111,21 @@ const approvalBridge = new ApprovalBridge();
  *  imminent REAL turn-end snapshot settles via the token-usage.updated branch
  *  first; the timer only backfills when no snapshot ever comes. */
 const TURN_END_SETTLE_GRACE_MS = 4_000;
+/** Main-process stream-delta coalescing window (~60 Hz). When multiple fast
+ *  sessions output concurrently, per-token IPC sends flood Chromium's IPC pipe
+ *  and renderer event loop. Merging adjacent same-(sessionId, messageId, type)
+ *  deltas over a 16 ms window collapses hundreds/thousands of frames/sec down
+ *  to at most ~60/sec per session while preserving exact intra-session causal
+ *  ordering (any non-delta event flushes that session's queue synchronously). */
+const DELTA_COALESCE_MS = 16;
+const DELTA_COALESCE_MAX_CHARS = 32_768;
+
+type StreamDeltaEvent = Extract<RuntimeEvent, { type: "text.delta" | "thinking" }>;
 
 class RuntimeManager {
   private sessions = new Map<string, SessionRuntime>();
+  private pendingDeltas = new Map<string, StreamDeltaEvent[]>();
+  private deltaFlushTimer: ReturnType<typeof setTimeout> | null = null;
   /** Optional observer fired for every emitted RuntimeEvent (after the
    *  renderer push + persistence). Used by the NotificationManager to decide
    *  whether an OS notification is warranted. Set via {@link setObserver}. */
@@ -122,6 +134,95 @@ class RuntimeManager {
    *  Unlike the single-slot {@link observer}, these survive independently —
    *  the NotificationManager's setObserver must not evict the orchestrator. */
   private observers = new Set<(e: RuntimeEvent) => void>();
+
+  private deliverEventToConsumers(e: RuntimeEvent): void {
+    sendToRenderer(IPC.CLAUDE_EVENT, { channel: IPC.CLAUDE_EVENT, sessionId: e.sessionId, event: e });
+    // Fan out to mobile clients over SSE. Same fire-and-forget contract — a
+    // thrown subscriber is swallowed inside broadcast(). No subscribers ⇒
+    // cheap no-op, so this is safe even when the mobile feature is unused.
+    try {
+      mobileEventBus.broadcast(e);
+    } catch (err) {
+      log.error(`mobile event bus error: ${(err as Error).message}`);
+    }
+  }
+
+  private notifyObservers(e: RuntimeEvent): void {
+    // Notify the global observer (NotificationManager) after the renderer
+    // push + persistence. Fire-and-forget; errors in the observer must not
+    // disrupt the event stream.
+    try {
+      this.observer?.(e);
+    } catch (err) {
+      log.error(`notification observer error: ${(err as Error).message}`);
+    }
+    // Additional always-on observers (orchestrator). Same best-effort
+    // contract, isolated per-subscriber so one broken observer can't starve
+    // the rest.
+    for (const fn of this.observers) {
+      try {
+        fn(e);
+      } catch (err) {
+        log.error(`runtime observer error: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  private scheduleDeltaFlush(): void {
+    if (this.deltaFlushTimer !== null) return;
+    this.deltaFlushTimer = setTimeout(() => {
+      this.deltaFlushTimer = null;
+      this.flushAllDeltas();
+    }, DELTA_COALESCE_MS);
+    this.deltaFlushTimer.unref();
+  }
+
+  private flushSessionDeltas(sessionId: string): void {
+    const list = this.pendingDeltas.get(sessionId);
+    if (!list || list.length === 0) return;
+    this.pendingDeltas.delete(sessionId);
+    for (const delta of list) {
+      this.deliverEventToConsumers(delta);
+      this.notifyObservers(delta);
+    }
+    if (this.pendingDeltas.size === 0 && this.deltaFlushTimer !== null) {
+      clearTimeout(this.deltaFlushTimer);
+      this.deltaFlushTimer = null;
+    }
+  }
+
+  private flushAllDeltas(): void {
+    if (this.pendingDeltas.size === 0) return;
+    const entries = Array.from(this.pendingDeltas.entries());
+    this.pendingDeltas.clear();
+    for (const [, list] of entries) {
+      for (const delta of list) {
+        this.deliverEventToConsumers(delta);
+        this.notifyObservers(delta);
+      }
+    }
+  }
+
+  private enqueueDelta(e: StreamDeltaEvent): void {
+    let list = this.pendingDeltas.get(e.sessionId);
+    if (!list) {
+      list = [e];
+      this.pendingDeltas.set(e.sessionId, list);
+    } else {
+      const last = list[list.length - 1];
+      if (last && last.type === e.type && last.messageId === e.messageId) {
+        list[list.length - 1] = { ...last, text: last.text + e.text };
+      } else {
+        list.push(e);
+      }
+    }
+    const tail = list[list.length - 1];
+    if (tail && tail.text.length >= DELTA_COALESCE_MAX_CHARS) {
+      this.flushSessionDeltas(e.sessionId);
+      return;
+    }
+    this.scheduleDeltaFlush();
+  }
 
   /** Register a global event observer. Only one at a time (the
    *  NotificationManager). Pass null to detach. */
@@ -144,6 +245,16 @@ class RuntimeManager {
     const pendingToolCalls = new Map<string, { toolName: string; paths: string[] }>();
 
     const emit = (rawEvent: RuntimeEvent) => {
+      if (rawEvent.type === "text.delta" || rawEvent.type === "thinking") {
+        if (!rawEvent.text) return;
+        this.enqueueDelta(rawEvent);
+        return;
+      }
+      // Flush any buffered stream deltas for THIS session synchronously so
+      // non-delta events (tool.use, turn.done, approval, error, ...) strictly
+      // preserve intra-session causal order.
+      this.flushSessionDeltas(rawEvent.sessionId);
+
       // Stamp the turn-end wall-clock ONCE and share it with both consumers:
       // the usage record filed below (keyed by this timestamp) and the renderer
       // (which adopts it as turnMeta.endedAt). The renderer uses the match to
@@ -154,15 +265,7 @@ class RuntimeManager {
         rawEvent.type === "turn.done" && rawEvent.endedAt === undefined
           ? { ...rawEvent, endedAt: Date.now() }
           : rawEvent;
-      sendToRenderer(IPC.CLAUDE_EVENT, { channel: IPC.CLAUDE_EVENT, sessionId: e.sessionId, event: e });
-      // Fan out to mobile clients over SSE. Same fire-and-forget contract — a
-      // thrown subscriber is swallowed inside broadcast(). No subscribers ⇒
-      // cheap no-op, so this is safe even when the mobile feature is unused.
-      try {
-        mobileEventBus.broadcast(e);
-      } catch (err) {
-        log.error(`mobile event bus error: ${(err as Error).message}`);
-      }
+      this.deliverEventToConsumers(e);
       // Persist capsule state so the top-right status pill reloads on
       // session reopen. Each event type → one Repo call, fire-and-forget.
       // contextSnapshot / todos / subagents / planDraft are all JSON blobs.
@@ -323,24 +426,7 @@ class RuntimeManager {
       // through this emit pipeline. Its persistence (clearing the
       // latest-turn turn_files column) lives in rewindTurn itself, gated
       // on the renderer-declared `latest` flag.
-      // Notify the global observer (NotificationManager) after the renderer
-      // push + persistence. Fire-and-forget; errors in the observer must not
-      // disrupt the event stream.
-      try {
-        this.observer?.(e);
-      } catch (err) {
-        log.error(`notification observer error: ${(err as Error).message}`);
-      }
-      // Additional always-on observers (orchestrator). Same best-effort
-      // contract, isolated per-subscriber so one broken observer can't starve
-      // the rest.
-      for (const fn of this.observers) {
-        try {
-          fn(e);
-        } catch (err) {
-          log.error(`runtime observer error: ${(err as Error).message}`);
-        }
-      }
+      this.notifyObservers(e);
     };
 
     const onProviderSessionId = (id: string) => {
@@ -757,6 +843,11 @@ class RuntimeManager {
   }
 
   dispose(sessionId: string): void {
+    this.pendingDeltas.delete(sessionId);
+    if (this.pendingDeltas.size === 0 && this.deltaFlushTimer !== null) {
+      clearTimeout(this.deltaFlushTimer);
+      this.deltaFlushTimer = null;
+    }
     const rt = this.sessions.get(sessionId);
     if (!rt) return;
     try {

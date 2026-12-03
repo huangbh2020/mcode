@@ -47,6 +47,7 @@ import { isElectron } from "@renderer/lib/platform.js";
 import { normWorktreeKey } from "@renderer/lib/worktree.js";
 import { translate } from "@renderer/lib/i18n/core.js";
 import { DEFAULT_GESTURE_SETTINGS } from "@renderer/lib/gestures.js";
+import { DEFAULT_QUICK_REPLIES_CONFIG, parseQuickRepliesConfig } from "@renderer/lib/quickReplies.js";
 import { DEFAULT_EDITOR_THEME_CHOICE, parseEditorThemeChoice, type EditorThemeChoice, type EditorThemeId } from "@renderer/lib/editorThemes.js";
 import { sanitizeFontFamily } from "@renderer/lib/theme.js";
 import {
@@ -64,6 +65,8 @@ import {
   THEME_STYLE_SETTING_KEY,
   UI_FONT_FAMILY_SETTING_KEY,
   UI_LOCALE_SETTING_KEY,
+  UI_QUICK_REPLIES_SETTING_KEY,
+  type QuickRepliesConfig,
   DEFAULT_PROVIDER_ID,
   UI_CHAT_FONT_SIZE_SETTING_KEY,
   UI_RIGHT_PANEL_FONT_SIZE_SETTING_KEY,
@@ -1002,6 +1005,9 @@ export interface SessionState {
    *  only stacking the file cards above the prose. Persisted under
    *  `ui.inlineFileMention`. */
   inlineFileMention: boolean;
+  /** Stream-tail quick-reply bar preferences & custom phrases. Persisted under
+   *  `ui.quickReplies`; `items: null` follows locale built-in defaults. */
+  quickRepliesConfig: QuickRepliesConfig;
   /** Which left-bar view is mounted: the classic project tree ("tree",
    *  default) or the session-first flat stream ("stream", T3-style cards
    *  with a project scope filter). Persisted; the two views are pure
@@ -2276,6 +2282,9 @@ export interface SessionState {
    *  promotion entirely (issue #23). Instant local flip + fire-and-forget
    *  persistence (same pattern as setTabBarMultiRow). */
   setPastePlainText: (on: boolean) => void;
+  /** Update stream-tail quick-reply preferences / custom items. Instant local
+   *  update + fire-and-forget JSON persistence. */
+  setQuickRepliesConfig: (config: QuickRepliesConfig) => void;
   /** Switch the left-bar view between the project tree and the session
    *  stream. Instant local flip + fire-and-forget persistence (same
    *  pattern as setTabBarMultiRow). */
@@ -5034,10 +5043,10 @@ function hydrateContextSnapshot(
   }
   set((s) => {
     const prev = s.contextSnapshotBySession[sessionId];
-    // Skip the write if the cached row's snapshot is the same reference we
-    // already have - avoids a spurious new-object allocation on every tab
-    // switch and the re-render it would trigger in ComposerToolbar.
-    if (prev === snapshot) return {};
+    // Skip the write if we already hold a live valid snapshot (mid-turn
+    // token-usage.updated updates contextSnapshotBySession directly without
+    // churning sessionsByProject) or if it's the exact same reference.
+    if (prev === snapshot || (prev && isValidSnapshot(prev))) return {};
     return {
       contextSnapshotBySession: { ...s.contextSnapshotBySession, [sessionId]: snapshot },
     };
@@ -5849,6 +5858,7 @@ export interface StreamRateSnapshot {
 const STREAM_GAP_RESET_MS = 2000;
 const STREAM_RATE_MIN_WINDOW_MS = 800;
 const STREAM_RATE_MIN_TOKENS = 12;
+const STREAM_RATE_PUBLISH_INTERVAL_MS = 250;
 /** Exported for the rate chip's freshness check: a snapshot whose last delta
  *  is older than this is hidden (the stream paused — tool running / waiting),
  *  mirroring the accumulator's own burst-gap reset. */
@@ -5901,6 +5911,20 @@ function clearStreamRate(sessionId: string): void {
 }
 
 let flushScheduled = false;
+let flushRafId: number | null = null;
+let flushTimerId: ReturnType<typeof setTimeout> | null = null;
+
+function cancelScheduledDeltaFlush(): void {
+  flushScheduled = false;
+  if (flushRafId !== null && typeof cancelAnimationFrame !== "undefined") {
+    cancelAnimationFrame(flushRafId);
+  }
+  flushRafId = null;
+  if (flushTimerId !== null) {
+    clearTimeout(flushTimerId);
+    flushTimerId = null;
+  }
+}
 
 /* ─── Smooth streaming flush scheduling ───
  *
@@ -5990,9 +6014,15 @@ function scheduleNextPacedFrame(): void {
   if (flushScheduled) return;
   flushScheduled = true;
   if (typeof requestAnimationFrame !== "undefined") {
-    requestAnimationFrame(() => flushDeltas(false));
+    flushRafId = requestAnimationFrame(() => {
+      flushRafId = null;
+      flushDeltas(false);
+    });
   } else {
-    setTimeout(() => flushDeltas(false), 16);
+    flushTimerId = setTimeout(() => {
+      flushTimerId = null;
+      flushDeltas(false);
+    }, 16);
   }
 }
 
@@ -6008,21 +6038,45 @@ function scheduleDeltaFlush(): void {
   } else {
     // Continuous streaming: natural rAF batching locked to native display refresh.
     if (typeof requestAnimationFrame !== "undefined") {
-      requestAnimationFrame(() => flushDeltas(false));
+      flushRafId = requestAnimationFrame(() => {
+        flushRafId = null;
+        flushDeltas(false);
+      });
     } else {
-      setTimeout(() => flushDeltas(false), 16);
+      flushTimerId = setTimeout(() => {
+        flushTimerId = null;
+        flushDeltas(false);
+      }, 16);
     }
   }
 }
 
-function flushDeltas(drainAll = false): void {
-  flushScheduled = false;
+function flushDeltas(drainAll = false, onlySessionId?: string): void {
+  if (!onlySessionId) {
+    flushScheduled = false;
+    flushRafId = null;
+    flushTimerId = null;
+  }
   if (deltaBuf.size === 0) return;
 
-  // Snapshot the buffer and clear it atomically so new deltas that arrive
-  // during this flush start a fresh accumulation rather than being lost.
-  const rawEntries = Array.from(deltaBuf.entries());
-  deltaBuf.clear();
+  // Snapshot the target slice and remove it from deltaBuf atomically so new
+  // deltas that arrive during this flush start a fresh accumulation rather
+  // than being lost. When `onlySessionId` is provided (e.g. one session's
+  // tool.use or turn.done), other sessions' buffered deltas stay intact on
+  // their normal rAF cadence instead of breaking global batching.
+  const rawEntries: Array<[string, DeltaEntry]> = [];
+  if (onlySessionId) {
+    for (const [key, entry] of deltaBuf) {
+      if (entry.sessionId === onlySessionId) {
+        rawEntries.push([key, entry]);
+        deltaBuf.delete(key);
+      }
+    }
+    if (rawEntries.length === 0) return;
+  } else {
+    for (const pair of deltaBuf.entries()) rawEntries.push(pair);
+    deltaBuf.clear();
+  }
 
   const activeSid = useSessionStore.getState().activeSessionId;
   const entries: DeltaEntry[] = [];
@@ -6059,8 +6113,9 @@ function flushDeltas(drainAll = false): void {
       else bySession.set(e.sessionId, [e]);
     }
 
+    let nextMessagesBySession = s.messagesBySession;
     for (const [sid, sessionEntries] of bySession) {
-      const list = s.messagesBySession[sid] ?? [];
+      const list = nextMessagesBySession[sid] ?? [];
       let next: typeof list = list;
 
       for (const e of sessionEntries) {
@@ -6084,7 +6139,7 @@ function flushDeltas(drainAll = false): void {
           // earlier than this first-delta arrival). Falls back to now if the
           // anchor is missing (e.g. a resumed/legacy turn with no anchor).
           const startedAt =
-            (isNewTurn && useSessionStore.getState().runningTurnStartedAt[sid]) || Date.now();
+            (isNewTurn && s.runningTurnStartedAt[sid]) || Date.now();
           msg = {
             id: e.messageId,
             sessionId: sid,
@@ -6095,7 +6150,7 @@ function flushDeltas(drainAll = false): void {
               ? {
                   turnMeta: {
                     startedAt,
-                    model: resolveTurnModel(useSessionStore.getState(), sid),
+                    model: resolveTurnModel(s, sid),
                   },
                 }
               : {}),
@@ -6106,8 +6161,6 @@ function flushDeltas(drainAll = false): void {
           // The new turn's own card, if any, sets isLatestTurn=true on insert
           // and gets re-promoted at turn.done via freezeLatestTurnFilesBlock.
           if (isNewTurn) next = demotePreviousLatestTurnFiles(next);
-        } else {
-          // Message already exists — we'll replace it below.
         }
 
         // Apply all buffered segments in arrival order in a single batch,
@@ -6141,25 +6194,45 @@ function flushDeltas(drainAll = false): void {
 
       // Write back only if the session changed — avoid touching unrelated sessions.
       if (next !== list) {
-        s.messagesBySession[sid] = next;
+        if (nextMessagesBySession === s.messagesBySession) {
+          nextMessagesBySession = { ...s.messagesBySession };
+        }
+        nextMessagesBySession[sid] = next;
       }
     }
 
-    // Return a minimal diff — we mutated messagesBySession directly inside the
-    // setState callback (Zustand accepts this pattern because setState runs
-    // synchronously and can detect the mutation via its proxy).
     // The stream-rate snapshot rides the same flush: sessions that received
     // deltas in this window get their (possibly null — below display
     // threshold) rate recomputed; others keep their previous value.
     let streamRateBySession = s.streamRateBySession;
     for (const sid of bySession.keys()) {
-      if (streamRateBySession === s.streamRateBySession) streamRateBySession = { ...s.streamRateBySession };
       const snap = streamRateSnapshot(sid);
-      if (snap) streamRateBySession[sid] = snap;
-      else delete streamRateBySession[sid];
+      const prevSnap = streamRateBySession[sid];
+      if (!snap) {
+        if (prevSnap) {
+          if (streamRateBySession === s.streamRateBySession) streamRateBySession = { ...s.streamRateBySession };
+          delete streamRateBySession[sid];
+        }
+        continue;
+      }
+      // Throttle published tok/s snapshots to ~4 Hz so multiple outputting
+      // sessions don't churn rate objects at 60 Hz.
+      if (
+        !prevSnap ||
+        snap.lastDeltaAt - prevSnap.lastDeltaAt >= STREAM_RATE_PUBLISH_INTERVAL_MS
+      ) {
+        if (streamRateBySession === s.streamRateBySession) streamRateBySession = { ...s.streamRateBySession };
+        streamRateBySession[sid] = snap;
+      }
+    }
+    if (
+      nextMessagesBySession === s.messagesBySession &&
+      streamRateBySession === s.streamRateBySession
+    ) {
+      return {};
     }
     return {
-      messagesBySession: { ...s.messagesBySession },
+      ...(nextMessagesBySession !== s.messagesBySession ? { messagesBySession: nextMessagesBySession } : {}),
       ...(streamRateBySession !== s.streamRateBySession ? { streamRateBySession } : {}),
     };
   });
@@ -6171,12 +6244,22 @@ function flushDeltas(drainAll = false): void {
   }
 }
 
-/** Flush any buffered deltas immediately (called before terminal events). */
-function forceDeltaFlush(): void {
+/** Flush buffered deltas immediately (called before terminal / tool.use events).
+ *  Pass `sessionId` to flush ONLY that session so a background session's tool
+ *  call doesn't disrupt the active session's rAF pacing or force unrelated
+ *  sessions through a synchronous setState. */
+function forceDeltaFlush(sessionId?: string): void {
   if (deltaBuf.size === 0) return;
-  flushScheduled = false;
-  deltaArrivals.length = 0; // Reset the adaptive window.
-  flushDeltas(true);
+  if (!sessionId) {
+    cancelScheduledDeltaFlush();
+    deltaArrivals.length = 0; // Reset the adaptive window.
+    flushDeltas(true);
+    return;
+  }
+  flushDeltas(true, sessionId);
+  if (deltaBuf.size === 0) {
+    cancelScheduledDeltaFlush();
+  }
 }
 
 /** Drop all buffered deltas for a session. Called on interrupt so the aborted
@@ -6570,6 +6653,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   // references live inline in the composer (atomic pill, one Backspace
   // removes the whole reference); init() overwrites from the DB.
   inlineFileMention: true,
+  // Stream-tail quick-reply bar config (enabled + custom phrases or null for
+  // locale defaults). Hydrated in deferred getMany.
+  quickRepliesConfig: DEFAULT_QUICK_REPLIES_CONFIG,
   // Left-bar view: classic project tree is the default; init() overwrites
   // from the persisted ui.leftBarMode preference.
   leftBarMode: "tree",
@@ -7449,6 +7535,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           UI_GESTURES_SETTING_KEY,
           TERMINAL_POSITION_SETTING_KEY,
           TERMINAL_CLI_ENABLED_SETTING_KEY,
+          UI_QUICK_REPLIES_SETTING_KEY,
         ],
       })
       .catch((err) => {
@@ -7515,6 +7602,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // throws — malformed rows fall back to the disabled default.
     const autoArchiveRaw = ds[AUTO_ARCHIVE_SETTING_KEY];
     if (autoArchiveRaw) set({ autoArchiveConfig: parseAutoArchiveConfig(autoArchiveRaw) });
+
+    // Stream-tail quick-reply bar config (JSON blob). Never throws.
+    const quickRepliesRaw = ds[UI_QUICK_REPLIES_SETTING_KEY];
+    if (quickRepliesRaw) set({ quickRepliesConfig: parseQuickRepliesConfig(quickRepliesRaw) });
 
     // Draggable pane widths (one JSON blob).
     try {
@@ -10106,27 +10197,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       useToastStore.getState().push({ kind, title, body, sessionId: sid });
     };
 
-    // Terminal events: flush any buffered deltas before processing the
-    // turn-end event so no content is lost when the stream closes.
+    // Terminal events: flush any buffered deltas for THIS session before
+    // processing the turn-end event so no content is lost when the stream closes.
     if (e.type === "turn.done" || e.type === "error") {
-      forceDeltaFlush();
+      forceDeltaFlush(sid);
       // The transcript just grew by a full turn and its reader is about to
       // read it (rewind / final answer) — stamp hot + run the eviction check
       // (the budget may now be breached by this very turn's content).
       noteTranscriptActivity(sid);
     }
     // A tool.use must land AFTER any narration text that has already
-    // streamed. The text is still sitting in the rAF delta buffer — flush it
-    // first (for EVERY tool.use, not just ones carrying an owning messageId:
-    // pi snapshots the narration message at toolcall_start; claude reuses
-    // the preceding text/thinking block's messageId). Without the flush a
-    // messageId-less tool could be appended to an earlier message while the
-    // buffered narration later materializes as a message AFTER it — the
-    // renderer's completed-turn split ("everything up to the last tool call
-    // is process") would then misclassify that narration as the final reply
-    // and leak it out of the process panel.
+    // streamed. The text is still sitting in the rAF delta buffer — flush ONLY
+    // this session's buffer first so concurrent sessions keep their normal
+    // rAF batching and smooth pacing intact.
     if (e.type === "tool.use") {
-      forceDeltaFlush();
+      forceDeltaFlush(sid);
     }
 
     // Stale `turn.done` guard — fixes the stop→edit→resend race.
@@ -10166,7 +10251,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (e.type === "turn.done") {
       const transcripts = get().subagentTranscriptsBySession[sid];
       const agents = get().subagentsBySession[sid];
-      if ((transcripts && Object.keys(transcripts).length > 0) || (agents && agents.length > 0)) {
+      const contextSnap = get().contextSnapshotBySession[sid];
+      if (
+        (transcripts && Object.keys(transcripts).length > 0) ||
+        (agents && agents.length > 0) ||
+        contextSnap
+      ) {
         set((s) => {
           const mapRow = (x: Session) =>
             x.id === sid
@@ -10176,6 +10266,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
                     ? { subagentTranscripts: transcripts }
                     : {}),
                   ...(agents && agents.length > 0 ? { subagents: agents } : {}),
+                  ...(contextSnap ? { contextSnapshot: contextSnap } : {}),
                 }
               : x;
           const patch: Partial<SessionState> = {};
@@ -10843,27 +10934,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
                   : {}),
               }
             : e.snapshot;
-        const patch: Partial<SessionState> = {
+        // Write only to contextSnapshotBySession mid-turn; mirroring into
+        // sessionsByProject on every mid-turn update churned LeftBar /
+        // StreamSidebar / UnifiedTabsBar and every mounted ChatPane across
+        // concurrent outputting sessions. The cached session row is synced at
+        // turn.done (and hydrateContextSnapshot preserves live snapshots).
+        return {
           contextSnapshotBySession: { ...s.contextSnapshotBySession, [sid]: nextSnap },
         };
-        // Keep the in-memory session row cache in sync. Only touch the list
-        // entry actually found (no-op if this session isn't in the cache, e.g.
-        // archived / not yet loaded).
-        const cached = findSession(s.sessionsByProject, s.archivedSessionsByProject, s.pinnedSessions, s.streamSessions, sid);
-        if (cached && cached.contextSnapshot !== nextSnap) {
-          patch.sessionsByProject = patchSessionInCache(
-            s.sessionsByProject, cached.projectId, sid, { contextSnapshot: nextSnap },
-          );
-          // Pinned rows live in the global pinned bucket, not the per-project
-          // list — mirror the snapshot there too.
-          const pinnedIdx = s.pinnedSessions.findIndex((x) => x.id === sid);
-          if (pinnedIdx !== -1) {
-            patch.pinnedSessions = s.pinnedSessions.map((x, i) =>
-              i === pinnedIdx ? { ...x, contextSnapshot: nextSnap } : x,
-            );
-          }
-        }
-        return patch;
       });
       return;
     }
@@ -12289,6 +12367,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // Fire-and-forget — a failed write keeps the in-session choice.
     api.setting.set({ key: PASTE_PLAIN_TEXT_SETTING_KEY, value: on ? "true" : "false" })
       .catch((err) => console.error("setting.set(pastePlainText) failed:", err));
+  },
+
+  setQuickRepliesConfig: (config) => {
+    set({ quickRepliesConfig: config });
+    api.setting.set({ key: UI_QUICK_REPLIES_SETTING_KEY, value: JSON.stringify(config) })
+      .catch((err) => console.error("setting.set(quickRepliesConfig) failed:", err));
   },
 
   setLeftBarMode: async (mode) => {
@@ -15052,9 +15136,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // may have switched main sessions since the last one was opened (a stale
     // activeSideChatId would route the quote into another thread).
     let target = get().activeSideChatId;
-    const owned =
-      !!target && (get().sideChatsByParent[parent] ?? []).some((s) => s.id === target);
-    if (!owned) {
+    const activeSide = target
+      ? (get().sideChatsByParent[parent] ?? []).find((s) => s.id === target)
+      : undefined;
+    // Re-fork if no side chat is open yet, OR if the active side chat is
+    // still an unused "Quick ask" shell — that way selecting content after
+    // new main-session turns refreshes the cloned context up to `messageId`.
+    const isUnusedShell =
+      !!activeSide &&
+      activeSide.title === "Quick ask" &&
+      (get().messagesBySession[activeSide.id]?.length ?? 0) === 0 &&
+      !get().runningBySession[activeSide.id];
+    if (!activeSide || isUnusedShell) {
       await get().createSideChat(messageId ? { messageId } : undefined);
       target = get().activeSideChatId;
       if (!target) return; // no model configured — config dialog is up

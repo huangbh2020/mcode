@@ -47,9 +47,11 @@ function getSnapshot(): number {
   return currentTick;
 }
 
-/** Re-render roughly once per second. Returns the current wall-clock ms.
- *  Only subscribe when a live (ongoing) turn is visible, so finished turns
- *  don't pay for an unnecessary tick. */
-export function useNow(): number {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+const noopSubscribe = () => () => {};
+
+/** Re-render roughly once per second when `enabled` is true. Returns the
+ *  current wall-clock ms. Pass `enabled = false` for settled/completed turns
+ *  so they hold zero external-store subscriptions and never re-render on ticks. */
+export function useNow(enabled = true): number {
+  return useSyncExternalStore(enabled ? subscribe : noopSubscribe, getSnapshot, getSnapshot);
 }

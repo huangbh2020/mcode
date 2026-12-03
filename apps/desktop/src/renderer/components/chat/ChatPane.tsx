@@ -8,6 +8,7 @@ import {
   IconChevronDown,
   IconChevronUp,
   IconArrowDown,
+  IconArrowUp,
   IconAlertTriangle,
   IconSettings,
   IconArrowRight,
@@ -28,6 +29,7 @@ import {
   IconSparkles,
   IconArrowBackUp,
   IconGitFork,
+  IconMessages,
 } from "@renderer/lib/icons.js";
 import { ConfirmDialog } from "@renderer/components/ui/confirm-dialog.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
@@ -91,6 +93,9 @@ import { EmptyThreadWelcome } from "./EmptyThreadWelcome.js";
 import { SlashCommandPicker } from "./SlashCommandPicker.js";
 import { ActivityCluster, type ActivityClusterHandle } from "./ActivityCluster.js";
 import { BackgroundTasksBar } from "./BackgroundTasksBar.js";
+import { QuickReplyBar } from "./QuickReplyBar.js";
+import { splitCursorPlaceholder } from "@renderer/lib/quickReplies.js";
+import type { QuickReplyItem } from "@contracts/ipc";
 import { StreamAnchorPauseContext } from "./streamAnchorPause.js";
 import { isInFlightAutomation } from "@renderer/components/automation/automationFormat.js";
 import { MessageTimeline, type UserItemIndexMap } from "./MessageTimeline.js";
@@ -279,10 +284,10 @@ function TurnStatRow({
   const { t } = useI18n();
   // Only subscribe to the global ticker while the turn is still running -
   // frozen turns compute a static duration and pay nothing.
-  const now = useNow();
+  const live = meta.endedAt === undefined;
+  const now = useNow(live);
   const end = meta.endedAt ?? now;
   const duration = Math.max(0, end - meta.startedAt);
-  const live = meta.endedAt === undefined;
 
   return (
     <div className="-ml-[7px] flex min-w-0 items-center gap-1.5 rounded-lg px-[7px] py-1 text-content-subtle [font-size:var(--chat-fs-xs)]">
@@ -1811,30 +1816,93 @@ function ChatPaneForSession({
     return onVoiceActiveChange(setVoiceActive);
   }, []);
 
+  // Freeze high-frequency stream subscriptions while this pane is hidden
+  // (CSS `display: none` background tab). Selectors keep returning the last
+  // active snapshot so hidden outputting tabs incur zero React / LegendList /
+  // Markdown / ProcessViewport work, and catch up in one render on activate.
+  const frozenMessagesRef = useRef<ChatMessage[]>(EMPTY_MESSAGES);
+  const frozenIsRunningRef = useRef(false);
+  const frozenHasRunningSubagentsRef = useRef(false);
+  const frozenRunningStartedAtRef = useRef<number | undefined>(undefined);
+  const frozenRunningModelRef = useRef<string | undefined>(undefined);
+  const frozenTodosRef = useRef<TodoItem[]>(EMPTY_TODOS);
+  const frozenSubagentsRef = useRef<SubagentSnapshot[]>(EMPTY_SUBAGENTS);
+  const frozenBashTasksRef = useRef<typeof EMPTY_BASH_TASKS>(EMPTY_BASH_TASKS);
+  const frozenServicesRef = useRef<typeof EMPTY_SERVICES>(EMPTY_SERVICES);
+  const frozenLiveBeforeRef = useRef<Record<string, string>>(EMPTY_LIVE_BEFORE);
+  const frozenUpstreamIssueRef = useRef<ReturnType<typeof useSessionStore.getState>["upstreamIssueBySession"][string]>(undefined);
+  const frozenSessionRef = useRef<string>(sessionId);
+  if (frozenSessionRef.current !== sessionId) {
+    frozenSessionRef.current = sessionId;
+    frozenMessagesRef.current = EMPTY_MESSAGES;
+    frozenIsRunningRef.current = false;
+    frozenHasRunningSubagentsRef.current = false;
+    frozenRunningStartedAtRef.current = undefined;
+    frozenRunningModelRef.current = undefined;
+    frozenTodosRef.current = EMPTY_TODOS;
+    frozenSubagentsRef.current = EMPTY_SUBAGENTS;
+    frozenBashTasksRef.current = EMPTY_BASH_TASKS;
+    frozenServicesRef.current = EMPTY_SERVICES;
+    frozenLiveBeforeRef.current = EMPTY_LIVE_BEFORE;
+    frozenUpstreamIssueRef.current = undefined;
+  }
+
   const messages = useSessionStore((s) =>
-    s.messagesBySession[sessionId] ?? EMPTY_MESSAGES,
+    isActive ? (s.messagesBySession[sessionId] ?? EMPTY_MESSAGES) : frozenMessagesRef.current,
   );
   const schedHintVisible = useSessionStore((s) => !!s.schedHintVisibleBySession[sessionId]);
-  const isAutomationSession = useSessionStore((s) => {
-    if (s.automations.some((a) => a.taskSessionId === sessionId)) return true;
-    const sess = s.getSessionById(sessionId);
-    return sess?.kind === "automation" || sess?.automationId != null;
+  // Single session lookup shared by all session-derived fields below (provider,
+  // project, automation flag, model fallback) so mounted tabs don't run 6+
+  // full scans over sessionsByProject on every 60 Hz store flush.
+  const resolvedSession = useSessionStore((s) => {
+    const main = s.getSessionById(sessionId);
+    if (main) return main;
+    for (const list of Object.values(s.sideChatsByParent)) {
+      const found = list.find((x) => x.id === sessionId);
+      if (found) return found;
+    }
+    return undefined;
   });
-  const currentSession = useSessionStore((s) => s.getSessionById(sessionId));
-  const sessionModel = useSessionStore((s) => resolveTurnModel(s, sessionId));
+  const currentSession = resolvedSession?.kind === "side" ? undefined : resolvedSession;
+  const automationForSession = useSessionStore((s) =>
+    s.automations.find((a) => a.taskSessionId === sessionId),
+  );
+  const isAutomationSession =
+    Boolean(automationForSession) ||
+    resolvedSession?.kind === "automation" ||
+    resolvedSession?.automationId != null;
+  const sessionModel = useSessionStore((s) => {
+    const running = s.runningTurnModelBySession[sessionId];
+    if (running && running !== "default") return running;
+    if (resolvedSession?.model && resolvedSession.model !== "default") return resolvedSession.model;
+    if (automationForSession?.model && automationForSession.model !== "default") {
+      return automationForSession.model;
+    }
+    const customId = resolvedSession?.customModelId ?? automationForSession?.customModelId;
+    if (customId) {
+      const cfg = s.customModels.find((c) => c.id === customId);
+      const m = cfg?.models.find((item) => item.id.trim())?.id;
+      if (m) return m;
+    }
+    return running ?? resolvedSession?.model ?? automationForSession?.model ?? undefined;
+  });
   // Older-message pagination state for this session.
   const hasMoreMessages = useSessionStore((s) => !!s.hasMoreMessagesBySession[sessionId]);
   const loadingOlder = useSessionStore((s) => !!s.loadingOlderBySession[sessionId]);
   const loadOlderMessages = useSessionStore((s) => s.loadOlderMessages);
   // Per-thread "is running" — only true when THIS thread has a turn in flight.
   // A different thread's running turn must not lock the composer here.
-  const isRunning = useSessionStore((s) => !!s.runningBySession[sessionId]);
+  const isRunning = useSessionStore((s) =>
+    isActive ? !!s.runningBySession[sessionId] : frozenIsRunningRef.current,
+  );
   // Backgrounded subagents may still be running after the parent turn's
   // stream closes (their lifecycle is independent). While any is running we
   // keep the composer locked so the user can't start a competing prompt —
   // the stop button stays available to interrupt.
-  const hasRunningSubagents = useSessionStore(
-    (s) => (s.subagentsBySession[sessionId] ?? EMPTY_SUBAGENTS).some((a) => a.status === "running"),
+  const hasRunningSubagents = useSessionStore((s) =>
+    isActive
+      ? (s.subagentsBySession[sessionId] ?? EMPTY_SUBAGENTS).some((a) => a.status === "running")
+      : frozenHasRunningSubagentsRef.current,
   );
   const sessionBusy = isRunning || hasRunningSubagents;
   // Imperative handle to the composer-top activity cluster: the in-stream
@@ -1861,17 +1929,23 @@ function ChatPaneForSession({
   // as "网络在重试" instead of an unexplained hang. Stable reference — the
   // stored object only changes when a new retry lands.
   const upstreamIssue = useSessionStore((s) =>
-    s.runningBySession[sessionId] ? s.upstreamIssueBySession[sessionId] : undefined,
+    isActive
+      ? (s.runningBySession[sessionId] ? s.upstreamIssueBySession[sessionId] : undefined)
+      : frozenUpstreamIssueRef.current,
   );
   // Send-time anchor for the synthesized pendingTurn row (see
   // groupMessagesForRender). Subscribed so the row appears the instant
   // sendPrompt stamps it, before any assistant token arrives. Returns
   // undefined when idle - a stable primitive, no referential churn.
-  const runningTurnStartedAt = useSessionStore((s) => s.runningTurnStartedAt[sessionId]);
+  const runningTurnStartedAt = useSessionStore((s) =>
+    isActive ? s.runningTurnStartedAt[sessionId] : frozenRunningStartedAtRef.current,
+  );
   // Merge consecutive purely-procedural assistant messages (thinking + tool
   // only, no text) into single render clusters so a multi-step turn reads
   // as one compact "思考 + N 个操作" card instead of N stacked cards.
-  const runningTurnModel = useSessionStore((s) => s.runningTurnModelBySession[sessionId]);
+  const runningTurnModel = useSessionStore((s) =>
+    isActive ? s.runningTurnModelBySession[sessionId] : frozenRunningModelRef.current,
+  );
   const prefixCacheRef = useRef<SettledPrefixCache | null>(null);
   const renderItems = useMemo(() => {
     if (messages.length === 0) {
@@ -1953,11 +2027,11 @@ function ChatPaneForSession({
   const setSettingsOpen = useSessionStore((s) => s.setSettingsOpen);
   // Tasks capsule + usage (both keyed by this sessionId).
   const todos = useSessionStore((s) =>
-    s.todosBySession[sessionId] ?? EMPTY_TODOS,
+    isActive ? (s.todosBySession[sessionId] ?? EMPTY_TODOS) : frozenTodosRef.current,
   );
   // Subagent roster for this session.
   const subagents: SubagentSnapshot[] = useSessionStore((s) =>
-    s.subagentsBySession[sessionId] ?? EMPTY_SUBAGENTS,
+    isActive ? (s.subagentsBySession[sessionId] ?? EMPTY_SUBAGENTS) : frozenSubagentsRef.current,
   );
   // Plan view: clicking a plan card/title calls openPlanDrawer, which stores
   // the plan text in planDrawerPlanBySession. CenterPane reads that and shows
@@ -1976,20 +2050,12 @@ function ChatPaneForSession({
   // right end. Rides the same flush cadence as the streamed content (written
   // by flushDeltas), so subscribing here adds no extra render pressure; the
   // chip hides it unless fresh deltas are flowing.
-  const streamRate: StreamRateSnapshot | null = useSessionStore(
-    (s) => s.streamRateBySession[sessionId] ?? null,
+  const streamRate: StreamRateSnapshot | null = useSessionStore((s) =>
+    isActive ? (s.streamRateBySession[sessionId] ?? null) : null,
   );
   // Provider of this session — decides whether the records' token counters are
   // per-turn (Claude/Codex) or session-cumulative (Pi). See turnTokens.ts.
-  const sessionProviderId = useSessionStore((s) => {
-    for (const list of Object.values(s.sessionsByProject)) {
-      const found = list?.find((x) => x.id === sessionId);
-      if (found) return found.providerId;
-    }
-    const pinned = s.pinnedSessions.find((x) => x.id === sessionId);
-    if (pinned) return pinned.providerId;
-    return s.streamSessions.find((x) => x.id === sessionId)?.providerId ?? null;
-  });
+  const sessionProviderId = resolvedSession?.providerId ?? null;
   // Conversation-level revision (edit/retract ANY sent user message with
   // provider-side transcript surgery) — capability-gated per provider.
   // Without it the UI keeps the legacy affordance: edit the LAST user
@@ -1999,40 +2065,14 @@ function ChatPaneForSession({
       sessionProviderId != null &&
       s.providers.some((p) => p.id === sessionProviderId && !!p.capabilities.supportsConversationRevision),
   );
-  // Project root absolute path for this session (used by the @ / add-context
-  // file pickers). Resolved through the session's projectId → projects[].
-  // Pinned sessions aren't in the per-project slices (they live in the global
-  // pinned bucket), so that's scanned too.
-  const projectPath = useSessionStore((s) => {
-    let pid: string | undefined;
-    for (const list of Object.values(s.sessionsByProject)) {
-      const found = list?.find((x) => x.id === sessionId);
-      if (found) {
-        pid = found.projectId;
-        break;
-      }
-    }
-    if (!pid) pid = s.pinnedSessions.find((x) => x.id === sessionId)?.projectId;
-    if (!pid) return null;
-    return s.projects.find((p) => p.id === pid)?.path ?? null;
-  });
-  // Project display name (same resolution as projectPath, but returns the
-  // name). Shown in the empty-thread project/branch indicator above the
-  // composer. Falls back to the path basename when the project has no name.
-  const projectName = useSessionStore((s) => {
-    let pid: string | undefined;
-    for (const list of Object.values(s.sessionsByProject)) {
-      const found = list?.find((x) => x.id === sessionId);
-      if (found) {
-        pid = found.projectId;
-        break;
-      }
-    }
-    if (!pid) pid = s.pinnedSessions.find((x) => x.id === sessionId)?.projectId;
-    if (!pid) return "";
-    const p = s.projects.find((pr) => pr.id === pid);
-    return p?.name ?? "";
-  });
+  // Project metadata for this session (derived from resolvedSession.projectId
+  // in O(projects) instead of re-scanning all sessionsByProject buckets).
+  const sessionProjectId = resolvedSession?.projectId ?? null;
+  const sessionProject = useSessionStore((s) =>
+    sessionProjectId ? s.projects.find((p) => p.id === sessionProjectId) : undefined,
+  );
+  const projectPath = sessionProject?.path ?? null;
+  const projectName = sessionProject?.name ?? "";
   // Pending AskUserQuestion (per-session bucket — another tab's question
   // does not clobber this one).
   const pendingQuestion = useSessionStore((s) => s.pendingQuestionBySession[sessionId] ?? null);
@@ -2061,7 +2101,9 @@ function ChatPaneForSession({
   // overwrite earlier ones per filePath) yields the most recent pre-turn
   // content for each path. This is exactly what the Write card's before/after
   // diff wants. Empty until the first turn.files block arrives.
-  const liveBefore = useSessionStore((s) => s.liveBeforeBySession[sessionId] ?? EMPTY_LIVE_BEFORE);
+  const liveBefore = useSessionStore((s) =>
+    isActive ? (s.liveBeforeBySession[sessionId] ?? EMPTY_LIVE_BEFORE) : frozenLiveBeforeRef.current,
+  );
   const prevBeforeMapRef = useRef<BeforeContentMap>(new Map());
   const beforeMap = useMemo<BeforeContentMap>(() => {
     const m: BeforeContentMap = new Map();
@@ -2106,15 +2148,43 @@ function ChatPaneForSession({
   );
   // Bash commands the agent started this session (dev servers, long scripts)
   // — the activity cluster's「运行命令」node, with per-task stop controls.
-  const bashTasks = useSessionStore(
-    (s) => s.bashTasksBySession[sessionId] ?? EMPTY_BASH_TASKS,
+  const bashTasks = useSessionStore((s) =>
+    isActive ? (s.bashTasksBySession[sessionId] ?? EMPTY_BASH_TASKS) : frozenBashTasksRef.current,
   );
   const stopBashTask = useSessionStore((s) => s.stopBashTask);
   // Services the agent started this session, discovered by the main-process
   // port scan — the activity cluster's「服务」node, with open/stop controls.
-  const services = useSessionStore(
-    (s) => s.servicesBySession[sessionId] ?? EMPTY_SERVICES,
+  const services = useSessionStore((s) =>
+    isActive ? (s.servicesBySession[sessionId] ?? EMPTY_SERVICES) : frozenServicesRef.current,
   );
+
+  useEffect(() => {
+    if (!isActive) return;
+    frozenMessagesRef.current = messages;
+    frozenIsRunningRef.current = isRunning;
+    frozenHasRunningSubagentsRef.current = hasRunningSubagents;
+    frozenRunningStartedAtRef.current = runningTurnStartedAt;
+    frozenRunningModelRef.current = runningTurnModel;
+    frozenTodosRef.current = todos;
+    frozenSubagentsRef.current = subagents;
+    frozenBashTasksRef.current = bashTasks;
+    frozenServicesRef.current = services;
+    frozenLiveBeforeRef.current = liveBefore;
+    frozenUpstreamIssueRef.current = upstreamIssue;
+  }, [
+    isActive,
+    messages,
+    isRunning,
+    hasRunningSubagents,
+    runningTurnStartedAt,
+    runningTurnModel,
+    todos,
+    subagents,
+    bashTasks,
+    services,
+    liveBefore,
+    upstreamIssue,
+  ]);
   const stopService = useSessionStore((s) => s.stopService);
   const openUrlInBrowser = useSessionStore((s) => s.openUrlInBrowser);
   const automations = useSessionStore((s) => s.automations);
@@ -2405,6 +2475,30 @@ function ChatPaneForSession({
       await locate();
     })();
   }, []);
+  /** Scroll smoothly back to the start of the turn whose footer button was
+   *  clicked (the `.chat-turn` container for grouped turns, or the standalone
+   *  message row for single assistant replies). */
+  const scrollToTurnTop = useCallback(
+    (triggerEl: HTMLElement, fallbackMessageId?: string) => {
+      const root = streamAreaRef.current;
+      if (!root) return;
+      const target =
+        triggerEl.closest("[data-turn-top]") ??
+        triggerEl.closest("[data-message-id]");
+      const scroller = target ? findScrollParent(target, root) : null;
+      if (target && scroller) {
+        const ALIGN_MARGIN = 12;
+        const delta = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        scroller.scrollTo({
+          top: Math.max(scroller.scrollTop + delta - ALIGN_MARGIN, 0),
+          behavior: "smooth",
+        });
+        return;
+      }
+      if (fallbackMessageId) scrollToMessageTop(fallbackMessageId);
+    },
+    [scrollToMessageTop],
+  );
   const pauseBottomAnchor = useCallback(
     (opts?: { suspendDataChange?: boolean }) => {
       const mode: "layout" | "full" = opts?.suspendDataChange ? "full" : "layout";
@@ -3636,23 +3730,46 @@ function ChatPaneForSession({
   // walk. The scroll offset itself is NOT stored: the old scrollTop/80
   // item-index estimate saturated after ~two screens in tall sessions and
   // pinned the highlight to the last user dash regardless of the viewport.
+  const virtualScrollRafRef = useRef<number | null>(null);
+  const activeUserIdRef = useRef<string | null>(null);
+  const showJumpBottomRef = useRef(false);
+  useEffect(() => {
+    return () => {
+      if (virtualScrollRafRef.current != null) {
+        cancelAnimationFrame(virtualScrollRafRef.current);
+        virtualScrollRafRef.current = null;
+      }
+    };
+  }, []);
+
   const handleVirtualScroll = useCallback(() => {
-    const state = virtualListRef.current?.getState();
-    if (!state) return;
-    let active: string | null = null;
-    for (const [id, idx] of userMsgToRenderIndex) {
-      const pos = state.positionAtIndex(idx);
-      if (Number.isFinite(pos) && pos <= state.scroll + ACTIVE_DASH_LEAD) active = id;
-      else break;
-    }
-    setActiveUserId(active);
-    const distanceFromEnd = state.contentLength - state.scroll - state.scrollLength;
-    setShowJumpBottom(distanceFromEnd >= NEAR_BOTTOM_THRESHOLD);
-    // Near-top: load one page of older history. Cheap to call repeatedly —
-    // the store dedupes concurrent fetches and short-circuits on hasMore=false.
-    if (state.scroll < NEAR_TOP_THRESHOLD) {
-      void loadOlderMessages(sessionId);
-    }
+    if (virtualScrollRafRef.current != null) return;
+    virtualScrollRafRef.current = requestAnimationFrame(() => {
+      virtualScrollRafRef.current = null;
+      const state = virtualListRef.current?.getState();
+      if (!state) return;
+      let active: string | null = null;
+      for (const [id, idx] of userMsgToRenderIndex) {
+        const pos = state.positionAtIndex(idx);
+        if (Number.isFinite(pos) && pos <= state.scroll + ACTIVE_DASH_LEAD) active = id;
+        else break;
+      }
+      if (activeUserIdRef.current !== active) {
+        activeUserIdRef.current = active;
+        setActiveUserId(active);
+      }
+      const distanceFromEnd = state.contentLength - state.scroll - state.scrollLength;
+      const nextShowJump = distanceFromEnd >= NEAR_BOTTOM_THRESHOLD;
+      if (showJumpBottomRef.current !== nextShowJump) {
+        showJumpBottomRef.current = nextShowJump;
+        setShowJumpBottom(nextShowJump);
+      }
+      // Near-top: load one page of older history. Cheap to call repeatedly —
+      // the store dedupes concurrent fetches and short-circuits on hasMore=false.
+      if (state.scroll < NEAR_TOP_THRESHOLD) {
+        void loadOlderMessages(sessionId);
+      }
+    });
   }, [loadOlderMessages, sessionId, userMsgToRenderIndex]);
 
   // First-page history fetch in flight for this session (bucket still
@@ -3676,16 +3793,24 @@ function ChatPaneForSession({
   // bottom further away, the button appears. Runs after paint so LegendList has
   // applied the new item sizes.
   useEffect(() => {
+    if (!isActive) return;
     if (empty) {
-      setShowJumpBottom(false);
+      if (showJumpBottomRef.current) {
+        showJumpBottomRef.current = false;
+        setShowJumpBottom(false);
+      }
       return;
     }
     let raf = 0;
     raf = requestAnimationFrame(() => {
-      setShowJumpBottom(!recomputeNearBottom());
+      const nextShow = !recomputeNearBottom();
+      if (showJumpBottomRef.current !== nextShow) {
+        showJumpBottomRef.current = nextShow;
+        setShowJumpBottom(nextShow);
+      }
     });
     return () => cancelAnimationFrame(raf);
-  }, [renderItems, empty, recomputeNearBottom]);
+  }, [isActive, renderItems, empty, recomputeNearBottom]);
 
   const jumpToBottom = () => {
     void virtualListRef.current?.scrollToEnd({ animated: true });
@@ -4137,6 +4262,15 @@ function ChatPaneForSession({
     trailingEligible?: boolean;
   };
 
+  const handleOpenPlan = useCallback(
+    (plan: string) => openPlanDrawer(sessionId, plan),
+    [openPlanDrawer, sessionId],
+  );
+  const handleStartEdit = useCallback((m: ChatMessage) => setEditingMessageId(m.id), []);
+  const handleCancelEdit = useCallback(() => setEditingMessageId(null), []);
+  const handleRetract = useCallback((m: ChatMessage) => setRetractTarget(m), []);
+  const handleFork = useCallback((m: ChatMessage) => setForkTarget({ messageId: m.id }), []);
+
   /** Wrap the live segment's rows in the `.chat-turn` root (the structural
    *  turn marker shared with the completed shape). Returns null when the list
    *  holds no live-segment rows. */
@@ -4238,7 +4372,7 @@ function ChatPaneForSession({
                   <MessageBlocks
                     blocks={it.leading}
                     beforeMap={beforeMap}
-                    onOpenPlan={(p) => openPlanDrawer(sessionId, p)}
+                    onOpenPlan={handleOpenPlan}
                     projectPath={projectPath}
                   />
                 </RenderErrorBoundary>
@@ -4266,7 +4400,7 @@ function ChatPaneForSession({
                   <MessageBlocks
                     blocks={it.leading}
                     beforeMap={beforeMap}
-                    onOpenPlan={(p) => openPlanDrawer(sessionId, p)}
+                    onOpenPlan={handleOpenPlan}
                     projectPath={projectPath}
                   />
                 </RenderErrorBoundary>
@@ -4418,6 +4552,7 @@ function ChatPaneForSession({
       <ProcessViewport
         bounded={processBounded}
         phase="running"
+        active={isActive}
         autoFollow={liveProcessOpen && hasProcessContent}
         followKey={liveFollowKey}
         stepCount={liveStepCount}
@@ -4474,7 +4609,7 @@ function ChatPaneForSession({
         </div>
       </div>
     );
-  }, [beforeMap, liveProcessFullHeight, liveProcessOpen, liveProcessOverflowing, openPlanDrawer, pauseBottomAnchor, projectPath, sessionId, sessionModel, upstreamIssue]);
+  }, [beforeMap, handleOpenPlan, isActive, liveProcessFullHeight, liveProcessOpen, liveProcessOverflowing, pauseBottomAnchor, projectPath, sessionModel, upstreamIssue]);
 
   // Render a single item for LegendList's renderItem.
   const renderListItem = useCallback(
@@ -4518,12 +4653,17 @@ function ChatPaneForSession({
                   canEdit={isUser && !sessionBusy && (sessionSupportsRevision || m.id === lastUserMessageId)}
                   canRetract={isUser && !sessionBusy && sessionSupportsRevision}
                   isEditing={editingMessageId === m.id}
-                  onStartEdit={(msg) => setEditingMessageId(msg.id)}
+                  onStartEdit={handleStartEdit}
                   onSubmitEdit={handleEditSubmit}
-                  onCancelEdit={() => setEditingMessageId(null)}
-                  onRetract={(msg) => setRetractTarget(msg)}
-                  onFork={(msg) => setForkTarget({ messageId: msg.id })}
-                  onOpenPlan={(p) => openPlanDrawer(sessionId, p)}
+                  onCancelEdit={handleCancelEdit}
+                  onRetract={handleRetract}
+                  onFork={handleFork}
+                  onScrollToTop={
+                    !isUser && item.isTurnTail
+                      ? (el) => scrollToTurnTop(el, m.id)
+                      : undefined
+                  }
+                  onOpenPlan={handleOpenPlan}
                   projectPath={projectPath}
                 />
               </RenderErrorBoundary>
@@ -4552,7 +4692,7 @@ function ChatPaneForSession({
                     <MessageBlocks
                       blocks={item.leading}
                       beforeMap={beforeMap}
-                      onOpenPlan={(p) => openPlanDrawer(sessionId, p)}
+                      onOpenPlan={handleOpenPlan}
                       projectPath={projectPath}
                     />
                   </RenderErrorBoundary>
@@ -4643,7 +4783,6 @@ function ChatPaneForSession({
       // arrives (textMsgs becomes non-empty) the process recedes (panel
       // auto-collapses) so the user's focus moves to the reply.
       const turnActive = item.isStreamingTail && item.textMsgs.length === 0;
-      const onOpenPlan = (p: string) => openPlanDrawer(sessionId, p);
       // 完成态摘要统计：步数 = 过程面板里的工具调用数；文件数与 ±行数 =
       // 回合尾部 turn-files 卡记录的实际改动。
       let stepCount = 0;
@@ -4698,7 +4837,7 @@ function ChatPaneForSession({
               turnActive={turnActive}
               turnMeta={resolvedTurnMeta}
               stats={turnStats}
-              onOpenPlan={onOpenPlan}
+              onOpenPlan={handleOpenPlan}
               onToggleCollapse={pauseBottomAnchor}
               projectPath={projectPath}
             />
@@ -4729,15 +4868,37 @@ function ChatPaneForSession({
                 beforeMap={beforeMap}
                 hideTurnStat
                 tightTop={idx === 0}
-                onOpenPlan={onOpenPlan}
+                onOpenPlan={handleOpenPlan}
                 projectPath={projectPath}
-                onFork={(m) => setForkTarget({ messageId: m.id })}
+                onFork={handleFork}
+                onScrollToTop={
+                  item.isTurnTail && idx === lastTextIdx
+                    ? (el) => scrollToTurnTop(el, item.textMsgs[0]?.id)
+                    : undefined
+                }
               />
             ));
           })()}
           {item.isTurnTail && !hasAnyReplyText && (resolvedTurnMeta || turnUsage) && (
-            <div className="mt-3 flex items-center justify-end border-t border-edge/25 pt-2 opacity-70 transition-opacity hover:opacity-100">
-              <TurnFooterMeta meta={resolvedTurnMeta} usage={turnUsage} />
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-t border-edge/25 pt-2 opacity-70 transition-opacity hover:opacity-100">
+              <div className="-ml-1.5 inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={(e) => scrollToTurnTop(e.currentTarget, item.textMsgs[0]?.id)}
+                  title={t("chatStream.backToTurnTopTooltip")}
+                  aria-label={t("chatStream.backToTurnTopTooltip")}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
+                    isElectron
+                      ? "h-6 px-1.5 text-[11.5px]"
+                      : "h-7 px-2 text-xs active:bg-surface-hover",
+                  )}
+                >
+                  <IconArrowUp size={isElectron ? 13.5 : 14} />
+                  <span>{t("chatStream.backToTurnTop")}</span>
+                </button>
+              </div>
+              <TurnFooterMeta meta={resolvedTurnMeta} usage={turnUsage} className="ml-auto" />
             </div>
           )}
           {turnActive && (
@@ -4762,6 +4923,7 @@ function ChatPaneForSession({
             {/* 生命线竖脊：过程面板与最终回复挂同一根线上（方案A 的识别骨架）。
                 aria-hidden —— 纯装饰，状态语义由摘要行文本承载。 */}
             <div
+              data-turn-top
               className="chat-turn"
             >
               {body}
@@ -4785,25 +4947,104 @@ function ChatPaneForSession({
   // (pendingTurn / turnActive), so we stay out of the way then. Memoized so
   // LegendList sees a stable element reference across renders that don't
   // change the visible state (avoids needless list re-renders).
-  const listFooter = useMemo(() => {
-    if (isRunning || orchBlocking) return null;
-    if (bashTasks.length === 0 && subagents.length === 0) return null;
-    return (
-      <BackgroundTasksBar
-        bashTasks={bashTasks}
-        subagents={subagents}
-        turnEnded={!isRunning && !orchBlocking}
-        onStopBashTask={stopBashTask ? (task) => void stopBashTask(sessionId, task.taskId) : undefined}
-        onStopSubagent={
-          stopBashTask
-            ? (agent) => void stopBashTask(sessionId, agent.taskId).catch(() => undefined)
-            : undefined
+  const quickRepliesEnabled = useSessionStore((s) => s.quickRepliesConfig.enabled);
+  const isActivePane = useSessionStore((s) => s.activeSessionId === sessionId);
+  const lastMessageRole = messages.length > 0 ? messages[messages.length - 1]?.role : null;
+  const showQuickReplies =
+    quickRepliesEnabled &&
+    !empty &&
+    !hideComposer &&
+    !isAutomationSession &&
+    !sessionBusy &&
+    !orchBlocking &&
+    !hasPendingPrompt &&
+    lastMessageRole === "assistant";
+
+  const handleQuickReplyPick = useCallback(
+    (item: QuickReplyItem, forceInsert: boolean) => {
+      if (orchBlocking || textareaLocked) return;
+      const { cleanText, cursorOffset } = splitCursorPlaceholder(item.text);
+      const trimmed = cleanText.trim();
+      if (!trimmed) return;
+      const willSend =
+        item.action === "send" &&
+        !forceInsert &&
+        !hasComposerContent &&
+        !sessionBusy &&
+        !useSessionStore.getState().taskScheduleBySession[sessionId];
+      if (willSend) {
+        void sendPrompt(
+          trimmed,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          sessionId,
+        ).then((sent) => {
+          if (sent) setSendLaunching(true);
+        });
+        return;
+      }
+      const ed = editorRef.current;
+      if (!ed) return;
+      if (!hasComposerContent && value === "") {
+        ed.setText(cleanText);
+        if (cursorOffset !== null) {
+          ed.setCaretOffset(cursorOffset);
         }
-        onOpenNode={(kind) => activityClusterHandle.current?.openNode(kind)}
-      />
+      } else {
+        const beforeCaret = ed.getCaretOffset();
+        ed.insertText(cleanText);
+        if (cursorOffset !== null && beforeCaret >= 0) {
+          ed.setCaretOffset(beforeCaret + cursorOffset);
+        }
+      }
+    },
+    [orchBlocking, textareaLocked, hasComposerContent, sessionBusy, sessionId, sendPrompt, value],
+  );
+
+  const listFooter = useMemo(() => {
+    const showBg = !isRunning && !orchBlocking && (bashTasks.length > 0 || subagents.length > 0);
+    if (!showBg && !showQuickReplies) return null;
+    return (
+      <>
+        {showBg && (
+          <BackgroundTasksBar
+            bashTasks={bashTasks}
+            subagents={subagents}
+            turnEnded={!isRunning && !orchBlocking}
+            onStopBashTask={stopBashTask ? (task) => void stopBashTask(sessionId, task.taskId) : undefined}
+            onStopSubagent={
+              stopBashTask
+                ? (agent) => void stopBashTask(sessionId, agent.taskId).catch(() => undefined)
+                : undefined
+            }
+            onOpenNode={(kind) => activityClusterHandle.current?.openNode(kind)}
+          />
+        )}
+        {showQuickReplies && (
+          <QuickReplyBar
+            isActive={isActivePane}
+            composerHasContent={hasComposerContent}
+            onPick={handleQuickReplyPick}
+          />
+        )}
+      </>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRunning, orchBlocking, bashTasks, subagents, sessionId, stopBashTask]);
+  }, [
+    isRunning,
+    orchBlocking,
+    bashTasks,
+    subagents,
+    sessionId,
+    stopBashTask,
+    showQuickReplies,
+    isActivePane,
+    hasComposerContent,
+    handleQuickReplyPick,
+  ]);
 
   // Older-messages loading indicator. Shown only when a paginated fetch is in
   // flight for this session. A thin row at the very top of the stream.
@@ -5071,11 +5312,51 @@ function ChatPaneForSession({
             composerPortalTarget ? "absolute inset-0" : "min-h-0 flex-1",
           )}
         >
-          <EmptyThreadWelcome
-            projectName={projectName}
-            projectPath={projectPath}
-            onFillPrompt={(text) => editorRef.current?.setText(text)}
-          />
+          {resolvedSession?.kind === "side" ? (
+            <div className="flex max-w-xs flex-col items-center gap-2.5 text-center">
+              <div
+                className={cn(
+                  "flex h-9 w-9 items-center justify-center rounded-full border",
+                  resolvedSession.hasParentContext
+                    ? "border-accent/35 bg-accent/10 text-accent"
+                    : "border-edge bg-surface-card text-content-muted",
+                )}
+              >
+                {resolvedSession.hasParentContext ? (
+                  <IconGitFork size={16} />
+                ) : (
+                  <IconMessages size={16} />
+                )}
+              </div>
+              <div className="space-y-1">
+                <p
+                  className={cn(
+                    "text-xs font-medium",
+                    resolvedSession.hasParentContext ? "text-accent" : "text-content-muted",
+                  )}
+                >
+                  {t(
+                    resolvedSession.hasParentContext
+                      ? "sideChat.emptyWithContextTitle"
+                      : "sideChat.emptyNoContextTitle",
+                  )}
+                </p>
+                <p className="text-[11px] leading-relaxed text-content-subtle">
+                  {t(
+                    resolvedSession.hasParentContext
+                      ? "sideChat.emptyWithContextDesc"
+                      : "sideChat.emptyNoContextDesc",
+                  )}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <EmptyThreadWelcome
+              projectName={projectName}
+              projectPath={projectPath}
+              onFillPrompt={(text) => editorRef.current?.setText(text)}
+            />
+          )}
         </div>
       )}
 
@@ -5656,7 +5937,7 @@ function ChatPaneForSession({
                 {(visualBusy && !hasComposerContent) ? (
                   <button
                     onClick={() => {
-                      if (sessionBusy) { void interrupt(); return; }
+                      if (sessionBusy) { void interrupt(sessionId); return; }
                       // 编排运行/暂停中的停止 = 取消本会话所有未收尾的执行中或暂停中 run。
                       const active = (orchRunsHere ?? []).filter(
                         (r) => r.status === "running" || r.status === "paused",
@@ -5894,6 +6175,7 @@ const MessageRow = memo(function MessageRow({
   onStartEdit,
   onRetract,
   onFork,
+  onScrollToTop,
   onSubmitEdit,
   onCancelEdit,
   onOpenPlan,
@@ -5926,6 +6208,8 @@ const MessageRow = memo(function MessageRow({
   onRetract?: (msg: ChatMessage) => void;
   /** Fork session starting up to this message. */
   onFork?: (msg: ChatMessage) => void;
+  /** Scroll smoothly back to the top of this turn's response. */
+  onScrollToTop?: (triggerEl: HTMLElement) => void;
   onSubmitEdit?: (
     msg: ChatMessage,
     newText: string,
@@ -6393,7 +6677,7 @@ const MessageRow = memo(function MessageRow({
             (!!footerMeta &&
               (!!modelDisplayName(footerMeta.model) || footerMeta.endedAt !== undefined)) ||
             footerUsage != null;
-          if (!showCopy && !showFooterMeta) return null;
+          if (!showCopy && !showFooterMeta && !onScrollToTop) return null;
 
           return (
             <div
@@ -6402,10 +6686,10 @@ const MessageRow = memo(function MessageRow({
                 isElectron ? "opacity-70 group-hover:opacity-100" : "opacity-85",
               )}
             >
-              {showCopy && (
+              {(showCopy || onScrollToTop) && (
                 <div className="-ml-1.5 inline-flex items-center gap-1">
-                  <CopyButton text={copyText} labeled />
-                  {onFork && (
+                  {showCopy && <CopyButton text={copyText} labeled />}
+                  {showCopy && onFork && (
                     <button
                       type="button"
                       onClick={() => onFork(msg)}
@@ -6420,6 +6704,23 @@ const MessageRow = memo(function MessageRow({
                     >
                       <IconGitFork size={isElectron ? 13.5 : 14} />
                       <span>{t("chatStream.fork.button")}</span>
+                    </button>
+                  )}
+                  {onScrollToTop && (
+                    <button
+                      type="button"
+                      onClick={(e) => onScrollToTop(e.currentTarget)}
+                      title={t("chatStream.backToTurnTopTooltip")}
+                      aria-label={t("chatStream.backToTurnTopTooltip")}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
+                        isElectron
+                          ? "h-6 px-1.5 text-[11.5px]"
+                          : "h-7 px-2 text-xs active:bg-surface-hover",
+                      )}
+                    >
+                      <IconArrowUp size={isElectron ? 13.5 : 14} />
+                      <span>{t("chatStream.backToTurnTop")}</span>
                     </button>
                   )}
                 </div>

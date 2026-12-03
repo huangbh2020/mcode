@@ -152,9 +152,22 @@ export const AcpSessionResponseSchema = z
   .passthrough();
 export type AcpSessionResponse = z.infer<typeof AcpSessionResponseSchema>;
 
+export const AcpPromptUsageSchema = z
+  .object({
+    inputTokens: z.number().optional(),
+    outputTokens: z.number().optional(),
+    cachedReadTokens: z.number().optional(),
+    cachedWriteTokens: z.number().optional(),
+    thoughtTokens: z.number().optional(),
+    totalTokens: z.number().optional(),
+  })
+  .passthrough();
+export type AcpPromptUsage = z.infer<typeof AcpPromptUsageSchema>;
+
 export const AcpPromptResponseSchema = z
   .object({
     stopReason: z.string().optional(),
+    usage: AcpPromptUsageSchema.optional(),
     _meta: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();

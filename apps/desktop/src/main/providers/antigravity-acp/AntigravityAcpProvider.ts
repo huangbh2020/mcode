@@ -94,6 +94,7 @@ interface LiveAcpHost {
   initialized: AcpInitializeResponse;
   acpSessionId: string;
   currentModel?: string;
+  lastWindowSize?: number;
   activeAdapter: AntigravityMessageAdapter | null;
   turnNumberBox: { n?: number };
   hostMcpServers: HostMcpServer[];
@@ -254,6 +255,7 @@ export class AntigravityAcpProvider implements AgentProvider {
         // Sync model + effort if the user selected one in the composer.
         const catalog = await getCachedAntigravityCatalog();
         const wireModel = resolveAntigravityWireModel(req.model, req.effort, catalog);
+        let modelSetFailed = false;
         if (wireModel && wireModel !== liveHost.currentModel) {
           try {
             await liveHost.transport.request(
@@ -262,7 +264,9 @@ export class AntigravityAcpProvider implements AgentProvider {
               { timeoutMs: 15_000, signal: ac.signal },
             );
             liveHost.currentModel = wireModel;
+            liveHost.lastWindowSize = undefined;
           } catch (err) {
+            modelSetFailed = true;
             ctx.log.warn(`antigravity-acp: session/set_model(${wireModel}) failed: ${(err as Error).message}`);
           }
         }
@@ -277,7 +281,8 @@ export class AntigravityAcpProvider implements AgentProvider {
           sessionId: req.sessionId,
           acpSessionId: liveHost.acpSessionId,
           cwd: req.cwd,
-          model: req.model && req.model !== "default" ? req.model : liveHost.currentModel,
+          model: !modelSetFailed && req.model && req.model !== "default" ? req.model : liveHost.currentModel,
+          contextWindow: liveHost.lastWindowSize,
           permissionMode: req.permissionMode,
           ctx: liveCtx,
           snapshot: getFileSnapshot(req.sessionId),
@@ -301,6 +306,9 @@ export class AntigravityAcpProvider implements AgentProvider {
 
         const parsedRes = AcpPromptResponseSchema.safeParse(rawRes);
         const stopReason = parsedRes.success ? parsedRes.data.stopReason : undefined;
+        if (parsedRes.success && parsedRes.data.usage) {
+          adapter.handlePromptUsage(parsedRes.data.usage);
+        }
 
         if (ac.signal.aborted || stopReason === "cancelled") {
           reason = "interrupted";
@@ -334,6 +342,9 @@ export class AntigravityAcpProvider implements AgentProvider {
           }
         }
       } finally {
+        if (host && adapter?.lastWindowSize) {
+          host.lastWindowSize = adapter.lastWindowSize;
+        }
         if (host && host.activeAdapter === adapter) {
           host.activeAdapter = null;
         }

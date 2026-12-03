@@ -211,6 +211,12 @@ export const zh = {
   "sideChat.subagentWaiting": "等待输出…",
   "sideChat.deleteChat": "删除子会话",
   "sideChat.deleteChatDesc": "确认彻底删除子会话「{title}」？聊天记录将一并删除，此操作不可恢复。",
+  "sideChat.parentContextBadge": "含主会话上下文",
+  "sideChat.parentContextHint": "当前子会话已继承主会话的对话上下文，可直接追问且不影响主会话",
+  "sideChat.emptyWithContextTitle": "已携带主会话上下文",
+  "sideChat.emptyWithContextDesc": "当前子会话已继承主会话的对话上下文，可直接针对所选内容追问，不会影响主会话。",
+  "sideChat.emptyNoContextTitle": "独立子会话",
+  "sideChat.emptyNoContextDesc": "当前子会话未携带主会话上下文，可作为独立临时问答使用，不会影响主会话。",
 
   /* ── center pane ── */
   "layout.loadingPlan": "加载计划…",

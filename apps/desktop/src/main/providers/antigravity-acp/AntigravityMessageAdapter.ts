@@ -34,26 +34,80 @@ import { normalizeBashCommand } from "@main/lib/msysPath.js";
 import { isOrchPlanToolName, isReadOnlyBrowserTool } from "@main/providers/browserMcpNames.js";
 import {
   AcpElicitationFormSchema,
-  AcpMessageChunkSchema,
   AcpPlanUpdateSchema,
   AcpRequestPermissionSchema,
-  AcpSessionNotificationSchema,
   AcpToolCallUpdateSchema,
   AcpUsageUpdateSchema,
+  type AcpPromptUsage,
   type AcpToolCallUpdate,
 } from "./acpProtocol.js";
+
+const DEFAULT_CONTEXT_WINDOW = 1_000_000;
+const NEAR_WINDOW_WARNING_PCT = 80;
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+function nonNegInt(n: number | undefined): number {
+  return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
 
 const RETRY_NOTICE_RE = /^\s*\u26a0 (Model produced invalid output\.)\s*$/;
 const TURN_FAILURE_NOTICE_RE =
   /^\s*(?:\u26a0 (?:UNAUTHENTICATED \(code 401\)|agent executor error): [^\n]*|API key not valid\. Please pass a valid API key\.|Agent execution error: failed to create Gemini client: [^\n]*|Agent connection was lost and could not be re-established: Failed to rebuild agent: [\s\S]*)\s*$/;
 const REBUILD_FAILED_MARKER = "Failed to rebuild agent: ";
 const WARNING_MAX_CHARS = 512;
+/** When an ACP `diff` item (or pre/post backfill) carries a whole large file,
+ *  trim unchanged head/tail lines down to a focused hunk with context. Keeps
+ *  IPC payloads, renderer diffing and SQLite messages small while preserving
+ *  full-file "Open in Editor" diffs via the per-turn FileSnapshot. */
+const COMPACT_HUNK_THRESHOLD_CHARS = 8_192;
+const COMPACT_HUNK_CONTEXT_LINES = 3;
+
+export function compactEditHunk(
+  oldText: string,
+  newText: string,
+  contextLines = COMPACT_HUNK_CONTEXT_LINES,
+): { old_string: string; new_string: string } {
+  if (oldText.length + newText.length <= COMPACT_HUNK_THRESHOLD_CHARS) {
+    return { old_string: oldText, new_string: newText };
+  }
+  const oldLines = oldText.split("\n");
+  const newLines = newText.split("\n");
+  const minLen = Math.min(oldLines.length, newLines.length);
+  let prefix = 0;
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+  // Identical full-file payloads: keep a minimal slice so we don't store 600KB of no-op text.
+  if (prefix + suffix >= oldLines.length && prefix + suffix >= newLines.length) {
+    const sample = oldLines.slice(0, Math.min(oldLines.length, contextLines * 2)).join("\n");
+    return { old_string: sample, new_string: sample };
+  }
+  const start = Math.max(0, prefix - contextLines);
+  const oldEnd = Math.min(oldLines.length, oldLines.length - suffix + contextLines);
+  const newEnd = Math.min(newLines.length, newLines.length - suffix + contextLines);
+  return {
+    old_string: oldLines.slice(start, oldEnd).join("\n"),
+    new_string: newLines.slice(start, newEnd).join("\n"),
+  };
+}
 
 export interface AntigravityAdapterDeps {
   sessionId: string;
   acpSessionId: string;
   cwd: string;
   model?: string;
+  /** Last known context window ceiling from an earlier turn on the same host. */
+  contextWindow?: number;
   permissionMode?: PermissionMode;
   ctx: ProviderContext;
   snapshot: FileSnapshot;
@@ -63,6 +117,7 @@ export interface AntigravityAdapterDeps {
 interface TrackedTool {
   toolName: string;
   input: unknown;
+  inputJson: string;
   filePath?: string;
   completed: boolean;
 }
@@ -310,8 +365,15 @@ export class AntigravityMessageAdapter {
   private sessionLostNoticeSeen = false;
   private finalized = false;
   private lastEmittedTodosJson: string | null = null;
+  private windowSize: number | undefined;
+  private lastUsedTokens: number | undefined;
+  private lastCostUsd: number | undefined;
 
-  constructor(private readonly deps: AntigravityAdapterDeps) {}
+  constructor(private readonly deps: AntigravityAdapterDeps) {
+    if (deps.contextWindow && deps.contextWindow > 0) {
+      this.windowSize = Math.round(deps.contextWindow);
+    }
+  }
 
   get hasSessionLostNotice(): boolean {
     return this.sessionLostNoticeSeen;
@@ -321,29 +383,39 @@ export class AntigravityMessageAdapter {
     return this.failureMessage;
   }
 
+  get lastWindowSize(): number | undefined {
+    return this.windowSize;
+  }
+
   /** Handle one `session/update` notification from `agy acp`. */
   handleSessionNotification(rawParams: unknown): void {
     if (this.finalized) return;
-    const envelope = AcpSessionNotificationSchema.safeParse(rawParams);
-    if (!envelope.success) return;
-    if (envelope.data.sessionId !== this.deps.acpSessionId) return;
+    // Fast structural check before Zod: streaming `agent_message_chunk` /
+    // `agent_thought_chunk` arrive hundreds of times per second across
+    // concurrent sessions, so avoid running 2 Zod safeParses per token.
+    const paramsRec = asRecord(rawParams);
+    if (!paramsRec || paramsRec.sessionId !== this.deps.acpSessionId) return;
+    const metaRec = asRecord(paramsRec._meta);
     // Ignore history replays during `session/load` — Mcode already holds persisted messages.
-    if (envelope.data._meta?.isReplay === true) return;
+    if (metaRec?.isReplay === true) return;
 
-    const rawUpdate = envelope.data.update;
-    const kind = rawUpdate.sessionUpdate;
+    const rawUpdate = asRecord(paramsRec.update);
+    if (!rawUpdate) return;
+    const kind = typeof rawUpdate.sessionUpdate === "string" ? rawUpdate.sessionUpdate : "";
+    if (!kind) return;
 
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
-      const parsed = AcpMessageChunkSchema.safeParse(rawUpdate);
-      if (!parsed.success || parsed.data.content.type !== "text") return;
-      const text = parsed.data.content.text ?? "";
+      const contentRec = asRecord(rawUpdate.content);
+      if (!contentRec || contentRec.type !== "text") return;
+      const text = typeof contentRec.text === "string" ? contentRec.text : "";
       if (!text) return;
+      const msgId = typeof rawUpdate.messageId === "string" ? rawUpdate.messageId : undefined;
 
       if (kind === "agent_thought_chunk") {
         this.currentTextMsgId = null;
         if (!this.currentThinkingMsgId) {
-          this.currentThinkingMsgId = parsed.data.messageId
-            ? `${parsed.data.messageId}:thinking`
+          this.currentThinkingMsgId = msgId
+            ? `${msgId}:thinking`
             : `agy-think-${randomUUID()}`;
         }
         this.deps.ctx.emit({
@@ -398,8 +470,8 @@ export class AntigravityMessageAdapter {
       }
 
       this.currentThinkingMsgId = null;
-      if (parsed.data.messageId) {
-        this.currentTextMsgId = `${parsed.data.messageId}:assistant`;
+      if (msgId) {
+        this.currentTextMsgId = `${msgId}:assistant`;
       } else if (!this.currentTextMsgId) {
         this.currentTextMsgId = `agy-msg-${randomUUID()}`;
       }
@@ -442,28 +514,99 @@ export class AntigravityMessageAdapter {
     if (kind === "usage_update") {
       const parsed = AcpUsageUpdateSchema.safeParse(rawUpdate);
       if (!parsed.success) return;
-      const used = parsed.data.used ?? 0;
-      const size = parsed.data.size && parsed.data.size > 0 ? parsed.data.size : 1_000_000;
-      const pct = Math.min(100, Math.max(0, Math.round((used / size) * 100)));
-      const warning: ContextWarning = pct >= 90 ? "critical" : pct >= 70 ? "near-window" : "ok";
-      const warnings: ContextWarningKind[] = warning === "ok" ? [] : ["near-window"];
-      const snapshot: ContextSnapshot = {
-        usedTokens: Math.min(used, size),
+      const reportedSize = parsed.data.size;
+      if (typeof reportedSize === "number" && Number.isFinite(reportedSize) && reportedSize > 0) {
+        this.windowSize = Math.round(reportedSize);
+      }
+      if (typeof parsed.data.cost?.amount === "number" && Number.isFinite(parsed.data.cost.amount)) {
+        this.lastCostUsd = parsed.data.cost.amount;
+      }
+      const used = nonNegInt(parsed.data.used);
+      // `agy acp` emits an initial `{ used: 0, size }` frame at session start
+      // before any model response. Keep the window ceiling recorded above, but
+      // skip emitting a ghost 0% snapshot (mirrors Claude/Pi skip-empty rules).
+      if (used <= 0) return;
+      this.lastUsedTokens = used;
+      const snapshot = this.buildContextSnapshot({
+        rawUsed: used,
         totalProcessedTokens: used,
-        maxTokens: size,
         outputTokens: 0,
-        costUsd: parsed.data.cost?.amount,
-        model: this.deps.model,
-        pct,
-        warning,
-        warnings,
-      };
+      });
       this.deps.ctx.emit({
         type: "token-usage.updated",
         sessionId: this.deps.sessionId,
         snapshot,
       });
     }
+  }
+
+  /** Merge turn-end token breakdown from `session/prompt`'s `result.usage`
+   *  with the live context-window occupancy observed via `usage_update`. */
+  handlePromptUsage(usage: AcpPromptUsage): void {
+    if (this.finalized) return;
+    const input = nonNegInt(usage.inputTokens);
+    const rawOutput = nonNegInt(usage.outputTokens);
+    const cacheRead = nonNegInt(usage.cachedReadTokens);
+    const cacheCreation = nonNegInt(usage.cachedWriteTokens);
+    const thought = nonNegInt(usage.thoughtTokens);
+    const reportedTotal = nonNegInt(usage.totalTokens);
+    const baseSum = input + rawOutput + cacheRead + cacheCreation;
+    // On agy 1.5.x, `outputTokens` already includes `thoughtTokens`
+    // (`input + output + cacheRead + cacheWrite === totalTokens`). If a future
+    // server excludes thoughtTokens from outputTokens, fold it in so derived
+    // fresh-input math stays exact.
+    const output =
+      thought > 0 && reportedTotal > baseSum && baseSum + thought === reportedTotal
+        ? rawOutput + thought
+        : rawOutput;
+    const componentSum = input + output + cacheRead + cacheCreation;
+    const totalProcessedTokens = Math.max(reportedTotal, componentSum);
+    if (totalProcessedTokens <= 0) return;
+
+    // Prefer the latest `usage_update.used` as window occupancy: on multi-step
+    // tool turns it reflects the final request's context size, whereas
+    // `result.usage` is the cumulative throughput across all steps in the turn.
+    const promptSum = input + cacheRead + cacheCreation;
+    const rawUsed = this.lastUsedTokens ?? (promptSum > 0 ? promptSum : totalProcessedTokens);
+    const snapshot = this.buildContextSnapshot({
+      rawUsed,
+      totalProcessedTokens,
+      outputTokens: output,
+      cacheReadTokens: cacheRead,
+      cacheCreationTokens: cacheCreation,
+    });
+    this.deps.ctx.emit({
+      type: "token-usage.updated",
+      sessionId: this.deps.sessionId,
+      snapshot,
+    });
+  }
+
+  private buildContextSnapshot(params: {
+    rawUsed: number;
+    totalProcessedTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
+  }): ContextSnapshot {
+    const maxTokens = this.windowSize && this.windowSize > 0 ? this.windowSize : DEFAULT_CONTEXT_WINDOW;
+    const usedTokens = Math.min(Math.max(0, params.rawUsed), maxTokens);
+    const pct = round1(Math.min(100, Math.max(0, (usedTokens / maxTokens) * 100)));
+    const warning: ContextWarning = pct >= 90 ? "critical" : pct >= 70 ? "near-window" : "ok";
+    const warnings: ContextWarningKind[] = pct >= NEAR_WINDOW_WARNING_PCT ? ["near-window"] : [];
+    return {
+      usedTokens,
+      totalProcessedTokens: params.totalProcessedTokens,
+      maxTokens,
+      outputTokens: params.outputTokens,
+      ...(params.cacheReadTokens !== undefined ? { cacheReadTokens: params.cacheReadTokens } : {}),
+      ...(params.cacheCreationTokens !== undefined ? { cacheCreationTokens: params.cacheCreationTokens } : {}),
+      ...(this.lastCostUsd !== undefined ? { costUsd: this.lastCostUsd } : {}),
+      model: this.deps.model,
+      pct,
+      warning,
+      warnings,
+    };
   }
 
   private handleToolUpdate(update: AcpToolCallUpdate): void {
@@ -493,12 +636,11 @@ export class AntigravityMessageAdapter {
         ? diffItems.length === 1
           ? {
               file_path: filePath,
-              old_string: diffItems[0].oldText,
-              new_string: diffItems[0].newText,
+              ...compactEditHunk(diffItems[0].oldText, diffItems[0].newText),
             }
           : {
               file_path: filePath,
-              edits: diffItems.map((d) => ({ old_string: d.oldText, new_string: d.newText })),
+              edits: diffItems.map((d) => compactEditHunk(d.oldText, d.newText)),
             }
         : undefined;
     const nextToolName = diffInput ? "Edit" : toolName;
@@ -526,6 +668,7 @@ export class AntigravityMessageAdapter {
       this.tools.set(update.toolCallId, {
         toolName: nextToolName,
         input,
+        inputJson: JSON.stringify(input) ?? "",
         filePath,
         completed: false,
       });
@@ -537,23 +680,24 @@ export class AntigravityMessageAdapter {
         input,
         requiresApproval,
       });
-    } else if (
-      (update.rawInput !== undefined || diffInput !== undefined) &&
-      (nextToolName !== existing.toolName || JSON.stringify(input) !== JSON.stringify(existing.input))
-    ) {
-      if ((norm.isMutation || !!diffInput) && filePath && filePath !== existing.filePath) {
-        void this.deps.snapshot.recordPre(this.deps.cwd, filePath);
+    } else if (update.rawInput !== undefined || diffInput !== undefined) {
+      const nextJson = input === existing.input ? existing.inputJson : (JSON.stringify(input) ?? "");
+      if (nextToolName !== existing.toolName || nextJson !== existing.inputJson) {
+        if ((norm.isMutation || !!diffInput) && filePath && filePath !== existing.filePath) {
+          void this.deps.snapshot.recordPre(this.deps.cwd, filePath);
+        }
+        existing.toolName = nextToolName;
+        existing.input = input;
+        existing.inputJson = nextJson;
+        if (filePath) existing.filePath = filePath;
+        this.deps.ctx.emit({
+          type: "tool.use.update",
+          sessionId: this.deps.sessionId,
+          toolCallId: update.toolCallId,
+          toolName: nextToolName,
+          input,
+        });
       }
-      existing.toolName = nextToolName;
-      existing.input = input;
-      if (filePath) existing.filePath = filePath;
-      this.deps.ctx.emit({
-        type: "tool.use.update",
-        sessionId: this.deps.sessionId,
-        toolCallId: update.toolCallId,
-        toolName: nextToolName,
-        input,
-      });
     }
 
     // Sync `update_steps` / `TodoWrite` task lists into the composer-top task capsule.
@@ -620,8 +764,9 @@ export class AntigravityMessageAdapter {
                 const patchedInput =
                   tracked.toolName === "Write"
                     ? { file_path: tracked.filePath, content: after }
-                    : { file_path: tracked.filePath, old_string: pre.content, new_string: after };
+                    : { file_path: tracked.filePath, ...compactEditHunk(pre.content, after) };
                 tracked.input = patchedInput;
+                tracked.inputJson = JSON.stringify(patchedInput) ?? "";
                 this.deps.ctx.emit({
                   type: "tool.use.update",
                   sessionId: this.deps.sessionId,

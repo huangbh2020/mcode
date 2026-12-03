@@ -18,60 +18,102 @@ export interface DiffLine {
   text: string;
 }
 
+/** Maximum LCS DP table cells (~1 MB of Int32Array). Beyond this ceiling we
+ *  fall back to delete-all + insert-all on the differing middle slice so a
+ *  huge full-file diff (e.g. a 7,000-line file edited across top and bottom)
+ *  never allocates hundreds of MB or freezes the renderer main thread. */
+const LCS_CELL_BUDGET = 250_000;
+
 /** Compute a line-level diff from `oldText` to `newText`. Empty lines
- *  are preserved (a blank line in the source is a real unit). */
+ *  are preserved (a blank line in the source is a real unit).
+ *
+ *  Trims identical prefix/suffix lines first (they belong to every LCS, so
+ *  output is 100% equivalent while typical edits on large files shrink from
+ *  thousands of lines to a handful) and bounds the remaining DP table by
+ *  {@link LCS_CELL_BUDGET}. */
 export function lineDiff(oldText: string, newText: string): DiffLine[] {
   const oldLines = splitLines(oldText);
   const newLines = splitLines(newText);
-  const m = oldLines.length;
-  const n = newLines.length;
+  const totalOld = oldLines.length;
+  const totalNew = newLines.length;
+  if (totalOld === 0 && totalNew === 0) return [];
 
-  // Build the LCS length table. `lcs[i][j]` = LCS length of oldLines[0..i) and newLines[0..j).
-  // Use a flat Int32Array to keep allocation predictable; we never index more
-  // than m+1 rows of n+1 columns.
-  const cols = n + 1;
-  const lcs = new Int32Array((m + 1) * cols);
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      if (oldLines[i - 1] === newLines[j - 1]) {
-        lcs[i * cols + j] = lcs[(i - 1) * cols + (j - 1)] + 1;
-      } else {
-        const up = lcs[(i - 1) * cols + j];
-        const left = lcs[i * cols + (j - 1)];
-        lcs[i * cols + j] = up > left ? up : left;
+  let prefix = 0;
+  const minLen = Math.min(totalOld, totalNew);
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    oldLines[totalOld - 1 - suffix] === newLines[totalNew - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const midOld = oldLines.slice(prefix, totalOld - suffix);
+  const midNew = newLines.slice(prefix, totalNew - suffix);
+  const m = midOld.length;
+  const n = midNew.length;
+
+  const midOut: DiffLine[] = [];
+  if (m === 0) {
+    for (let j = 0; j < n; j++) midOut.push({ op: "insert", text: midNew[j] });
+  } else if (n === 0) {
+    for (let i = 0; i < m; i++) midOut.push({ op: "delete", text: midOld[i] });
+  } else if (m * (n + 1) > LCS_CELL_BUDGET) {
+    for (let i = 0; i < m; i++) midOut.push({ op: "delete", text: midOld[i] });
+    for (let j = 0; j < n; j++) midOut.push({ op: "insert", text: midNew[j] });
+  } else {
+    // Build the LCS length table on the differing middle slice only.
+    const cols = n + 1;
+    const lcs = new Int32Array((m + 1) * cols);
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        if (midOld[i - 1] === midNew[j - 1]) {
+          lcs[i * cols + j] = lcs[(i - 1) * cols + (j - 1)] + 1;
+        } else {
+          const up = lcs[(i - 1) * cols + j];
+          const left = lcs[i * cols + (j - 1)];
+          lcs[i * cols + j] = up > left ? up : left;
+        }
       }
     }
-  }
 
-  // Backtrace from (m, n) to (0, 0), pushing ops in reverse. We then
-  // reverse the whole list to get old-then-new order.
-  const out: DiffLine[] = [];
-  let i = m;
-  let j = n;
-  while (i > 0 && j > 0) {
-    if (oldLines[i - 1] === newLines[j - 1]) {
-      out.push({ op: "equal", text: oldLines[i - 1] });
+    // Backtrace from (m, n) to (0, 0), pushing ops in reverse.
+    let i = m;
+    let j = n;
+    while (i > 0 && j > 0) {
+      if (midOld[i - 1] === midNew[j - 1]) {
+        midOut.push({ op: "equal", text: midOld[i - 1] });
+        i--;
+        j--;
+      } else if (lcs[(i - 1) * cols + j] >= lcs[i * cols + (j - 1)]) {
+        midOut.push({ op: "delete", text: midOld[i - 1] });
+        i--;
+      } else {
+        midOut.push({ op: "insert", text: midNew[j - 1] });
+        j--;
+      }
+    }
+    while (i > 0) {
+      midOut.push({ op: "delete", text: midOld[i - 1] });
       i--;
-      j--;
-    } else if (lcs[(i - 1) * cols + j] >= lcs[i * cols + (j - 1)]) {
-      // Came from above → old line was deleted.
-      out.push({ op: "delete", text: oldLines[i - 1] });
-      i--;
-    } else {
-      // Came from the left → new line was inserted.
-      out.push({ op: "insert", text: newLines[j - 1] });
+    }
+    while (j > 0) {
+      midOut.push({ op: "insert", text: midNew[j - 1] });
       j--;
     }
+    midOut.reverse();
   }
-  while (i > 0) {
-    out.push({ op: "delete", text: oldLines[i - 1] });
-    i--;
-  }
-  while (j > 0) {
-    out.push({ op: "insert", text: newLines[j - 1] });
-    j--;
-  }
-  out.reverse();
+
+  if (prefix === 0 && suffix === 0) return midOut;
+
+  const out: DiffLine[] = new Array(prefix + midOut.length + suffix);
+  let k = 0;
+  for (let i = 0; i < prefix; i++) out[k++] = { op: "equal", text: oldLines[i] };
+  for (let i = 0; i < midOut.length; i++) out[k++] = midOut[i];
+  for (let i = totalOld - suffix; i < totalOld; i++) out[k++] = { op: "equal", text: oldLines[i] };
   return out;
 }
 

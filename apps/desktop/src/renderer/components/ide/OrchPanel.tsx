@@ -598,7 +598,6 @@ function NodeDetail({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
   const sessionEffort = useSessionStore((s) => s.effort);
   const sessionPermissionMode = useSessionStore((s) => s.permissionMode);
   const openOrchWorker = useSessionStore((s) => s.openOrchWorker);
-  const messagesBySession = useSessionStore((s) => s.messagesBySession);
 
   // 失败/取消/阻塞/暂停/待运行都可改配置;dispatched/running/completed 不可改。
   const editable =
@@ -609,6 +608,9 @@ function NodeDetail({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
     task.status === "failed";
   const lastDispatch = task.dispatches[task.dispatches.length - 1];
   const workerSessionId = task.runner === "agent" ? lastDispatch?.workerSessionId : undefined;
+  const workerMessages = useSessionStore((s) =>
+    workerSessionId ? s.messagesBySession[workerSessionId] : undefined,
+  );
 
   const [spec, setSpec] = useState(task.spec);
   const [providerId, setProviderId] = useState(task.providerId ?? "");
@@ -859,7 +861,6 @@ function NodeDetail({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
       : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`;
   })();
 
-  const workerMessages = workerSessionId ? messagesBySession[workerSessionId] : undefined;
   const files = [...(task.result?.filesModified ?? []), ...task.artifacts];
   const otherTasks = run.tasks.filter((x) => x.id !== task.id);
   const canRetry = task.status === "failed" || task.status === "blocked" || task.status === "canceled";

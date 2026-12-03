@@ -23,6 +23,7 @@ import {
   IconArrowLeft,
   IconChevronDown,
   IconChevronUp,
+  IconGitFork,
   IconMessages,
   IconPlus,
   IconTrash,
@@ -330,6 +331,14 @@ function SideChatRow({
         <span className="min-w-0 flex-1 truncate text-xs text-content">
           {displayTitle(session, t("sideChat.titlePlaceholder"))}
         </span>
+        {session.hasParentContext && (
+          <span
+            title={t("sideChat.parentContextHint")}
+            className="inline-flex shrink-0 items-center text-accent/80"
+          >
+            <IconGitFork size={11} />
+          </span>
+        )}
         <span className="shrink-0 text-[10px] text-content-subtle">
           {formatRelativeTime(session.createdAt)}
         </span>
@@ -607,8 +616,19 @@ function SideChatView({ session, parentRow }: { session: Session; parentRow?: Se
           <IconArrowLeft size={15} />
         </button>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-medium text-content">
-            {displayTitle(session, t("sideChat.titlePlaceholder"))}
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-xs font-medium text-content">
+              {displayTitle(session, t("sideChat.titlePlaceholder"))}
+            </span>
+            {session.hasParentContext && (
+              <span
+                title={t("sideChat.parentContextHint")}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-accent"
+              >
+                <IconGitFork size={10} />
+                {t("sideChat.parentContextBadge")}
+              </span>
+            )}
           </div>
           {session.parentSessionId ? (
             <button

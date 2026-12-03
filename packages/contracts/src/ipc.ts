@@ -357,6 +357,35 @@ export const UI_LOCALE_SETTING_KEY = "ui.locale";
  */
 export const AUTOMATION_CONFIRMED_PROPOSALS_SETTING_KEY = "automation.confirmedProposals";
 
+/**
+ * Setting key persisting the stream-tail quick-reply bar preferences and
+ * custom phrase list (JSON matching QuickRepliesConfigSchema).
+ * `items: null` means "not customized yet → follow locale built-in defaults".
+ */
+export const UI_QUICK_REPLIES_SETTING_KEY = "ui.quickReplies";
+
+export const QuickReplyActionSchema = z.enum(["send", "insert"]);
+export type QuickReplyAction = z.infer<typeof QuickReplyActionSchema>;
+
+export const QuickReplyItemSchema = z.object({
+  id: z.string().min(1).max(64),
+  /** Optional short label rendered on the pill; falls back to `text`. */
+  label: z.string().max(60).optional(),
+  /** Actual text sent or inserted into the composer. Supports `{cursor}` for insert mode. */
+  text: z.string().min(1).max(500),
+  /** "send" = immediate send when composer is empty & idle; "insert" = fill editor & focus. */
+  action: QuickReplyActionSchema,
+  /** Pinned items appear directly on the inline stream-tail quick-reply bar. */
+  pinned: z.boolean(),
+});
+export type QuickReplyItem = z.infer<typeof QuickReplyItemSchema>;
+
+export const QuickRepliesConfigSchema = z.object({
+  enabled: z.boolean(),
+  items: z.array(QuickReplyItemSchema).max(50).nullable(),
+});
+export type QuickRepliesConfig = z.infer<typeof QuickRepliesConfigSchema>;
+
 /** zod schema + TS union for the UI language preference. */
 export const LocaleSchema = z.enum(["zh", "en"]);
 export type Locale = z.infer<typeof LocaleSchema>;

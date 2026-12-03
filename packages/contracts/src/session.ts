@@ -103,6 +103,10 @@ export interface Session {
    *  subordinate thread belongs to. Null for main sessions; set back to null
    *  when the parent is deleted (the subordinate itself is kept). */
   parentSessionId: string | null;
+  /** True when a side chat (kind="side") was forked with a cloned parent
+   *  model transcript so it carries the parent session's conversation context.
+   *  Undefined/false for fresh shells or providers without transcript cloning. */
+  hasParentContext?: boolean;
   /** Owning automation task (kind="automation" only). Null elsewhere. Kept
    *  denormalized on the session row so the automation page can list a
    *  task's runs with one indexed query. */

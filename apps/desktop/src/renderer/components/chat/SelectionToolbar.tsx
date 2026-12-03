@@ -13,7 +13,7 @@
  * any scroll. The rect is a mouseup snapshot, so once anything scrolls the
  * anchor is stale — closing is simpler and calmer than tracking it live.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@renderer/lib/cn.js";
 import { copyText } from "@renderer/lib/clipboard.js";
@@ -99,15 +99,30 @@ export function SelectionToolbar({
   };
 
   const centerX = (state.rect.left + state.rect.right) / 2;
-  const clampedX = Math.min(Math.max(centerX, 64), window.innerWidth - 64);
-  const above = state.rect.top > 44;
+  const [leftPx, setLeftPx] = useState(() =>
+    Math.min(Math.max(centerX, 140), window.innerWidth - 140),
+  );
+
+  // Measure the rendered pill width so the toolbar never clips off the
+  // left/right viewport edges when selecting text near a pane border.
+  useLayoutEffect(() => {
+    const el = barRef.current;
+    if (!el) return;
+    const half = el.offsetWidth / 2;
+    const margin = 8;
+    const minCenter = Math.min(half + margin, window.innerWidth / 2);
+    const maxCenter = Math.max(window.innerWidth - half - margin, window.innerWidth / 2);
+    setLeftPx(Math.min(Math.max(centerX, minCenter), maxCenter));
+  }, [centerX, copied, showAddToChat]);
+
+  const above = state.rect.top > 48;
   const style: React.CSSProperties = {
     position: "fixed",
-    left: clampedX,
+    left: leftPx,
     transform: "translateX(-50%)",
     ...(above
-      ? { top: Math.max(state.rect.top - 36, 6) }
-      : { top: state.rect.bottom + 8 }),
+      ? { top: Math.max(state.rect.top - 40, 8) }
+      : { top: Math.min(state.rect.bottom + 8, window.innerHeight - 44) }),
   };
 
   return createPortal(
@@ -118,52 +133,56 @@ export function SelectionToolbar({
       // reaches for a button — without it the click collapses the selection
       // and the selectionchange close above fires before the click lands.
       onMouseDown={(e) => e.preventDefault()}
-      className="animate-[bookmark-bar-in_120ms_ease-out] z-50 flex items-center gap-0.5 rounded-lg border border-edge bg-surface px-1 py-0.5 shadow-xl"
+      className="animate-[bookmark-bar-in_120ms_ease-out] z-50 flex items-center gap-0.5 rounded-full border border-edge bg-surface/95 p-1 shadow-xl backdrop-blur-md"
     >
       <button
         type="button"
         onClick={() => void handleCopy()}
-        title={copied ? t("chatStream.bookmark.copied") : undefined}
+        title={copied ? t("chatStream.bookmark.copied") : t("chatStream.bookmark.copyTitle")}
         className={cn(
-          "flex items-center gap-1 rounded-md px-1.5 py-1 text-[10px] transition-colors",
-          "text-content-subtle hover:bg-surface-hover hover:text-content-muted",
-          copied && "text-accent",
+          "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors",
+          "text-content-muted hover:bg-surface-hover hover:text-content",
+          copied && "bg-accent/10 text-accent",
         )}
       >
         {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+        <span>{copied ? t("chatStream.bookmark.copied") : t("chatStream.bookmark.copy")}</span>
       </button>
-      <span className="h-3 w-px bg-edge/60" />
+      <span className="h-3.5 w-px shrink-0 bg-edge/60" />
       <button
         type="button"
         onClick={() => onAddBookmark(state)}
         title={t("chatStream.bookmark.add")}
-        className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-warning"
+        className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium text-content-muted transition-colors hover:bg-warning/10 hover:text-warning"
       >
         <IconBookmark size={12} />
+        <span>{t("chatStream.bookmark.shortAdd")}</span>
       </button>
       {showAddToChat && (
         <>
-          <span className="h-3 w-px bg-edge/60" />
+          <span className="h-3.5 w-px shrink-0 bg-edge/60" />
           <button
             type="button"
             onClick={() => onAddToChat(state)}
             title={t("chatStream.bookmark.addToChat")}
-            className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-accent"
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
           >
             <IconQuote size={12} />
+            <span>{t("chatStream.bookmark.shortAddToChat")}</span>
           </button>
         </>
       )}
       {isElectron && (
         <>
-          <span className="h-3 w-px bg-edge/60" />
+          <span className="h-3.5 w-px shrink-0 bg-edge/60" />
           <button
             type="button"
             onClick={() => onAskSideChat(state)}
             title={t("chatStream.bookmark.askSideChat")}
-            className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-accent"
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/12"
           >
             <IconMessages size={12} />
+            <span>{t("chatStream.bookmark.shortAskSideChat")}</span>
           </button>
         </>
       )}

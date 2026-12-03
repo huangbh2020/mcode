@@ -108,6 +108,7 @@ export function ThreePaneLayout({
   onResetBottomTerminal,
 }: Props) {
   const [isDraggingRight, setIsDraggingRight] = useState(false);
+  const [isDraggingBottom, setIsDraggingBottom] = useState(false);
 
   return (
     <>
@@ -161,9 +162,14 @@ export function ThreePaneLayout({
           <div className="min-h-0 flex-1 overflow-hidden">{center}</div>
         </main>
         {/* Bottom terminal card — keep-alive: always rendered, height collapses
-            to 0 when closed so PTYs/scrollback survive. overflow-hidden clips
-            the xterm host at height 0 (xterm FitAddon breaks under a scrolling
-            ancestor, but a fixed-height non-scrolling box is fine). */}
+            to 0 when closed so PTYs/scrollback survive. The outer box owns the
+            150ms height clip transition while the inner card stays pinned to
+            `bottomTerminalHeight` from frame 0, so opening the bar reveals the
+            terminal at its final row count instead of shrinking xterm + ConPTY
+            mid-transition and then regrowing (which pushes scrollback and
+            desyncs PowerShell's cursor row). overflow-hidden clips the xterm
+            host cleanly (xterm FitAddon breaks under a scrolling ancestor, but
+            a fixed-height non-scrolling box is fine). */}
         {bottomTerminal && (
           <>
             {bottomTerminalOpen && onResizeBottomTerminal && (
@@ -173,18 +179,28 @@ export function ThreePaneLayout({
                 className="z-20 -my-[1.5px]"
                 onResize={onResizeBottomTerminal}
                 onDoubleClick={onResetBottomTerminal}
+                onDragStart={() => setIsDraggingBottom(true)}
+                onDragEnd={() => setIsDraggingBottom(false)}
               />
             )}
             <div
               className={cn(
-                "shrink-0 overflow-hidden transition-[height] duration-150 ease-out",
-                bottomTerminalOpen
-                  ? "rounded-xl border border-edge bg-surface"
-                  : "h-0",
+                "shrink-0 overflow-hidden",
+                !isDraggingBottom && "transition-[height] duration-150 ease-out",
+                !bottomTerminalOpen && "h-0",
               )}
               style={bottomTerminalOpen ? { height: bottomTerminalHeight } : undefined}
             >
-              {bottomTerminal}
+              <div
+                className="w-full overflow-hidden rounded-xl border border-edge bg-surface"
+                style={
+                  bottomTerminalHeight !== undefined
+                    ? { height: bottomTerminalHeight }
+                    : { height: "100%" }
+                }
+              >
+                {bottomTerminal}
+              </div>
             </div>
           </>
         )}

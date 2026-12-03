@@ -222,6 +222,9 @@ function migrate(database: Database.Database): void {
   // instead of cascading (the Q&A history is kept).
   addColumnIfMissing(database, "sessions", "kind", "TEXT NOT NULL DEFAULT 'chat'");
   addColumnIfMissing(database, "sessions", "parent_session_id", "TEXT");
+  // Side-chat parent-context marker: 1 when forked from a parent session with
+  // a cloned model transcript (carries parent conversation context).
+  addColumnIfMissing(database, "sessions", "has_parent_context", "INTEGER NOT NULL DEFAULT 0");
   // Isolated-agent-session environment: 'worktree' rows run their turns in a
   // detached git worktree (created on first turn, path backfilled) instead of
   // the project root. 'local' keeps every pre-migration row as-is.

@@ -88,6 +88,12 @@ export const en = {
     "When @-mentioning files, the reference appears as one atomic unit inline in the input box (hover shows the full path; a single Backspace removes the whole reference) instead of a file card above the input. Sent messages keep the reference inline in the text (references not found in the text still show their cards).",
   "settings.general.inlineFileMentionOn": "On",
   "settings.general.inlineFileMentionOff": "Off",
+  "settings.general.quickReplies": "Quick reply bar",
+  "settings.general.quickRepliesDesc":
+    "Show pinned quick-reply pills below the latest assistant message (e.g. \"Looks good, go ahead\", \"Continue\", \"Mostly agree, except: \"). Manage phrases directly from the bar.",
+  "settings.general.quickRepliesOn": "On",
+  "settings.general.quickRepliesOff": "Off",
+  "settings.general.quickRepliesReset": "Reset defaults",
   "settings.general.sectionArchive": "Session auto-archive",
   "settings.general.archiveEnabled": "Auto-archive inactive sessions",
   "settings.general.archiveEnabledDesc":
