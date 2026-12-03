@@ -844,7 +844,20 @@ body {
 .chat-ledger {
   position: relative;
   margin-top: var(--chat-block-gap);
+}
+
+/* 仅结清态需要容器宽度查询（时钟与文件数缩略）；运行态流式长体不套 size containment，
+ * 避免与 LegendList 的 contain: paint 叠层引发滚屏重绘错位。 */
+.chat-ledger[data-phase="done"] {
   container-type: inline-size;
+}
+
+/* 运行态台头提升为单一合成层：内含 transform 动画圆点、CurrentOpTicker 位移层与
+ * background-clip:text 扫光文本，滚屏并发重绘时整行作为原子层同步移动，避免出现
+ * “| / v 与 ● / 命令”上下分离的叠影。 */
+.chat-ledger[data-phase="running"] .chat-ledger-head {
+  transform: translateZ(0);
+  backface-visibility: hidden;
 }
 
 /* 紧凑型胶囊/行内触发器：自适应内容宽度，hover 时柔和浮现底色。 */
@@ -964,6 +977,150 @@ button.chat-ledger-head:hover {
   padding-top: 0;
 }
 
+/* 台头外行：左侧保留自适应宽度的触发器，右侧放「展开全高 / 恢复限高」胶囊。 */
+.chat-ledger-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chat-process-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  border: 1px solid rgb(var(--edge) / 0.75);
+  background: rgb(var(--surface-card) / 0.75);
+  color: rgb(var(--content-subtle));
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.chat-process-toggle:hover {
+  color: rgb(var(--content));
+  border-color: rgb(var(--accent) / 0.45);
+  background: rgb(var(--surface-hover) / 0.5);
+}
+
+.chat-process-toggle[data-active="true"] {
+  color: rgb(var(--accent-strong));
+  border-color: rgb(var(--accent) / 0.45);
+  background: rgb(var(--accent) / 0.12);
+}
+
+/* ── 过程区统一限高滚动视口（Single-Scroll-Surface） ──────────────────────
+ * 运行态限制为 clamp(220px, 38vh, 360px)，完成态手动展开为 clamp(240px, 45vh, 460px)。
+ * 超出后仅此视口承担纵向滚动，子折叠块与 <pre> 取消自身纵向限高，彻底杜绝
+ * 嵌套多滚动条劫持滚轮。 */
+.chat-process-shell {
+  position: relative;
+}
+
+.chat-process-viewport {
+  position: relative;
+}
+
+.chat-process-viewport.is-bounded {
+  max-height: clamp(220px, 38vh, 360px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--content-subtle) / 0.28) transparent;
+}
+
+.chat-process-shell[data-phase="done"] .chat-process-viewport.is-bounded {
+  max-height: clamp(240px, 45vh, 460px);
+}
+
+.chat-process-viewport.is-bounded::-webkit-scrollbar {
+  width: 5px;
+}
+
+.chat-process-viewport.is-bounded::-webkit-scrollbar-thumb {
+  background: rgb(var(--content-subtle) / 0.25);
+  border-radius: 9999px;
+}
+
+.chat-process-viewport.is-bounded:hover::-webkit-scrollbar-thumb {
+  background: rgb(var(--content-subtle) / 0.45);
+}
+
+/* 取消内部子折叠块 / <pre> 的纵向 max-height + overflow-y，杜绝嵌套滚动条；
+ * <pre> 仅保留横向 overflow-x: auto 防止长命令行撑破宽度。 */
+.chat-process-viewport.is-bounded .max-h-40,
+.chat-process-viewport.is-bounded .max-h-60,
+.chat-process-viewport.is-bounded .max-h-64,
+.chat-process-viewport.is-bounded .max-h-72,
+.chat-process-viewport.is-bounded .max-h-80 {
+  max-height: none;
+}
+
+.chat-process-viewport.is-bounded .overflow-y-auto {
+  overflow-y: visible;
+}
+
+.chat-process-viewport.is-bounded .overflow-auto {
+  overflow-x: auto;
+  overflow-y: visible;
+}
+
+/* 上下边缘渐隐遮罩提示还有可滚历史/后续步骤（避开右侧 8px 滚动条轨道）。 */
+.chat-process-shell[data-bounded="true"][data-fade-top="true"]::before,
+.chat-process-shell[data-bounded="true"][data-fade-bottom="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 8px;
+  height: 22px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.chat-process-shell[data-bounded="true"][data-fade-top="true"]::before {
+  top: 0;
+  background: linear-gradient(to bottom, rgb(var(--surface)), rgb(var(--surface) / 0));
+}
+
+.chat-process-shell[data-bounded="true"][data-fade-bottom="true"]::after {
+  bottom: 0;
+  background: linear-gradient(to top, rgb(var(--surface)), rgb(var(--surface) / 0));
+}
+
+/* 回翻历史步骤暂停贴底后，右下角浮出的回底胶囊。 */
+.chat-process-jump {
+  position: absolute;
+  right: 14px;
+  bottom: 8px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  border: 1px solid rgb(var(--accent) / 0.45);
+  background: rgb(var(--surface-card) / 0.94);
+  color: rgb(var(--accent-strong));
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(8px);
+  transition: background-color 0.15s ease, transform 0.15s ease;
+}
+
+.chat-process-jump:hover {
+  background: rgb(var(--surface-hover));
+  transform: translateY(-1px);
+}
+
 /* 步骤前导说明（StepNarration）：模型在操作前输出的意图短语，低对比度、紧凑内联，紧贴操作胶囊 */
 .chat-step-narration {
   font-size: var(--chat-fs-sm);
@@ -1001,6 +1158,7 @@ button.chat-ledger-head:hover {
 }
 
 .chat-fold-inner {
+  min-height: 0;
   overflow: hidden;
   opacity: 1;
   transform: translateY(0);
@@ -2083,66 +2241,132 @@ button.chat-ledger-head:hover {
   height: 0;
 }
 
-/* Skill pills rendered by the editor. The class is applied via the node's
-   HTMLAttributes; this adds the leading sparkles glyph that marks the text
-   as a skill/command reference. Atom nodes are non-editable by nature, so
-   no extra contenteditable suppression is needed. */
-.composer-host .skill-pill::before {
-  content: "✦ ";
-  font-size: 0.8em;
-  opacity: 0.8;
-}
-
-/* Inline skill pills in the message stream (rendered by the Markdown
-   preprocessor). Mirrors the composer's lightweight mark — accent-colored
-   text + sparkles glyph, no fill/border/shadow — so a skill reads the same
-   in both the input and the transcript. The glyph is a real DOM child (not a
-   ::before pseudo-element) so the icon + text are one cohesive inline unit
-   that won't split or fragment. Keep this in sync with the `skill-pill`
-   Tailwind classes in ComposerEditor.tsx. */
-.skill-pill-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.0625rem;
-  vertical-align: baseline;
-  font-size: 0.85em;
-  font-weight: 600;
-  /* accent-strong, not accent: small accent TEXT reads at the 700 stop in
-     light theme (≥4.5:1); dark theme's strong === default. */
-  color: rgb(var(--accent-strong));
-  white-space: nowrap;
-  transition: opacity 0.15s;
-}
-
-.skill-pill-inline:hover {
-  opacity: 0.7;
-}
-
-.skill-pill-inline-glyph {
-  font-size: 0.8em;
-  opacity: 0.8;
-}
-
-/* Inline @-file mention pills in the message stream (issue #22), rendered
-   by the Markdown preprocessor like the skill pill above. A lightweight
-   accent-colored marker — no fill/border — so the `@filename` reference
-   reads as part of the prose while the hover title carries the full path.
-   Keep visually in the same family as the skill pill (accent text, 0.85em,
-   nowrap) so inline annotations stay consistent. */
+/* Inline atomic pills rendered by ComposerEditor (skill / command / @file) and
+   their stream-side counterparts in Markdown.tsx. Each category uses a
+   distinct hue, glyph/prefix, border shape, and typography so skills,
+   built-in commands, and file mentions read apart at a glance while staying
+   compact enough to sit inline on the baseline without inflating line height. */
+.composer-host .skill-pill,
+.composer-host .command-pill,
+.composer-host .file-pill,
+.skill-pill-inline,
+.command-pill-inline,
 .file-pill-inline {
   display: inline-flex;
   align-items: center;
+  gap: 0.2rem;
   vertical-align: baseline;
+  margin: 0 0.08rem;
+  padding: 0.04rem 0.42rem;
   font-size: 0.85em;
-  font-weight: 600;
-  /* accent-strong — same rationale as .skill-pill-inline above. */
-  color: rgb(var(--accent-strong));
+  line-height: 1.35;
   white-space: nowrap;
-  transition: opacity 0.15s;
+  transition: background-color 0.15s, border-color 0.15s, opacity 0.15s;
 }
 
+.composer-host .skill-pill,
+.composer-host .command-pill,
+.composer-host .file-pill {
+  user-select: none;
+  cursor: default;
+}
+
+/* Skill pill: brand sky-blue soft capsule + leading ✦ sparkles glyph. */
+.composer-host .skill-pill,
+.skill-pill-inline {
+  border-radius: 9999px;
+  padding-left: 0.4rem;
+  padding-right: 0.48rem;
+  font-weight: 600;
+  color: rgb(var(--accent-strong));
+  background-color: rgb(var(--accent) / 0.11);
+  border: 1px solid rgb(var(--accent) / 0.28);
+}
+
+.composer-host .skill-pill:hover,
+.skill-pill-inline:hover {
+  background-color: rgb(var(--accent) / 0.18);
+  border-color: rgb(var(--accent) / 0.44);
+}
+
+.composer-host .skill-pill::before {
+  content: "✦";
+  font-size: 0.82em;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+.skill-pill-inline-glyph {
+  font-size: 0.82em;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+/* Built-in command pill: violet monospace keycap badge + leading ⌘ glyph. */
+.composer-host .command-pill,
+.command-pill-inline {
+  border-radius: 0.3125rem;
+  font-family: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 600;
+  color: rgb(var(--info));
+  background-color: rgb(var(--info) / 0.11);
+  border: 1px solid rgb(var(--info) / 0.32);
+  box-shadow: inset 0 -1px 0 rgb(var(--info) / 0.18);
+}
+
+.composer-host .command-pill:hover,
+.command-pill-inline:hover {
+  background-color: rgb(var(--info) / 0.18);
+  border-color: rgb(var(--info) / 0.48);
+}
+
+.composer-host .command-pill::before {
+  content: "⌘";
+  font-size: 0.85em;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+.command-pill-inline-glyph {
+  font-size: 0.85em;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+/* Inline @-file mention pill: emerald rounded tag (the @ prefix marks it). */
+.composer-host .file-pill,
+.file-pill-inline {
+  border-radius: 0.375rem;
+  font-weight: 600;
+  color: rgb(var(--success));
+  background-color: rgb(var(--success) / 0.10);
+  border: 1px solid rgb(var(--success) / 0.28);
+}
+
+.composer-host .file-pill:hover,
 .file-pill-inline:hover {
-  opacity: 0.7;
+  background-color: rgb(var(--success) / 0.16);
+  border-color: rgb(var(--success) / 0.44);
+}
+
+/* Dark theme lift: keep pill fills legible against #333843 composer & user bubbles. */
+.dark .composer-host .skill-pill,
+.dark .skill-pill-inline {
+  background-color: rgb(var(--accent) / 0.14);
+  border-color: rgb(var(--accent) / 0.34);
+}
+
+.dark .composer-host .command-pill,
+.dark .command-pill-inline {
+  background-color: rgb(var(--info) / 0.14);
+  border-color: rgb(var(--info) / 0.36);
+  box-shadow: inset 0 -1px 0 rgb(var(--info) / 0.24);
+}
+
+.dark .composer-host .file-pill,
+.dark .file-pill-inline {
+  background-color: rgb(var(--success) / 0.13);
+  border-color: rgb(var(--success) / 0.34);
 }
 
 /* ───────────── Mobile focus-zoom guard ─────────────

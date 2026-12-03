@@ -30,6 +30,7 @@ import { fileHrefToPath, isAbsolutePath, isLocalFileHref, splitLocalHrefFragment
 import { FILE_PATH_LINK_CLASS, rehypePathInline } from "@renderer/lib/markdownPathLinks.js";
 import { FILE_CITATION_CLASS, rehypeFileCitations } from "@renderer/lib/markdownFileCitations.js";
 import { fileCitationLocation, preprocessFileCitations, type FileCitation } from "@renderer/lib/fileCitation.js";
+import { BUILT_IN_COMMANDS } from "@renderer/lib/slashCommands.js";
 import { basename, resolveRelativePath } from "@renderer/lib/path.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { api } from "@renderer/lib/api.js";
@@ -282,10 +283,13 @@ function isCodeElement(node: HastNode): boolean {
   return node.type === "element" && (node.tagName === "code" || node.tagName === "pre");
 }
 
+const BUILT_IN_COMMAND_NAMES = new Set(BUILT_IN_COMMANDS.map((c) => c.name));
+
 /** Split a text value by skill/command references, producing an array of
  *  text nodes and styled span elements that mirror the composer's skill
- *  pill (✦ glyph + /name in accent color). Returns [] when nothing matched,
- *  so the caller can keep the original node untouched. */
+ *  pill (`✦ /name` in accent color) and command pill (`⌘ /name` in violet
+ *  monospace). Returns [] when nothing matched, so the caller can keep the
+ *  original node untouched. */
 function transformTextBySkills(value: string, skillRe: RegExp): HastNode[] {
   skillRe.lastIndex = 0;
   const nodes: HastNode[] = [];
@@ -297,16 +301,23 @@ function transformTextBySkills(value: string, skillRe: RegExp): HastNode[] {
     if (start > last) {
       nodes.push({ type: "text", value: value.slice(last, start) });
     }
+    const isCommand = BUILT_IN_COMMAND_NAMES.has(name);
     nodes.push({
       type: "element",
       tagName: "span",
-      properties: { className: ["skill-pill-inline"], title: `Skill: /${name}` },
+      properties: {
+        className: [isCommand ? "command-pill-inline" : "skill-pill-inline"],
+        title: isCommand ? `/${name}` : `Skill: /${name}`,
+      },
       children: [
         {
           type: "element",
           tagName: "span",
-          properties: { className: ["skill-pill-inline-glyph"], ariaHidden: true },
-          children: [{ type: "text", value: "✦" }],
+          properties: {
+            className: [isCommand ? "command-pill-inline-glyph" : "skill-pill-inline-glyph"],
+            ariaHidden: true,
+          },
+          children: [{ type: "text", value: isCommand ? "⌘" : "✦" }],
         },
         { type: "text", value: `/${name}` },
       ],

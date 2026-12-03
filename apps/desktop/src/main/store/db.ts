@@ -176,6 +176,14 @@ function migrate(database: Database.Database): void {
       updated_at      INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_automations_next_run ON automations(next_run_at);
+
+    CREATE TABLE IF NOT EXISTS external_artifacts (
+      session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      path        TEXT NOT NULL,
+      updated_at  INTEGER NOT NULL,
+      PRIMARY KEY (session_id, path)
+    );
+    CREATE INDEX IF NOT EXISTS idx_external_artifacts_updated ON external_artifacts(updated_at DESC);
   `);
   // Backward-compatible column adds for dbs created before these columns
   // existed (CREATE TABLE IF NOT EXISTS won't alter an existing table).

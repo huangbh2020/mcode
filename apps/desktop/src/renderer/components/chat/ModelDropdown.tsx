@@ -20,6 +20,8 @@ import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import { useNarrowViewport } from "@renderer/hooks/useNarrowViewport.js";
 import { resolveEffortLevels } from "@renderer/lib/thinkingLevels.js";
+import { modelInitial } from "@renderer/lib/modelAvatar.js";
+import { ModelAvatar } from "./ModelAvatar.js";
 import { EFFORT_HINT_KEYS } from "./EffortPermissionControl.js";
 import { AntigravityAccountDialog } from "./AntigravityAccountDialog.js";
 import type { ThinkingLevelOption } from "@contracts/provider";
@@ -910,7 +912,15 @@ export function ModelDropdown({
           )}
           style={!stacked && unselected ? { color: "rgb(var(--accent))" } : undefined}
           ref={triggerRef}
-          title={unselected && noConfiguredModels ? t("chat.model.notConfigured") : t("chat.model.selectTitle")}
+          title={
+            unselected && noConfiguredModels
+              ? t("chat.model.notConfigured")
+              : !agyLoading && !unselected
+                ? showEffort
+                  ? `${chipLabel} · ${effortLabel}`
+                  : chipLabel
+                : t("chat.model.selectTitle")
+          }
         >
           {stacked ? (
             <>
@@ -933,6 +943,12 @@ export function ModelDropdown({
             <>
               {agyLoading ? (
                 <IconLoader2 size={13} className="shrink-0 animate-spin opacity-80" />
+              ) : !unselected && modelInitial(chipLabel) ? (
+                <ModelAvatar
+                  model={chipLabel}
+                  decorative
+                  className="h-[15px] w-[15px] rounded-[4px] text-[9.5px]"
+                />
               ) : (
                 <IconCpu size={13} className="shrink-0 opacity-80" />
               )}

@@ -143,6 +143,13 @@ export const en = {
   "ide.editor.gotoFailed": "{kind} search failed",
   "ide.editor.externalChanged": "File changed on disk",
   "ide.editor.reloadFromDisk": "Reload",
+  "ide.editor.externalReadOnly": "External · Read-only",
+  "ide.editor.externalReadOnlyHint": "This file is outside the project directory and opened as read-only",
+  "ide.editor.copyToProject": "Copy to project",
+  "ide.editor.copyToProjectHint": "Copy this file into the active project root and open it",
+  "ide.editor.copiedToProject": "Copied to project",
+  "ide.editor.copyToProjectFailed": "Failed to copy to project",
+  "ide.editor.openInBrowserHint": "Open preview in the built-in browser",
 
   /* ── search dialog ── */
   "ide.search.modeNameHint": "Current: file name search — click to switch to content search",

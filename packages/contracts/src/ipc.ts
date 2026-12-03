@@ -2362,6 +2362,15 @@ export const FileIsViewableSchema = z.object({
 });
 export type FileIsViewableInput = z.infer<typeof FileIsViewableSchema>;
 
+/** Resolve a chat-referenced path token (absolute path, `~/...`, `file:///...`,
+ *  relative suffix, or bare filename) against readable external artifacts
+ *  when in-project resolution found nothing. */
+export const FileResolveExternalSchema = z.object({
+  token: z.string(),
+  sessionId: z.string().optional(),
+});
+export type FileResolveExternalInput = z.infer<typeof FileResolveExternalSchema>;
+
 /** Open the OS file dialog for image selection and return the files as base64.
  *  Main reads the files itself (the renderer can't read arbitrary paths under
  *  contextIsolation). A user-driven dialog is explicit consent, so no
@@ -5458,6 +5467,11 @@ export interface RpcMap {
   /** Pure containment check (no disk access): is the path inside a known
    *  project root or session worktree — i.e. would the read guards admit it? */
   "file.isViewable": (input: FileIsViewableInput) => Promise<{ viewable: boolean }>;
+  /** Resolve a token against readable external artifacts (session-written
+   *  external files or managed artifact directories). */
+  "file.resolveExternal": (
+    input: FileResolveExternalInput,
+  ) => Promise<{ path: string | null; candidates: string[] }>;
   /** OS dialog image picker → base64 images (composer 图片 button). */
   "file.pickImages": (input: PickImagesInput) => Promise<{ images: PickedImage[]; skipped: string[] }>;
   /** Persist a clipboard-pasted external file to a temp path (composer paste). */
@@ -5476,7 +5490,7 @@ export interface RpcMap {
   "file.delete": (input: FileDeleteInput) => Promise<{ ok: boolean }>;
   /** Rename a file or directory in place, scoped to a project root. */
   "file.rename": (input: FileRenameInput) => Promise<{ ok: boolean }>;
-  "file.copy": (input: FileCopyInput) => Promise<{ ok: boolean }>;
+  "file.copy": (input: FileCopyInput) => Promise<{ ok: boolean; destPath?: string }>;
   /** Grep file contents under a project root (line-level matches). */
   "file.grep": (input: FileGrepInput) => Promise<FileGrepResult>;
   /** ripgrep availability snapshot (drives the search-dialog install banner). */
@@ -6068,6 +6082,8 @@ export const IPC = {
   FILE_READ_PDFJS_ASSET: "file:readPdfjsAsset",
   // Path containment check (project/worktree membership, no disk access)
   FILE_IS_VIEWABLE: "file:isViewable",
+  // External generated-file resolution (session artifacts / managed dirs)
+  FILE_RESOLVE_EXTERNAL: "file:resolveExternal",
   // OS dialog image picker → base64 images (composer 图片 button)
   FILE_PICK_IMAGES: "file:pickImages",
   // Clipboard-pasted external file → temp path (composer paste)

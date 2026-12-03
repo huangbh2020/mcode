@@ -103,8 +103,8 @@ const PATH_TOKEN_RE = new RegExp(
     String.raw`/(?:[A-Za-z0-9._\-]+/){1,}[A-Za-z0-9._\-]+`,
     // 2) Windows absolute path: drive letter + colon + (back|fwd) slashes
     String.raw`[A-Za-z]:[\\/][^\\/\s][^\s"'\`<>()[\]{}。，、；：!?,；）】》」』)\]]*`,
-    // 3) Relative path with a slash and a trailing extension: ./x/y.z, x/y.z
-    String.raw`(?:\.{0,2}/)?[A-Za-z0-9._\-]+(?:[\\/][A-Za-z0-9._\-]+)+\.[A-Za-z0-9._\-]+`,
+    // 3) Relative path with a slash and a trailing extension: ./x/y.z, x/y.z, ~/x/y.z
+    String.raw`(?:\.{0,2}/|~/)?[A-Za-z0-9._\-]+(?:[\\/][A-Za-z0-9._\-]+)+\.[A-Za-z0-9._\-]+`,
     // 4) Bare filename with a recognised extension: FileEditor.tsx
     String.raw`[A-Za-z0-9._\-]+\.[A-Za-z0-9._\-]+`,
   ].join("|"),
@@ -157,10 +157,15 @@ function knownWorkspaceRoots(): string[] {
 }
 
 /** True if `absPath` is contained by one of the known project/worktree roots. */
-function isUnderKnownProject(absPath: string): boolean {
-  const norm = absPath.replace(/\\/g, "/");
+export function isUnderKnownProject(absPath: string): boolean {
+  const ci = typeof navigator !== "undefined" && /win|mac/i.test(navigator.platform);
+  const normalize = (p: string) => {
+    const s = p.replace(/\\/g, "/").replace(/\/+$/, "");
+    return ci ? s.toLowerCase() : s;
+  };
+  const norm = normalize(absPath);
   for (const root of knownWorkspaceRoots()) {
-    const r = root.replace(/\\/g, "/").replace(/\/+$/, "");
+    const r = normalize(root);
     if (!r) continue;
     if (norm === r || norm.startsWith(r + "/")) return true;
   }
@@ -270,20 +275,47 @@ export function splitLocalHrefFragment(
 export async function resolveFilePathToken(
   token: string,
   projectPath: string | null | undefined,
+  sessionId?: string | null,
 ): Promise<ResolvedCandidate[]> {
   const clean = token.trim().replace(/^["'`]|["'`]$/g, "");
   if (!clean) return [];
+  const effectiveSessionId = sessionId ?? useSessionStore.getState().activeSessionId ?? undefined;
+
+  const tryResolveExternal = async (): Promise<ResolvedCandidate[]> => {
+    try {
+      const ext = await api.file.resolveExternal({
+        token: clean,
+        sessionId: effectiveSessionId,
+      });
+      if (ext.path) {
+        return [{ path: ext.path, relativePath: ext.path }];
+      }
+      if (ext.candidates.length > 0) {
+        return ext.candidates.map((p) => ({ path: p, relativePath: p }));
+      }
+    } catch {
+      // transport unavailable (web shell / IPC hiccup)
+    }
+    return [];
+  };
 
   // 0) Authoritative main-side resolution — the same pipeline the terminal
   //    panel uses for printed paths: exact stat for path-shaped tokens plus a
   //    bounded same-basename walk for bare names, so `index.ts` resolves
   //    straight to the only `index.ts` (open immediately) or yields the full
   //    candidate list for the picker, never a substring-ranked guess.
-  if (projectPath) {
+  if (projectPath && !clean.startsWith("~/")) {
     try {
       const r = await api.terminal.resolvePath({ projectPath, path: clean });
       if (r.path) {
-        return [{ path: r.path, relativePath: relativeOrSelf(r.path, projectPath) }];
+        if (isUnderKnownProject(r.path)) {
+          return [{ path: r.path, relativePath: relativeOrSelf(r.path, projectPath) }];
+        }
+        // Outside known projects: only accept if main's external read guard admits it.
+        const { viewable } = await api.file.isViewable({ filePath: r.path }).catch(() => ({ viewable: false }));
+        if (viewable) {
+          return [{ path: r.path, relativePath: r.path }];
+        }
       }
       if (r.candidates.length > 0) {
         return r.candidates.map((p) => ({ path: p, relativePath: relativeOrSelf(p, projectPath) }));
@@ -293,16 +325,19 @@ export async function resolveFilePathToken(
     }
   }
 
-  // 1) Absolute path.
-  if (isAbsolutePath(clean)) {
+  // 1) Absolute path or ~/ home-relative path.
+  if (isAbsolutePath(clean) || clean.startsWith("~/")) {
     if (isUnderKnownProject(clean)) {
       return [{ path: clean, relativePath: relativeOrSelf(clean, projectPath) }];
     }
-    // Absolute but not under a known project — can't open it.
-    return [];
+    // Outside known projects — check readable external artifacts / managed dirs.
+    return tryResolveExternal();
   }
 
-  if (!projectPath) return []; // relative token without a root — give up
+  if (!projectPath) {
+    // Relative/bare token without a project root — check session external artifacts.
+    return tryResolveExternal();
+  }
 
   const norm = normalizeRel(clean);
 
@@ -332,7 +367,12 @@ export async function resolveFilePathToken(
   }
 
   // 3) Ambiguous / partial path: rank search results by relevance.
-  return resolveAmbiguous(clean, projectPath);
+  const projectHits = await resolveAmbiguous(clean, projectPath);
+  if (projectHits.length > 0) return projectHits;
+
+  // 4) Fallback: match against session external artifacts (e.g. a bare filename
+  //    like `process-scroll-design.html` written outside the project root).
+  return tryResolveExternal();
 }
 
 /** Substring-search and rank candidates for a partial path token. */

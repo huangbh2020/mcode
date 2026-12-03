@@ -37,6 +37,7 @@ import { isBrowserNavigationPreapproved } from "./domainGate.js";
 import { chromeRelayCommand, chromeRelayStatus } from "@main/browser/chromeRelay.js";
 import { log } from "@main/lib/logger.js";
 import { registerImageArtifact } from "@main/lib/imageArtifacts.js";
+import { registerExternalArtifact } from "@main/lib/externalArtifacts.js";
 import { SettingRepo } from "@main/store/repositories.js";
 import {
   BROWSER_SCREENSHOT_DIR_SETTING_KEY,
@@ -149,6 +150,7 @@ export function saveScreenshotToDisk(
     // Content-addressed, so it also covers the Claude path, where the image
     // block's toolCallId is the SDK's tool_use id (not the one we were handed).
     registerImageArtifact(data, filePath);
+    registerExternalArtifact(filePath, opts.sessionId);
     log.info(`browser screenshot saved: ${filePath}`);
     return filePath;
   } catch (err) {
@@ -187,6 +189,7 @@ export function savePdfToDisk(
     mkdirSync(dir, { recursive: true });
     const filePath = join(dir, safeName.replace(/[^\w.\-\u4e00-\u9fff ]/g, "_"));
     writeFileSync(filePath, Buffer.from(data, "base64"));
+    registerExternalArtifact(filePath, opts.sessionId);
     log.info(`browser pdf saved: ${filePath}`);
     return filePath;
   } catch (err) {

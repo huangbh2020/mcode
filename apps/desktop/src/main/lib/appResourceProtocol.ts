@@ -27,7 +27,7 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { extname } from "node:path";
 import { Readable } from "node:stream";
-import { findContainingWorkspaceRoot, isPasteTempPath } from "@main/lib/pathGuard.js";
+import { isViewablePath } from "@main/lib/externalArtifacts.js";
 import { log } from "@main/lib/logger.js";
 
 export const APP_RESOURCE_SCHEME = "app-resource";
@@ -82,8 +82,7 @@ export function initAppResourceProtocol(): void {
       return refuse(400, `malformed app-resource URL: ${request.url}`);
     }
 
-    const root = findContainingWorkspaceRoot(filePath);
-    if (!root && !isPasteTempPath(filePath)) {
+    if (!isViewablePath(filePath)) {
       return refuse(403, `path outside any workspace root: ${filePath}`);
     }
 

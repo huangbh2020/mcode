@@ -1,4 +1,16 @@
-import { memo, lazy, Suspense, useState, useMemo, useEffect, useRef, useDeferredValue, type ReactNode, type ComponentType } from "react";
+import {
+  memo,
+  lazy,
+  Suspense,
+  useState,
+  useMemo,
+  useEffect,
+  useRef,
+  useCallback,
+  useDeferredValue,
+  type ReactNode,
+  type ComponentType,
+} from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n, translate, type MessageId } from "@renderer/lib/i18n/index.js";
@@ -28,6 +40,9 @@ import {
   IconListDetails,
   IconCopy,
   IconCheck,
+  IconArrowDown,
+  IconMaximize,
+  IconMinimize,
 } from "@renderer/lib/icons.js";
 import { useNow } from "@renderer/hooks/useNow.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
@@ -278,7 +293,7 @@ function holdPositionOnToggle(btn: HTMLButtonElement) {
       let el: HTMLElement | null = btn.parentElement;
       while (el) {
         const style = getComputedStyle(el);
-        if (/(auto|scroll)/.test(style.overflowY)) {
+        if (/(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight) {
           el.scrollTop += delta;
           break;
         }
@@ -1278,6 +1293,166 @@ function markCompletionFoldPlayed(turnMeta?: TurnMeta): void {
  *    process data render the panel too (header only; ChatPane no longer
  *    falls back to a bare TurnStatRow, so every completed turn keeps the same
  *    process-card surface it had while streaming). */
+/** Compact header pill toggling between bounded internal-scroll height and full
+ *  unclamped height for the process area. */
+export function ProcessHeightToggle({
+  fullHeight,
+  onToggle,
+}: {
+  fullHeight: boolean;
+  onToggle: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      data-active={fullHeight ? "true" : "false"}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+      className="chat-process-toggle"
+      title={t(fullHeight ? "chatStream.process.collapseHeight" : "chatStream.process.expandAll")}
+    >
+      {fullHeight ? <IconMinimize size={11} /> : <IconMaximize size={11} />}
+      <span>{t(fullHeight ? "chatStream.process.collapseHeight" : "chatStream.process.expandAll")}</span>
+    </button>
+  );
+}
+
+/** Single-scroll-surface viewport for procedural steps (thinking + tool runs).
+ *  Caps height when `bounded` is true and suppresses inner vertical scrollbars
+ *  via CSS (`.chat-process-viewport.is-bounded`), keeping one unified vertical
+ *  scrollbar with top/bottom scroll-fade cues and sticky-bottom auto-follow
+ *  during live turns. */
+export function ProcessViewport({
+  bounded,
+  phase,
+  autoFollow = false,
+  followKey,
+  stepCount = 0,
+  onOverflowChange,
+  children,
+}: {
+  bounded: boolean;
+  phase: "running" | "done";
+  autoFollow?: boolean;
+  followKey?: string | number;
+  stepCount?: number;
+  onOverflowChange?: (overflowing: boolean) => void;
+  children: ReactNode;
+}) {
+  const { t } = useI18n();
+  const shellRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const autoFollowRef = useRef(true);
+  const lastOverflowRef = useRef(false);
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+
+  useEffect(() => {
+    if (autoFollow) autoFollowRef.current = true;
+  }, [autoFollow, phase]);
+
+  const syncIndicators = useCallback(() => {
+    const el = viewportRef.current;
+    const shell = shellRef.current;
+    if (!el || !shell) return;
+    if (!bounded) {
+      shell.dataset.fadeTop = "false";
+      shell.dataset.fadeBottom = "false";
+      setShowJumpLatest(false);
+      return;
+    }
+    const canScroll = el.scrollHeight > el.clientHeight + 4;
+    if (lastOverflowRef.current !== canScroll) {
+      lastOverflowRef.current = canScroll;
+      onOverflowChange?.(canScroll);
+    }
+    const nearTop = el.scrollTop <= 6;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
+    shell.dataset.fadeTop = canScroll && !nearTop ? "true" : "false";
+    shell.dataset.fadeBottom = canScroll && !nearBottom ? "true" : "false";
+    setShowJumpLatest(Boolean(autoFollow && canScroll && !nearBottom));
+  }, [autoFollow, bounded, onOverflowChange]);
+
+  const handleScroll = useCallback(() => {
+    const el = viewportRef.current;
+    if (!el || !bounded) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
+    autoFollowRef.current = nearBottom;
+    syncIndicators();
+  }, [bounded, syncIndicators]);
+
+  useEffect(() => {
+    const contentEl = contentRef.current;
+    const vpEl = viewportRef.current;
+    if (!contentEl || !vpEl) return;
+    syncIndicators();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      syncIndicators();
+    });
+    ro.observe(contentEl);
+    ro.observe(vpEl);
+    return () => ro.disconnect();
+  }, [syncIndicators, bounded]);
+
+  useEffect(() => {
+    if (!bounded || !autoFollow || !autoFollowRef.current) return;
+    const el = viewportRef.current;
+    if (!el) return;
+    const raf = requestAnimationFrame(() => {
+      if (viewportRef.current && autoFollowRef.current) {
+        viewportRef.current.scrollTop = viewportRef.current.scrollHeight;
+        syncIndicators();
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [bounded, autoFollow, followKey, syncIndicators]);
+
+  const jumpToLatest = useCallback(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    autoFollowRef.current = true;
+    setShowJumpLatest(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, []);
+
+  return (
+    <div
+      ref={shellRef}
+      className="chat-process-shell"
+      data-bounded={bounded ? "true" : "false"}
+      data-phase={phase}
+      data-fade-top="false"
+      data-fade-bottom="false"
+    >
+      <div
+        ref={viewportRef}
+        onScroll={handleScroll}
+        className={cn("chat-process-viewport", bounded && "is-bounded")}
+      >
+        <div ref={contentRef}>{children}</div>
+      </div>
+      {showJumpLatest && (
+        <button
+          type="button"
+          onClick={jumpToLatest}
+          className="chat-process-jump"
+        >
+          <IconArrowDown size={12} />
+          <span>
+            {stepCount > 0
+              ? t("chatStream.process.jumpLatestStep", { n: stepCount })
+              : t("chatStream.process.jumpLatest")}
+          </span>
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function TurnPanel({
   blocks,
   beforeMap,
@@ -1358,6 +1533,8 @@ export function TurnPanel({
   // lands collapsed instead of re-expanding the already-finished process
   // surface.
   const [open, setOpen] = useState(justCompleted || (!completed && turnActive));
+  const [fullHeight, setFullHeight] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
 
   // UNMOUNT THE BODY WHEN COLLAPSED.
   //
@@ -1504,59 +1681,78 @@ export function TurnPanel({
         data-open={open ? "true" : "false"}
         data-empty={!hasProcess || undefined}
       >
-      <button
-        type="button"
-        disabled={!hasProcess}
-        onClick={(e) => {
-          if (!hasProcess) return;
-          onToggleCollapse?.();
-          toggleHoldPosition(e, setOpen);
-        }}
-        className="chat-ledger-head"
-      >
-        {running ? (
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="chat-ledger-dot" aria-hidden />
-            <span className="chat-ledger-live shimmer-text">
-              {liveStepCount > 0
-                ? t("chatStream.liveStepProgress", { n: liveStepCount })
-                : t("chatStream.ledgerRunning")}
+      <div className="chat-ledger-head-row">
+        <button
+          type="button"
+          disabled={!hasProcess}
+          onClick={(e) => {
+            if (!hasProcess) return;
+            onToggleCollapse?.();
+            toggleHoldPosition(e, setOpen);
+          }}
+          className="chat-ledger-head"
+        >
+          {running ? (
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="chat-ledger-dot" aria-hidden />
+              <span className="chat-ledger-live shimmer-text">
+                {liveStepCount > 0
+                  ? t("chatStream.liveStepProgress", { n: liveStepCount })
+                  : t("chatStream.ledgerRunning")}
+              </span>
+              <CurrentOpTicker op={runningTool} turnActive />
             </span>
-            <CurrentOpTicker op={runningTool} turnActive />
-          </span>
-        ) : (
-          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-            {hasProcess ? (
-              <IconListDetails size={13} className="shrink-0 text-content-subtle/80" />
-            ) : (
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-content-subtle/50" aria-hidden />
-            )}
-            <span className="font-medium text-content-muted">{doneSummaryText}</span>
-            {!!stats?.files && stats.files > 0 && (
-              <>
-                <span className="opacity-50">·</span>
-                <span className="chat-ledger-files-long text-content-subtle">
-                  {t("chatStream.filesChanged", { n: stats.files })}
-                </span>
-                <span className="chat-ledger-files-short text-content-subtle">
-                  {t("chatStream.filesChangedShort", { n: stats.files })}
-                </span>
-              </>
-            )}
-            {!!stats?.adds && stats.adds > 0 && (
-              <span className="font-semibold text-success">+{stats.adds}</span>
-            )}
-            {!!stats?.dels && stats.dels > 0 && (
-              <span className="font-semibold text-danger">−{stats.dels}</span>
-            )}
-          </span>
+          ) : (
+            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              {hasProcess ? (
+                <IconListDetails size={13} className="shrink-0 text-content-subtle/80" />
+              ) : (
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-content-subtle/50" aria-hidden />
+              )}
+              <span className="font-medium text-content-muted">{doneSummaryText}</span>
+              {!!stats?.files && stats.files > 0 && (
+                <>
+                  <span className="opacity-50">·</span>
+                  <span className="chat-ledger-files-long text-content-subtle">
+                    {t("chatStream.filesChanged", { n: stats.files })}
+                  </span>
+                  <span className="chat-ledger-files-short text-content-subtle">
+                    {t("chatStream.filesChangedShort", { n: stats.files })}
+                  </span>
+                </>
+              )}
+              {!!stats?.adds && stats.adds > 0 && (
+                <span className="font-semibold text-success">+{stats.adds}</span>
+              )}
+              {!!stats?.dels && stats.dels > 0 && (
+                <span className="font-semibold text-danger">−{stats.dels}</span>
+              )}
+            </span>
+          )}
+          {hasProcess && <Chevron open={open} className="shrink-0" />}
+        </button>
+        {hasProcess && open && (overflowing || fullHeight) && (
+          <ProcessHeightToggle
+            fullHeight={fullHeight}
+            onToggle={() => {
+              onToggleCollapse?.();
+              setFullHeight((v) => !v);
+            }}
+          />
         )}
-        {hasProcess && <Chevron open={open} className="shrink-0" />}
-      </button>
+      </div>
       {hasProcess && bodyMounted && (
       <div className="chat-fold" data-open={open ? "true" : "false"}>
         <div className="chat-fold-inner">
           <div className="chat-ledger-body">
+            <ProcessViewport
+              bounded={!fullHeight}
+              phase={completed ? "done" : "running"}
+              autoFollow={!completed}
+              followKey={blocks.length}
+              stepCount={liveStepCount}
+              onOverflowChange={setOverflowing}
+            >
             <div className="ml-[7px] border-l-[1.5px] border-edge/55 pl-4 space-y-1 py-1">
               {(() => {
                 const segments = groupBlocks(blocks);
@@ -1625,6 +1821,7 @@ export function TurnPanel({
                 });
               })()}
             </div>
+            </ProcessViewport>
           </div>
         </div>
       </div>

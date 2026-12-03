@@ -341,6 +341,9 @@ const api = {
     /** Path containment check (no disk access): attachment card click-to-view. */
     isViewable: ((input) =>
       ipcRenderer.invoke(IPC.FILE_IS_VIEWABLE, input)) as RpcMap["file.isViewable"],
+    /** Resolve a path/filename against readable external artifacts. */
+    resolveExternal: ((input) =>
+      ipcRenderer.invoke(IPC.FILE_RESOLVE_EXTERNAL, input)) as RpcMap["file.resolveExternal"],
     /** OS dialog image picker → base64 images (composer 图片 button). */
     pickImages: ((input) =>
       ipcRenderer.invoke(IPC.FILE_PICK_IMAGES, input)) as RpcMap["file.pickImages"],

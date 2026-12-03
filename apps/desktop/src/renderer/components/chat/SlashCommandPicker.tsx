@@ -200,16 +200,18 @@ export function SlashCommandPicker({
       <div className="flex items-stretch border-b border-edge">
         <TabButton
           active={activeTab === "skill"}
+          tone="accent"
           onClick={() => setActiveTab("skill")}
-          icon={<IconSparkles size={12} className="shrink-0 opacity-70" />}
+          icon={<IconSparkles size={12} className={cn("shrink-0", activeTab === "skill" ? "text-accent-strong" : "opacity-70")} />}
           label="Skill"
           count={skillCmds.length}
         />
         {showBuiltIns && (
           <TabButton
             active={activeTab === "command"}
+            tone="info"
             onClick={() => setActiveTab("command")}
-            icon={<IconCommand size={12} className="shrink-0 opacity-70" />}
+            icon={<IconCommand size={12} className={cn("shrink-0", activeTab === "command" ? "text-info" : "opacity-70")} />}
             label={t("chat.slash.tabCommands")}
             count={builtinCmds.length}
           />
@@ -245,17 +247,19 @@ export function SlashCommandPicker({
                 className={cn(
                   "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
                   isActive
-                    ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
+                    ? isBuiltin
+                      ? "bg-info/15 text-content ring-1 ring-inset ring-info/40"
+                      : "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
                     : "text-content hover:bg-surface-hover",
                 )}
               >
                 {isBuiltin ? (
-                  <IconCommand size={14} className="shrink-0 text-content-muted" />
+                  <IconCommand size={14} className="shrink-0 text-info" />
                 ) : (
-                  <IconSparkles size={14} className="shrink-0 text-content-muted" />
+                  <IconSparkles size={14} className="shrink-0 text-accent-strong" />
                 )}
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">
+                  <span className={cn("block truncate font-medium", isBuiltin && "font-mono")}>
                     /{name}
                     {argumentHint ? (
                       <span className="ml-0.5 text-[10px] text-content-subtle">{argumentHint}</span>
@@ -265,7 +269,14 @@ export function SlashCommandPicker({
                     {description || t("chat.slash.noDescription")}
                   </span>
                 </span>
-                <span className="shrink-0 text-[10px] text-content-subtle">
+                <span
+                  className={cn(
+                    "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium",
+                    isBuiltin
+                      ? "bg-info/10 text-info"
+                      : "bg-accent/10 text-accent-strong",
+                  )}
+                >
                   {isBuiltin
                     ? t("chat.slash.builtin")
                     : (entry as SkillInfo).source === "project"
@@ -304,12 +315,14 @@ export function SlashCommandPicker({
 /** A single tab button in the picker header. */
 function TabButton({
   active,
+  tone,
   onClick,
   icon,
   label,
   count,
 }: {
   active: boolean;
+  tone: "accent" | "info";
   onClick: () => void;
   icon: React.ReactNode;
   label: string;
@@ -322,7 +335,9 @@ function TabButton({
       className={cn(
         "flex flex-1 items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] transition-colors",
         active
-          ? "border-b-2 border-accent text-content"
+          ? tone === "info"
+            ? "border-b-2 border-info text-content"
+            : "border-b-2 border-accent text-content"
           : "border-b-2 border-transparent text-content-muted hover:text-content",
       )}
     >

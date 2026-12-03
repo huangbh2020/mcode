@@ -38,12 +38,13 @@ export function modelDisplayName(model: string | undefined | null): string | nul
   return name || null;
 }
 
-/** The avatar glyph: the first alphanumeric character of the model's name,
- *  uppercased (`deepseek-flash` → "D", `_sonnet` → "S"). Null when the name has
- *  no alphanumeric character — a meaningless glyph is worse than none. */
+/** The avatar glyph: the first alphanumeric/letter character of the model's name,
+ *  uppercased (`deepseek-flash` → "D", `_sonnet` → "S", `千问3` → "千"). Null
+ *  when the name has no letter or digit — a meaningless glyph is worse than
+ *  none. */
 export function modelInitial(model: string | undefined | null): string | null {
   const name = modelDisplayName(model);
   if (!name) return null;
-  const letter = name.match(/[a-z0-9]/i)?.[0];
+  const letter = name.match(/[\p{L}\p{N}]/u)?.[0];
   return letter ? letter.toUpperCase() : null;
 }

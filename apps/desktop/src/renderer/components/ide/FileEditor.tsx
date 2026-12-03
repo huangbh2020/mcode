@@ -28,8 +28,15 @@ import {
   IconChevronRight,
   IconArrowUp,
   IconArrowDown,
+  IconWorld,
+  IconFolderOpen,
+  IconFileImport,
+  IconExternalLink,
+  IconLock,
 } from "@renderer/lib/icons.js";
 import { appResourceUrl } from "@renderer/lib/appResource.js";
+import { localPathToFileUrl } from "@renderer/lib/browserUrl.js";
+import { isUnderKnownProject } from "@renderer/lib/fileLink.js";
 import { Menu } from "@base-ui/react/menu";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { Markdown } from "../chat/Markdown.js";
@@ -175,6 +182,8 @@ export function FileEditor({
   const video = isVideo(filePath);
   const pdf = isPdf(filePath);
   const unsupported = isUnsupported(filePath);
+  const html = isHtml(filePath);
+  const isExternal = !isUnderKnownProject(filePath);
 
   return (
     <div data-file-editor="true" className="flex h-full flex-col">
@@ -182,7 +191,7 @@ export function FileEditor({
         filePath={filePath}
         projectPath={projectPath}
         mode={effectiveMode}
-        canDiff={diffBefore != null && !historyOnly}
+        canDiff={diffBefore != null && !historyOnly && !isExternal}
         onToggleMode={() => setViewMode(filePath, effectiveMode === "edit" ? "diff" : "edit")}
         onOpenDiff={() => setViewMode(filePath, "diff")}
         isMarkdown={markdown}
@@ -190,6 +199,8 @@ export function FileEditor({
         isVideo={video}
         isPdf={pdf}
         isUnsupported={unsupported}
+        isHtml={html}
+        isExternal={isExternal}
         onSelectViewMode={(m) => setViewMode(filePath, m)}
         diffStats={diffStats}
         diffNavRef={diffNavRef}
@@ -230,7 +241,7 @@ export function FileEditor({
             />
           )
         ) : (
-          <EditPane filePath={filePath} projectPath={projectPath} />
+          <EditPane filePath={filePath} projectPath={projectPath} isExternal={isExternal} />
         )}
       </div>
     </div>
@@ -254,6 +265,8 @@ function EditorToolbar({
   isVideo,
   isPdf,
   isUnsupported,
+  isHtml,
+  isExternal,
   onSelectViewMode,
   diffStats,
   diffNavRef,
@@ -271,6 +284,8 @@ function EditorToolbar({
   isVideo: boolean;
   isPdf: boolean;
   isUnsupported: boolean;
+  isHtml: boolean;
+  isExternal: boolean;
   onSelectViewMode: (mode: "edit" | "preview") => void;
   /** Diff-hunk position + total, reported live by DiffPane (null until the
    *  first diff computation lands). Drives the prev/next-change nav group. */
@@ -349,6 +364,48 @@ function EditorToolbar({
   // These get a Preview/Edit toggle so the user can still drop into the raw
   // Monaco editor if they want.
   const hasPreviewToggle = isMarkdown || isImage || isVideo || isPdf || isUnsupported;
+  const [copyingToProject, setCopyingToProject] = useState(false);
+
+  const handleOpenInBrowser = useCallback(() => {
+    useSessionStore.getState().openUrlInBrowser(localPathToFileUrl(filePath));
+  }, [filePath]);
+
+  const handleCopyToProject = useCallback(async () => {
+    if (copyingToProject || !projectPath) return;
+    setCopyingToProject(true);
+    try {
+      const res = await api.file.copy({
+        srcPath: filePath,
+        destDir: projectPath,
+        suffix: t("ide.tree.copyNameSuffix"),
+      });
+      if (res.ok && res.destPath) {
+        const relDest = relativePath(projectPath, res.destPath);
+        useToastStore.getState().push({
+          kind: "info",
+          title: t("ide.editor.copiedToProject"),
+          body: relDest,
+        });
+        const store = useSessionStore.getState();
+        store.openFileInIde(res.destPath);
+        store.revealInFileTree(res.destPath);
+      } else {
+        useToastStore.getState().push({
+          kind: "error",
+          title: t("ide.editor.copyToProjectFailed"),
+        });
+      }
+    } catch (err) {
+      useToastStore.getState().push({
+        kind: "error",
+        title: t("ide.editor.copyToProjectFailed"),
+        body: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setCopyingToProject(false);
+    }
+  }, [copyingToProject, filePath, projectPath, t]);
+
   // Show the path relative to the project root when possible (cleaner in the
   // narrow toolbar); fall back to the full path. Case-insensitive on Windows/
   // macOS so a lowercased drive letter from LSP (`d:\foo`) still matches a
@@ -356,7 +413,7 @@ function EditorToolbar({
   const lowerFile = filePath.toLowerCase();
   const lowerProj = projectPath.toLowerCase();
   const rel =
-    lowerFile.startsWith(lowerProj) && filePath.length > projectPath.length
+    !isExternal && lowerFile.startsWith(lowerProj) && filePath.length > projectPath.length
       ? filePath.slice(projectPath.length).replace(/^[/\\]/, "")
       : filePath;
   return (
@@ -395,6 +452,15 @@ function EditorToolbar({
       <span className="truncate font-mono text-[11px] text-content-muted" title={filePath}>
         {rel}
       </span>
+      {isExternal && (
+        <span
+          className="inline-flex shrink-0 items-center gap-1 rounded border border-edge bg-surface px-1.5 py-0.5 text-[10px] font-medium text-content-subtle"
+          title={t("ide.editor.externalReadOnlyHint")}
+        >
+          <IconLock size={10} />
+          {t("ide.editor.externalReadOnly")}
+        </span>
+      )}
       <div className="ml-auto flex items-center gap-1">
         {/* Diff-hunk navigation (上一处/下一处差异) — only while a diff is
             displayed. Steps between hunks with wrap-around; the counter shows
@@ -439,7 +505,7 @@ function EditorToolbar({
             initialize handshake is in flight, a failure notice (click →
             settings) when it couldn't start. Requests made while starting
             wait for the server, so this pill explains the perceived lag. */}
-        {lspStatus?.phase === "starting" && lspLanguageId && (
+        {!isExternal && lspStatus?.phase === "starting" && lspLanguageId && (
           <span
             className="flex items-center gap-1 text-[11px] text-content-subtle"
             title={t("ide.editor.lspStartingHint")}
@@ -448,7 +514,7 @@ function EditorToolbar({
             {t("ide.editor.lspStarting", { name: LSP_LANGUAGE_DISPLAY[lspLanguageId] })}
           </span>
         )}
-        {lspStatus?.phase === "importing" && lspLanguageId && (
+        {!isExternal && lspStatus?.phase === "importing" && lspLanguageId && (
           <span
             className="flex items-center gap-1 text-[11px] text-content-subtle"
             title={t("ide.editor.lspImportingHint")}
@@ -458,7 +524,7 @@ function EditorToolbar({
             {lspStatus.detail ? ` ${lspStatus.detail}` : ""}
           </span>
         )}
-        {lspStatus?.phase === "stopped" && lspStatus.error && lspLanguageId && (
+        {!isExternal && lspStatus?.phase === "stopped" && lspStatus.error && lspLanguageId && (
           <button
             type="button"
             onClick={restartLsp}
@@ -499,6 +565,33 @@ function EditorToolbar({
             {mode === "preview" ? <IconEdit size={14} /> : <IconEye size={14} />}
           </button>
         )}
+        {isHtml && (
+          <button
+            type="button"
+            onClick={handleOpenInBrowser}
+            title={t("ide.editor.openInBrowserHint")}
+            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+          >
+            <IconWorld size={13} />
+            <span className="hidden sm:inline">{t("ide.tree.openInBrowser")}</span>
+          </button>
+        )}
+        {isExternal && (
+          <button
+            type="button"
+            onClick={() => void handleCopyToProject()}
+            disabled={copyingToProject}
+            title={t("ide.editor.copyToProjectHint")}
+            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content disabled:opacity-50"
+          >
+            {copyingToProject ? (
+              <IconLoader2 size={12} className="animate-spin" />
+            ) : (
+              <IconFileImport size={13} />
+            )}
+            <span className="hidden sm:inline">{t("ide.editor.copyToProject")}</span>
+          </button>
+        )}
         <EditorActionsMenu
           filePath={filePath}
           projectPath={projectPath}
@@ -507,6 +600,10 @@ function EditorToolbar({
           onToggleMode={onToggleMode}
           editorMode={editorMode}
           onToggleEditorMode={onToggleEditorMode}
+          isExternal={isExternal}
+          isHtml={isHtml}
+          onOpenInBrowser={handleOpenInBrowser}
+          onCopyToProject={() => void handleCopyToProject()}
         />
       </div>
     </div>
@@ -521,6 +618,10 @@ function EditorActionsMenu({
   onToggleMode,
   editorMode,
   onToggleEditorMode,
+  isExternal,
+  isHtml,
+  onOpenInBrowser,
+  onCopyToProject,
 }: {
   filePath: string;
   projectPath: string;
@@ -529,6 +630,10 @@ function EditorActionsMenu({
   onToggleMode: () => void;
   editorMode: "tabs" | "replace";
   onToggleEditorMode: () => void;
+  isExternal: boolean;
+  isHtml: boolean;
+  onOpenInBrowser: () => void;
+  onCopyToProject: () => void;
 }) {
   const { t } = useI18n();
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
@@ -613,15 +718,53 @@ function EditorActionsMenu({
               </span>
             </Menu.Item>
 
-            <Menu.Separator className="my-1 h-px bg-edge" />
+            {isHtml && (
+              <Menu.Item
+                onClick={onOpenInBrowser}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-content-muted outline-none select-none hover:bg-surface-muted hover:text-content data-[highlighted]:bg-surface-muted data-[highlighted]:text-content"
+              >
+                <IconWorld size={13} />
+                <span>{t("ide.tree.openInBrowser")}</span>
+              </Menu.Item>
+            )}
+
+            {isExternal && (
+              <Menu.Item
+                onClick={onCopyToProject}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-content-muted outline-none select-none hover:bg-surface-muted hover:text-content data-[highlighted]:bg-surface-muted data-[highlighted]:text-content"
+              >
+                <IconFileImport size={13} />
+                <span>{t("ide.editor.copyToProject")}</span>
+              </Menu.Item>
+            )}
 
             <Menu.Item
-              onClick={copyRelPath}
+              onClick={() => void api.shell.showItemInFolder({ path: filePath })}
               className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-content-muted outline-none select-none hover:bg-surface-muted hover:text-content data-[highlighted]:bg-surface-muted data-[highlighted]:text-content"
             >
-              <IconCopy size={13} />
-              <span>{t("ide.tree.copyRelPath")}</span>
+              <IconFolderOpen size={13} />
+              <span>{t("ide.tree.revealInFileManager")}</span>
             </Menu.Item>
+
+            <Menu.Item
+              onClick={() => void api.shell.openFile({ path: filePath })}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-content-muted outline-none select-none hover:bg-surface-muted hover:text-content data-[highlighted]:bg-surface-muted data-[highlighted]:text-content"
+            >
+              <IconExternalLink size={13} />
+              <span>{t("ide.editor.openInSystem")}</span>
+            </Menu.Item>
+
+            <Menu.Separator className="my-1 h-px bg-edge" />
+
+            {!isExternal && (
+              <Menu.Item
+                onClick={copyRelPath}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-content-muted outline-none select-none hover:bg-surface-muted hover:text-content data-[highlighted]:bg-surface-muted data-[highlighted]:text-content"
+              >
+                <IconCopy size={13} />
+                <span>{t("ide.tree.copyRelPath")}</span>
+              </Menu.Item>
+            )}
 
             <Menu.Item
               onClick={copyAbsPath}
@@ -687,6 +830,7 @@ interface ReadyCtx {
   path: string;
   projectPath: string;
   pid: string | null;
+  external: boolean;
 }
 
 /** Ensure a cached model exists for `path` holding `content` — create it (the
@@ -715,7 +859,15 @@ function adoptModel(
   registerModel(path, model, content);
 }
 
-function EditPane({ filePath, projectPath }: { filePath: string; projectPath: string }) {
+function EditPane({
+  filePath,
+  projectPath,
+  isExternal,
+}: {
+  filePath: string;
+  projectPath: string;
+  isExternal: boolean;
+}) {
   const { t } = useI18n();
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<typeof import("monaco-editor") | null>(null);
@@ -796,6 +948,7 @@ function EditPane({ filePath, projectPath }: { filePath: string; projectPath: st
       path: readyPath,
       projectPath,
       pid: useSessionStore.getState().activeProjectId,
+      external: !isUnderKnownProject(readyPath),
     };
     setDisplayedPath(readyPath);
   }
@@ -955,7 +1108,7 @@ function EditPane({ filePath, projectPath }: { filePath: string; projectPath: st
         disposeModel(prev.path);
         ideDirtyTracker.set(prev.path, false);
       }
-      if (prev.projectPath) void closeLspDocument(prev.projectPath, prev.path);
+      if (prev.projectPath && !prev.external) void closeLspDocument(prev.projectPath, prev.path);
       if (changeDebounceRef.current) {
         clearTimeout(changeDebounceRef.current);
         changeDebounceRef.current = null;
@@ -965,6 +1118,7 @@ function EditPane({ filePath, projectPath }: { filePath: string; projectPath: st
       path,
       projectPath: forProjectPath,
       pid: useSessionStore.getState().activeProjectId,
+      external: !isUnderKnownProject(path),
     };
     setDisplayedPath(path);
     setExternalChange(false);
@@ -1046,10 +1200,12 @@ function EditPane({ filePath, projectPath }: { filePath: string; projectPath: st
     if (!ctx || ctx.path !== readyPath) return;
     const seq = flipSeqRef.current;
     const language = languageForExt(extname(readyPath));
-    if (monacoRef.current) ensureLspProviders(monacoRef.current, language);
-    // Open the document in the server (lazily starts the server if enabled).
-    // If no server is enabled for this language, this is a silent no-op.
-    if (ctx.projectPath) void openLspDocument(ctx.projectPath, readyPath, language);
+    if (!ctx.external) {
+      if (monacoRef.current) ensureLspProviders(monacoRef.current, language);
+      // Open the document in the server (lazily starts the server if enabled).
+      // If no server is enabled for this language, this is a silent no-op.
+      if (ctx.projectPath) void openLspDocument(ctx.projectPath, readyPath, language);
+    }
     // Our eager-stashed view state wins over the lib's swap-time restore
     // (both hold the same data; ours is the more recent eager stash).
     const saved = viewStateCache.get(readyPath);
@@ -1098,7 +1254,7 @@ function EditPane({ filePath, projectPath }: { filePath: string; projectPath: st
   const handleSave = useCallback(async () => {
     const ed = editorRef.current;
     const ctx = readyCtxRef.current;
-    if (!ed || !ctx) return;
+    if (!ed || !ctx || ctx.external) return;
     const value = ed.getValue();
     setSaveState("saving");
     const ok = await useSessionStore.getState().saveFileContent(ctx.path, value);
@@ -1239,7 +1395,7 @@ function EditPane({ filePath, projectPath }: { filePath: string; projectPath: st
           disposeModel(ctx.path);
           ideDirtyTracker.set(ctx.path, false);
         }
-        if (ctx.projectPath) void closeLspDocument(ctx.projectPath, ctx.path);
+        if (ctx.projectPath && !ctx.external) void closeLspDocument(ctx.projectPath, ctx.path);
       }
       setDisplayedPath(null);
     };
@@ -1276,7 +1432,7 @@ function EditPane({ filePath, projectPath }: { filePath: string; projectPath: st
           ideDirtyTracker.set(ctx.path, baseline !== undefined ? v !== baseline : false);
           // Notify the LSP server of the change (debounced). The server needs
           // the full text (incremental sync isn't worth the complexity here).
-          if (ctx.projectPath) {
+          if (ctx.projectPath && !ctx.external) {
             if (changeDebounceRef.current) clearTimeout(changeDebounceRef.current);
             lspVersionRef.current += 1;
             const version = lspVersionRef.current;
@@ -1289,6 +1445,7 @@ function EditPane({ filePath, projectPath }: { filePath: string; projectPath: st
         onMount={handleEditorMount}
         loading={<div className="text-[11px] text-content-subtle">{t("ide.editor.loadingEditor")}</div>}
         options={{
+          readOnly: isExternal,
           minimap: { enabled: false },
           fontSize: 12,
           lineNumbers: "on",
@@ -2751,6 +2908,12 @@ function isVideo(filePath: string): boolean {
  *  default) — keep the lists in sync. */
 function isPdf(filePath: string): boolean {
   return extname(filePath) === ".pdf";
+}
+
+/** True for HTML files that can be previewed in the embedded browser. */
+function isHtml(filePath: string): boolean {
+  const ext = extname(filePath);
+  return ext === ".html" || ext === ".htm";
 }
 
 /** True for binary file types the editor can neither edit (Monaco is text-only)

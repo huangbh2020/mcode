@@ -34,6 +34,7 @@ import {
   FileReadBinarySchema,
   FileReadPdfjsAssetSchema,
   FileIsViewableSchema,
+  FileResolveExternalSchema,
   FileListDirSchema,
   FileSearchSchema,
   FileWriteSchema,
@@ -59,8 +60,11 @@ import { resolveRg, rgListFiles, rgGrep } from "@main/lib/rgSearch.js";
 import {
   isKnownWorkspaceRoot,
   findContainingWorkspaceRoot,
-  isPasteTempPath,
 } from "@main/lib/pathGuard.js";
+import {
+  isViewablePath,
+  resolveExternalArtifact,
+} from "@main/lib/externalArtifacts.js";
 import { cachedTreeFiles, sortDirents, SEARCH_MAX_DEPTH, SEARCH_MAX_VISIT } from "@main/lib/walkCache.js";
 
 /** Compare two filesystem paths for equality after normalizing (resolving
@@ -274,8 +278,7 @@ const BINARY_MIME: Record<string, string> = {
  *  temp files (app-owned) are allowed outside both. Degrades to empty
  *  content instead of throwing. */
 export async function readFileGuarded(filePath: string): Promise<{ content: string }> {
-  const root = findContainingWorkspaceRoot(filePath);
-  if (!root && !isPasteTempPath(filePath)) {
+  if (!isViewablePath(filePath)) {
     log.warn(`file.readFile refused — path outside any project root: ${filePath}`);
     return { content: "" };
   }
@@ -292,8 +295,7 @@ export async function readFileGuarded(filePath: string): Promise<{ content: stri
 /** Shared guarded binary read (base64 data URL) — same boundary as
  * {@link readFileGuarded}. */
 export async function readBinaryGuarded(filePath: string): Promise<{ dataUrl: string }> {
-  const root = findContainingWorkspaceRoot(filePath);
-  if (!root && !isPasteTempPath(filePath)) {
+  if (!isViewablePath(filePath)) {
     log.warn(`file.readBinary refused - path outside any project root: ${filePath}`);
     return { dataUrl: "" };
   }
@@ -728,11 +730,18 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     return readPdfjsAssetGuarded(input.kind, input.name);
   });
 
-  /* ── file:isViewable — containment check (no disk access): would the read
-     guards admit this path? Drives the attachment card's click-to-view. ── */
+  /* ── file:isViewable — containment check (workspace root or readable
+     external artifact). Drives the attachment card's click-to-view. ── */
   ipcMain.handle(IPC.FILE_IS_VIEWABLE, async (_evt, raw) => {
     const input = FileIsViewableSchema.parse(raw);
-    return { viewable: findContainingWorkspaceRoot(input.filePath) !== null };
+    return { viewable: isViewablePath(input.filePath) };
+  });
+
+  /* ── file:resolveExternal — match a token against readable external
+     artifacts (session-written files or managed artifact dirs). ── */
+  ipcMain.handle(IPC.FILE_RESOLVE_EXTERNAL, async (_evt, raw) => {
+    const input = FileResolveExternalSchema.parse(raw);
+    return resolveExternalArtifact(input.token, input.sessionId);
   });
 
   /* ── file:listDir — one-level directory listing for the file tree ── */
@@ -888,7 +897,7 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.FILE_COPY, async (_evt, raw) => {
     const input = FileCopySchema.parse(raw);
     const srcRoot = findContainingWorkspaceRoot(input.srcPath);
-    if (!srcRoot) {
+    if (!srcRoot && !isViewablePath(input.srcPath)) {
       log.warn(`file.copy refused — srcPath outside any project root: ${input.srcPath}`);
       return { ok: false };
     }
@@ -941,9 +950,9 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
       }
       await copyFile(input.srcPath, target);
       log.info(
-        `file.copy: ${relative(srcRoot, input.srcPath) || input.srcPath} -> ${relative(destRoot, target) || target}`,
+        `file.copy: ${(srcRoot ? relative(srcRoot, input.srcPath) : null) || input.srcPath} -> ${relative(destRoot, target) || target}`,
       );
-      return { ok: true };
+      return { ok: true, destPath: target };
     } catch (err) {
       log.error(
         `file.copy failed for ${input.srcPath} -> ${input.destDir}: ${(err as Error).message}`,

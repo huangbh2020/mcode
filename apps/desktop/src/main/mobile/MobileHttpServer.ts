@@ -52,7 +52,7 @@ import { dispatchMobileRpc, RpcError, type DeviceContext } from "./mobileRpc.js"
 import { registerMobileGitRpc } from "./mobileGitRpc.js";
 import { serveMobileAsset } from "./serveMobileStatic.js";
 import { log } from "@main/lib/logger.js";
-import { findContainingWorkspaceRoot, isPasteTempPath } from "@main/lib/pathGuard.js";
+import { isViewablePath } from "@main/lib/externalArtifacts.js";
 import { MEDIA_CONTENT_TYPES } from "@main/lib/appResourceProtocol.js";
 
 /** Read the configured port from settings (post-DB). Falls back to default. */
@@ -192,8 +192,7 @@ async function handleMediaRequest(req: IncomingMessage, res: ServerResponse): Pr
     refuse(400, "missing path");
     return;
   }
-  const root = findContainingWorkspaceRoot(filePath);
-  if (!root && !isPasteTempPath(filePath)) {
+  if (!isViewablePath(filePath)) {
     refuse(403, `path outside any workspace root: ${filePath}`);
     return;
   }

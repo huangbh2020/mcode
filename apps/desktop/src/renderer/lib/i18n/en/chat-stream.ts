@@ -24,6 +24,10 @@ export const en = {
   // ── Running ledger (Plan B editorial rail) header ──
   "chatStream.ledgerRunning": "Running",
   "chatStream.liveStepProgress": "Running step {n}",
+  "chatStream.process.expandAll": "Expand all",
+  "chatStream.process.collapseHeight": "Limit height",
+  "chatStream.process.jumpLatest": "Jump to latest",
+  "chatStream.process.jumpLatestStep": "Jump to latest (step {n})",
   "chatStream.thoughtAndSteps": "Thought & ran {n} steps",
   "chatStream.stepsOnly": "Ran {n} steps",
   "chatStream.thinkingOnly": "Finished thinking",

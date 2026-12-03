@@ -30,10 +30,8 @@ import {
   OpenFileSchema,
   ShowImageInFolderSchema,
 } from "@contracts/ipc";
-import {
-  isKnownWorkspaceRoot,
-  findContainingWorkspaceRoot,
-} from "@main/lib/pathGuard.js";
+import { isKnownWorkspaceRoot } from "@main/lib/pathGuard.js";
+import { isViewablePath } from "@main/lib/externalArtifacts.js";
 import { revealImageInFolder } from "@main/lib/imageArtifacts.js";
 import { log } from "@main/lib/logger.js";
 
@@ -55,11 +53,9 @@ export function registerShellHandlers(ipcMain: IpcMain): void {
 
   ipcMain.handle(IPC.SHELL_SHOW_ITEM_IN_FOLDER, async (_evt, raw) => {
     const input = ShowItemInFolderSchema.parse(raw);
-    // Accept any path that resolves inside a workspace root (or equals it).
-    // This lets the file-tree context menu reveal individual files/sub-dirs —
-    // including worktree sessions, whose checkout lives outside every project
-    // root — while still refusing anything outside a workspace.
-    if (!findContainingWorkspaceRoot(input.path)) {
+    // Accept any path inside a workspace root or a read-only external artifact
+    // (managed artifact dirs or session-generated files).
+    if (!isViewablePath(input.path)) {
       log.warn(`shell.showItemInFolder refused (outside workspace root): ${input.path}`);
       return;
     }
@@ -70,11 +66,9 @@ export function registerShellHandlers(ipcMain: IpcMain): void {
 
   ipcMain.handle(IPC.SHELL_OPEN_FILE, async (_evt, raw) => {
     const input = OpenFileSchema.parse(raw);
-    // Same containment rule as showItemInFolder: the path must resolve inside
-    // a workspace root. This lets the editor's unsupported file pane open
-    // .docx/.pdf/etc. in the OS default app without letting the renderer open
-    // arbitrary locations.
-    if (!findContainingWorkspaceRoot(input.path)) {
+    // Same containment rule as showItemInFolder: workspace root or readable
+    // external artifact.
+    if (!isViewablePath(input.path)) {
       log.warn(`shell.openFile refused (outside workspace root): ${input.path}`);
       return;
     }

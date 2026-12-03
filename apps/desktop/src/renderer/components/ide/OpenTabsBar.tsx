@@ -25,8 +25,10 @@ import {
   IconMessage,
   IconCopy,
   IconStack2,
+  IconLock,
 } from "@renderer/lib/icons.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
+import { isUnderKnownProject } from "@renderer/lib/fileLink.js";
 import { TabBarChevronButton, TabBarOverflowMenu, TabInverseCorners } from "../layout/TabBarChrome.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
@@ -557,6 +559,8 @@ export function SortableFileTab({
     [onClose, onActivate, isActive],
   );
 
+  const isExternal = !isUnderKnownProject(path);
+
   return (
     <div
       ref={setRefs}
@@ -570,7 +574,7 @@ export function SortableFileTab({
       onContextMenu={onContextMenu}
       role="tab"
       aria-selected={isActive}
-      title={path}
+      title={isExternal ? `${t("ide.editor.externalReadOnly")} · ${path}` : path}
       className={cn(
         "group relative flex cursor-pointer select-none items-center gap-1.5",
         variant !== "attached" && "transition-colors duration-100",
@@ -608,6 +612,13 @@ export function SortableFileTab({
       <span className="min-w-0 flex-1 truncate">
         {basename(path)}
       </span>
+      {isExternal && (
+        <IconLock
+          size={11}
+          className="shrink-0 text-content-subtle/80"
+          aria-label={t("ide.editor.externalReadOnly")}
+        />
+      )}
       {/* Dirty (unsaved) marker OR close button — same layout slot. The
           marker is the "edited" icon: it holds the slot on both active and
           inactive tabs; hovering the tab swaps it for the × (VS Code-style).

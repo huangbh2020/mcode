@@ -143,6 +143,13 @@ export const zh = {
   "ide.editor.gotoFailed": "查找{kind}失败",
   "ide.editor.externalChanged": "文件已被外部修改",
   "ide.editor.reloadFromDisk": "重新加载",
+  "ide.editor.externalReadOnly": "外部 · 只读",
+  "ide.editor.externalReadOnlyHint": "该文件位于项目目录之外,以只读模式打开",
+  "ide.editor.copyToProject": "复制到项目",
+  "ide.editor.copyToProjectHint": "将该文件复制到当前项目根目录并打开",
+  "ide.editor.copiedToProject": "已复制到项目",
+  "ide.editor.copyToProjectFailed": "复制到项目失败",
+  "ide.editor.openInBrowserHint": "在内置浏览器中打开预览",
 
   /* ── search dialog ── */
   "ide.search.modeNameHint": "当前:文件名搜索 - 点击切到内容搜索",

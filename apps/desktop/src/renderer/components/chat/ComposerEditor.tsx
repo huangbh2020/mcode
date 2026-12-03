@@ -105,10 +105,9 @@ export interface ComposerEditorHandle {
    * `getTextWithSkills`).
    */
   insertSkill: (skill: SkillInfo, start: number, end: number) => void;
-  /** Insert a command pill (e.g. `/init`) at the plain-text range [start, end),
-   *  replacing the trigger token. Same atomic pill rendering as a skill, but
-   *  used for built-in commands so they show up as inline color blocks in the
-   *  composer instead of being executed immediately or replacing all text. */
+  /** Insert a command pill (e.g. `/init`, `/schedule`) at the plain-text
+   *  range [start, end), replacing the trigger token. Uses the dedicated
+   *  `command` node so built-in commands render visually distinct from skills. */
   insertCommandPill: (name: string, start: number, end: number) => void;
   /** Insert atomic file-mention pills (`@<basename>`, hover shows the full
    *  path) replacing the plain-text range [start, end) — typically the
@@ -195,127 +194,87 @@ interface ComposerEditorProps {
   className?: string;
 }
 
-/**
- * Custom Mention node for skills. We extend Mention (rather than configuring
- * it) so the node type has its own name ("skill"), keeping it decoupled from a
- * potential future @-mention node. `atom: true` is inherited from Mention,
- * which makes the pill a single atomic unit for deletion/selection.
- *
- * `renderText` is what `editor.getText()` emits for the node — `/name` — so
- * serialization naturally inlines the skill invocation in place.
- */
-const SkillPill = Mention.extend({
-  name: "skill",
-  // Render the pill: a non-editable span with the sparkles icon + /name.
-  // We keep the default parseHTML (span[data-type="skill"]) so the editor can
-  // rehydrate pills if we ever round-trip HTML.
-  renderHTML({ node, HTMLAttributes }) {
-    const name = node.attrs.label ?? node.attrs.id ?? "";
-    // CRITICAL: the `class` lives in `this.options.HTMLAttributes` (configured
-    // below). The `HTMLAttributes` argument only carries per-instance attributes
-    // (data-id, data-label, etc.) — it does NOT include the configured class.
-    // Concatenate the class explicitly so the pill renders with its style
-    // instead of as plain text. Mirrors what Tiptap's `mergeAttributes` would
-    // do, but we inline it to avoid pulling in `@tiptap/core` as a direct
-    // dependency.
-    const baseClass = (this.options.HTMLAttributes as { class?: string }).class ?? "";
-    const extraClass = (HTMLAttributes as { class?: string }).class ?? "";
-    const className = [baseClass, extraClass].filter(Boolean).join(" ");
-    return [
-      "span",
-      {
-        "data-type": "skill",
-        ...HTMLAttributes,
-        ...(className ? { class: className } : {}),
-      },
-      `/${name}`,
-    ];
-  },
-}).configure({
-  // Suppress the built-in suggestion popup — the parent drives the
-  // SlashCommandPicker and trigger detection itself. We provide a no-op render
-  // so the suggestion plugin never creates any UI; we only need the node type
-  // (atom: true, inline) from Mention, not its suggestion machinery.
-  suggestion: {
-    char: "/",
-    render: () => ({
-      onStart: () => {},
-      onUpdate: () => {},
-      onExit: () => {},
-    }),
-  },
-  // Fully delete the pill on a single Backspace. The Mention extension's
-  // default Backspace handler replaces the node with its `mentionSuggestionChar`
-  // (which defaults to "@") instead of removing it — that's why deleting a pill
-  // left a stray "@". With this enabled, Backspace inserts "" (clean removal).
-  deleteTriggerWithBackspace: true,
-  renderText: ({ node }) => `/${node.attrs.label ?? node.attrs.id ?? ""}`,
-  HTMLAttributes: {
-    // Lightweight inline mark: accent-colored text + a leading sparkles icon
-    // (added via `.skill-pill::before` in styles.css). No background fill,
-    // border, or shadow — the pill reads as colored text, not a chip, so it
-    // stays unobtrusive inline with the surrounding prose.
-    class: cn(
-      "skill-pill inline-flex items-center gap-0.5 align-baseline transition-opacity",
-      "text-[0.85em] font-semibold text-accent hover:opacity-70",
-    ),
-  },
-});
+const PILL_NODE_NAMES = new Set(["skill", "command", "fileMention"]);
 
 /**
- * Atomic Mention node for inline `@file` references (inline-mention setting,
- * issue #22 follow-up). Same construction as SkillPill — own node name
- * ("fileMention"), `atom: true` so a single Backspace removes the whole
- * reference, `deleteTriggerWithBackspace` so no stray `@` survives.
+ * Factory for atomic inline pill nodes (`skill`, `command`, `fileMention`).
+ * Extending `Mention` gives `atom: true` (a single Backspace removes the whole
+ * pill cleanly via `deleteTriggerWithBackspace`) while keeping each node type
+ * distinct in ProseMirror/HTML (`data-type="skill" | "command" | "fileMention"`)
+ * so skills, built-in commands, and `@file` references render with distinct
+ * visual styles and serialize accurately.
  *
- * - attrs: `id` = absolute path, `label` = display basename.
- * - `renderText` emits `@<basename>`, so serialization keeps the EXACT marker
- *   text the stream-side inline renderer (Markdown.tsx) matches — a message
- *   sent from a pill composer inlines its file references unchanged.
- * - renderHTML adds `title` (full path) for hover, mirroring the stream-side
- *   pill; parseHTML keys on `span[data-type="fileMention"]` and reads
- *   data-id/data-label, so composer drafts round-trip pills via getHTML/setHTML.
+ * We suppress the built-in Tiptap suggestion popup via a no-op render because
+ * the parent owns `SlashCommandPicker` / `FileMentionPicker` and trigger
+ * detection.
  */
-const FilePill = Mention.extend({
+function createComposerPill(opts: {
+  name: "skill" | "command" | "fileMention";
+  char: "/" | "@";
+  className: string;
+  includeTitle?: boolean;
+}) {
+  return Mention.extend({
+    name: opts.name,
+    renderHTML({ node, HTMLAttributes }) {
+      const label = node.attrs.label ?? node.attrs.id ?? "";
+      // CRITICAL: the `class` lives in `this.options.HTMLAttributes`. The
+      // `HTMLAttributes` argument only carries per-instance attributes
+      // (data-id, data-label, etc.), so concatenate explicitly.
+      const baseClass = (this.options.HTMLAttributes as { class?: string }).class ?? "";
+      const extraClass = (HTMLAttributes as { class?: string }).class ?? "";
+      const className = [baseClass, extraClass].filter(Boolean).join(" ");
+      return [
+        "span",
+        {
+          "data-type": opts.name,
+          ...HTMLAttributes,
+          ...(className ? { class: className } : {}),
+          ...(opts.includeTitle && node.attrs.id ? { title: node.attrs.id } : {}),
+        },
+        `${opts.char}${label}`,
+      ];
+    },
+  }).configure({
+    suggestion: {
+      char: opts.char,
+      render: () => ({
+        onStart: () => {},
+        onUpdate: () => {},
+        onExit: () => {},
+      }),
+    },
+    deleteTriggerWithBackspace: true,
+    renderText: ({ node }) => `${opts.char}${node.attrs.label ?? node.attrs.id ?? ""}`,
+    HTMLAttributes: {
+      class: opts.className,
+    },
+  });
+}
+
+/** Inline pill for discovered skills (`/skill-name`): accent sky-blue capsule
+ *  with a leading sparkles glyph (`✦`, via `.skill-pill::before`). */
+const SkillPill = createComposerPill({
+  name: "skill",
+  char: "/",
+  className: "skill-pill",
+});
+
+/** Inline pill for built-in commands (`/init`, `/schedule`): violet monospace
+ *  keycap badge with a leading command glyph (`⌘`, via `.command-pill::before`). */
+const CommandPill = createComposerPill({
+  name: "command",
+  char: "/",
+  className: "command-pill",
+});
+
+/** Inline pill for `@file` references: emerald rounded tag; hover carries the
+ *  full file path via `title`. */
+const FilePill = createComposerPill({
   name: "fileMention",
-  renderHTML({ node, HTMLAttributes }) {
-    const label = node.attrs.label ?? node.attrs.id ?? "";
-    const baseClass = (this.options.HTMLAttributes as { class?: string }).class ?? "";
-    const extraClass = (HTMLAttributes as { class?: string }).class ?? "";
-    const className = [baseClass, extraClass].filter(Boolean).join(" ");
-    return [
-      "span",
-      {
-        "data-type": "fileMention",
-        ...HTMLAttributes,
-        ...(className ? { class: className } : {}),
-        title: node.attrs.id ?? undefined,
-      },
-      `@${label}`,
-    ];
-  },
-}).configure({
-  // No-op suggestion, same rationale as SkillPill — the parent's
-  // FileMentionPicker owns trigger detection and the popup UI.
-  suggestion: {
-    char: "@",
-    render: () => ({
-      onStart: () => {},
-      onUpdate: () => {},
-      onExit: () => {},
-    }),
-  },
-  deleteTriggerWithBackspace: true,
-  renderText: ({ node }) => `@${node.attrs.label ?? node.attrs.id ?? ""}`,
-  HTMLAttributes: {
-    // Same lightweight accent-text family as the skill pill (and the
-    // stream-side `.file-pill-inline`) — no glyph, the `@` in the label
-    // already marks it as a file reference.
-    class: cn(
-      "file-pill inline-flex items-center align-baseline transition-opacity",
-      "text-[0.85em] font-semibold text-accent hover:opacity-70",
-    ),
-  },
+  char: "@",
+  className: "file-pill",
+  includeTitle: true,
 });
 
 export const ComposerEditor = forwardRef<
@@ -366,6 +325,7 @@ export const ComposerEditor = forwardRef<
         // just accept defaults here.
       }),
       SkillPill,
+      CommandPill,
       FilePill,
     ],
     content: initialContent || "",
@@ -498,7 +458,7 @@ export const ComposerEditor = forwardRef<
     doc.descendants((node) => {
       if (node.isText) {
         out += node.text ?? "";
-      } else if (node.type.name === "skill" || node.type.name === "fileMention") {
+      } else if (PILL_NODE_NAMES.has(node.type.name)) {
         out += pillText(node);
         return false; // don't descend into the pill
       } else if (node.type.name === "hardBreak") {
@@ -531,7 +491,7 @@ export const ComposerEditor = forwardRef<
           return false;
         }
         offset += node.text?.length ?? 0;
-      } else if (node.type.name === "skill" || node.type.name === "fileMention") {
+      } else if (PILL_NODE_NAMES.has(node.type.name)) {
         // A pill contributes its full serialized text (`/name` / `@name`).
         offset += pillText(node).length;
         return false;
@@ -562,7 +522,7 @@ export const ComposerEditor = forwardRef<
           return false;
         }
         acc += len;
-      } else if (node.type.name === "skill" || node.type.name === "fileMention") {
+      } else if (PILL_NODE_NAMES.has(node.type.name)) {
         const len = pillText(node).length;
         if (acc + len >= offset) {
           // Snap to the pill's end — pills are atomic.
@@ -587,12 +547,12 @@ export const ComposerEditor = forwardRef<
   }
 
   /** Shared pill-insertion logic for both skills and built-in commands.
-   *  Replaces the plain-text range [start, end) with an atomic `skill` node
-   *  (rendered as `/name`) + a trailing space, then parks the caret after the
-   *  space so the user can keep typing. The node type is the same for both -
-   *  a built-in command pill is visually identical to a skill pill. */
+   *  Replaces the plain-text range [start, end) with an atomic `skill` or
+   *  `command` node (both serialize as `/name`) + a trailing space, then parks
+   *  the caret after the space so the user can keep typing. */
   function insertPillAt(
     ed: NonNullable<typeof editor>,
+    nodeType: "skill" | "command",
     name: string,
     start: number,
     end: number,
@@ -604,7 +564,7 @@ export const ComposerEditor = forwardRef<
       .focus()
       .deleteRange({ from, to })
       .insertContentAt(from, [
-        { type: "skill", attrs },
+        { type: nodeType, attrs },
         { type: "text", text: " " },
       ])
       .run();
@@ -754,11 +714,11 @@ export const ComposerEditor = forwardRef<
       getRect: () => hostRef.current?.getBoundingClientRect() ?? null,
       insertSkill: (skill, start, end) => {
         if (!editor) return;
-        insertPillAt(editor, skill.name, start, end);
+        insertPillAt(editor, "skill", skill.name, start, end);
       },
       insertCommandPill: (name, start, end) => {
         if (!editor) return;
-        insertPillAt(editor, name, start, end);
+        insertPillAt(editor, "command", name, start, end);
       },
       insertFilePills: (files, start, end) => {
         if (!editor || files.length === 0) return;
@@ -831,11 +791,13 @@ export const ComposerEditor = forwardRef<
         editor.state.doc.descendants((node) => {
           if (node.isText) {
             offset += node.text?.length ?? 0;
-          } else if (node.type.name === "skill" || node.type.name === "fileMention") {
+          } else if (PILL_NODE_NAMES.has(node.type.name)) {
             const len = pillText(node).length;
             ranges.push([offset, offset + len]);
             offset += len;
             return false; // don't descend into the pill
+          } else if (node.type.name === "hardBreak") {
+            offset += 1;
           }
           return true;
         });

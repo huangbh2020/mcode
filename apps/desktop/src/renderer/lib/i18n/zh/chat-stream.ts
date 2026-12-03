@@ -27,6 +27,10 @@ export const zh = {
   // ── 运行台账（方案 B 极简社论导轨）台头 ──
   "chatStream.ledgerRunning": "运行中",
   "chatStream.liveStepProgress": "正在执行第 {n} 步",
+  "chatStream.process.expandAll": "展开全高",
+  "chatStream.process.collapseHeight": "恢复限高滚动",
+  "chatStream.process.jumpLatest": "回到最新进度",
+  "chatStream.process.jumpLatestStep": "回到最新进度（第 {n} 步）",
   "chatStream.thoughtAndSteps": "已思考并执行 {n} 个步骤",
   "chatStream.stepsOnly": "已执行 {n} 个步骤",
   "chatStream.thinkingOnly": "已完成思考",

@@ -57,7 +57,7 @@ import {
   FILE_DRAG_MIME,
 } from "@renderer/lib/contentTag.js";
 import type { SkillInfo, BuiltInCommand } from "@renderer/lib/slashCommands.js";
-import { MessageBlocks, TurnPanel, BatchToolGroup, Chevron, isFoldableBlock, fileEditRowInfo, fileReadRowInfo, fileCommandRowInfo, genericToolRowInfo, EditRunRow, ReadRunRow, BashRunRow, ToolRunRow, TURN_FOLD_MS, type ProceduralBlock, type BeforeContentMap, type ToolUseBlock, type FileEditOpKind } from "./MessageBlocks.js";
+import { MessageBlocks, TurnPanel, BatchToolGroup, Chevron, ProcessViewport, ProcessHeightToggle, isFoldableBlock, fileEditRowInfo, fileReadRowInfo, fileCommandRowInfo, genericToolRowInfo, EditRunRow, ReadRunRow, BashRunRow, ToolRunRow, TURN_FOLD_MS, type ProceduralBlock, type BeforeContentMap, type ToolUseBlock, type FileEditOpKind } from "./MessageBlocks.js";
 import { flattenFileCitations } from "@renderer/lib/fileCitation.js";
 import { MediaLightbox, MediaThumbImage, type MediaBlock, type MediaItem } from "./mediaGallery.js";
 import { CurrentOpTicker } from "./CurrentOpTicker.js";
@@ -2062,6 +2062,7 @@ function ChatPaneForSession({
   // content for each path. This is exactly what the Write card's before/after
   // diff wants. Empty until the first turn.files block arrives.
   const liveBefore = useSessionStore((s) => s.liveBeforeBySession[sessionId] ?? EMPTY_LIVE_BEFORE);
+  const prevBeforeMapRef = useRef<BeforeContentMap>(new Map());
   const beforeMap = useMemo<BeforeContentMap>(() => {
     const m: BeforeContentMap = new Map();
     for (const msg of messages) {
@@ -2074,6 +2075,18 @@ function ChatPaneForSession({
     for (const [fp, before] of Object.entries(liveBefore)) {
       m.set(fp, before);
     }
+    const prev = prevBeforeMapRef.current;
+    if (prev.size === m.size) {
+      let same = true;
+      for (const [k, v] of m) {
+        if (!prev.has(k) || prev.get(k) !== v) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    prevBeforeMapRef.current = m;
     return m;
   }, [messages, liveBefore]);
   // All plan blocks across this session's message history. Used by the
@@ -3303,26 +3316,9 @@ function ChatPaneForSession({
         void sendPrompt("/compact", undefined, undefined, undefined, undefined, undefined, sessionId);
         return;
       }
-      if (cmd.kind === "schedule") {
-        // 与 init 命令保持一致: 将 /schedule 替换为原子 command pill (胶囊药丸样式)
-        if (isAutomationSession) {
-          setPickerKind(null);
-          clearTriggerToken();
-          triggerStartRef.current = null;
-          return;
-        }
-        const start = triggerStartRef.current;
-        if (start === null || !editorRef.current) {
-          setPickerKind(null);
-          return;
-        }
-        const caret = editorRef.current.getCaretOffset();
-        if (caret < 0) {
-          setPickerKind(null);
-          return;
-        }
-        editorRef.current.insertCommandPill(cmd.name, start, caret);
+      if (cmd.kind === "schedule" && isAutomationSession) {
         setPickerKind(null);
+        clearTriggerToken();
         triggerStartRef.current = null;
         return;
       }
@@ -3370,12 +3366,11 @@ function ChatPaneForSession({
         }
         return;
       }
-      // `init`: replace the `/query` trigger token with an inline `/init` pill
-      // (same atomic color block as a skill pill). The user can then type
-      // additional constraints after it and press Enter to send. Order matters:
-      // read the trigger range + caret and insert the pill BEFORE closing the
-      // picker, mirroring handleSlashPick - closing first can blur the editor
-      // and make getCaretOffset return -1.
+      // `init` / `schedule`: replace the `/query` trigger token with an inline
+      // command pill (visually distinct from skill pills). Order matters: read
+      // the trigger range + caret and insert the pill BEFORE closing the picker,
+      // mirroring handleSlashPick - closing first can blur the editor and make
+      // getCaretOffset return -1.
       const start = triggerStartRef.current;
       if (start === null || !editorRef.current) {
         setPickerKind(null);
@@ -3392,7 +3387,7 @@ function ChatPaneForSession({
       // Refresh the mirrored text so empty-state / enqueue stay in sync.
       setValue(editorRef.current.getTextWithSkills());
     },
-    [sessionBusy, clearTriggerToken, sendPrompt, t, sessionId, openSideChatPanel],
+    [sessionBusy, isAutomationSession, clearTriggerToken, sendPrompt, t, sessionId, openSideChatPanel],
   );
 
   /** Open the attach picker from the bottom-left + button. */
@@ -3975,7 +3970,7 @@ function ChatPaneForSession({
    *  (hover × in edit mode drops a card) + the images the user kept, then
    *  calls editAndResendMessage which truncates the session history at the
    *  edited message and resends. */
-  const handleEditSubmit = async (
+  const handleEditSubmit = useCallback(async (
     msg: ChatMessage,
     newText: string,
     images: PromptImage[],
@@ -4017,7 +4012,7 @@ function ChatPaneForSession({
       skillsUsed,
       images,
     );
-  };
+  }, [editAndResendMessage, sessionId]);
 
   // On opening a session, jump to the bottom (or target message) so the desired exchange is in view
   // (the keyed remount above starts the list scrolled to the top). This fires
@@ -4121,8 +4116,14 @@ function ChatPaneForSession({
    *  重置回展开。pane 级状态即可：tabs 模式 pane 常驻保活，单槽模式切会话
    *  重挂载 → 回到默认展开。 */
   const [liveProcessOpen, setLiveProcessOpen] = useState(true);
+  const [liveProcessFullHeight, setLiveProcessFullHeight] = useState(false);
+  const [liveProcessOverflowing, setLiveProcessOverflowing] = useState(false);
   useEffect(() => {
-    if (isRunning) setLiveProcessOpen(true);
+    if (isRunning) {
+      setLiveProcessOpen(true);
+      setLiveProcessFullHeight(false);
+      setLiveProcessOverflowing(false);
+    }
   }, [isRunning]);
 
   /** One rendered row of the live segment — the element the list would have
@@ -4131,12 +4132,15 @@ function ChatPaneForSession({
   type SegmentRow = {
     key: string;
     node: React.ReactNode;
+    /** 尾随展示/回复行标记：不含有折叠过程块且已超出短引导叙述阈值（或携带
+     *  计划/文件改动/错误/问询审批卡），在有过程步骤时脱离限高过程框单独渲染。 */
+    trailingEligible?: boolean;
   };
 
   /** Wrap the live segment's rows in the `.chat-turn` root (the structural
    *  turn marker shared with the completed shape). Returns null when the list
    *  holds no live-segment rows. */
-  const wrapLiveSpine = (items: RenderItem[], keyPrefix: string) => {
+  const wrapLiveSpine = useCallback((items: RenderItem[], keyPrefix: string) => {
     let start = -1;
     let end = -1;
     for (let i = 0; i < items.length; i++) {
@@ -4318,7 +4322,27 @@ function ChatPaneForSession({
             projectPath={projectPath}
           />
         );
-        rows.push({ key: rowKey, node: rowNode });
+        const hasCollapsible = it.msg.blocks.some(isProcessCollapsibleBlock);
+        const hasNonTextResult = it.msg.blocks.some(
+          (b) =>
+            b.kind === "plan" ||
+            b.kind === "turn-files" ||
+            b.kind === "error" ||
+            b.kind === "image" ||
+            b.kind === "video" ||
+            (b.kind === "tool_use" && PROCESS_COLLAPSE_VISIBLE_TOOLS.has(b.toolName)),
+        );
+        let msgTextLen = 0;
+        let msgMultiline = false;
+        for (const b of it.msg.blocks) {
+          if (b.kind === "text") {
+            msgTextLen += b.text.length;
+            if (!msgMultiline && b.text.includes("\n")) msgMultiline = true;
+          }
+        }
+        const trailingEligible =
+          !hasCollapsible && (hasNonTextResult || msgMultiline || msgTextLen > 160);
+        rows.push({ key: rowKey, node: rowNode, trailingEligible });
         // 收拢态：思考行与普通工具卡隐藏，展示块（叙述/回复/计划/改动文件/
         // 问询与计划审批/子代理派发）单独成行。无过程块的消息直接复用展开态
         // 行（同一 node，不重挂）；全过程块的消息整行缺席。
@@ -4345,34 +4369,64 @@ function ChatPaneForSession({
       }
     }
 
-    // 展开态画全量流（rows）；收拢态画 compactRows（过程行隐藏、展示内容保留）。
-    const visibleRows = liveProcessOpen ? rows : compactRows;
+    const hasProcessContent = liveLedgerBlocks.some(isProcessCollapsibleBlock);
+    const liveStepCount = liveLedgerBlocks.filter((b) => b.kind === "tool_use").length;
+    const lastLedgerBlock = liveLedgerBlocks[liveLedgerBlocks.length - 1];
+    const lastBlockSig =
+      lastLedgerBlock?.kind === "thinking"
+        ? lastLedgerBlock.text.length
+        : lastLedgerBlock?.kind === "tool_use"
+          ? lastLedgerBlock.status
+          : lastLedgerBlock?.kind === "text"
+            ? lastLedgerBlock.text.length
+            : 0;
+    const liveFollowKey = `${rows.length}:${liveLedgerBlocks.length}:${lastBlockSig}`;
+
+    // 展开态下若存在过程步骤，将尾部最终回复/交互卡片剥离出限高过程框，
+    // 确保最终流式回复与审批卡始终完整铺开、不被过程滚动框遮挡。
+    let splitAt = rows.length;
+    if (liveProcessOpen && hasProcessContent) {
+      while (splitAt > 0 && rows[splitAt - 1].trailingEligible) {
+        splitAt -= 1;
+      }
+    }
+    const visibleProcessRows = liveProcessOpen ? rows.slice(0, splitAt) : compactRows;
+    const trailingDisplayRows = liveProcessOpen && hasProcessContent ? rows.slice(splitAt) : [];
+    const caretNode = tailInsideSegment ? (
+      <div className="mt-1.5 flex items-center gap-1.5">
+        <span className="chat-caret" aria-hidden />
+        {upstreamIssue && <UpstreamRetryHint issue={upstreamIssue} />}
+      </div>
+    ) : null;
+
+    const renderSegmentRows = (list: SegmentRow[]) =>
+      list.map((row) => (
+        <div
+          key={row.key}
+          // 纯入场动画壳，不带任何布局属性：行间距由行内容自己给（文本行走
+          // MessageRow 的 tightTop，批次行走节点自己的 mt-[var(--chat-block-gap)]）。
+          // 这里再带一份 margin 会和内容那份叠加/抵消不定，间距随行形态漂移。
+          className="chat-enter"
+        >
+          {row.node}
+        </div>
+      ));
+
+    const processBounded = liveProcessOpen && hasProcessContent && !liveProcessFullHeight;
 
     const inner = (
-      <>
-        {visibleRows.map((row) => (
-          <div
-            key={row.key}
-            // 纯入场动画壳，不带任何布局属性：行间距由行内容自己给（文本行走
-            // MessageRow 的 tightTop，批次行走节点自己的 mt-[var(--chat-block-gap)]）。
-            // 这里再带一份 margin 会和内容那份叠加/抵消不定，间距随行形态漂移。
-            className="chat-enter"
-          >
-            {row.node}
-          </div>
-        ))}
-        {/* Streaming caret — the bracket covers the whole turn now, so the
-            streaming tail is always inside this segment and this is the
-            stream's ONLY caret (no MessageRow carries isStreamingTail any
-            more; drawing both is what put TWO blinking cursors at the end of
-            the text). */}
-        {tailInsideSegment && (
-          <div className="mt-1.5 flex items-center gap-1.5">
-            <span className="chat-caret" aria-hidden />
-            {upstreamIssue && <UpstreamRetryHint issue={upstreamIssue} />}
-          </div>
-        )}
-      </>
+      <ProcessViewport
+        bounded={processBounded}
+        phase="running"
+        autoFollow={liveProcessOpen && hasProcessContent}
+        followKey={liveFollowKey}
+        stepCount={liveStepCount}
+        onOverflowChange={setLiveProcessOverflowing}
+      >
+        {renderSegmentRows(visibleProcessRows)}
+        {/* 光标：若尾部正文已拆到过程框下方则跟在正文末尾，否则留在过程框底部一起贴底滚动。 */}
+        {trailingDisplayRows.length === 0 && caretNode}
+      </ProcessViewport>
     );
 
     return (
@@ -4383,27 +4437,44 @@ function ChatPaneForSession({
             台头下不发分隔发丝线，与完成态折叠面板同形。 */}
         <div className="chat-turn mx-auto mt-[var(--chat-row-gap-assistant)] max-w-5xl">
           <div className="chat-ledger" data-phase="running" data-open={liveProcessOpen ? "true" : "false"}>
-            <LiveLedgerHead
-              turnMeta={
-                turnMeta?.model
-                  ? turnMeta
-                  : { ...turnMeta, startedAt: turnMeta?.startedAt ?? Date.now(), model: sessionModel ?? undefined }
-              }
-              blocks={liveLedgerBlocks}
-              open={liveProcessOpen}
-              onToggle={() => {
-                // 展开高度剧变，先挂起贴底跟随再翻转（与 TurnPanel 手动折叠同款）。
-                pauseBottomAnchor();
-                setLiveProcessOpen((v) => !v);
-              }}
-            />
+            <div className="chat-ledger-head-row">
+              <LiveLedgerHead
+                turnMeta={
+                  turnMeta?.model
+                    ? turnMeta
+                    : { ...turnMeta, startedAt: turnMeta?.startedAt ?? Date.now(), model: sessionModel ?? undefined }
+                }
+                blocks={liveLedgerBlocks}
+                open={liveProcessOpen}
+                onToggle={() => {
+                  // 展开高度剧变，先挂起贴底跟随再翻转（与 TurnPanel 手动折叠同款）。
+                  pauseBottomAnchor();
+                  setLiveProcessOpen((v) => !v);
+                }}
+              />
+              {liveProcessOpen && hasProcessContent && (liveProcessOverflowing || liveProcessFullHeight) && (
+                <ProcessHeightToggle
+                  fullHeight={liveProcessFullHeight}
+                  onToggle={() => {
+                    pauseBottomAnchor();
+                    setLiveProcessFullHeight((v) => !v);
+                  }}
+                />
+              )}
+            </div>
             <div className="chat-ledger-body">{inner}</div>
             <span className="chat-ledger-scan" aria-hidden="true" />
           </div>
+          {trailingDisplayRows.length > 0 && (
+            <div className="mt-2">
+              {renderSegmentRows(trailingDisplayRows)}
+              {caretNode}
+            </div>
+          )}
         </div>
       </div>
     );
-  };
+  }, [beforeMap, liveProcessFullHeight, liveProcessOpen, liveProcessOverflowing, openPlanDrawer, pauseBottomAnchor, projectPath, sessionId, sessionModel, upstreamIssue]);
 
   // Render a single item for LegendList's renderItem.
   const renderListItem = useCallback(
@@ -4759,7 +4830,8 @@ function ChatPaneForSession({
       if (it.kind === "liveSpineStart") {
         let end = i;
         while (end < renderItems.length && renderItems[end].kind !== "liveSpineEnd") end++;
-        const wrapped = wrapLiveSpine(renderItems, `ls:${i}`);
+        const spineAnchor = it.turnMeta?.startedAt ?? i;
+        const wrapped = wrapLiveSpine(renderItems, `ls:${spineAnchor}`);
         if (wrapped) {
           // The row carries its own element (`liveSpine`); the placeholder msg
           // only satisfies the single-item shape — renderListItem returns
@@ -4767,7 +4839,7 @@ function ChatPaneForSession({
           out.push({
             kind: "single",
             msg: LIVE_SPINE_SENTINEL_MESSAGE,
-            liveKey: `live-spine:${i}`,
+            liveKey: `live-spine:${spineAnchor}`,
             isStreamingTail: false,
             isTurnTail: false,
             liveSpine: wrapped,
@@ -4781,6 +4853,32 @@ function ChatPaneForSession({
     }
     return out;
   }, [renderItems, wrapLiveSpine]);
+
+  // Only pass external render dependencies to LegendList's extraData so
+  // streaming deltas on the tail don't force every settled historical item to
+  // re-render and re-measure on each frame.
+  const listExtraData = useMemo(
+    () => ({
+      editingMessageId,
+      sessionBusy,
+      lastUserMessageId,
+      beforeMap,
+      usageHistory,
+      upstreamIssue,
+      sessionProviderId,
+      projectPath,
+    }),
+    [
+      editingMessageId,
+      sessionBusy,
+      lastUserMessageId,
+      beforeMap,
+      usageHistory,
+      upstreamIssue,
+      sessionProviderId,
+      projectPath,
+    ],
+  );
 
   /** Message-level context menu (orchestration dispatch entry points):
    *  派发并跟踪 opens the wizard prefilled with the message text; 移交
@@ -4870,7 +4968,7 @@ function ChatPaneForSession({
                 // Use turnMeta.startedAt as stable key — it's set once when the turn
                 // begins and never changes, so the TurnPanel (and expanded Edit cards
                 // inside it) survive LegendList recycling during streaming.
-                return `turn:${item.turnMeta?.startedAt ?? ""}`;
+                return `turn:${item.turnMeta?.startedAt ?? item.textMsgs[0]?.id ?? ""}`;
               }}
               maintainScrollAtEnd={
                 anchorSuspension === "full"
@@ -4886,12 +4984,11 @@ function ChatPaneForSession({
                       MAINTAIN_SCROLL_LAYOUT_SUSPENDED
                     : true
               }
-              // extraData drives LegendList's "should re-render all visible
-              // items" check. renderItems alone isn't enough: toggling the
-              // inline editor (editingMessageId) doesn't change renderItems,
-              // so without including it here the list won't swap a row into
-              // its edit form until something else forces a re-render.
-              extraData={editingMessageId ? `${editingMessageId}|${renderItems.length}` : renderItems}
+              // extraData drives LegendList's "should re-render visible items
+              // whose data entry didn't change" check (editing, busy state,
+              // beforeMap, usage). Item-level streaming updates are tracked
+              // directly via `data={listItems}`.
+              extraData={listExtraData}
               estimatedItemSize={80}
               onScroll={handleVirtualScroll}
               drawDistance={400}

@@ -827,6 +827,7 @@ const file: Api["file"] = {
   // Attachment-card view gating is a desktop main-process containment check;
   // degrade cleanly instead of throwing an unhandled rejection on mobile.
   isViewable: () => Promise.resolve({ viewable: false }),
+  resolveExternal: () => Promise.resolve({ path: null, candidates: [] }),
   pickImages: () => pickImagesWeb(),
   listDir: (input) => rpc("file:listDir", input),
   search: (input) => rpc("file:search", input),

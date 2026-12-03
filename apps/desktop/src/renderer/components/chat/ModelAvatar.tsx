@@ -17,10 +17,14 @@ import { modelAvatarColor, modelDisplayName, modelInitial } from "@renderer/lib/
 export function ModelAvatar({
   model,
   className,
+  decorative = false,
 }: {
   /** The turn's recorded model id; renders nothing when absent/empty. */
   model?: string | null;
   className?: string;
+  /** When true, omit title/aria-label and mark aria-hidden so an enclosing
+   *  button/trigger supplies the tooltip and accessible name. */
+  decorative?: boolean;
 }) {
   const initial = modelInitial(model);
   const name = modelDisplayName(model);
@@ -28,12 +32,13 @@ export function ModelAvatar({
   return (
     <span
       className={cn(
-        "inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-md text-[10px] font-bold text-white",
+        "inline-flex h-[18px] w-[18px] shrink-0 select-none items-center justify-center rounded-md text-[10px] font-bold leading-none text-white",
         className,
       )}
       style={{ backgroundColor: modelAvatarColor(name) }}
-      title={name}
-      aria-label={name}
+      title={decorative ? undefined : name}
+      aria-label={decorative ? undefined : name}
+      aria-hidden={decorative || undefined}
     >
       {initial}
     </span>

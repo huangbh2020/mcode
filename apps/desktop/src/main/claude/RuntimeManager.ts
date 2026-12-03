@@ -16,6 +16,9 @@ import { CustomModelStore } from "@main/lib/secretStore.js";
 import { ApprovalBridge } from "./ApprovalBridge.js";
 import { getFileSnapshot, dropFileSnapshot, setFilePreListener } from "@main/lib/fileSnapshotRegistry.js";
 import { restoreFiles } from "@main/lib/fileSnapshot.js";
+import { extractMutatedFilePaths, registerExternalArtifact } from "@main/lib/externalArtifacts.js";
+import { expandTilde } from "@main/lib/bashWriteGuard.js";
+import { isAbsolute, resolve } from "node:path";
 import { BridgeRegistry } from "@main/providers/bridge/bridgeRegistry.js";
 import type { BridgeHandle } from "@main/providers/bridge/bridgeServer.js";
 import { mobileEventBus } from "@main/mobile/MobileEventBus.js";
@@ -137,6 +140,8 @@ class RuntimeManager {
   /** Create or reuse the runtime state for a GUI session. Idempotent. */
   bindSession(session: Session): void {
     if (this.sessions.has(session.id)) return;
+
+    const pendingToolCalls = new Map<string, { toolName: string; paths: string[] }>();
 
     const emit = (rawEvent: RuntimeEvent) => {
       // Stamp the turn-end wall-clock ONCE and share it with both consumers:
@@ -282,6 +287,35 @@ class RuntimeManager {
           SessionRepo.updateTurnFiles(session.id, e.files);
         } catch (err) {
           log.error(`failed to persist turn files: ${(err as Error).message}`);
+        }
+      } else if (e.type === "tool.use") {
+        const paths = extractMutatedFilePaths(e.toolName, e.input);
+        pendingToolCalls.set(e.toolCallId, { toolName: e.toolName, paths });
+      } else if (e.type === "tool.use.update") {
+        const prev = pendingToolCalls.get(e.toolCallId);
+        const toolName = e.toolName ?? prev?.toolName ?? "";
+        if (toolName) {
+          const paths = extractMutatedFilePaths(toolName, e.input);
+          pendingToolCalls.set(e.toolCallId, {
+            toolName,
+            paths: paths.length > 0 ? paths : (prev?.paths ?? []),
+          });
+        }
+      } else if (e.type === "tool.result") {
+        const tracked = pendingToolCalls.get(e.toolCallId);
+        pendingToolCalls.delete(e.toolCallId);
+        if (!e.isError && tracked && tracked.paths.length > 0) {
+          const rt = this.sessions.get(session.id);
+          const cwd = rt?.lastCwd ?? ProjectRepo.get(session.projectId)?.path ?? null;
+          for (const rawPath of tracked.paths) {
+            const expanded = expandTilde(rawPath);
+            const abs = isAbsolute(expanded)
+              ? resolve(expanded)
+              : cwd
+                ? resolve(cwd, expanded)
+                : null;
+            if (abs) registerExternalArtifact(abs, session.id);
+          }
         }
       }
       // NOTE: `turn.rewound` is NOT handled here — it is a host action
