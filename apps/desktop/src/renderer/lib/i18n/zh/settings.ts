@@ -324,6 +324,11 @@ export const zh = {
   "settings.browser.clearConfirmKeep": "Cookie 与登录状态会保留",
   "settings.browser.clearConfirmDesc2": ",已登录的网站不需要重新登录。确定继续吗?",
   "settings.browser.clear": "清除",
+  "settings.browser.sectionGeneral": "浏览行为",
+  "settings.browser.searchEngine": "默认搜索引擎",
+  "settings.browser.searchEngineDesc": "在地址栏输入非网址/非本地地址的关键词时使用的搜索引擎。",
+  "settings.browser.restoreTabs": "启动时恢复上次打开的标签页",
+  "settings.browser.restoreTabsDesc": "重启应用后保留上次各项目打开的浏览器标签页(惰性加载,点击标签时才实际加载网页)。",
 
   // ── CustomModelsPanel ──
   "settings.customModels.title": "模型配置",

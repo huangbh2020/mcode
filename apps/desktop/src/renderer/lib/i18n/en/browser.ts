@@ -81,4 +81,52 @@ export const en = {
   "browser.downloadOpenFile": "Open file",
   "browser.downloadRevealFolder": "Show in folder",
   "browser.downloadDismiss": "Dismiss",
+
+  /* ── P0/P1/P2 browser upgrades ── */
+  "browser.stop": "Stop loading",
+  "browser.copyUrl": "Copy current URL",
+  "browser.urlCopied": "URL copied",
+  "browser.openInSystemBrowser": "Open in system browser",
+  "browser.devTools": "Developer Tools (DevTools)",
+  "browser.findInPage": "Find in page (Ctrl+F)",
+  "browser.findPlaceholder": "Find in page…",
+  "browser.findNoMatches": "No matches",
+  "browser.findPrev": "Previous match",
+  "browser.findNext": "Next match",
+  "browser.findMatchCase": "Match case",
+  "browser.zoom": "Zoom",
+  "browser.zoomIn": "Zoom in",
+  "browser.zoomOut": "Zoom out",
+  "browser.zoomReset": "Reset zoom (100%)",
+  "browser.clearCookiesTitle": "Clear sign-in state (cookies)",
+  "browser.clearCookiesConfirmBtn": "Clear cookies",
+  "browser.reopenClosedTab": "Reopen closed tab",
+  "browser.pickBannerExit": "Exit",
+
+  /* ── start page ── */
+  "browser.startTitle": "Quick Access",
+  "browser.startSubtitle": "Enter a URL, localhost:port, local file path, or search query",
+  "browser.localServers": "Local Dev Servers",
+  "browser.localServersEmpty": "No running local ports detected",
+  "browser.localServersRefresh": "Rescan local ports",
+  "browser.recentVisits": "Recent Visits",
+
+  /* ── load error & crash ── */
+  "browser.loadFailedTitle": "Can't open this page",
+  "browser.loadFailedRefused": "Connection refused — the local dev server may not be running on this port.",
+  "browser.loadFailedDns": "Server address not found. Check the URL spelling or network connection.",
+  "browser.loadFailedTimeout": "Connection timed out while waiting for the server to respond.",
+  "browser.crashedTitle": "Page crashed",
+  "browser.crashedDesc": "The renderer process terminated unexpectedly. Reload to recover.",
+  "browser.retry": "Retry",
+  "browser.backToStart": "Start Page",
+
+  /* ── console errors drawer ── */
+  "browser.consoleErrors": "Page Console Errors",
+  "browser.consoleErrorCount": "{n} console error(s)/warning(s)",
+  "browser.consoleEmpty": "No errors or warnings",
+  "browser.consoleClear": "Clear",
+  "browser.consoleSendToAi": "Send to AI chat",
+  "browser.consoleSentToAi": "Added errors to composer",
+  "browser.deviceScaleFit": "Fit {pct}%",
 } as const;

@@ -57,6 +57,12 @@ interface Props {
    *  against the window's left edge (drops left border and left-edge arcs). */
   flushLeftEdge?: boolean;
   bottomTerminalHeight?: number;
+  /** Disable width CSS transition on the right panel (e.g. while the native
+   *  browser WebContentsView is active so bounds never lag-jitter behind an
+   *  animated DOM width). */
+  disableRightTransition?: boolean;
+  /** Called when the right-panel divider starts/ends dragging. */
+  onRightDragChange?: (dragging: boolean) => void;
   onResizeLeft?: (deltaPx: number) => void;
   onResizeRight?: (deltaPx: number) => void;
   onResizeBottomTerminal?: (deltaPx: number) => void;
@@ -100,6 +106,8 @@ export function ThreePaneLayout({
   flushTopLeft = false,
   flushLeftEdge = false,
   bottomTerminalHeight,
+  disableRightTransition = false,
+  onRightDragChange,
   onResizeLeft,
   onResizeRight,
   onResizeBottomTerminal,
@@ -213,8 +221,14 @@ export function ThreePaneLayout({
           className="z-20 -mx-[1.5px]"
           onResize={onResizeRight}
           onDoubleClick={onResetRight}
-          onDragStart={() => setIsDraggingRight(true)}
-          onDragEnd={() => setIsDraggingRight(false)}
+          onDragStart={() => {
+            setIsDraggingRight(true);
+            onRightDragChange?.(true);
+          }}
+          onDragEnd={() => {
+            setIsDraggingRight(false);
+            onRightDragChange?.(false);
+          }}
         />
       )}
       {/* Right sidebar — square corners (no arcs; the seam with the center
@@ -264,7 +278,7 @@ export function ThreePaneLayout({
                   attachToTitlebar && "-mt-px",
                   !rightOpen && "hidden",
                   rightMaximized && "w-full flex-1",
-                  !isDraggingRight && "transition-[width] duration-200 ease-out",
+                  !isDraggingRight && !disableRightTransition && "transition-[width] duration-200 ease-out",
                 ),
           )}
           style={{

@@ -99,10 +99,12 @@ function isBareFilenameWithExt(token: string): boolean {
 const TOKEN_CHAR = "[^\\s\"'`<>()\\[\\]{}。，、；：!?,；）】》」』)\\]]";
 const PATH_TOKEN_RE = new RegExp(
   [
+    // 0) file:// URI: file:///C:/a/b.html, file:///Users/a/b.md, file://localhost/a/b.ts
+    String.raw`file:\/\/[^\s"'\`<>()[\]{}#。，、；：!?,；）】》」』)\]]+`,
     // 1) Absolute POSIX path, must look pathy (slash + (extension or depth>=2))
-    String.raw`/(?:[A-Za-z0-9._\-]+/){1,}[A-Za-z0-9._\-]+`,
+    String.raw`/(?:[A-Za-z0-9._\-@]+/){1,}[A-Za-z0-9._\-@]+`,
     // 2) Windows absolute path: drive letter + colon + (back|fwd) slashes
-    String.raw`[A-Za-z]:[\\/][^\\/\s][^\s"'\`<>()[\]{}。，、；：!?,；）】》」』)\]]*`,
+    String.raw`[A-Za-z]:[\\/][^\\/\s][^\s"'\`<>()[\]{}#。，、；：!?,；）】》」』)\]]*`,
     // 3) Relative path with a slash and a trailing extension: ./x/y.z, x/y.z, ~/x/y.z
     String.raw`(?:\.{0,2}/|~/)?[A-Za-z0-9._\-]+(?:[\\/][A-Za-z0-9._\-]+)+\.[A-Za-z0-9._\-]+`,
     // 4) Bare filename with a recognised extension: FileEditor.tsx
@@ -156,15 +158,17 @@ function knownWorkspaceRoots(): string[] {
   return roots;
 }
 
-/** True if `absPath` is contained by one of the known project/worktree roots. */
-export function isUnderKnownProject(absPath: string): boolean {
+/** True if `absPath` is contained by one of the known project/worktree roots
+ *  (or an optional caller-supplied `extraRoot`, e.g. the active `projectPath`). */
+export function isUnderKnownProject(absPath: string, extraRoot?: string | null): boolean {
   const ci = typeof navigator !== "undefined" && /win|mac/i.test(navigator.platform);
   const normalize = (p: string) => {
     const s = p.replace(/\\/g, "/").replace(/\/+$/, "");
     return ci ? s.toLowerCase() : s;
   };
   const norm = normalize(absPath);
-  for (const root of knownWorkspaceRoots()) {
+  const roots = extraRoot ? [extraRoot, ...knownWorkspaceRoots()] : knownWorkspaceRoots();
+  for (const root of roots) {
     const r = normalize(root);
     if (!r) continue;
     if (norm === r || norm.startsWith(r + "/")) return true;
@@ -277,7 +281,8 @@ export async function resolveFilePathToken(
   projectPath: string | null | undefined,
   sessionId?: string | null,
 ): Promise<ResolvedCandidate[]> {
-  const clean = token.trim().replace(/^["'`]|["'`]$/g, "");
+  const stripped = token.trim().replace(/^["'`]|["'`]$/g, "");
+  const clean = /^file:\/\//i.test(stripped) ? fileHrefToPath(stripped) : stripped;
   if (!clean) return [];
   const effectiveSessionId = sessionId ?? useSessionStore.getState().activeSessionId ?? undefined;
 
@@ -308,7 +313,7 @@ export async function resolveFilePathToken(
     try {
       const r = await api.terminal.resolvePath({ projectPath, path: clean });
       if (r.path) {
-        if (isUnderKnownProject(r.path)) {
+        if (isUnderKnownProject(r.path, projectPath)) {
           return [{ path: r.path, relativePath: relativeOrSelf(r.path, projectPath) }];
         }
         // Outside known projects: only accept if main's external read guard admits it.
@@ -327,7 +332,7 @@ export async function resolveFilePathToken(
 
   // 1) Absolute path or ~/ home-relative path.
   if (isAbsolutePath(clean) || clean.startsWith("~/")) {
-    if (isUnderKnownProject(clean)) {
+    if (isUnderKnownProject(clean, projectPath)) {
       return [{ path: clean, relativePath: relativeOrSelf(clean, projectPath) }];
     }
     // Outside known projects — check readable external artifacts / managed dirs.
@@ -539,6 +544,11 @@ export function splitTextByPathTokens(text: string): TextSegment[] {
 
 /** Final validation gate for a regex match: decide if it's really a path. */
 function isLikelyPathToken(token: string): boolean {
+  // file:// URI — validate the decoded filesystem path underneath.
+  if (/^file:\/\//i.test(token)) {
+    const decoded = fileHrefToPath(token);
+    return decoded !== token && isLikelyPathToken(decoded);
+  }
   // Absolute POSIX: `/a/b/c` — require depth >= 2 OR an extension, to avoid
   // matching `/etc` style single-segment refs (rare in model output anyway).
   if (token.startsWith("/")) {

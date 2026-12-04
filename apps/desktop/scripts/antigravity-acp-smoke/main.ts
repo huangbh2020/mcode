@@ -29,7 +29,11 @@ import {
   buildSanitizedAntigravityEnv,
 } from "@main/providers/antigravity-acp/antigravityEnv.js";
 import { AcpTransport } from "@main/providers/antigravity-acp/acpTransport.js";
-import { AntigravityMessageAdapter } from "@main/providers/antigravity-acp/AntigravityMessageAdapter.js";
+import {
+  AntigravityMessageAdapter,
+  normalizeAgyToolCall,
+  parseUpdateStepsTodos,
+} from "@main/providers/antigravity-acp/AntigravityMessageAdapter.js";
 import {
   AcpAuthRequiredError,
   AcpPromptResponseSchema,
@@ -573,6 +577,104 @@ async function run(): Promise<void> {
   assert.ok(snap82);
   assert.equal(snap82.warning, "near-window");
   assert.deepEqual(snap82.warnings, ["near-window"]);
+
+  // Capitalized Antigravity tool keys (`Path`/`Content`/`Target`/`Replacement`) normalize cleanly.
+  const normWrite = normalizeAgyToolCall({
+    name: "write_file",
+    rawInput: { Path: "C:/tmp/scratch/process-scroll-design.html", Content: "<html></html>" },
+  });
+  assert.equal(normWrite.toolName, "Write");
+  assert.equal(normWrite.filePath, "C:/tmp/scratch/process-scroll-design.html");
+  assert.equal(normWrite.isMutation, true);
+
+  const normEdit = normalizeAgyToolCall({
+    name: "edit_file",
+    rawInput: { Path: "C:/tmp/scratch/a.ts", Target: "old", Replacement: "new" },
+  });
+  assert.equal(normEdit.toolName, "Edit");
+  assert.equal(normEdit.filePath, "C:/tmp/scratch/a.ts");
+  assert.equal(normEdit.isMutation, true);
+
+  // Todo sync regressions:
+  // 1) Empty/incomplete steps return null (never wipe the capsule with []).
+  assert.equal(parseUpdateStepsTodos({ steps: [] }), null);
+  assert.equal(parseUpdateStepsTodos({ steps: [{ status: "pending" }] }), null);
+
+  // 2) Two-phase tool_call (generic title, no rawInput) -> tool_call_update ({ steps })
+  //    must upgrade to TodoWrite and emit todo.update; subsequent empty completion frame
+  //    must NOT emit an empty todo.update or clobber the list.
+  const todoEvents: RuntimeEvent[] = [];
+  const todoAdapter = new AntigravityMessageAdapter({
+    sessionId: "s-todo",
+    acpSessionId: "agy-sess-todo",
+    cwd: process.cwd(),
+    model: "gemini-4-neon",
+    permissionMode: "default",
+    ctx: {
+      emit: (e) => todoEvents.push(e),
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    },
+    snapshot: new FileSnapshot(),
+    abortSignal: new AbortController().signal,
+  });
+  todoAdapter.handleSessionNotification({
+    sessionId: "agy-sess-todo",
+    update: {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-steps-1",
+      kind: "other",
+      title: "Updating checklist",
+      status: "in_progress",
+    },
+  });
+  todoAdapter.handleSessionNotification({
+    sessionId: "agy-sess-todo",
+    update: {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-steps-1",
+      status: "in_progress",
+      rawInput: {
+        steps: [
+          { title: "Step A", status: "in_progress" },
+          { title: "Step B", status: "pending" },
+        ],
+      },
+    },
+  });
+  todoAdapter.handleSessionNotification({
+    sessionId: "agy-sess-todo",
+    update: {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-steps-1",
+      status: "completed",
+      rawInput: { steps: [] },
+    },
+  });
+  todoAdapter.handleSessionNotification({
+    sessionId: "agy-sess-todo",
+    update: {
+      sessionUpdate: "plan",
+      entries: [],
+    },
+  });
+  todoAdapter.handleSessionNotification({
+    sessionId: "agy-sess-todo",
+    update: {
+      sessionUpdate: "plan",
+      entries: [
+        { content: "Step A", status: "completed" },
+        { content: "Step B", status: "in_progress" },
+      ],
+    },
+  });
+  const emittedTodos = todoEvents.filter(
+    (e): e is Extract<RuntimeEvent, { type: "todo.update" }> => e.type === "todo.update",
+  );
+  assert.equal(emittedTodos.length, 2, "must emit on non-empty update_steps and plan, never on empty frames");
+  assert.equal(emittedTodos[0]?.todos.length, 2);
+  assert.equal(emittedTodos[0]?.todos[0]?.status, "in_progress");
+  assert.equal(emittedTodos[1]?.todos[0]?.status, "completed");
+  assert.equal(emittedTodos[1]?.todos[1]?.status, "in_progress");
 
   console.log("antigravity-acp-smoke: ALL ASSERTIONS PASSED");
 }

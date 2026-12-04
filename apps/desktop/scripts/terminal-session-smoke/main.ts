@@ -1241,7 +1241,7 @@ console.log("[O] chat prose path linkify");
     ok(transformTextByPaths("nothing path-like here").length === 0, "no-path text returns [] (node kept)");
   }
   {
-    // Plugin walk: code/pre exempt, surrounding prose linkified.
+    // Plugin walk: code/pre/a exempt, surrounding prose linkified.
     const tree: HastNode = {
       type: "root",
       children: [
@@ -1256,7 +1256,13 @@ console.log("[O] chat prose path linkify");
               properties: {},
               children: [{ type: "text", value: "src/a.ts" }],
             },
-            { type: "text", value: " and see src/b.ts after" },
+            { type: "text", value: " and see src/b.ts after and " },
+            {
+              type: "element",
+              tagName: "a",
+              properties: { href: "file:///C:/external/process-scroll-design.html" },
+              children: [{ type: "text", value: "process-scroll-design.html" }],
+            },
           ],
         },
         {
@@ -1281,6 +1287,12 @@ console.log("[O] chat prose path linkify");
       codeChild?.children?.[0]?.type === "text" && codeChild.children[0].value === "src/a.ts",
       "inline-code text untouched by the plugin",
     );
+    const anchorChild = (p.children as HastNode[]).find((c) => c.tagName === "a");
+    ok(
+      anchorChild?.children?.[0]?.type === "text" &&
+        anchorChild.children[0].value === "process-scroll-design.html",
+      "markdown <a> link label untouched by the plugin (prevents nested FileLink hijack)",
+    );
     const pre = tree.children![1]!;
     ok(
       pre.children?.[0]?.children?.[0]?.type === "text",
@@ -1291,6 +1303,30 @@ console.log("[O] chat prose path linkify");
         (c) => c.type === "element" && c.tagName === "span" && c.properties?.dataToken === "src/b.ts",
       ),
       "prose around the code still linkified",
+    );
+  }
+
+  // Bare file:// URIs and POSIX paths with @scope segments.
+  {
+    const fileUri =
+      "file:///C:/Users/86134/AppData/Roaming/@mcode/desktop/antigravity-homes/acc/antigravity-cli/brain/id/scratch/process-scroll-design.html";
+    const uriSegs = splitTextByPathTokens(`see ${fileUri}#L10-L20 here`);
+    const uriPath = uriSegs.find((s) => s.kind === "path");
+    ok(
+      uriPath?.kind === "path" &&
+        uriPath.token === fileUri &&
+        uriPath.line === 10 &&
+        uriPath.endLine === 20,
+      "bare file:/// URI matched as a single token with #L10-L20 absorbed",
+    );
+
+    const posixScoped =
+      "/home/user/.config/@mcode/desktop/antigravity-homes/acc/antigravity-cli/brain/id/scratch/demo.html";
+    const posixSegs = splitTextByPathTokens(`open ${posixScoped}`);
+    const posixPath = posixSegs.find((s) => s.kind === "path");
+    ok(
+      posixPath?.kind === "path" && posixPath.token === posixScoped,
+      "POSIX path with @scope segment matched intact",
     );
   }
 
@@ -1340,8 +1376,33 @@ console.log("[O] chat prose path linkify");
     ok(relNone.length === 0 && calls === 0, "no project root → terminal resolve never called, no candidates");
     const absNone = await resolveFilePathToken("P:/elsewhere/x.ts", "P:/proj");
     ok(absNone.length === 0, "absolute token outside known roots → empty (containment guard)");
+
+    // file:/// URI pointing to a viewable external artifact resolves via decoded path.
+    const extPath =
+      "C:/Users/86134/AppData/Roaming/@mcode/desktop/antigravity-homes/acc/antigravity-cli/brain/id/scratch/my file.html";
+    const gsExt = gs as typeof gs & {
+      __STUB_FILE_IS_VIEWABLE__?: (i: { filePath: string }) => Promise<{ viewable: boolean }>;
+      __STUB_FILE_RESOLVE_EXTERNAL__?: (i: {
+        token: string;
+        sessionId?: string;
+      }) => Promise<{ path: string | null; candidates: string[] }>;
+    };
+    gs.__STUB_TERMINAL_RESOLVE__ = async (i) =>
+      i.path === extPath ? { path: extPath, candidates: [] } : { path: null, candidates: [] };
+    gsExt.__STUB_FILE_IS_VIEWABLE__ = async (i) => ({ viewable: i.filePath === extPath });
+    const uriResolved = await resolveFilePathToken(
+      "file:///C:/Users/86134/AppData/Roaming/@mcode/desktop/antigravity-homes/acc/antigravity-cli/brain/id/scratch/my%20file.html",
+      "P:/proj",
+    );
+    ok(
+      uriResolved.length === 1 && uriResolved[0].path === extPath,
+      "file:/// URI decoded and admitted when main reports viewable",
+    );
+
     gs.__STUB_TERMINAL_RESOLVE__ = undefined;
     gs.__STUB_FILE_SEARCH__ = undefined;
+    gsExt.__STUB_FILE_IS_VIEWABLE__ = undefined;
+    gsExt.__STUB_FILE_RESOLVE_EXTERNAL__ = undefined;
   }
 }
 

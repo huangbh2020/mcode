@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { IconX, IconPlus, IconLoader2, IconWorld } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
@@ -9,6 +10,28 @@ export interface BrowserTabDisplay {
   title: string;
   url: string;
   loading: boolean;
+  favicon?: string;
+  errorCount?: number;
+}
+
+function TabFavicon({ favicon, loading }: { favicon?: string; loading: boolean }) {
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
+  if (loading) {
+    return <IconLoader2 size={12} className="shrink-0 animate-spin text-accent" />;
+  }
+  if (favicon && brokenUrl !== favicon) {
+    return (
+      <img
+        src={favicon}
+        alt=""
+        aria-hidden
+        draggable={false}
+        onError={() => setBrokenUrl(favicon)}
+        className="h-3.5 w-3.5 shrink-0 rounded-sm object-contain"
+      />
+    );
+  }
+  return <IconWorld size={12} className="shrink-0 text-content-subtle" />;
 }
 
 /**
@@ -29,7 +52,6 @@ export interface BrowserTabsProps {
 
 export function BrowserTabs({ tabs, activeTabId, onSelect, onClose, onNew }: BrowserTabsProps) {
   const { t } = useI18n();
-  if (tabs.length === 0) return null;
   return (
     <div className="flex h-9 shrink-0 items-end gap-0.5 border-b border-edge bg-surface/40 px-2 pt-1.5">
       <div className="no-scrollbar flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto">
@@ -67,12 +89,14 @@ export function BrowserTabs({ tabs, activeTabId, onSelect, onClose, onNew }: Bro
               )}
               title={label}
             >
-              {tab.loading ? (
-                <IconLoader2 size={12} className="shrink-0 animate-spin text-accent" />
-              ) : (
-                <IconWorld size={12} className="shrink-0 text-content-subtle" />
-              )}
+              <TabFavicon favicon={tab.favicon} loading={tab.loading} />
               <span className="min-w-0 truncate">{label}</span>
+              {(tab.errorCount ?? 0) > 0 && (
+                <span
+                  aria-hidden
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500"
+                />
+              )}
               <button
                 type="button"
                 aria-label={t("browser.closeTabAria")}

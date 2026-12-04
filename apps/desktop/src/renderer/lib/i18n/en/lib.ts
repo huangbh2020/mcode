@@ -13,6 +13,8 @@ export const en = {
   "lib.commands.closeFocusedPlan": "Close plan tab",
   "lib.commands.openPalette": "Open command palette",
   "lib.commands.rightPanelFiles": "Right panel: files",
+  "lib.commands.rightPanelPrevTab": "Right panel: previous tab",
+  "lib.commands.rightPanelNextTab": "Right panel: next tab",
   "lib.commands.searchFiles": "Search files",
   "lib.commands.rightPanelGit": "Right panel: Git",
   "lib.commands.rightPanelTurns": "Right panel: turn flow",

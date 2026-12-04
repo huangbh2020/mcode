@@ -340,6 +340,47 @@ const STATIC_COMMANDS: StaticCommandDef[] = [
     },
   },
   {
+    id: "view.right-panel.prev-tab",
+    labelKey: "lib.commands.rightPanelPrevTab",
+    group: "视图",
+    keywords: ["previous", "prev", "right", "panel", "tab", "switch", "右栏", "右侧", "上一个", "切换", "面板", "标签"],
+    icon: IconArrowLeft,
+    defaultAccelerator: DEFAULT_SHORTCUTS["view.right-panel.prev-tab"],
+    perform: (s) => {
+      // Park focus on the persistent RightPanel shell BEFORE stepping so
+      // unmounting the outgoing tab body doesn't drop focus to document.body
+      // and kick consecutive Alt+←/→ presses back to center session tabs.
+      if (typeof document !== "undefined") {
+        document.querySelector<HTMLElement>('[data-right-panel="true"]')?.focus({ preventScroll: true });
+      }
+      s.stepRightPanelTab(-1);
+    },
+    available: (s) =>
+      (s.rightOpen || s.rightPeekOpen) &&
+      !s.settingsOpen &&
+      !s.schedPageOpen &&
+      !s.browserPanelOpen,
+  },
+  {
+    id: "view.right-panel.next-tab",
+    labelKey: "lib.commands.rightPanelNextTab",
+    group: "视图",
+    keywords: ["next", "right", "panel", "tab", "switch", "右栏", "右侧", "下一个", "切换", "面板", "标签"],
+    icon: IconArrowRight,
+    defaultAccelerator: DEFAULT_SHORTCUTS["view.right-panel.next-tab"],
+    perform: (s) => {
+      if (typeof document !== "undefined") {
+        document.querySelector<HTMLElement>('[data-right-panel="true"]')?.focus({ preventScroll: true });
+      }
+      s.stepRightPanelTab(1);
+    },
+    available: (s) =>
+      (s.rightOpen || s.rightPeekOpen) &&
+      !s.settingsOpen &&
+      !s.schedPageOpen &&
+      !s.browserPanelOpen,
+  },
+  {
     id: "view.settings",
     labelKey: "lib.commands.openSettings",
     group: "视图",
@@ -424,17 +465,21 @@ const STATIC_COMMANDS: StaticCommandDef[] = [
     icon: IconWorld,
     defaultAccelerator: DEFAULT_SHORTCUTS["layout.toggle-browser"],
     perform: (s) => {
-      // Toggle the SESSION-scoped browser tab for the active session
-      // (mirrors the rail icon: show it if it isn't showing, close it —
-      // falling back to the global tab — if it is). The PC-fullscreen
-      // overlay is reached from inside the sidebar via its own
-      // "展开为 PC 全屏" button.
-      const showing =
-        (s.activeSessionId ? s.sessionRightTabsBySession[s.activeSessionId]?.active : null) === "browser";
-      if (showing) {
-        s.closeSessionRightTab("browser");
+      // Browser is a fixed global right-panel tab. Toggle it on (opening the
+      // right panel if closed); pressing again while showing returns to the
+      // previous global tab.
+      const sessActive = s.activeSessionId
+        ? s.sessionRightTabsBySession[s.activeSessionId]?.active
+        : null;
+      const effTab = sessActive ?? s.rightPanelTab;
+      if (s.browserPanelOpen) {
+        s.setBrowserPanelOpen(false);
+        return;
+      }
+      if (s.rightOpen && effTab === "browser") {
+        s.setRightPanelTab(s.browserLastGlobalTab || "files");
       } else {
-        s.openSessionRightTab("browser");
+        s.setRightPanelTab("browser");
         s.setRightOpen(true);
       }
     },

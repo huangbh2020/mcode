@@ -70,44 +70,71 @@ export function Divider({
 }: DividerProps) {
 
   const dragging = useRef(false);
+  const pointerIdRef = useRef<number | null>(null);
+  const prevPosRef = useRef(0);
+  const prevCursorRef = useRef("");
+  const prevSelectRef = useRef("");
 
   const isVertical = orientation === "vertical";
 
-  const handleMouseDown = useCallback(
-    (e: React.MouseEvent) => {
+  const endDrag = useCallback(
+    (target?: HTMLElement | null) => {
+      if (!dragging.current) return;
+      dragging.current = false;
+      const pid = pointerIdRef.current;
+      pointerIdRef.current = null;
+      if (target && pid !== null) {
+        try {
+          if (target.hasPointerCapture(pid)) target.releasePointerCapture(pid);
+        } catch {
+          /* ignore */
+        }
+      }
+      document.body.style.cursor = prevCursorRef.current;
+      document.body.style.userSelect = prevSelectRef.current;
+      onDragEnd?.();
+    },
+    [onDragEnd],
+  );
+
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
       // Only respond to primary button; let right-click through.
       if (e.button !== 0) return;
       e.preventDefault();
-      let prev = isVertical ? e.clientX : e.clientY;
       dragging.current = true;
-      onDragStart?.();
-
-      // Lock the whole document while dragging: fixed cursor, no text
-      // selection, no iframe pointer capture issues. Removed on mouseup.
-      const prevCursor = document.body.style.cursor;
-      const prevSelect = document.body.style.userSelect;
+      pointerIdRef.current = e.pointerId;
+      prevPosRef.current = isVertical ? e.clientX : e.clientY;
+      prevCursorRef.current = document.body.style.cursor;
+      prevSelectRef.current = document.body.style.userSelect;
       document.body.style.cursor = isVertical ? COL_RESIZE_CURSOR : ROW_RESIZE_CURSOR;
       document.body.style.userSelect = "none";
-
-      const onMove = (ev: MouseEvent) => {
-        if (!dragging.current) return;
-        const current = isVertical ? ev.clientX : ev.clientY;
-        const delta = current - prev;
-        prev = current;
-        if (delta !== 0) onResize(delta);
-      };
-      const onUp = () => {
-        dragging.current = false;
-        onDragEnd?.();
-        document.body.style.cursor = prevCursor;
-        document.body.style.userSelect = prevSelect;
-        document.removeEventListener("mousemove", onMove);
-        document.removeEventListener("mouseup", onUp);
-      };
-      document.addEventListener("mousemove", onMove);
-      document.addEventListener("mouseup", onUp);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* fallback if capture unavailable */
+      }
+      onDragStart?.();
     },
-    [isVertical, onResize, onDragStart, onDragEnd],
+    [isVertical, onDragStart],
+  );
+
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!dragging.current) return;
+      const current = isVertical ? e.clientX : e.clientY;
+      const delta = current - prevPosRef.current;
+      prevPosRef.current = current;
+      if (delta !== 0) onResize(delta);
+    },
+    [isVertical, onResize],
+  );
+
+  const handlePointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      endDrag(e.currentTarget);
+    },
+    [endDrag],
   );
 
 
@@ -139,11 +166,15 @@ export function Divider({
           Chromium may swap in a white variant of the system cursor when the
           window is flagged dark, which vanishes on the light theme. */}
       <div
-        onMouseDown={handleMouseDown}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onLostPointerCapture={handlePointerUp}
         onDoubleClick={onDoubleClick}
         style={{ cursor: isVertical ? COL_RESIZE_CURSOR : ROW_RESIZE_CURSOR }}
         className={cn(
-          "absolute z-0",
+          "absolute z-0 touch-none",
           isVertical
             ? "inset-y-0 -left-[5px] -right-[5px]"
             : "inset-x-0 -top-[5px] -bottom-[5px]",

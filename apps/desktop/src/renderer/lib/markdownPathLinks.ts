@@ -23,10 +23,16 @@ export interface HastNode {
   children?: HastNode[];
 }
 
-/** True when the element is a `<code>` or `<pre>` — text inside should
- *  never be linkified. */
-function isCodeElement(node: HastNode): boolean {
-  return node.type === "element" && (node.tagName === "code" || node.tagName === "pre");
+/** True when the element is a `<code>`, `<pre>`, or `<a>` — text inside should
+ *  never be auto-linkified. Skipping `<a>` prevents wrapping a markdown link's
+ *  label (e.g. `[process-scroll-design.html](file:///...)` or
+ *  `[README.md](https://...)`) in an inner `FileLink` whose `stopPropagation`
+ *  would hijack the outer link's actual href. */
+function isExemptElement(node: HastNode): boolean {
+  return (
+    node.type === "element" &&
+    (node.tagName === "code" || node.tagName === "pre" || node.tagName === "a")
+  );
 }
 
 /** Class the Markdown.tsx `span` override dispatches on. */
@@ -82,7 +88,7 @@ function walkAndTransformPaths(children: HastNode[], inCode: boolean): HastNode[
     } else if (child.type === "element" && child.children) {
       out.push({
         ...child,
-        children: walkAndTransformPaths(child.children, inCode || isCodeElement(child)),
+        children: walkAndTransformPaths(child.children, inCode || isExemptElement(child)),
       });
     } else if (child.children) {
       out.push({ ...child, children: walkAndTransformPaths(child.children, inCode) });

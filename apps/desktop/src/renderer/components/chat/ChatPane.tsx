@@ -5883,7 +5883,7 @@ function ChatPaneForSession({
               ref={composerActionRowRef}
               className="composer-action-row flex flex-wrap items-center justify-between gap-2 px-3.5 pb-2.5 pt-1"
             >
-              <div className="composer-chips flex min-w-0 flex-1 items-center gap-1">
+              <div className="composer-chips flex min-w-0 max-w-full shrink-0 items-center gap-1">
                 {chipsMode === "collapsed" ? (
                   // Narrow hosts (side-chat panel / phone shell): no pill —
                   // the single-icon entry popping the vertical settings list
@@ -5910,7 +5910,7 @@ function ChatPaneForSession({
               </div>
               {/* Right cluster: mic + provider picker + send, always visible
                   (the chip row/pill collapse in narrow mode; these don't). */}
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="ml-auto flex shrink-0 items-center gap-1">
                 {/* Voice input: mic button with continuous / hold-to-talk modes
                     (mode switchable via the caret menu). `sessionId` wires the
                     voice.dictation keyboard shortcut to THIS pane's mic.

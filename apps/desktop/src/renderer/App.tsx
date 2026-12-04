@@ -144,7 +144,7 @@ export function App() {
         // user's toolbar state — reopening it over their collapsed choice would
         // be surprising, and the user's device/size selection is preserved by
         // adoptAgentBrowserTab regardless.
-        if (createdNew) {
+        if (createdNew && p.device && p.device !== "desktop") {
           st.setBrowserDeviceToolbarOpen(true);
         }
         return;
@@ -273,6 +273,11 @@ export function App() {
   }, [rightPeekOpen, scheduleRightPeekClose]);
   const rightPanelTab = useSessionStore((s) => s.rightPanelTab);
   const setRightPanelTab = useSessionStore((s) => s.setRightPanelTab);
+  const setBrowserResizing = useSessionStore((s) => s.setBrowserResizing);
+  const activeSessionRightTab = useSessionStore((s) =>
+    s.activeSessionId ? s.sessionRightTabsBySession[s.activeSessionId]?.active ?? null : null,
+  );
+  const effectiveRightTab = activeSessionRightTab ?? rightPanelTab;
   const widePanelOpen = useSessionStore((s) => s.widePanelOpen);
   // Wide-panel (3:7) split share + its resize/reset actions. The wide mode
   // reuses the layout's right aside (percentage width) instead of mounting a
@@ -476,6 +481,8 @@ export function App() {
             }
             bottomTerminalOpen={terminalPosition === "bottom" && bottomTerminalOpen}
             bottomTerminalHeight={bottomTerminalHeight}
+            disableRightTransition={effectiveRightTab === "browser"}
+            onRightDragChange={setBrowserResizing}
             onResizeBottomTerminal={adjustBottomTerminalHeight}
             onResetBottomTerminal={resetBottomTerminalHeight}
             onResizeRight={widePanelOpen ? handleWidePanelResize : adjustRightWidth}
@@ -550,6 +557,16 @@ export function App() {
 function CornerOverlayColumn({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [hasContent, setHasContent] = useState(false);
+  const browserSidebarVisible = useSessionStore((s) => {
+    if (s.settingsOpen || s.schedPageOpen || s.browserPanelOpen || s.rightPanelMaximized) {
+      return false;
+    }
+    const sessActive = s.activeSessionId
+      ? s.sessionRightTabsBySession[s.activeSessionId]?.active ?? null
+      : null;
+    const eff = sessActive ?? s.rightPanelTab;
+    return (s.rightOpen || s.rightPeekOpen) && eff === "browser";
+  });
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -560,11 +577,17 @@ function CornerOverlayColumn({ children }: { children: ReactNode }) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  useSuppressBrowserView(hasContent, ref);
+  // When the sidebar browser is visible on the right, shift toasts to the
+  // bottom-left so they never overlap the OS-level WebContentsView or force
+  // the browser to hide/flash white.
+  useSuppressBrowserView(hasContent && !browserSidebarVisible, ref);
   return (
     <div
       ref={ref}
-      className="pointer-events-none fixed bottom-4 right-4 z-[9999] flex flex-col items-end gap-2"
+      className={cn(
+        "pointer-events-none fixed bottom-4 z-[9999] flex flex-col gap-2",
+        browserSidebarVisible ? "left-4 items-start" : "right-4 items-end",
+      )}
     >
       {children}
     </div>

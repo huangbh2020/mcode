@@ -511,6 +511,20 @@ const api = {
       ipcRenderer.invoke(IPC.BROWSER_GO_FORWARD, input)) as RpcMap["browser.goForward"],
     reload: ((input) =>
       ipcRenderer.invoke(IPC.BROWSER_RELOAD, input)) as RpcMap["browser.reload"],
+    stop: ((input) =>
+      ipcRenderer.invoke(IPC.BROWSER_STOP, input)) as RpcMap["browser.stop"],
+    setZoom: ((input) =>
+      ipcRenderer.invoke(IPC.BROWSER_SET_ZOOM, input)) as RpcMap["browser.setZoom"],
+    openDevTools: ((input) =>
+      ipcRenderer.invoke(IPC.BROWSER_OPEN_DEVTOOLS, input)) as RpcMap["browser.openDevTools"],
+    findInPage: ((input) =>
+      ipcRenderer.invoke(IPC.BROWSER_FIND_IN_PAGE, input)) as RpcMap["browser.findInPage"],
+    stopFindInPage: ((input) =>
+      ipcRenderer.invoke(IPC.BROWSER_STOP_FIND_IN_PAGE, input)) as RpcMap["browser.stopFindInPage"],
+    openExternal: ((input) =>
+      ipcRenderer.invoke(IPC.BROWSER_OPEN_EXTERNAL, input)) as RpcMap["browser.openExternal"],
+    detectLocalServers: (() =>
+      ipcRenderer.invoke(IPC.BROWSER_DETECT_LOCAL_SERVERS)) as RpcMap["browser.detectLocalServers"],
     setBounds: ((input) =>
       ipcRenderer.invoke(IPC.BROWSER_SET_BOUNDS, input)) as RpcMap["browser.setBounds"],
     setPickMode: ((input) =>

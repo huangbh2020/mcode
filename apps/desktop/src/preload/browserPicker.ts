@@ -23,4 +23,9 @@ contextBridge.exposeInMainWorld("mcodeBridge", {
   pickElement: (data: unknown): void => {
     ipcRenderer.send("__mcode_pick_result__", data);
   },
+  /** Notify main that the user pressed Esc inside the page to exit pick mode,
+   *  so main & toolbar state stay in sync with the removed overlay. */
+  exitPickMode: (): void => {
+    ipcRenderer.send("__mcode_pick_exit__");
+  },
 });

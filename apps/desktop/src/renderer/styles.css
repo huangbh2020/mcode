@@ -1725,6 +1725,17 @@ button.chat-ledger-head:hover {
 [data-chat-root] .composer-minipill[data-compact="1"] .composer-minipill-seg {
   gap: 0;
 }
+[data-chat-root] .composer-minipill[data-compact="1"] .composer-minipill-ringseg button {
+  gap: 0;
+}
+[data-chat-root] .composer-provider-chip[data-compact="1"] {
+  gap: 0;
+  padding-left: 0.375rem;
+  padding-right: 0.375rem;
+}
+[data-chat-root] .composer-provider-chip[data-compact="1"] > :last-child:not(.composer-lblwrap) {
+  margin-left: 0.25rem;
+}
 /* Context-ring segment: not a trigger of its own (the ring button inside
  * carries the hover/tooltip), just spacing that matches the other
  * segments. The ring itself never collapses — only its % label does (via

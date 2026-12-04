@@ -321,6 +321,11 @@ export const en = {
   "settings.browser.clearConfirmKeep": "Cookies and sign-in state are kept",
   "settings.browser.clearConfirmDesc2": ", so you won't need to sign in again. Continue?",
   "settings.browser.clear": "Clear",
+  "settings.browser.sectionGeneral": "Browsing Behavior",
+  "settings.browser.searchEngine": "Default search engine",
+  "settings.browser.searchEngineDesc": "Search engine used when typing plain keywords into the browser address bar.",
+  "settings.browser.restoreTabs": "Restore open tabs on startup",
+  "settings.browser.restoreTabsDesc": "Reopen each project's previous browser tabs after a restart (lazy-loaded when you activate a tab).",
 
   // ── CustomModelsPanel ──
   "settings.customModels.title": "Models",

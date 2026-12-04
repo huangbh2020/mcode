@@ -133,6 +133,9 @@ export const PICKER_INJECT_SCRIPT = `
       e.preventDefault();
       e.stopPropagation();
       window.__mcodePickerRemove && window.__mcodePickerRemove();
+      try {
+        window.mcodeBridge && typeof window.mcodeBridge.exitPickMode === 'function' && window.mcodeBridge.exitPickMode();
+      } catch (_) {}
     }
   }
   // capture:true so we intercept before the page's own handlers run.

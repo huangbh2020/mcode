@@ -1045,7 +1045,7 @@ function NodeDetail({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
           />
 
           <div className="composer-action-row flex flex-wrap items-center justify-between gap-1.5 px-2 pb-2 pt-1">
-            <div className="composer-chips flex min-w-0 flex-1 items-center gap-1">
+            <div className="composer-chips flex min-w-0 max-w-full shrink-0 items-center gap-1">
               <div className="composer-minipill max-w-full" data-compact="0">
                 <ModelDropdown
                   layout="pill"
@@ -1076,7 +1076,7 @@ function NodeDetail({ run, task }: { run: OrchestrationRun; task: TaskNode }) {
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="ml-auto flex shrink-0 items-center gap-1">
               <ProviderDropdown
                 controller={{
                   providerId: effectiveProviderId,

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "@renderer/lib/api.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { Button, ConfirmDialog, Input, Switch } from "@renderer/components/ui/index.js";
+import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { Button, ConfirmDialog, Input, Select, Switch } from "@renderer/components/ui/index.js";
 import { PanelHeader } from "./PanelHeader.js";
 import { SettingsSection } from "./SettingsSection.js";
 import { SettingRow } from "./SettingRow.js";
@@ -11,6 +12,7 @@ import {
   BROWSER_DATA_DIR_SETTING_KEY,
   BROWSER_PERSIST_LOGIN_SETTING_KEY,
   BROWSER_SCREENSHOT_DIR_SETTING_KEY,
+  type BrowserSearchEngine,
 } from "@contracts/ipc";
 
 /**
@@ -39,6 +41,12 @@ export function BrowserPanel() {
     <section className="mx-auto w-full max-w-3xl space-y-4">
       <PanelHeader title={t("settings.browser.title")} />
 
+      {/* 浏览行为 — 默认搜索引擎 + 启动恢复标签页 */}
+      <SettingsSection title={t("settings.browser.sectionGeneral")}>
+        <SearchEngineRow />
+        <RestoreTabsRow />
+      </SettingsSection>
+
       {/* 存储位置 — 截图目录与数据目录合并为一张卡(两行) */}
       <SettingsSection title={t("settings.browser.sectionStorage")}>
         <ScreenshotDirRow />
@@ -58,6 +66,70 @@ export function BrowserPanel() {
 
       <CacheSection />
     </section>
+  );
+}
+
+function SearchEngineRow() {
+  const { t } = useI18n();
+  const engine = useSessionStore((s) => s.browserSearchEngine);
+  const setEngine = useSessionStore((s) => s.setBrowserSearchEngine);
+  const options: ReadonlyArray<{ value: BrowserSearchEngine; label: string }> = [
+    { value: "bing", label: "Bing" },
+    { value: "baidu", label: "Baidu" },
+    { value: "google", label: "Google" },
+    { value: "duckduckgo", label: "DuckDuckGo" },
+  ];
+
+  return (
+    <SettingRow
+      layout="horizontal"
+      title={t("settings.browser.searchEngine")}
+      desc={t("settings.browser.searchEngineDesc")}
+    >
+      <Select.Root
+        value={engine}
+        onValueChange={(v) => setEngine(v as BrowserSearchEngine)}
+      >
+        <Select.Trigger className="w-36">
+          <span className="truncate text-xs text-content">
+            {options.find((o) => o.value === engine)?.label ?? "Bing"}
+          </span>
+        </Select.Trigger>
+        <Select.Portal>
+          <Select.Positioner align="end">
+            <Select.Popup>
+              <Select.List>
+                {options.map((opt) => (
+                  <Select.Item key={opt.value} value={opt.value}>
+                    <Select.ItemText>{opt.label}</Select.ItemText>
+                  </Select.Item>
+                ))}
+              </Select.List>
+            </Select.Popup>
+          </Select.Positioner>
+        </Select.Portal>
+      </Select.Root>
+    </SettingRow>
+  );
+}
+
+function RestoreTabsRow() {
+  const { t } = useI18n();
+  const restoreTabs = useSessionStore((s) => s.browserRestoreTabs);
+  const setRestoreTabs = useSessionStore((s) => s.setBrowserRestoreTabs);
+
+  return (
+    <SettingRow
+      layout="horizontal"
+      title={t("settings.browser.restoreTabs")}
+      desc={t("settings.browser.restoreTabsDesc")}
+    >
+      <Switch
+        checked={restoreTabs}
+        onCheckedChange={(v) => setRestoreTabs(v)}
+        label={t("settings.browser.restoreTabs")}
+      />
+    </SettingRow>
   );
 }
 

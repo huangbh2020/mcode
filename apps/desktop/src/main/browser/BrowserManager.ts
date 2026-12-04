@@ -24,14 +24,18 @@
  */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
+import { createConnection } from "node:net";
 import { isAbsolute, join } from "node:path";
 import {
   app,
+  clipboard,
   ipcMain,
+  Menu,
   safeStorage,
   shell,
   session,
   WebContentsView,
+  type MenuItemConstructorOptions,
   type Rectangle,
   type Session,
   type Cookie,
@@ -40,19 +44,24 @@ import {
   type AuthInfo,
   type Debugger,
   type DownloadItem,
-} from "electron";import {
+} from "electron";
+import {
   IPC,
   resolveBrowserDeviceSpec,
   BROWSER_COOKIE_VAULT_SETTING_KEY,
   BROWSER_COOKIE_VAULT_ENC_SETTING_KEY,
   BROWSER_DATA_DIR_SETTING_KEY,
   BROWSER_PERSIST_LOGIN_SETTING_KEY,
+  UI_LOCALE_SETTING_KEY,
 } from "@contracts/ipc";
 import type {
   BrowserCreateResult,
+  BrowserDetectLocalServersResult,
+  BrowserLocalServerInfo,
   BrowserOpResult,
   BrowserDevicePreset,
   BrowserOrientation,
+  BrowserShortcutAction,
   BrowserViewport,
   PickedElement,
 } from "@contracts/ipc";
@@ -332,7 +341,7 @@ interface LiveBrowser {
   device: BrowserDevicePreset;
   /** Current viewport config (custom dims + orientation). Mirrors what was
    *  last passed to setDevice so screenshots/reuse apply the same emulation. */
-  viewport: BrowserViewport;
+  viewport: BrowserViewport & { scale?: number };
   /** Original UA captured at create() — restored when leaving a mobile preset
    *  (webContents.setUserAgent fallback path). */
   defaultUserAgent: string;
@@ -765,13 +774,37 @@ class BrowserManagerImpl {
         payload: el,
       });
     });
+    ipcMain.on("__mcode_pick_exit__", (evt: IpcMainEvent) => {
+      const browserId = this.wcToBrowser.get(evt.sender.id);
+      if (!browserId) return;
+      const live = this.browsers.get(browserId);
+      if (live) live.pickMode = false;
+      sendToRenderer(IPC.BROWSER_EVENT, {
+        channel: IPC.BROWSER_EVENT,
+        browserId,
+        type: "pickExited",
+        payload: {},
+      });
+    });
   }
 
-  /** Wire navigation/loading events -> push to renderer as browser:event. */
+  /** Wire navigation/loading/favicon/error/shortcut/context-menu events -> push to renderer. */
   private attachNavigationEvents(live: LiveBrowser): void {
     const wc = live.view.webContents;
     const id = live.id;
-    const push = (type: "navigation" | "loading", payload: unknown) => {
+    const push = (
+      type:
+        | "navigation"
+        | "loading"
+        | "favicon"
+        | "loadFailed"
+        | "findResult"
+        | "consoleError"
+        | "shortcut"
+        | "zoomChanged"
+        | "pickExited",
+      payload: unknown,
+    ) => {
       sendToRenderer(IPC.BROWSER_EVENT, {
         channel: IPC.BROWSER_EVENT,
         browserId: id,
@@ -783,6 +816,11 @@ class BrowserManagerImpl {
     wc.on("did-start-loading", () => push("loading", { isLoading: true }));
     wc.on("did-stop-loading", () => push("loading", { isLoading: false }));
     wc.on("did-navigate", (_e, url) => {
+      // Page navigation wipes injected picker listeners; keep state in sync.
+      if (live.pickMode) {
+        live.pickMode = false;
+        push("pickExited", {});
+      }
       // Address-bar history (main is the single writer; renderer only reads
       // and requests removals). The title may still be blank this early —
       // page-title-updated below refreshes the entry via record()'s dedupe.
@@ -820,6 +858,166 @@ class BrowserManagerImpl {
         canGoForward: wc.navigationHistory.canGoForward(),
       });
     });
+    wc.on("page-favicon-updated", (_e, favicons) => {
+      const icon = Array.isArray(favicons) ? favicons.find((f) => typeof f === "string" && f.length > 0) : undefined;
+      if (icon) push("favicon", { favicon: icon });
+    });
+    wc.on("did-fail-load", (_e, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      // -3 is ERR_ABORTED (normal when user navigates mid-load or stops).
+      if (!isMainFrame || errorCode === -3) return;
+      push("loadFailed", { errorCode, errorDescription, validatedURL });
+    });
+    wc.on("found-in-page", (_e, result) => {
+      push("findResult", {
+        activeMatchOrdinal: result.activeMatchOrdinal,
+        matches: result.matches,
+        finalUpdate: result.finalUpdate,
+      });
+    });
+    // Capture page console errors & warnings for the developer error badge/drawer.
+    wc.on("console-message", (details) => {
+      // Electron 35+ passes an Event-like details object ({ level, message, lineNumber, sourceId }).
+      const d = details as unknown as {
+        level?: string | number;
+        message?: string;
+        lineNumber?: number;
+        sourceId?: string;
+      };
+      const isErr = d.level === "error" || d.level === 3;
+      const isWarn = d.level === "warning" || d.level === 2;
+      if (!isErr && !isWarn) return;
+      const msg = typeof d.message === "string" ? d.message.slice(0, 1000) : "";
+      if (!msg) return;
+      push("consoleError", {
+        level: isErr ? "error" : "warn",
+        message: msg,
+        sourceId: typeof d.sourceId === "string" ? d.sourceId : undefined,
+        line: typeof d.lineNumber === "number" ? d.lineNumber : undefined,
+        timestamp: Date.now(),
+      });
+    });
+    // Support Ctrl+Wheel zoom inside the embedded browser view.
+    wc.on("zoom-changed", (_e, direction) => {
+      try {
+        const cur = wc.getZoomFactor();
+        const next = Math.round(Math.min(2.5, Math.max(0.5, cur + (direction === "in" ? 0.1 : -0.1))) * 100) / 100;
+        wc.setZoomFactor(next);
+        push("zoomChanged", { factor: next });
+      } catch {
+        /* ignore */
+      }
+    });
+    // Bridge common browser & app shortcuts while focus is inside the native view.
+    wc.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown") return;
+      const mod = process.platform === "darwin" ? input.meta : input.control;
+      const key = input.key.toLowerCase();
+      let action: BrowserShortcutAction | null = null;
+      if (mod && !input.alt && !input.shift && key === "l") action = "focus-address";
+      else if (mod && !input.alt && !input.shift && key === "t") action = "new-tab";
+      else if (mod && !input.alt && input.shift && key === "t") action = "reopen-tab";
+      else if (mod && !input.alt && !input.shift && key === "w") action = "close-tab";
+      else if (mod && !input.alt && !input.shift && key === "r") action = "reload";
+      else if (mod && !input.alt && input.shift && key === "r") action = "hard-reload";
+      else if (!mod && !input.alt && !input.shift && key === "f5") action = "reload";
+      else if (mod && !input.alt && !input.shift && key === "f") action = "find";
+      else if (mod && !input.alt && (key === "=" || key === "+")) action = "zoom-in";
+      else if (mod && !input.alt && key === "-") action = "zoom-out";
+      else if (mod && !input.alt && !input.shift && key === "0") action = "zoom-reset";
+      else if (!mod && input.alt && !input.shift && key === "arrowleft") action = "back";
+      else if (!mod && input.alt && !input.shift && key === "arrowright") action = "forward";
+      else if ((!mod && !input.alt && !input.shift && key === "f12") || (mod && !input.alt && input.shift && key === "i")) {
+        action = "devtools";
+      } else if (mod && input.alt && !input.shift && key === "b") action = "toggle-browser";
+      else if (mod && !input.alt && !input.shift && key === "k") action = "command-palette";
+      if (!action) return;
+      event.preventDefault();
+      push("shortcut", { action });
+    });
+    // Native OS context menu (back/forward/reload/copy/link/image/inspect).
+    wc.on("context-menu", (_e, params) => {
+      const en = SettingRepo.get(UI_LOCALE_SETTING_KEY) === "en";
+      const items: MenuItemConstructorOptions[] = [];
+      if (params.linkURL) {
+        items.push(
+          {
+            label: en ? "Open Link in New Tab" : "在新标签页打开链接",
+            click: () => this.handleWindowOpen(live, params.linkURL, "foreground-tab"),
+          },
+          {
+            label: en ? "Open Link in System Browser" : "在系统浏览器中打开链接",
+            click: () => void this.openExternal(params.linkURL),
+          },
+          {
+            label: en ? "Copy Link Address" : "复制链接地址",
+            click: () => clipboard.writeText(params.linkURL),
+          },
+          { type: "separator" },
+        );
+      }
+      if (params.mediaType === "image" && params.srcURL) {
+        items.push(
+          {
+            label: en ? "Open Image in New Tab" : "在新标签页打开图片",
+            click: () => this.handleWindowOpen(live, params.srcURL, "foreground-tab"),
+          },
+          {
+            label: en ? "Copy Image Address" : "复制图片地址",
+            click: () => clipboard.writeText(params.srcURL),
+          },
+          { type: "separator" },
+        );
+      }
+      if (params.isEditable) {
+        items.push(
+          { label: en ? "Cut" : "剪切", role: "cut", enabled: params.editFlags.canCut },
+          { label: en ? "Copy" : "复制", role: "copy", enabled: params.editFlags.canCopy },
+          { label: en ? "Paste" : "粘贴", role: "paste", enabled: params.editFlags.canPaste },
+          { label: en ? "Select All" : "全选", role: "selectAll", enabled: params.editFlags.canSelectAll },
+          { type: "separator" },
+        );
+      } else if (params.selectionText) {
+        items.push(
+          { label: en ? "Copy" : "复制", role: "copy" },
+          { type: "separator" },
+        );
+      }
+      items.push(
+        {
+          label: en ? "Back" : "后退",
+          enabled: wc.navigationHistory.canGoBack(),
+          click: () => this.goBack(id),
+        },
+        {
+          label: en ? "Forward" : "前进",
+          enabled: wc.navigationHistory.canGoForward(),
+          click: () => this.goForward(id),
+        },
+        {
+          label: en ? "Reload" : "重新加载",
+          click: () => this.reload(id),
+        },
+        { type: "separator" },
+        {
+          label: en ? "Copy Page URL" : "复制当前网址",
+          click: () => clipboard.writeText(wc.getURL()),
+        },
+        {
+          label: en ? "Open in System Browser" : "在外部浏览器打开",
+          click: () => void this.openExternal(wc.getURL()),
+        },
+        { type: "separator" },
+        {
+          label: en ? "Inspect Element" : "检查元素 (DevTools)",
+          click: () => {
+            this.detachOwnDebuggers(live);
+            wc.inspectElement(params.x, params.y);
+          },
+        },
+      );
+      const win = getMainWindow();
+      Menu.buildFromTemplate(items).popup({ window: win && !win.isDestroyed() ? win : undefined });
+    });
     wc.on("render-process-gone", () => {
       live.pickMode = false;
       sendToRenderer(IPC.BROWSER_EVENT, {
@@ -829,6 +1027,21 @@ class BrowserManagerImpl {
         payload: {},
       });
     });
+  }
+
+  /** Detach our internal CDP debugger slots before opening DevTools so they
+   *  don't contend for the single webContents.debugger handle. */
+  private detachOwnDebuggers(live: LiveBrowser): void {
+    const wc = live.view.webContents;
+    if (wc.isDestroyed()) return;
+    if (live.csDebuggerAttached) {
+      try { wc.debugger.detach(); } catch { /* ignore */ }
+      live.csDebuggerAttached = false;
+    }
+    if (live.uaDebuggerAttached) {
+      try { wc.debugger.detach(); } catch { /* ignore */ }
+      live.uaDebuggerAttached = false;
+    }
   }
 
   private get(id: string): LiveBrowser | undefined {
@@ -918,15 +1131,135 @@ class BrowserManagerImpl {
     }
   }
 
-  reload(id: string): BrowserOpResult {
+  reload(id: string, ignoreCache = false): BrowserOpResult {
     const live = this.get(id);
     if (!live) return { ok: false, error: "浏览器不存在或已关闭" };
     try {
-      live.view.webContents.reload();
+      if (ignoreCache) live.view.webContents.reloadIgnoringCache();
+      else live.view.webContents.reload();
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  stop(id: string): BrowserOpResult {
+    const live = this.get(id);
+    if (!live) return { ok: false, error: "浏览器不存在或已关闭" };
+    try {
+      live.view.webContents.stop();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  setZoom(id: string, factor: number): BrowserOpResult & { factor?: number } {
+    const live = this.get(id);
+    if (!live) return { ok: false, error: "浏览器不存在或已关闭" };
+    try {
+      const clamped = Math.round(Math.min(3, Math.max(0.25, factor)) * 100) / 100;
+      live.view.webContents.setZoomFactor(clamped);
+      return { ok: true, factor: clamped };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  openDevTools(id: string, mode: "detach" | "bottom" | "right" = "detach"): BrowserOpResult {
+    const live = this.get(id);
+    if (!live) return { ok: false, error: "浏览器不存在或已关闭" };
+    try {
+      const wc = live.view.webContents;
+      if (wc.isDestroyed()) return { ok: false, error: "浏览器已销毁" };
+      if (wc.isDevToolsOpened()) {
+        wc.closeDevTools();
+      } else {
+        this.detachOwnDebuggers(live);
+        wc.openDevTools({ mode });
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  findInPage(
+    id: string,
+    text: string,
+    opts?: { forward?: boolean; findNext?: boolean; matchCase?: boolean },
+  ): BrowserOpResult {
+    const live = this.get(id);
+    if (!live) return { ok: false, error: "浏览器不存在或已关闭" };
+    try {
+      const wc = live.view.webContents;
+      if (!text) {
+        wc.stopFindInPage("clearSelection");
+        return { ok: true };
+      }
+      wc.findInPage(text, {
+        forward: opts?.forward ?? true,
+        findNext: opts?.findNext ?? false,
+        matchCase: opts?.matchCase ?? false,
+      });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  stopFindInPage(
+    id: string,
+    action: "clearSelection" | "keepSelection" | "activateSelection" = "clearSelection",
+  ): BrowserOpResult {
+    const live = this.get(id);
+    if (!live) return { ok: false, error: "浏览器不存在或已关闭" };
+    try {
+      live.view.webContents.stopFindInPage(action);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async openExternal(rawUrl: string): Promise<BrowserOpResult> {
+    if (!rawUrl || rawUrl === "about:blank") {
+      return { ok: false, error: "无效网址" };
+    }
+    try {
+      const proto = new URL(rawUrl).protocol;
+      if (proto !== "http:" && proto !== "https:" && proto !== "file:") {
+        return { ok: false, error: `不支持的协议: ${proto}` };
+      }
+      await shell.openExternal(rawUrl);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /** Fast parallel loopback TCP probe on common local dev server ports so the
+   *  browser start page can offer one-click jump chips (localhost:5173, 3000…). */
+  async detectLocalServers(): Promise<BrowserDetectLocalServersResult> {
+    const ports = [3000, 3001, 4173, 4200, 5173, 5174, 5175, 8000, 8080, 8888, 9000];
+    const probe = (port: number): Promise<BrowserLocalServerInfo | null> =>
+      new Promise((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          try { sock.destroy(); } catch { /* ignore */ }
+          resolve(ok ? { port, url: `http://localhost:${port}` } : null);
+        };
+        const sock = createConnection({ host: "127.0.0.1", port });
+        sock.setTimeout(150);
+        sock.once("connect", () => finish(true));
+        sock.once("timeout", () => finish(false));
+        sock.once("error", () => finish(false));
+      });
+    const results = await Promise.all(ports.map(probe));
+    const servers = results.filter((r): r is BrowserLocalServerInfo => r !== null);
+    return { servers };
   }
 
   /** Position/resize the view over the renderer's placeholder. When hidden the
@@ -1031,6 +1364,7 @@ class BrowserManagerImpl {
        *  BrowserSetDeviceSchema.viewportWidth). */
       viewportWidth?: number;
       viewportHeight?: number;
+      scale?: number;
     },
   ): BrowserOpResult {
     const live = this.get(id);
@@ -1042,11 +1376,16 @@ class BrowserManagerImpl {
     });
     const effW = opts?.viewportWidth ?? (orientation === "landscape" ? spec.height : spec.width);
     const effH = opts?.viewportHeight ?? (orientation === "landscape" ? spec.width : spec.height);
+    const scale =
+      typeof opts?.scale === "number" && Number.isFinite(opts.scale)
+        ? Math.round(Math.min(1, Math.max(0.2, opts.scale)) * 1000) / 1000
+        : 1;
     if (
       device === live.device &&
       orientation === (live.viewport?.orientation ?? "portrait") &&
       effW === live.viewport?.effWidth &&
-      effH === live.viewport?.effHeight
+      effH === live.viewport?.effHeight &&
+      scale === (live.viewport?.scale ?? 1)
     ) {
       return { ok: true }; // idempotent
     }
@@ -1061,7 +1400,7 @@ class BrowserManagerImpl {
           deviceScaleFactor: spec.scale,
           viewSize: { width: effW, height: effH },
           viewPosition: { x: 0, y: 0 },
-          scale: 1,
+          scale,
         });
       }
       // Viewport emulation alone keeps the desktop Electron UA on the page's
@@ -1077,6 +1416,7 @@ class BrowserManagerImpl {
         orientation,
         effWidth: effW,
         effHeight: effH,
+        scale,
       };
       return { ok: true };
     } catch (err) {
@@ -1361,10 +1701,15 @@ class BrowserManagerImpl {
       return;
     }
     const now = Math.floor(Date.now() / 1000);
-    let restored = 0;
-    for (const c of vault) {
-      if (!c || typeof c.name !== "string" || typeof c.domain !== "string" || !c.domain) continue;
-      if (typeof c.expirationDate === "number" && c.expirationDate <= now) continue;
+    const valid = vault.filter(
+      (c) =>
+        c &&
+        typeof c.name === "string" &&
+        typeof c.domain === "string" &&
+        c.domain.length > 0 &&
+        !(typeof c.expirationDate === "number" && c.expirationDate <= now),
+    );
+    const restoreOne = async (c: VaultCookie): Promise<boolean> => {
       const host = c.domain.startsWith(".") ? c.domain.slice(1) : c.domain;
       const details: CookiesSetDetails = {
         url: `${c.secure ? "https" : "http"}://${host}${c.path || "/"}`,
@@ -1380,19 +1725,27 @@ class BrowserManagerImpl {
       if (c.sameSite && c.sameSite !== "unspecified") {
         try {
           await ses.cookies.set({ ...details, sameSite: c.sameSite });
-          restored++;
-          continue;
+          return true;
         } catch {
           /* fall through to the no-SameSite retry */
         }
       }
       try {
         await ses.cookies.set(details);
-        restored++;
+        return true;
       } catch (err) {
         log.warn(
           `browser: cookie vault restore failed for ${c.name}@${c.domain}: ${err instanceof Error ? err.message : String(err)}`,
         );
+        return false;
+      }
+    };
+    let restored = 0;
+    const CHUNK = 25;
+    for (let i = 0; i < valid.length; i += CHUNK) {
+      const settled = await Promise.allSettled(valid.slice(i, i + CHUNK).map(restoreOne));
+      for (const s of settled) {
+        if (s.status === "fulfilled" && s.value) restored++;
       }
     }
     if (restored > 0) log.info(`browser: cookie vault restored (${restored} cookies)`);

@@ -4175,13 +4175,57 @@ export interface BrowserEventMessage {
     | "navigation"
     | "loading"
     | "pickResult"
+    | "pickExited"
     | "crashed"
+    | "loadFailed"
+    | "favicon"
+    | "findResult"
+    | "consoleError"
+    | "shortcut"
+    | "zoomChanged"
     | "agentOpened"
     | "tabOpened"
     | "authRequest"
     | "download"
     | "chromeRelay";
   payload: unknown;
+}
+
+export type BrowserShortcutAction =
+  | "focus-address"
+  | "new-tab"
+  | "close-tab"
+  | "reopen-tab"
+  | "reload"
+  | "hard-reload"
+  | "find"
+  | "zoom-in"
+  | "zoom-out"
+  | "zoom-reset"
+  | "back"
+  | "forward"
+  | "devtools"
+  | "toggle-browser"
+  | "command-palette";
+
+export interface BrowserConsoleErrorPayload {
+  level: "error" | "warn";
+  message: string;
+  sourceId?: string;
+  line?: number;
+  timestamp: number;
+}
+
+export interface BrowserLoadFailedPayload {
+  errorCode: number;
+  errorDescription: string;
+  validatedURL: string;
+}
+
+export interface BrowserFindResultPayload {
+  activeMatchOrdinal: number;
+  matches: number;
+  finalUpdate: boolean;
 }
 
 /** Payload of the "chromeRelay" push event: lifecycle/connection state of the
@@ -4560,6 +4604,19 @@ export const BROWSER_ADDRESS_HISTORY_SETTING_KEY = "browser.addressHistory";
  *  reads it via setting.get — the exact pattern of the address history. */
 export const BROWSER_BOOKMARKS_SETTING_KEY = "browser.bookmarks";
 
+/** Setting key for default search engine used by the browser address bar. */
+export const BROWSER_SEARCH_ENGINE_SETTING_KEY = "browser.searchEngine";
+export type BrowserSearchEngine = "bing" | "baidu" | "google" | "duckduckgo";
+
+/** Setting key controlling whether open browser tabs are restored across restarts ("1"/"0", default "1"). */
+export const BROWSER_RESTORE_TABS_SETTING_KEY = "browser.restoreTabs";
+
+/** Setting key persisting per-project browser tab snapshots for lazy restore on boot. */
+export const BROWSER_SAVED_TABS_SETTING_KEY = "browser.savedTabs";
+
+/** Setting key persisting the dedicated right-panel width when browsing (px). */
+export const UI_BROWSER_RIGHT_WIDTH_SETTING_KEY = "ui.browserRightWidth";
+
 /** One bookmarked page in the browser panel's "More" menu. */
 export interface BrowserBookmarkEntry {
   url: string;
@@ -4887,8 +4944,55 @@ export type BrowserGoForwardInput = z.infer<typeof BrowserGoForwardSchema>;
 
 export const BrowserReloadSchema = z.object({
   browserId: z.string().min(1),
+  ignoreCache: z.boolean().optional(),
 });
 export type BrowserReloadInput = z.infer<typeof BrowserReloadSchema>;
+
+export const BrowserStopSchema = z.object({
+  browserId: z.string().min(1),
+});
+export type BrowserStopInput = z.infer<typeof BrowserStopSchema>;
+
+export const BrowserSetZoomSchema = z.object({
+  browserId: z.string().min(1),
+  factor: z.number().min(0.25).max(3),
+});
+export type BrowserSetZoomInput = z.infer<typeof BrowserSetZoomSchema>;
+
+export const BrowserOpenDevToolsSchema = z.object({
+  browserId: z.string().min(1),
+  mode: z.enum(["detach", "bottom", "right"]).optional(),
+});
+export type BrowserOpenDevToolsInput = z.infer<typeof BrowserOpenDevToolsSchema>;
+
+export const BrowserFindInPageSchema = z.object({
+  browserId: z.string().min(1),
+  text: z.string(),
+  forward: z.boolean().optional(),
+  findNext: z.boolean().optional(),
+  matchCase: z.boolean().optional(),
+});
+export type BrowserFindInPageInput = z.infer<typeof BrowserFindInPageSchema>;
+
+export const BrowserStopFindInPageSchema = z.object({
+  browserId: z.string().min(1),
+  action: z.enum(["clearSelection", "keepSelection", "activateSelection"]).optional(),
+});
+export type BrowserStopFindInPageInput = z.infer<typeof BrowserStopFindInPageSchema>;
+
+export const BrowserOpenExternalSchema = z.object({
+  url: z.string().min(1),
+});
+export type BrowserOpenExternalInput = z.infer<typeof BrowserOpenExternalSchema>;
+
+export interface BrowserLocalServerInfo {
+  port: number;
+  url: string;
+}
+
+export interface BrowserDetectLocalServersResult {
+  servers: BrowserLocalServerInfo[];
+}
 
 export const BrowserSetBoundsSchema = z.object({
   browserId: z.string().min(1),
@@ -5064,6 +5168,10 @@ export const BrowserSetDeviceSchema = z.object({
    *  Omit to use the preset/custom dims. */
   viewportWidth: z.number().int().min(1).optional(),
   viewportHeight: z.number().int().min(1).optional(),
+  /** Optional Chromium device emulation scale factor (0.2..1) used to fit an
+   *  emulated viewport inside a narrower sidebar stage without distorting CSS
+   *  layout breakpoints. */
+  scale: z.number().min(0.2).max(1).optional(),
 });
 export type BrowserSetDeviceInput = z.infer<typeof BrowserSetDeviceSchema>;
 
@@ -5634,6 +5742,20 @@ export interface RpcMap {
   "browser.goForward": (input: BrowserGoForwardInput) => Promise<BrowserOpResult>;
   /** Reload the current page. */
   "browser.reload": (input: BrowserReloadInput) => Promise<BrowserOpResult>;
+  /** Stop loading the current page. */
+  "browser.stop": (input: BrowserStopInput) => Promise<BrowserOpResult>;
+  /** Set page zoom factor (0.25..3). */
+  "browser.setZoom": (input: BrowserSetZoomInput) => Promise<BrowserOpResult & { factor?: number }>;
+  /** Toggle/open Chromium DevTools for the browser view. */
+  "browser.openDevTools": (input: BrowserOpenDevToolsInput) => Promise<BrowserOpResult>;
+  /** Start/continue in-page text search. */
+  "browser.findInPage": (input: BrowserFindInPageInput) => Promise<BrowserOpResult>;
+  /** Stop in-page text search and clear highlights. */
+  "browser.stopFindInPage": (input: BrowserStopFindInPageInput) => Promise<BrowserOpResult>;
+  /** Open a web/file URL in the OS default browser. */
+  "browser.openExternal": (input: BrowserOpenExternalInput) => Promise<BrowserOpResult>;
+  /** Probe common local dev server ports on 127.0.0.1 for the start page. */
+  "browser.detectLocalServers": () => Promise<BrowserDetectLocalServersResult>;
   /** Reposition/resize the view over the renderer's placeholder. */
   "browser.setBounds": (input: BrowserSetBoundsInput) => Promise<BrowserOpResult>;
   /** Inject/remove the DOM element picker into the page's main world. */
@@ -6203,6 +6325,13 @@ export const IPC = {
   BROWSER_GO_BACK: "browser:goBack",
   BROWSER_GO_FORWARD: "browser:goForward",
   BROWSER_RELOAD: "browser:reload",
+  BROWSER_STOP: "browser:stop",
+  BROWSER_SET_ZOOM: "browser:setZoom",
+  BROWSER_OPEN_DEVTOOLS: "browser:openDevTools",
+  BROWSER_FIND_IN_PAGE: "browser:findInPage",
+  BROWSER_STOP_FIND_IN_PAGE: "browser:stopFindInPage",
+  BROWSER_OPEN_EXTERNAL: "browser:openExternal",
+  BROWSER_DETECT_LOCAL_SERVERS: "browser:detectLocalServers",
   BROWSER_SET_BOUNDS: "browser:setBounds",
   BROWSER_SET_PICK_MODE: "browser:setPickMode",
   BROWSER_SHOW: "browser:show",

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
+import { ConfirmDialog } from "@renderer/components/ui/index.js";
 import {
   IconArrowLeft,
+  IconArrowBackUp,
   IconChevronLeft,
   IconChevronRight,
   IconRefresh,
+  IconX,
   IconTarget,
   IconLoader2,
   IconDeviceMobile,
@@ -18,100 +21,80 @@ import {
   IconExternalLink,
   IconFolderOpen,
   IconShieldLock,
+  IconCopy,
+  IconCheck,
+  IconSearch,
+  IconCode,
+  IconZoomIn,
+  IconZoomOut,
+  IconAlertCircle,
 } from "@renderer/lib/icons.js";
 import type { BrowserBookmarkEntry, BrowserHistoryEntry } from "@contracts/ipc";
 import type { BrowserMode } from "./BrowserPanel.js";
 import { formatBytes, type DownloadBarItem } from "./DownloadBar.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 
-/**
- * Toolbar for the embedded browser panel. Pure presentational - all state
- * (url, loading, canGoBack/Forward, pickMode, deviceToolbarOpen) is passed in
- * as props, and every action is a callback. Sits at the top of the BrowserPanel;
- * the WebContentsView is positioned below it, so this bar must never be covered
- * by the view.
- *
- * Device emulation controls live in the separate DeviceToolbar row below this
- * one (mirroring Chrome DevTools' "Toggle device toolbar"): a 📱 button here
- * toggles that row's visibility.
- */
 export interface BrowserToolbarProps {
-  /** Which container this toolbar lives in (drives the leading button). */
   mode: BrowserMode;
-  /** Current address-bar text (controlled). */
   url: string;
-  /** Whether the page is currently loading (drives the reload -> spinner swap). */
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
-  /** Whether the element picker is active (accent highlight on the toggle). */
   pickMode: boolean;
-  /** Whether the device toolbar row is currently shown (accent on the 📱). */
   deviceToolbarOpen: boolean;
-  onUrlChange: (url: string) => void;
+  zoomFactor: number;
+  consoleErrorCount: number;
+  consoleOpen: boolean;
+  canReopenClosedTab: boolean;
+  addressInputRef?: React.RefObject<HTMLInputElement | null>;
   onNavigate: (url: string) => void;
   onBack: () => void;
   onForward: () => void;
   onReload: () => void;
+  onStop: () => void;
   onTogglePickMode: () => void;
-  /** Toggle the DevTools-style device toolbar row. */
   onToggleDeviceToolbar: () => void;
-  /** Overlay only: return to the main workspace (hide the overlay, keep views
-   *  alive). Sidebar ignores this. */
+  onToggleConsole: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onZoomReset: () => void;
+  onOpenDevTools: () => void;
+  onOpenFind: () => void;
+  onOpenExternal: () => void;
+  onReopenClosedTab: () => void;
   onClose: () => void;
-  /** Switch to the other container: sidebar → overlay (PC fullscreen) or
-   *  overlay → sidebar (mobile column). Tabs carry over via the shared store. */
   onSwitchMode: () => void;
-  /** Address-bar history (most-recent first), persisted by main. */
   history: BrowserHistoryEntry[];
-  /** Remove one history entry (delegates to browser.historyRemove). */
   onRemoveHistoryEntry: (url: string) => void;
-  /** Clear the whole history (delegates to browser.historyClear). */
   onClearHistory: () => void;
-  /** Fired as the history dropdown opens/closes — the parent freezes/shows the
-   *  OS-level WebContentsView so the renderer-DOM dropdown floats over a
-   *  frozen snapshot instead of being covered. */
   onHistoryMenuOpenChange: (open: boolean) => void;
-  /** Bookmarked pages (most-recent first), persisted by main. */
   bookmarks: BrowserBookmarkEntry[];
-  /** Whether the current page is already bookmarked (drives the star action). */
   currentBookmarked: boolean;
-  /** Bookmark / unbookmark the current page (parent decides by URL match). */
   onToggleBookmark: () => void;
-  /** Remove one bookmark by URL. */
   onRemoveBookmark: (url: string) => void;
-  /** Open a URL in the current tab (bookmark / history entries). */
   onOpenUrl: (url: string) => void;
-  /** Open a URL forcing a NEW tab (bookmark rows' open-in-new-tab op; the
-   *  plain onOpenUrl keeps the blank-tab reuse). */
   onOpenUrlNewTab: (url: string) => void;
-  /** Session downloads — the same list the bottom DownloadBar renders. */
   downloads: DownloadBarItem[];
-  /** Download actions: main resolves the path from its own registry. */
   onDownloadOpen: (downloadId: string) => void;
   onDownloadReveal: (downloadId: string) => void;
-  /** Privacy rows: cache clear keeps cookies; cookie clear also wipes the
-   *  persisted vault (main side). */
   onClearCache: () => void;
   onClearCookies: () => void;
-  /** Fired as the "More" menu opens/closes — same freeze/show contract as the
-   *  history dropdown. */
   onMoreMenuOpenChange: (open: boolean) => void;
 }
 
-/** Compact square icon button used across the toolbar. Mirrors the Titlebar's
- *  toggle-button styling (p-1.5, rounded, accent when active). */
 function ToolButton({
   onClick,
   disabled,
   active,
   title,
+  className,
   children,
 }: {
   onClick: () => void;
   disabled?: boolean;
   active?: boolean;
   title: string;
+  className?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -127,6 +110,7 @@ function ToolButton({
           ? "bg-accent/20 text-accent"
           : "text-content-muted hover:bg-surface-hover hover:text-content",
         "disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-content-muted",
+        className,
       )}
     >
       {children}
@@ -134,8 +118,6 @@ function ToolButton({
   );
 }
 
-/** Site letter-square for bookmark/history rows: host's first alphanumeric on
- *  a hue hashed from the host (stable per site, no network favicon fetch). */
 function EntryFavicon({ url }: { url: string }) {
   const host = hostOf(url);
   const letter = (host.match(/[a-z0-9]/i)?.[0] ?? "?").toUpperCase();
@@ -152,7 +134,6 @@ function EntryFavicon({ url }: { url: string }) {
   );
 }
 
-/** Neutral extension badge for download rows (same square, no color hash). */
 function DownloadExtBadge({ filename }: { filename: string }) {
   const ext = filename.match(/\.([a-z0-9]{1,4})$/i)?.[1]?.toUpperCase() ?? "?";
   return (
@@ -165,8 +146,6 @@ function DownloadExtBadge({ filename }: { filename: string }) {
   );
 }
 
-/** host without the www prefix; falls back to the raw string when URL parsing
- *  fails (nonstandard schemes). */
 function hostOf(url: string): string {
   try {
     return new URL(url).host.replace(/^www\./, "") || url;
@@ -175,7 +154,6 @@ function hostOf(url: string): string {
   }
 }
 
-/** Hover-revealed per-row op button (open in new tab / remove / reveal). */
 function RowOpButton({
   onClick,
   title,
@@ -206,9 +184,6 @@ function RowOpButton({
   );
 }
 
-/** One bookmark/history/download row: main click opens (or opens the file),
- *  hover reveals the trailing ops. `extra` renders inside the text column
- *  under the subtitle (download progress bar). */
 function TreeEntryRow({
   title,
   subtitle,
@@ -243,8 +218,6 @@ function TreeEntryRow({
   );
 }
 
-/** Collapsible tree node: chevron + icon + label header, body only when open.
- *  Multi-open — toggling a sibling never collapses this one. */
 function MenuTreeNode({
   icon,
   label,
@@ -284,24 +257,26 @@ function MenuTreeNode({
   );
 }
 
-/** Flat action row (top-level actions + the privacy node's entries). */
 function MenuActionRow({
   icon,
   label,
   onClick,
   accent,
+  disabled,
 }: {
   icon: React.ReactNode;
   label: string;
   onClick: () => void;
   accent?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
       className={cn(
-        "flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-surface-hover",
+        "flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-surface-hover disabled:opacity-40",
         accent ? "text-accent" : "text-content",
       )}
     >
@@ -311,7 +286,6 @@ function MenuActionRow({
   );
 }
 
-/** Small neutral count pill for tree-node headers. */
 function CountPill({ n }: { n: number }) {
   return (
     <span className="shrink-0 rounded-full bg-surface-muted px-1.5 text-[10px] leading-4 text-content-subtle">
@@ -328,13 +302,26 @@ export function BrowserToolbar({
   canGoForward,
   pickMode,
   deviceToolbarOpen,
-  onUrlChange,
+  zoomFactor,
+  consoleErrorCount,
+  consoleOpen,
+  canReopenClosedTab,
+  addressInputRef,
   onNavigate,
   onBack,
   onForward,
   onReload,
+  onStop,
   onTogglePickMode,
   onToggleDeviceToolbar,
+  onToggleConsole,
+  onZoomIn,
+  onZoomOut,
+  onZoomReset,
+  onOpenDevTools,
+  onOpenFind,
+  onOpenExternal,
+  onReopenClosedTab,
   onClose,
   onSwitchMode,
   history,
@@ -355,17 +342,50 @@ export function BrowserToolbar({
   onMoreMenuOpenChange,
 }: BrowserToolbarProps) {
   const { t } = useI18n();
-  // Address-history dropdown state. Local because only this input drives it;
-  // the parent is only told about open/close so it can freeze the OS-level view.
+  const barRef = useRef<HTMLDivElement>(null);
+  const localInputRef = useRef<HTMLInputElement>(null);
+  const inputRef = addressInputRef ?? localInputRef;
+  const [barWidth, setBarWidth] = useState(560);
+
+  // Measure toolbar width so narrow sidebars automatically collapse secondary
+  // controls into the More menu and keep the address bar spacious & usable.
+  useEffect(() => {
+    const el = barRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (typeof w === "number" && w > 0) setBarWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const narrow = barWidth < 430;
+  const veryNarrow = barWidth < 310;
+
+  // Local draft + editing guard: incoming navigation events never clobber text
+  // while the user is typing in the address bar.
+  const displayUrl = url === "about:blank" ? "" : url;
+  const [isEditing, setIsEditing] = useState(false);
+  const [draft, setDraft] = useState(displayUrl);
+  useEffect(() => {
+    if (!isEditing) setDraft(displayUrl);
+  }, [displayUrl, isEditing]);
+
+  // History dropdown: NOT opened on bare focus (prevents unnecessary
+  // capturePage freeze-frame lag when just clicking the address bar). Opens
+  // once the user types or presses ArrowDown. Highlight defaults to -1 so
+  // pressing Enter always navigates to the user's typed input unless they
+  // explicitly selected a history item.
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [highlight, setHighlight] = useState(0);
-  // "More" menu open state. Same freeze contract as above: the parent parks
-  // the OS-level view while this is open so the menu floats over the snapshot.
+  const [highlight, setHighlight] = useState(-1);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [clearCookiesConfirmOpen, setClearCookiesConfirmOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
 
   const filteredHistory = useMemo(() => {
-    const q = url.trim().toLowerCase();
+    const q = draft.trim().toLowerCase();
     if (!q) return history.slice(0, 10);
     return history
       .filter(
@@ -374,21 +394,31 @@ export function BrowserToolbar({
           (e.title && e.title.toLowerCase().includes(q)),
       )
       .slice(0, 10);
-  }, [history, url]);
+  }, [history, draft]);
 
-  const setDropdownOpen = (open: boolean) => {
-    setHistoryOpen(open);
-    if (open) setHighlight(0);
-    onHistoryMenuOpenChange(open);
-  };
+  const setDropdownOpen = useCallback(
+    (open: boolean) => {
+      setHistoryOpen((prev) => {
+        if (prev === open) return prev;
+        onHistoryMenuOpenChange(open);
+        return open;
+      });
+      if (!open) setHighlight(-1);
+    },
+    [onHistoryMenuOpenChange],
+  );
 
-  const setMoreMenuOpen = (open: boolean) => {
-    setMoreOpen(open);
-    onMoreMenuOpenChange(open);
-  };
+  const setMoreMenuOpen = useCallback(
+    (open: boolean) => {
+      setMoreOpen((prev) => {
+        if (prev === open) return prev;
+        onMoreMenuOpenChange(open);
+        return open;
+      });
+    },
+    [onMoreMenuOpenChange],
+  );
 
-  // Outside pointerdown / Escape closes the More menu (the history dropdown
-  // relies on input blur instead — the More trigger isn't focus-coupled).
   useEffect(() => {
     if (!moreOpen) return;
     const onPointerDown = (e: PointerEvent) => {
@@ -405,13 +435,14 @@ export function BrowserToolbar({
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [moreOpen]);
+  }, [moreOpen, setMoreMenuOpen]);
 
   const pickHistoryEntry = (entry: BrowserHistoryEntry) => {
     setDropdownOpen(false);
-    onUrlChange(entry.url);
+    setIsEditing(false);
+    setDraft(entry.url);
     onNavigate(entry.url);
+    inputRef.current?.blur();
   };
   const pickMenuUrl = (entryUrl: string) => {
     setMoreMenuOpen(false);
@@ -422,9 +453,14 @@ export function BrowserToolbar({
     onOpenUrlNewTab(entryUrl);
   };
 
-  // ── More menu (tree) ──
-  // Expand/collapse state persists across menu open/close (the toolbar holds
-  // it; only the menu body unmounts). Defaults: bookmarks + history open.
+  const handleCopyUrl = useCallback(() => {
+    if (!displayUrl) return;
+    void navigator.clipboard?.writeText(displayUrl).then(() => {
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 1500);
+    });
+  }, [displayUrl]);
+
   const [openNodes, setOpenNodes] = useState<ReadonlySet<string>>(
     () => new Set(["bookmarks", "history"]),
   );
@@ -437,8 +473,6 @@ export function BrowserToolbar({
     });
   }, []);
 
-  /** History bucketed into 今天 / 昨天 / 更早 by local calendar day (entries
-   *  arrive most-recent first; empty buckets dropped). */
   const historyGroups = useMemo(() => {
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
@@ -477,92 +511,141 @@ export function BrowserToolbar({
     cancelled: t("browser.downloadStateCancelled"),
     interrupted: t("browser.downloadStateInterrupted"),
   };
+
+  const zoomPct = Math.round(zoomFactor * 100);
+  const hasRealUrl = displayUrl.length > 0;
+
   return (
-    <div className="flex h-11 shrink-0 items-center gap-1 border-b border-edge bg-surface px-2">
+    <div
+      ref={barRef}
+      className="flex h-11 shrink-0 items-center gap-1 border-b border-edge bg-surface px-2"
+    >
       {mode === "overlay" && (
         <>
-          {/* Overlay: "返回工作台" leaves the fullscreen overlay (views stay
-              alive). Visually distinct (accent on hover) so the user sees how
-              to exit. */}
           <ToolButton onClick={onClose} title={t("browser.backToWorkspace")}>
             <IconArrowLeft size={16} />
           </ToolButton>
-          {/* Switch to the embedded sidebar (mobile column). */}
           <ToolButton onClick={onSwitchMode} title={t("browser.switchToSidebar")}>
             <IconArrowsMinimize size={16} />
           </ToolButton>
-          <div className="mx-1 h-5 w-px bg-edge" />
+          <div className="mx-0.5 h-5 w-px bg-edge" />
         </>
       )}
-      {/* Sidebar: the fullscreen expand moved into the More menu (top item). */}
 
       <ToolButton onClick={onBack} disabled={!canGoBack} title={t("browser.back")}>
         <IconChevronLeft size={18} />
       </ToolButton>
-      <ToolButton onClick={onForward} disabled={!canGoForward} title={t("browser.forward")}>
-        <IconChevronRight size={18} />
-      </ToolButton>
-      <ToolButton onClick={onReload} title={t("common.refresh")}>
-        {loading ? (
-          <IconLoader2 size={16} className="animate-spin" />
-        ) : (
-          <IconRefresh size={16} />
-        )}
+      {!narrow && (
+        <ToolButton onClick={onForward} disabled={!canGoForward} title={t("browser.forward")}>
+          <IconChevronRight size={18} />
+        </ToolButton>
+      )}
+      <ToolButton
+        onClick={loading ? onStop : onReload}
+        title={loading ? t("browser.stop") : t("common.refresh")}
+      >
+        {loading ? <IconX size={15} /> : <IconRefresh size={16} />}
       </ToolButton>
 
-      {/* Address bar - Enter navigates. Controlled by the parent so navigation
-          events can update it. Focusing opens the history dropdown (the parent
-          hides the OS-level view while it's open so the dropdown is visible). */}
-      <div className="relative mx-1 min-w-0 flex-1">
+      {/* Address bar */}
+      <div className="relative mx-0.5 min-w-0 flex-1">
         <input
+          ref={inputRef}
           type="text"
-          value={url}
+          value={draft}
           onChange={(e) => {
-            onUrlChange(e.target.value);
-            if (!historyOpen && filteredHistory.length > 0) setDropdownOpen(true);
+            const val = e.target.value;
+            setDraft(val);
+            setHighlight(-1);
+            if (val.trim().length > 0 && history.length > 0) {
+              setDropdownOpen(true);
+            } else if (val.trim().length === 0) {
+              setDropdownOpen(false);
+            }
           }}
-          onFocus={() => {
-            if (!historyOpen && filteredHistory.length > 0) setDropdownOpen(true);
+          onFocus={(e) => {
+            setIsEditing(true);
+            // Select all on focus for one-keystroke URL replacement.
+            e.currentTarget.select();
           }}
           onBlur={() => {
-            // Delay so row clicks (mousedown below) land before the close.
-            setTimeout(() => setDropdownOpen(false), 150);
+            setTimeout(() => {
+              setIsEditing(false);
+              setDropdownOpen(false);
+            }, 150);
           }}
           onKeyDown={(e) => {
-            if (historyOpen && filteredHistory.length > 0) {
-              if (e.key === "ArrowDown") {
+            if (e.key === "ArrowDown") {
+              if (filteredHistory.length > 0) {
                 e.preventDefault();
-                setHighlight((h) => Math.min(h + 1, filteredHistory.length - 1));
-                return;
+                if (!historyOpen) {
+                  setDropdownOpen(true);
+                  setHighlight(0);
+                } else {
+                  setHighlight((h) => Math.min(h + 1, filteredHistory.length - 1));
+                }
               }
-              if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setHighlight((h) => Math.max(h - 1, 0));
-                return;
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                setDropdownOpen(false);
-                return;
-              }
+              return;
+            }
+            if (e.key === "ArrowUp" && historyOpen && filteredHistory.length > 0) {
+              e.preventDefault();
+              setHighlight((h) => Math.max(h - 1, -1));
+              return;
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setDropdownOpen(false);
+              setDraft(displayUrl);
+              setIsEditing(false);
+              e.currentTarget.blur();
+              return;
             }
             if (e.key === "Enter") {
               e.preventDefault();
-              if (historyOpen && filteredHistory[highlight]) {
+              if (historyOpen && highlight >= 0 && filteredHistory[highlight]) {
                 pickHistoryEntry(filteredHistory[highlight]);
               } else {
-                onNavigate(url);
+                setDropdownOpen(false);
+                setIsEditing(false);
+                onNavigate(draft);
+                e.currentTarget.blur();
               }
             }
           }}
           placeholder={t("browser.addressPlaceholder")}
           spellCheck={false}
           className={cn(
-            "h-7 w-full rounded-md border border-edge bg-surface-muted px-2.5",
+            "h-7 w-full rounded-md border border-edge bg-surface-muted pl-2.5",
+            !veryNarrow && hasRealUrl ? "pr-14" : "pr-2.5",
             "text-[13px] text-content placeholder:text-content-subtle",
             "focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/40",
           )}
         />
+        {/* Inline copy & bookmark buttons at the right edge of the address bar */}
+        {!veryNarrow && hasRealUrl && (
+          <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={handleCopyUrl}
+              title={copiedUrl ? t("browser.urlCopied") : t("browser.copyUrl")}
+              className="flex h-5 w-5 items-center justify-center rounded text-content-subtle transition-colors hover:bg-surface-hover hover:text-content"
+            >
+              {copiedUrl ? <IconCheck size={12} className="text-emerald-500" /> : <IconCopy size={12} />}
+            </button>
+            <button
+              type="button"
+              onClick={onToggleBookmark}
+              title={currentBookmarked ? t("browser.unbookmarkPage") : t("browser.bookmarkPage")}
+              className={cn(
+                "flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-surface-hover",
+                currentBookmarked ? "text-amber-500" : "text-content-subtle hover:text-content",
+              )}
+            >
+              <IconStar size={12} fill={currentBookmarked ? "currentColor" : "none"} />
+            </button>
+          </div>
+        )}
+
         {historyOpen && filteredHistory.length > 0 && (
           <div
             className={cn(
@@ -622,28 +705,65 @@ export function BrowserToolbar({
         )}
       </div>
 
-      {/* Element picker toggle. Accent when active. */}
-      <ToolButton onClick={onTogglePickMode} active={pickMode} title={pickMode ? t("browser.exitPick") : t("browser.pickElement")}>
+      {/* Console errors pill — visible whenever the page logged errors/warnings */}
+      {consoleErrorCount > 0 && (
+        <button
+          type="button"
+          onClick={onToggleConsole}
+          title={t("browser.consoleErrorCount", { n: consoleErrorCount })}
+          className={cn(
+            "flex h-6 shrink-0 items-center gap-1 rounded-full px-1.5 text-[10px] font-semibold tabular-nums transition-colors",
+            consoleOpen
+              ? "bg-red-500 text-white"
+              : "bg-red-500/15 text-red-500 hover:bg-red-500/25",
+          )}
+        >
+          <IconAlertCircle size={12} />
+          <span>{consoleErrorCount > 99 ? "99+" : consoleErrorCount}</span>
+        </button>
+      )}
+
+      {/* Element picker toggle */}
+      <ToolButton
+        onClick={onTogglePickMode}
+        active={pickMode}
+        title={pickMode ? t("browser.exitPick") : t("browser.pickElement")}
+      >
         <IconTarget size={16} />
       </ToolButton>
 
-      {/* Device-toolbar toggle — the "Toggle device toolbar" equivalent. Shows
-          the DevTools-style row (device dropdown + custom dims + rotate) under
-          the address bar. Accent when open. */}
-      <ToolButton
-        onClick={onToggleDeviceToolbar}
-        active={deviceToolbarOpen}
-        title={deviceToolbarOpen ? t("browser.collapseDeviceToolbar") : t("browser.deviceToolbar")}
-      >
-        <IconDeviceMobile size={16} />
-      </ToolButton>
+      {/* Device toolbar + DevTools — shown directly when toolbar has room,
+          tucked into More menu when sidebar is narrow. */}
+      {!narrow && (
+        <>
+          <ToolButton
+            onClick={onToggleDeviceToolbar}
+            active={deviceToolbarOpen}
+            title={
+              deviceToolbarOpen ? t("browser.collapseDeviceToolbar") : t("browser.deviceToolbar")
+            }
+          >
+            <IconDeviceMobile size={16} />
+          </ToolButton>
+          <ToolButton onClick={onOpenDevTools} title={t("browser.devTools")}>
+            <IconCode size={16} />
+          </ToolButton>
+        </>
+      )}
 
-      <div className="mx-1 h-5 w-px bg-edge" />
+      {/* Zoom indicator pill when not 100% */}
+      {zoomPct !== 100 && !veryNarrow && (
+        <button
+          type="button"
+          onClick={onZoomReset}
+          title={t("browser.zoomReset")}
+          className="flex h-6 shrink-0 items-center rounded bg-surface-muted px-1.5 text-[10px] font-medium tabular-nums text-content-muted hover:bg-surface-hover hover:text-content"
+        >
+          {zoomPct}%
+        </button>
+      )}
 
-      {/* "More" menu, restructured as a tree: top-level actions + multi-open
-          collapsible nodes (bookmarks / history-by-day / downloads / privacy).
-          Anchored under the button, right-aligned; floats over the frozen page
-          snapshot while open. */}
+      {/* More menu */}
       <div className="relative" ref={moreRef}>
         <ToolButton
           onClick={() => setMoreMenuOpen(!moreOpen)}
@@ -655,23 +775,113 @@ export function BrowserToolbar({
         {moreOpen && (
           <div
             className={cn(
-              "absolute right-0 top-full z-30 mt-1 flex max-h-[500px] w-[302px] flex-col overflow-hidden",
+              "absolute right-0 top-full z-30 mt-1 flex max-h-[520px] flex-col overflow-hidden",
               "rounded-md border border-edge bg-surface shadow-xl",
             )}
+            style={{ width: Math.min(302, Math.max(220, barWidth - 12)) }}
           >
-            {/* ── Top-level actions: the bookmark toggle and (sidebar only)
-                the fullscreen expand stay one click from the root. ── */}
+            {/* Zoom strip */}
+            <div className="flex shrink-0 items-center justify-between border-b border-edge px-2.5 py-1.5">
+              <span className="text-xs text-content-muted">{t("browser.zoom")}</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={onZoomOut}
+                  title={t("browser.zoomOut")}
+                  className="flex h-6 w-6 items-center justify-center rounded text-content-muted hover:bg-surface-hover hover:text-content"
+                >
+                  <IconZoomOut size={14} />
+                </button>
+                <button
+                  type="button"
+                  onClick={onZoomReset}
+                  title={t("browser.zoomReset")}
+                  className="min-w-[44px] rounded px-1.5 py-0.5 text-center text-[11px] font-medium tabular-nums text-content hover:bg-surface-hover"
+                >
+                  {zoomPct}%
+                </button>
+                <button
+                  type="button"
+                  onClick={onZoomIn}
+                  title={t("browser.zoomIn")}
+                  className="flex h-6 w-6 items-center justify-center rounded text-content-muted hover:bg-surface-hover hover:text-content"
+                >
+                  <IconZoomIn size={14} />
+                </button>
+              </div>
+            </div>
+
+            {/* Quick actions */}
             <div className="shrink-0 border-b border-edge py-1">
+              {narrow && (
+                <MenuActionRow
+                  accent={deviceToolbarOpen}
+                  icon={<IconDeviceMobile size={14} />}
+                  label={
+                    deviceToolbarOpen
+                      ? t("browser.collapseDeviceToolbar")
+                      : t("browser.deviceToolbar")
+                  }
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onToggleDeviceToolbar();
+                  }}
+                />
+              )}
+              <MenuActionRow
+                icon={<IconSearch size={14} />}
+                label={t("browser.findInPage")}
+                disabled={!hasRealUrl}
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onOpenFind();
+                }}
+              />
+              <MenuActionRow
+                icon={<IconCode size={14} />}
+                label={t("browser.devTools")}
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onOpenDevTools();
+                }}
+              />
+              <MenuActionRow
+                icon={<IconExternalLink size={14} />}
+                label={t("browser.openInSystemBrowser")}
+                disabled={!hasRealUrl}
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onOpenExternal();
+                }}
+              />
+              {veryNarrow && (
+                <MenuActionRow
+                  icon={<IconCopy size={14} />}
+                  label={t("browser.copyUrl")}
+                  disabled={!hasRealUrl}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    handleCopyUrl();
+                  }}
+                />
+              )}
+              {canReopenClosedTab && (
+                <MenuActionRow
+                  icon={<IconArrowBackUp size={14} />}
+                  label={t("browser.reopenClosedTab")}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onReopenClosedTab();
+                  }}
+                />
+              )}
               <MenuActionRow
                 accent={currentBookmarked}
-                icon={
-                  <IconStar size={14} fill={currentBookmarked ? "currentColor" : "none"} />
-                }
+                icon={<IconStar size={14} fill={currentBookmarked ? "currentColor" : "none"} />}
                 label={
-                  currentBookmarked
-                    ? t("browser.unbookmarkPage")
-                    : t("browser.bookmarkPage")
+                  currentBookmarked ? t("browser.unbookmarkPage") : t("browser.bookmarkPage")
                 }
+                disabled={!hasRealUrl}
                 onClick={onToggleBookmark}
               />
               {mode === "sidebar" && (
@@ -687,7 +897,7 @@ export function BrowserToolbar({
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto">
-              {/* ── Bookmarks ── */}
+              {/* Bookmarks */}
               <MenuTreeNode
                 open={openNodes.has("bookmarks")}
                 onToggle={() => toggleNode("bookmarks")}
@@ -730,7 +940,7 @@ export function BrowserToolbar({
                 )}
               </MenuTreeNode>
 
-              {/* ── History, grouped by local calendar day ── */}
+              {/* History */}
               <MenuTreeNode
                 open={openNodes.has("history")}
                 onToggle={() => toggleNode("history")}
@@ -783,8 +993,7 @@ export function BrowserToolbar({
                 )}
               </MenuTreeNode>
 
-              {/* ── Downloads — only while the session has tracked downloads
-                  (same ephemeral list as the bottom bar) ── */}
+              {/* Downloads */}
               {downloads.length > 0 && (
                 <MenuTreeNode
                   open={openNodes.has("downloads")}
@@ -856,7 +1065,7 @@ export function BrowserToolbar({
                 </MenuTreeNode>
               )}
 
-              {/* ── Privacy & cache ── */}
+              {/* Privacy & cache */}
               <MenuTreeNode
                 open={openNodes.has("privacy")}
                 onToggle={() => toggleNode("privacy")}
@@ -876,9 +1085,8 @@ export function BrowserToolbar({
                     icon={<IconShieldLock size={13} />}
                     label={t("browser.clearCookies")}
                     onClick={() => {
-                      if (!window.confirm(t("browser.clearCookiesConfirm"))) return;
                       setMoreMenuOpen(false);
-                      onClearCookies();
+                      setClearCookiesConfirmOpen(true);
                     }}
                   />
                 </div>
@@ -887,6 +1095,22 @@ export function BrowserToolbar({
           </div>
         )}
       </div>
+
+      {/* Proper themed ConfirmDialog replacing native window.confirm() */}
+      <ConfirmDialog
+        open={clearCookiesConfirmOpen}
+        title={t("browser.clearCookiesTitle")}
+        description={t("browser.clearCookiesConfirm")}
+        confirmText={t("browser.clearCookiesConfirmBtn")}
+        danger
+        onOpenChange={(open) => {
+          if (!open) setClearCookiesConfirmOpen(false);
+        }}
+        onConfirm={() => {
+          setClearCookiesConfirmOpen(false);
+          onClearCookies();
+        }}
+      />
     </div>
   );
 }

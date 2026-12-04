@@ -20,6 +20,12 @@ import {
   BrowserGoBackSchema,
   BrowserGoForwardSchema,
   BrowserReloadSchema,
+  BrowserStopSchema,
+  BrowserSetZoomSchema,
+  BrowserOpenDevToolsSchema,
+  BrowserFindInPageSchema,
+  BrowserStopFindInPageSchema,
+  BrowserOpenExternalSchema,
   BrowserSetBoundsSchema,
   BrowserSetPickModeSchema,
   BrowserShowSchema,
@@ -96,11 +102,79 @@ export function registerBrowserHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.BROWSER_RELOAD, async (_evt, raw) => {
     try {
       const input = BrowserReloadSchema.parse(raw);
-      return BrowserManager.reload(input.browserId);
+      return BrowserManager.reload(input.browserId, input.ignoreCache);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { ok: false as const, error: msg };
     }
+  });
+
+  ipcMain.handle(IPC.BROWSER_STOP, async (_evt, raw) => {
+    try {
+      const input = BrowserStopSchema.parse(raw);
+      return BrowserManager.stop(input.browserId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false as const, error: msg };
+    }
+  });
+
+  ipcMain.handle(IPC.BROWSER_SET_ZOOM, async (_evt, raw) => {
+    try {
+      const input = BrowserSetZoomSchema.parse(raw);
+      return BrowserManager.setZoom(input.browserId, input.factor);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false as const, error: msg };
+    }
+  });
+
+  ipcMain.handle(IPC.BROWSER_OPEN_DEVTOOLS, async (_evt, raw) => {
+    try {
+      const input = BrowserOpenDevToolsSchema.parse(raw);
+      return BrowserManager.openDevTools(input.browserId, input.mode);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false as const, error: msg };
+    }
+  });
+
+  ipcMain.handle(IPC.BROWSER_FIND_IN_PAGE, async (_evt, raw) => {
+    try {
+      const input = BrowserFindInPageSchema.parse(raw);
+      return BrowserManager.findInPage(input.browserId, input.text, {
+        forward: input.forward,
+        findNext: input.findNext,
+        matchCase: input.matchCase,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false as const, error: msg };
+    }
+  });
+
+  ipcMain.handle(IPC.BROWSER_STOP_FIND_IN_PAGE, async (_evt, raw) => {
+    try {
+      const input = BrowserStopFindInPageSchema.parse(raw);
+      return BrowserManager.stopFindInPage(input.browserId, input.action);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false as const, error: msg };
+    }
+  });
+
+  ipcMain.handle(IPC.BROWSER_OPEN_EXTERNAL, async (_evt, raw) => {
+    try {
+      const input = BrowserOpenExternalSchema.parse(raw);
+      return await BrowserManager.openExternal(input.url);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false as const, error: msg };
+    }
+  });
+
+  ipcMain.handle(IPC.BROWSER_DETECT_LOCAL_SERVERS, async () => {
+    return await BrowserManager.detectLocalServers();
   });
 
   ipcMain.handle(IPC.BROWSER_SET_BOUNDS, async (_evt, raw) => {
@@ -212,6 +286,7 @@ export function registerBrowserHandlers(ipcMain: IpcMain): void {
         orientation: input.orientation,
         viewportWidth: input.viewportWidth,
         viewportHeight: input.viewportHeight,
+        scale: input.scale,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

@@ -629,6 +629,12 @@ function urlTransform(url: string): string {
 const CodeContext = createContext(false);
 const useInCode = () => useContext(CodeContext);
 
+/** True while rendering children of a markdown `<a>` link. Inline `<code>`
+ *  checks this so `` [`file.html`](https://... or file:///...) `` never wraps
+ *  its label in an inner `FileLink` that swallows clicks with `stopPropagation`
+ *  and discards the outer anchor's href. */
+const InLinkContext = createContext(false);
+
 // Fenced code block: highlighted via shiki with copy button + lang label.
 // Falls back to plain code when highlighting fails (unknown language etc.).
 function ShikiCodeBlock({
@@ -968,8 +974,9 @@ function buildComponents(): Components {
     const isInline = !isFencedCode(className);
     if (isInline) {
       const projectPath = useContext(MarkdownProjectContext);
+      const inLink = useContext(InLinkContext);
       let content: React.ReactNode = children;
-      if (projectPath) {
+      if (projectPath && !inLink) {
         const segs = splitTextByPathTokens(extractText(children));
         if (segs.some((s) => s.kind === "path")) {
           content = segs.map((s, i) =>
@@ -1069,7 +1076,11 @@ function buildComponents(): Components {
     // with the same accent link face as every other clickable file path (the
     // model meant a link; it renders as one affordance, not the info color).
     if (!raw) {
-      return <span className={FILE_LINK_FACE_CLASS}>{children}</span>;
+      return (
+        <span className={FILE_LINK_FACE_CLASS}>
+          <InLinkContext.Provider value={true}>{children}</InLinkContext.Provider>
+        </span>
+      );
     }
     // Local file path (drive-letter / file:// / scheme-less): resolve and open
     // in the IDE instead of navigating — see fileLink.ts. In a base-dir
@@ -1095,13 +1106,13 @@ function buildComponents(): Components {
           asLink
           line={line}
           endLine={endLine}
-          display={children}
+          display={<InLinkContext.Provider value={true}>{children}</InLinkContext.Provider>}
         />
       );
     }
     return (
       <a href={href} target="_blank" rel="noreferrer" className="text-info underline hover:text-info">
-        {children}
+        <InLinkContext.Provider value={true}>{children}</InLinkContext.Provider>
       </a>
     );
   },

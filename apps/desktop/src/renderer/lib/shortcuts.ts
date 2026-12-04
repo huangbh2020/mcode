@@ -54,22 +54,26 @@ export const DEFAULT_SHORTCUTS: ShortcutBindings = {
   "voice.dictation": { key: "v", cmd: true, shift: true, alt: false },
   "editor.nav-back": { key: "arrowleft", cmd: false, shift: false, alt: true },
   "editor.nav-forward": { key: "arrowright", cmd: false, shift: false, alt: true },
+  "view.right-panel.prev-tab": { key: "arrowleft", cmd: false, shift: false, alt: true },
+  "view.right-panel.next-tab": { key: "arrowright", cmd: false, shift: false, alt: true },
 };
 
 /**
  * Shortcut scope used to resolve chords shared between mutually exclusive
- * contexts (e.g. Alt+←/→ switching session tabs in chat context vs.
- * navigating editor history inside an editor). `"global"` conflicts with all
- * scopes; distinct non-global scopes (e.g. `"session"` vs. `"editor"`) may
- * share the same chord without conflict.
+ * contexts (e.g. Alt+←/→ switching session tabs in chat context, navigating
+ * editor history inside an editor, or switching right-sidebar panel tabs when
+ * focus is in the right panel). `"global"` conflicts with all scopes; distinct
+ * non-global scopes may share the same chord without conflict.
  */
-export type ShortcutScope = "global" | "session" | "editor";
+export type ShortcutScope = "global" | "session" | "editor" | "right-panel";
 
 const COMMAND_SCOPES: Record<string, ShortcutScope> = {
   "session.prev-tab": "session",
   "session.next-tab": "session",
   "editor.nav-back": "editor",
   "editor.nav-forward": "editor",
+  "view.right-panel.prev-tab": "right-panel",
+  "view.right-panel.next-tab": "right-panel",
 };
 
 export function getCommandShortcutScope(commandId: string): ShortcutScope {

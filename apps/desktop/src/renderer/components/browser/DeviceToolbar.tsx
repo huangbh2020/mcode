@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconDeviceDesktop,
@@ -39,6 +40,7 @@ export function DeviceToolbar({
   customWidth,
   customHeight,
   orientation,
+  fitScale,
   onViewportChange,
   onMenuOpenChange,
   onClose,
@@ -47,6 +49,8 @@ export function DeviceToolbar({
   customWidth?: number;
   customHeight?: number;
   orientation?: BrowserOrientation;
+  /** Applied auto-fit scale (< 1 when device exceeds narrow sidebar stage). */
+  fitScale?: number;
   /** Switch the device/viewport: preset id + optional custom dims/orientation. */
   onViewportChange: (
     device: BrowserDevicePreset,
@@ -59,6 +63,36 @@ export function DeviceToolbar({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const [draftW, setDraftW] = useState(String(customWidth ?? 390));
+  const [draftH, setDraftH] = useState(String(customHeight ?? 844));
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setDraftW(String(customWidth ?? 390));
+  }, [customWidth]);
+  useEffect(() => {
+    setDraftH(String(customHeight ?? 844));
+  }, [customHeight]);
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, []);
+
+  const commitCustomDims = (wStr: string, hStr: string) => {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    const w = Math.max(200, Math.min(3840, Math.round(Number(wStr) || 390)));
+    const h = Math.max(200, Math.min(3840, Math.round(Number(hStr) || 844)));
+    onViewportChange("custom", { width: w, height: h, orientation });
+  };
+
+  const scheduleCustomDims = (wStr: string, hStr: string) => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => commitCustomDims(wStr, hStr), 350);
+  };
   const current = BROWSER_DEVICE_PRESETS.find((p) => p.id === device);
   const landscape = orientation === "landscape";
   // Localized preset label: PRESET_LABEL_KEYS covers the Chinese contract
@@ -81,7 +115,7 @@ export function DeviceToolbar({
     device === "desktop" ? t("browser.desktopDevice") : presetLabel(device, current?.label ?? device);
 
   return (
-    <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-edge bg-surface-muted/60 px-2">
+    <div className="no-scrollbar flex h-9 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-edge bg-surface-muted/60 px-2">
       <span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-content-subtle">
         {t("browser.device")}
       </span>
@@ -141,17 +175,23 @@ export function DeviceToolbar({
         </Select.Root>
       </div>
 
-      {/* Custom dims inputs — visible only when "custom" is selected. Changing
-          them re-emits the viewport so main re-applies emulation live. */}
+      {/* Custom dims inputs — visible only when "custom" is selected. Debounced
+          + Enter/blur commit so we don't spam setDevice on every keystroke. */}
       {device === "custom" && (
         <div className="flex shrink-0 items-center gap-1">
           <input
             type="number"
-            min={1}
-            value={customWidth ?? 390}
+            min={200}
+            max={3840}
+            value={draftW}
             onChange={(e) => {
-              const w = Number(e.target.value) || 390;
-              onViewportChange("custom", { width: w, height: customHeight ?? 844, orientation });
+              const v = e.target.value;
+              setDraftW(v);
+              scheduleCustomDims(v, draftH);
+            }}
+            onBlur={() => commitCustomDims(draftW, draftH)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitCustomDims(draftW, draftH);
             }}
             title={t("browser.customWidthTitle")}
             aria-label={t("browser.customWidthAria")}
@@ -160,11 +200,17 @@ export function DeviceToolbar({
           <span className="text-[10px] text-content-subtle">×</span>
           <input
             type="number"
-            min={1}
-            value={customHeight ?? 844}
+            min={200}
+            max={3840}
+            value={draftH}
             onChange={(e) => {
-              const h = Number(e.target.value) || 844;
-              onViewportChange("custom", { width: customWidth ?? 390, height: h, orientation });
+              const v = e.target.value;
+              setDraftH(v);
+              scheduleCustomDims(draftW, v);
+            }}
+            onBlur={() => commitCustomDims(draftW, draftH)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitCustomDims(draftW, draftH);
             }}
             title={t("browser.customHeightTitle")}
             aria-label={t("browser.customHeightAria")}
@@ -172,6 +218,12 @@ export function DeviceToolbar({
           />
           <span className="text-[10px] text-content-subtle">px</span>
         </div>
+      )}
+
+      {device !== "desktop" && fitScale != null && fitScale < 0.99 && (
+        <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[10px] tabular-nums text-content-muted">
+          {t("browser.deviceScaleFit", { pct: Math.round(fitScale * 100) })}
+        </span>
       )}
 
       {/* Rotate — swaps portrait/landscape. Only meaningful for mobile

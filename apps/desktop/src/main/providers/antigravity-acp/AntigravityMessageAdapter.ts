@@ -146,29 +146,41 @@ function firstInt(rec: Record<string, unknown> | null, keys: readonly string[]):
   return undefined;
 }
 
+/** Normalize raw step/plan status strings into Mcode's canonical todo status. */
+function normalizeTodoStatus(rawStatus: string | undefined): TodoUpdateEvent["todos"][number]["status"] {
+  const s = rawStatus?.toLowerCase();
+  if (s === "completed" || s === "done" || s === "skipped") return "completed";
+  if (s === "in_progress" || s === "inprogress") return "in_progress";
+  return "pending";
+}
+
+/** Normalize optional priority strings into Mcode's canonical todo priority. */
+function normalizeTodoPriority(rawPriority: string | undefined): TodoUpdateEvent["todos"][number]["priority"] {
+  const p = rawPriority?.toLowerCase();
+  if (p === "high" || p === "low") return p;
+  return "medium";
+}
+
 /** Parse `update_steps` (`{ steps: [{ title, status }] }`) or `{ todos }` into
- *  Mcode's canonical `TodoUpdateEvent["todos"]`. Returns null when no array is
- *  present yet (e.g., an initial `tool_call` before `rawInput` streams in). */
+ *  Mcode's canonical `TodoUpdateEvent["todos"]`. Returns null when no non-empty
+ *  task list is present (e.g., an initial `tool_call` before `rawInput` streams
+ *  in, or a completion frame with empty/partial `steps`), so transient empty
+ *  frames never wipe an existing composer task capsule. */
 export function parseUpdateStepsTodos(rawInput: unknown): TodoUpdateEvent["todos"] | null {
   const rec = asRecord(rawInput);
   const rawSteps = rec?.steps ?? rec?.todos;
-  if (!Array.isArray(rawSteps)) return null;
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) return null;
   const todos: TodoUpdateEvent["todos"] = [];
   for (const item of rawSteps) {
     const stepRec = asRecord(item);
     if (!stepRec) continue;
-    const content = firstString(stepRec, ["title", "content", "step"])?.trim();
+    const content = firstString(stepRec, ["title", "content", "step", "description"])?.trim();
     if (!content) continue;
-    const rawStatus = firstString(stepRec, ["status"])?.toLowerCase();
-    const status: TodoUpdateEvent["todos"][number]["status"] =
-      rawStatus === "completed" || rawStatus === "done" || rawStatus === "skipped"
-        ? "completed"
-        : rawStatus === "in_progress" || rawStatus === "inprogress"
-          ? "in_progress"
-          : "pending";
-    todos.push({ content, status, priority: "medium" });
+    const status = normalizeTodoStatus(firstString(stepRec, ["status"]));
+    const priority = normalizeTodoPriority(firstString(stepRec, ["priority"]));
+    todos.push({ content, status, priority });
   }
-  return todos;
+  return todos.length > 0 ? todos : null;
 }
 
 /** Map ACP tool metadata + rawInput into Mcode's canonical toolName and input
@@ -184,8 +196,13 @@ export function normalizeAgyToolCall(update: {
   const kind = update.kind?.toLowerCase();
   const rawName = (update.name ?? update.title ?? "").toLowerCase();
   const isUpdateSteps =
-    /\bupdate_steps\b/.test(rawName) ||
-    (raw !== null && Array.isArray(raw.steps) && kind !== "execute" && kind !== "edit" && kind !== "create" && kind !== "write");
+    /\bupdate[_\s]?steps\b/.test(rawName) ||
+    (raw !== null &&
+      (Array.isArray(raw.steps) || Array.isArray(raw.todos)) &&
+      kind !== "execute" &&
+      kind !== "edit" &&
+      kind !== "create" &&
+      kind !== "write");
   if (isUpdateSteps) {
     const todos = parseUpdateStepsTodos(update.rawInput);
     return {
@@ -199,10 +216,10 @@ export function normalizeAgyToolCall(update: {
   const command = firstString(raw, ["CommandLine", "command_line", "commandLine", "command", "cmd"]);
   const cwd = firstString(raw, ["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"]);
   const filePath =
-    firstString(raw, ["file_path", "filePath", "path", "TargetFile", "target_file", "AbsolutePath"]) ??
+    firstString(raw, ["file_path", "filePath", "path", "Path", "TargetFile", "target_file", "AbsolutePath"]) ??
     update.locations?.find((l) => typeof l.path === "string" && l.path.length > 0)?.path;
-  const oldText = firstString(raw, ["old_string", "oldText", "TargetContent", "old_str"]);
-  const newText = firstString(raw, ["new_string", "newText", "ReplacementContent", "new_str"]);
+  const oldText = firstString(raw, ["old_string", "oldText", "TargetContent", "old_str", "Target"]);
+  const newText = firstString(raw, ["new_string", "newText", "ReplacementContent", "new_str", "Replacement"]);
   const rawChunks = raw
     ? Array.isArray(raw.edits)
       ? raw.edits
@@ -223,7 +240,7 @@ export function normalizeAgyToolCall(update: {
         })
         .filter((x): x is { old_string: string; new_string: string } => x !== null)
     : [];
-  const writeContent = firstString(raw, ["content", "CodeContent", "text"]);
+  const writeContent = firstString(raw, ["content", "Content", "CodeContent", "text"]);
   const pattern = firstString(raw, ["pattern", "Query", "query", "regex"]);
 
   if (kind === "execute" || command !== undefined || /\bbash\b|\bshell\b|\bcommand\b/.test(rawName)) {
@@ -508,6 +525,19 @@ export class AntigravityMessageAdapter {
         plan: planMarkdown,
         phase: "drafting",
       });
+      // ACP `plan` entries also represent live checklist steps — sync non-empty
+      // lists to the composer task capsule (deduped with `update_steps`).
+      const planTodos: TodoUpdateEvent["todos"] = [];
+      for (const entry of parsed.data.entries) {
+        const content = entry.content.trim();
+        if (!content) continue;
+        planTodos.push({
+          content,
+          status: normalizeTodoStatus(entry.status),
+          priority: normalizeTodoPriority(entry.priority),
+        });
+      }
+      this.emitTodosIfChanged(planTodos);
       return;
     }
 
@@ -609,6 +639,21 @@ export class AntigravityMessageAdapter {
     };
   }
 
+  /** Emit `todo.update` only when a non-empty task list actually changed.
+   *  Empty arrays are ignored so partial/completion frames never wipe the
+   *  composer task capsule mid-turn. */
+  private emitTodosIfChanged(todos: TodoUpdateEvent["todos"] | null): void {
+    if (!todos || todos.length === 0) return;
+    const serialized = JSON.stringify(todos);
+    if (serialized === this.lastEmittedTodosJson) return;
+    this.lastEmittedTodosJson = serialized;
+    this.deps.ctx.emit({
+      type: "todo.update",
+      sessionId: this.deps.sessionId,
+      todos,
+    });
+  }
+
   private handleToolUpdate(update: AcpToolCallUpdate): void {
     // Seal current text/thinking message boundary so subsequent prose starts a fresh block.
     this.currentTextMsgId = null;
@@ -623,7 +668,15 @@ export class AntigravityMessageAdapter {
       locations: update.locations,
     });
 
-    const toolName = existing ? existing.toolName : norm.toolName;
+    // Allow late classification upgrades when `tool_call` arrived before
+    // `rawInput` (e.g., generic title on frame 1 → `update_steps` payload on
+    // frame 2 yielding `TodoWrite`).
+    const toolName =
+      norm.toolName === "TodoWrite"
+        ? "TodoWrite"
+        : existing
+          ? existing.toolName
+          : norm.toolName;
     const diffItems = (update.content ?? []).filter(
       (item): item is typeof item & { oldText: string; newText: string } =>
         item.type === "diff" &&
@@ -644,19 +697,20 @@ export class AntigravityMessageAdapter {
             }
         : undefined;
     const nextToolName = diffInput ? "Edit" : toolName;
-    const hasRichMutationInput = (v: unknown): boolean => {
+    const hasRichInput = (v: unknown): boolean => {
       const r = asRecord(v);
       if (!r) return false;
       return (
         typeof r.old_string === "string" ||
         typeof r.new_string === "string" ||
         Array.isArray(r.edits) ||
-        typeof r.content === "string"
+        typeof r.content === "string" ||
+        (Array.isArray(r.todos) && r.todos.length > 0)
       );
     };
     const input =
       diffInput ??
-      (update.rawInput !== undefined && (hasRichMutationInput(norm.input) || !hasRichMutationInput(existing?.input))
+      (update.rawInput !== undefined && (hasRichInput(norm.input) || !hasRichInput(existing?.input))
         ? norm.input
         : existing?.input ?? norm.input);
 
@@ -703,17 +757,7 @@ export class AntigravityMessageAdapter {
     // Sync `update_steps` / `TodoWrite` task lists into the composer-top task capsule.
     if (nextToolName === "TodoWrite") {
       const todos = parseUpdateStepsTodos(input) ?? parseUpdateStepsTodos(update.rawInput);
-      if (todos !== null) {
-        const serialized = JSON.stringify(todos);
-        if (serialized !== this.lastEmittedTodosJson) {
-          this.lastEmittedTodosJson = serialized;
-          this.deps.ctx.emit({
-            type: "todo.update",
-            sessionId: this.deps.sessionId,
-            todos,
-          });
-        }
-      }
+      this.emitTodosIfChanged(todos);
     }
 
     // Forward inline images from tool content if any.
@@ -754,7 +798,7 @@ export class AntigravityMessageAdapter {
           update.status === "completed" &&
           (tracked.toolName === "Edit" || tracked.toolName === "Write") &&
           tracked.filePath &&
-          !hasRichMutationInput(tracked.input)
+          !hasRichInput(tracked.input)
         ) {
           const pre = this.deps.snapshot.getPreContent(this.deps.cwd, tracked.filePath);
           if (pre) {

@@ -31,22 +31,44 @@ import {
   getCommandShortcutScope,
   isEditableTarget,
   shouldDispatchInEditable,
+  type ShortcutScope,
 } from "@renderer/lib/shortcuts.js";
 
 /**
- * True when the user is actively interacting with or viewing an editor pane
- * (Monaco, Markdown/PDF/Image file preview, or the plan tab). Used to route
- * chords shared between `"editor"` and `"session"` scopes (e.g. Alt+←/→).
+ * Determine which scoped shortcut context currently owns shared chords such as
+ * `Alt+←/→`:
+ *  - `"right-panel"`: focus/event sits inside the visible right sidebar (or the
+ *    right panel is maximized over the workspace) → switch right-panel tabs.
+ *  - `"editor"`: focus sits in an editor pane (Monaco / FileEditor / plan tab)
+ *    or the center pane is displaying an editor → navigate editor history.
+ *  - `"session"`: default fallback → switch center session tabs.
  */
-function isEditorShortcutContext(
+function getShortcutContext(
   e: KeyboardEvent,
   state: ReturnType<typeof useSessionStore.getState>,
-): boolean {
+): Exclude<ShortcutScope, "global"> {
   const targetEl = e.target instanceof Element ? e.target : null;
   const activeEl = document.activeElement instanceof Element ? document.activeElement : null;
+
+  const rightVisible =
+    (state.rightOpen || state.rightPeekOpen) &&
+    !state.settingsOpen &&
+    !state.schedPageOpen &&
+    !state.browserPanelOpen;
+  if (rightVisible) {
+    const inRightPanelDom = (el: Element | null) =>
+      !!el?.closest('[data-right-panel="true"]');
+    if (inRightPanelDom(targetEl) || inRightPanelDom(activeEl)) {
+      return "right-panel";
+    }
+    if (state.rightOpen && state.rightPanelMaximized) {
+      return "right-panel";
+    }
+  }
+
   const inEditorDom = (el: Element | null) =>
     !!el?.closest('.monaco-editor, [data-file-editor="true"]');
-  if (inEditorDom(targetEl) || inEditorDom(activeEl)) return true;
+  if (inEditorDom(targetEl) || inEditorDom(activeEl)) return "editor";
 
   if (!state.widePanelOpen && state.centerTabFocus === "editor") {
     const pid = state.activeProjectId;
@@ -54,10 +76,10 @@ function isEditorShortcutContext(
     const sid = state.activeSessionId;
     const planActive = sid ? state.planTabActiveBySession[sid] ?? false : false;
     if ((!!activeFile && state.tabsFilePreviewPlacement !== "sidebar") || planActive) {
-      return true;
+      return "editor";
     }
   }
-  return false;
+  return "session";
 }
 
 export function useGlobalShortcuts(): void {
@@ -114,17 +136,30 @@ export function useGlobalShortcuts(): void {
         .filter((c): c is NonNullable<typeof c> => Boolean(c));
       if (candidates.length === 0) return; // bound to command(s) currently filtered out
 
-      const preferredScope = isEditorShortcutContext(e, state) ? "editor" : "session";
+      const preferredScope = getShortcutContext(e, state);
+      // When multiple disjoint-scope commands share a chord (e.g. Alt+←/→
+      // across session / editor / right-panel), restrict dispatch to the active
+      // scope (plus global commands) so an unavailable command in one scope
+      // (e.g. only 1 session tab open) never leaks into another scope.
+      const scopedCandidates =
+        matchedIds.length > 1
+          ? candidates.filter((c) => {
+              const scope = getCommandShortcutScope(c.id);
+              return scope === "global" || scope === preferredScope;
+            })
+          : candidates;
+      if (scopedCandidates.length === 0) return;
+
       const sorted =
-        candidates.length === 1
-          ? candidates
-          : [...candidates].sort((a, b) => {
-              const aOverride = overrides[a.id] ? 1 : 0;
-              const bOverride = overrides[b.id] ? 1 : 0;
-              if (aOverride !== bOverride) return bOverride - aOverride;
+        scopedCandidates.length === 1
+          ? scopedCandidates
+          : [...scopedCandidates].sort((a, b) => {
               const aScopeMatch = getCommandShortcutScope(a.id) === preferredScope ? 1 : 0;
               const bScopeMatch = getCommandShortcutScope(b.id) === preferredScope ? 1 : 0;
-              return bScopeMatch - aScopeMatch;
+              if (aScopeMatch !== bScopeMatch) return bScopeMatch - aScopeMatch;
+              const aOverride = overrides[a.id] ? 1 : 0;
+              const bOverride = overrides[b.id] ? 1 : 0;
+              return bOverride - aOverride;
             });
       const cmd = sorted[0];
 

@@ -84,4 +84,52 @@ export const zh = {
   "browser.downloadOpenFile": "打开文件",
   "browser.downloadRevealFolder": "在文件夹中显示",
   "browser.downloadDismiss": "移除",
+
+  /* ── P0/P1/P2 browser upgrades ── */
+  "browser.stop": "停止加载",
+  "browser.copyUrl": "复制当前网址",
+  "browser.urlCopied": "已复制网址",
+  "browser.openInSystemBrowser": "在外部浏览器打开",
+  "browser.devTools": "开发者工具 (DevTools)",
+  "browser.findInPage": "页内查找 (Ctrl+F)",
+  "browser.findPlaceholder": "在页面中查找…",
+  "browser.findNoMatches": "无匹配",
+  "browser.findPrev": "上一个匹配",
+  "browser.findNext": "下一个匹配",
+  "browser.findMatchCase": "区分大小写",
+  "browser.zoom": "缩放",
+  "browser.zoomIn": "放大",
+  "browser.zoomOut": "缩小",
+  "browser.zoomReset": "重置缩放 (100%)",
+  "browser.clearCookiesTitle": "清除登录状态 (Cookie)",
+  "browser.clearCookiesConfirmBtn": "清除 Cookie",
+  "browser.reopenClosedTab": "重新打开关闭的标签页",
+  "browser.pickBannerExit": "退出",
+
+  /* ── start page ── */
+  "browser.startTitle": "快速访问",
+  "browser.startSubtitle": "输入网址、localhost:端口、本地文件路径或搜索关键词",
+  "browser.localServers": "本地开发服务",
+  "browser.localServersEmpty": "未检测到正在运行的本地端口",
+  "browser.localServersRefresh": "重新扫描本地端口",
+  "browser.recentVisits": "最近访问",
+
+  /* ── load error & crash ── */
+  "browser.loadFailedTitle": "无法打开此页面",
+  "browser.loadFailedRefused": "连接被拒绝，本地开发服务可能尚未启动或端口未监听。",
+  "browser.loadFailedDns": "找不到该服务器地址，请检查拼写或网络连接。",
+  "browser.loadFailedTimeout": "连接超时，目标服务器响应过慢或网络不可达。",
+  "browser.crashedTitle": "页面意外崩溃",
+  "browser.crashedDesc": "渲染进程已终止，可点击下方按钮重新加载此页面。",
+  "browser.retry": "重试",
+  "browser.backToStart": "返回起始页",
+
+  /* ── console errors drawer ── */
+  "browser.consoleErrors": "页面控制台报错",
+  "browser.consoleErrorCount": "{n} 条控制台报错/警告",
+  "browser.consoleEmpty": "暂无报错或警告",
+  "browser.consoleClear": "清空",
+  "browser.consoleSendToAi": "发送到对话排错",
+  "browser.consoleSentToAi": "已添加报错到输入框",
+  "browser.deviceScaleFit": "适配缩放 {pct}%",
 } as const;

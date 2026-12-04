@@ -70,6 +70,7 @@ export function RightPanel() {
   const { t } = useI18n();
   const sessionId = useSessionStore((s) => s.activeSessionId);
   const rightOpen = useSessionStore((s) => s.rightOpen);
+  const rightPeekOpen = useSessionStore((s) => s.rightPeekOpen);
   const rightPanelMaximized = useSessionStore((s) => s.rightPanelMaximized);
   const toggleRightPanelMaximized = useSessionStore((s) => s.toggleRightPanelMaximized);
   const globalTab = useSessionStore((s) => s.rightPanelTab);
@@ -115,7 +116,7 @@ export function RightPanel() {
   // The user is looking at the browser (right-panel browser tab or the PC
   // fullscreen overlay) — the agent-browsing attention dot has served its
   // purpose, drop it.
-  const browserVisible = (tab === "browser" && rightOpen) || browserPanelOpen;
+  const browserVisible = (tab === "browser" && (rightOpen || rightPeekOpen)) || browserPanelOpen;
   useEffect(() => {
     if (browserVisible) clearAgentBrowsing();
   }, [browserVisible, clearAgentBrowsing]);
@@ -146,7 +147,11 @@ export function RightPanel() {
   };
 
   return (
-    <div className="flex h-full flex-col">
+    <div
+      data-right-panel="true"
+      tabIndex={-1}
+      className="flex h-full flex-col outline-none"
+    >
       {/* Horizontal icon rail — always visible, docked at the panel's top
           edge. Each icon is a square button; the active one is marked with
           the accent token. Fixed (global) tabs first, then this session's

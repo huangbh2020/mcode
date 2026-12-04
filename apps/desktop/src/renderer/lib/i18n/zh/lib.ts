@@ -16,6 +16,8 @@ export const zh = {
   "lib.commands.closeFocusedPlan": "关闭计划页签",
   "lib.commands.openPalette": "打开命令面板",
   "lib.commands.rightPanelFiles": "右栏：文件",
+  "lib.commands.rightPanelPrevTab": "右栏：切换到上一个面板标签",
+  "lib.commands.rightPanelNextTab": "右栏：切换到下一个面板标签",
   "lib.commands.searchFiles": "搜索文件",
   "lib.commands.rightPanelGit": "右栏：Git",
   "lib.commands.rightPanelTurns": "右栏：轮次流程",

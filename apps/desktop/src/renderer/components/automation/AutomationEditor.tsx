@@ -481,7 +481,7 @@ export function AutomationEditor({
                 </span>
               )}
               <div className="composer-action-row flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2 pt-1.5">
-                <div className="composer-chips flex min-w-0 flex-1 items-center gap-1">
+                <div className="composer-chips flex min-w-0 max-w-full shrink-0 items-center gap-1">
                   <div className="composer-minipill" data-compact="0">
                     {/* SDK segment — the chat provider picker bound to the draft */}
                     <ProviderDropdown
@@ -563,7 +563,7 @@ export function AutomationEditor({
                 </div>
                 {/* Right cluster — chat composer's send slot, repurposed as
                     the save action (Enter in the editor saves too). */}
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="ml-auto flex shrink-0 items-center gap-1">
                   <button
                     type="button"
                     onClick={() => void save()}

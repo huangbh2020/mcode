@@ -146,6 +146,14 @@ import {
   type RuntimeAgentState,
   type RuntimeProgressPayload,
   type PickedElement,
+  BROWSER_SEARCH_ENGINE_SETTING_KEY,
+  BROWSER_RESTORE_TABS_SETTING_KEY,
+  BROWSER_SAVED_TABS_SETTING_KEY,
+  type BrowserAuthRequest,
+  type BrowserConsoleErrorPayload,
+  type BrowserDownloadProgress,
+  type BrowserLoadFailedPayload,
+  type BrowserSearchEngine,
   type BrowserDevicePreset,
   type BrowserOrientation,
   type OpenCodeModelOption,
@@ -167,6 +175,24 @@ export type SessionRightPanelTabId = "turns" | "sidechat" | "browser" | "sched" 
  *  renderer-local; `browserId` is the main-process view id. All
  *  navigation/loading/pick state is per-tab. Lives in the store (not component
  *  state) so the sidebar and overlay containers can swap without losing tabs. */
+export interface BrowserConsoleLogEntry extends BrowserConsoleErrorPayload {
+  id: string;
+}
+
+export interface BrowserDownloadState {
+  downloadId: string;
+  filename: string;
+  path: string;
+  state: BrowserDownloadProgress["state"];
+  receivedBytes: number;
+  totalBytes: number;
+}
+
+export interface ClosedBrowserTabEntry {
+  url: string;
+  title: string;
+}
+
 export interface BrowserTab {
   id: string;
   browserId: string;
@@ -185,6 +211,19 @@ export interface BrowserTab {
   /** Screen orientation (portrait/landscape). "landscape" swaps width/height
    *  when emulating. Defaults to "portrait" when absent. */
   orientation?: BrowserOrientation;
+  /** Page favicon URL pushed by page-favicon-updated. */
+  favicon?: string;
+  /** Current page zoom factor (default 1 = 100%). */
+  zoomFactor?: number;
+  /** Last main-frame load failure (cleared on next navigation/load). */
+  loadError?: BrowserLoadFailedPayload | null;
+  /** True after render-process-gone until user reloads/navigates. */
+  crashed?: boolean;
+  /** Recent console errors & warnings captured from the page (capped). */
+  consoleErrors?: BrowserConsoleLogEntry[];
+  /** True for tabs restored from persistence before their WebContentsView has
+   *  been spawned (created lazily when the user activates the tab). */
+  lazy?: boolean;
 }
 import type { BuiltinModelOption, UserInputAnswers } from "@contracts/provider";
 import { useToastStore } from "@renderer/stores/toastStore.js";
@@ -290,6 +329,7 @@ let navHistoryRevealing = false;
 export function browserContainerActive(s: {
   browserPanelOpen: boolean;
   rightOpen: boolean;
+  rightPeekOpen?: boolean;
   rightPanelTab: string;
   activeSessionId: string | null;
   sessionRightTabsBySession: Record<string, { active: string | null }>;
@@ -300,7 +340,7 @@ export function browserContainerActive(s: {
   if (s.browserPanelOpen) return true;
   const sess = s.activeSessionId ? s.sessionRightTabsBySession[s.activeSessionId] : undefined;
   const effTab = sess?.active ?? s.rightPanelTab;
-  return s.rightOpen && effTab === "browser";
+  return (s.rightOpen || Boolean(s.rightPeekOpen)) && effTab === "browser";
 }
 
 /** Snapshot the ACTIVE project's current location (active file + its
@@ -1350,6 +1390,25 @@ export interface SessionState {
    *  counter returns to zero. A counter (not a boolean) composes correctly
    *  when multiple overlays are open at once. NOT persisted. */
   browserViewSuppressed: number;
+  /** True while the user is dragging the right-panel resize divider so
+   *  BrowserPanel freezes/shields the OS-level WebContentsView cleanly. */
+  browserResizing: boolean;
+  /** Session downloads lifted to the store so sidebar↔overlay container swaps
+   *  never drop in-flight or completed download chips. */
+  browserDownloads: BrowserDownloadState[];
+  /** Pending HTTP Basic Auth prompt lifted to the store across mode swaps. */
+  browserAuthRequest: BrowserAuthRequest | null;
+  /** Default search engine for bare address-bar queries. Persisted. */
+  browserSearchEngine: BrowserSearchEngine;
+  /** Whether to save & lazy-restore browser tabs across restarts. Persisted. */
+  browserRestoreTabs: boolean;
+  /** Recently closed tabs stack per project (for Ctrl+Shift+T reopen). */
+  closedBrowserTabsByProject: Record<string, ClosedBrowserTabEntry[]>;
+  /** Last non-browser global right-panel tab so toggling browser off returns
+   *  to where the user came from. */
+  browserLastGlobalTab: Exclude<RightPanelGlobalTab, "browser">;
+  /** Dedicated right-panel width when viewing the browser tab (px). Persisted. */
+  browserRightWidth: number;
 
   /* ── Draggable pane sizes ──
    *  Persisted as one JSON blob (UI_PANE_WIDTHS_SETTING_KEY) and re-clamped
@@ -2228,6 +2287,28 @@ export interface SessionState {
   removeBrowserTab: (id: string) => void;
   /** Patch one browser tab by its main-process browserId. */
   patchBrowserTab: (browserId: string, patch: Partial<BrowserTab>) => void;
+  /** Patch one browser tab by its renderer-local id (works for lazy tabs without a browserId). */
+  patchBrowserTabById: (id: string, patch: Partial<BrowserTab>) => void;
+  /** Append a captured page console error/warning to the owning tab (capped at 100). */
+  appendBrowserConsoleError: (browserId: string, entry: BrowserConsoleErrorPayload) => void;
+  /** Clear captured console errors for the given browserId. */
+  clearBrowserConsoleErrors: (browserId: string) => void;
+  /** Mark right-sidebar divider drag in progress so BrowserPanel freezes its native view. */
+  setBrowserResizing: (resizing: boolean) => void;
+  /** Upsert a download item in the store-level download bar list. */
+  upsertBrowserDownload: (item: BrowserDownloadState) => void;
+  /** Remove a download item by id. */
+  removeBrowserDownload: (downloadId: string) => void;
+  /** Set/clear pending HTTP Basic Auth request. */
+  setBrowserAuthRequest: (req: BrowserAuthRequest | null) => void;
+  /** Update & persist the default address-bar search engine. */
+  setBrowserSearchEngine: (engine: BrowserSearchEngine) => void;
+  /** Toggle & persist whether browser tabs restore across restarts. */
+  setBrowserRestoreTabs: (restore: boolean) => void;
+  /** Push a closed tab onto the per-project reopen stack (Ctrl+Shift+T). */
+  pushClosedBrowserTab: (entry: ClosedBrowserTabEntry) => void;
+  /** Pop the most recently closed tab for the active project. */
+  popClosedBrowserTab: () => ClosedBrowserTabEntry | null;
   /** Open the browser sidebar and load `url` (a fully-qualified URL such as a
    *  `file://` path) into the active tab. If no tab exists yet, the URL is
    *  stashed as `pendingBrowserUrl` and loaded once BrowserPanel creates its
@@ -2640,6 +2721,9 @@ export interface SessionState {
    *  de-activates the active session's session-scoped tab (if any) so the
    *  panel actually shows the requested global tab. */
   setRightPanelTab: (tab: RightPanelGlobalTab) => void;
+  /** Cycle the right panel's visible rail tabs (global + active session's
+   *  opened session-scoped tabs) by -1 (prev) or +1 (next), wrapping around. */
+  stepRightPanelTab: (delta: -1 | 1) => void;
   /** Open (or re-activate) a session-scoped right-panel tab ("turns" /
    *  "sidechat" / "browser") for the given session (default: the active
    *  one). Adds it to that session's open set and makes it the showing tab. */
@@ -5114,10 +5198,16 @@ function hydrateCapsule(
     const interrupted = !!s.interruptedBySession[sessionId];
     // Per-slice "already matches" guards — re-switching to an already-loaded
     // tab used to clone all three maps unconditionally, tripping subscriber
-    // re-renders even when nothing changed.
-    const todosSame = hasTodos
-      ? s.todosBySession[sessionId] === todos
-      : !(sessionId in s.todosBySession);
+    // re-renders even when nothing changed. While a turn is RUNNING, live
+    // todos / subagents / planDraft in store are fresher than the cached
+    // session row (which predates the turn), so never overwrite or delete live
+    // slices from the stale row (only hydrate if the live slice is absent and
+    // the row has persisted data, e.g. cold re-attach to a running session).
+    const todosSame = running
+      ? sessionId in s.todosBySession || !hasTodos
+      : hasTodos
+        ? s.todosBySession[sessionId] === todos
+        : !(sessionId in s.todosBySession);
     // Running turn: skip the roster slice entirely (see `running` above).
     const subagentsSame = running
       ? true
@@ -5126,9 +5216,11 @@ function hydrateCapsule(
         : hasSubagents
           ? s.subagentsBySession[sessionId] === cleanSubagents
           : !(sessionId in s.subagentsBySession);
-    const planSame = hasPlan
-      ? s.planBySession[sessionId] === planDraft
-      : !(sessionId in s.planBySession);
+    const planSame = running
+      ? sessionId in s.planBySession || !hasPlan
+      : hasPlan
+        ? s.planBySession[sessionId] === planDraft
+        : !(sessionId in s.planBySession);
     if (todosSame && subagentsSame && planSame) return {};
 
     // Clone + patch only the slices that actually changed.
@@ -6544,7 +6636,11 @@ function schedulePaneWidthPersist(get: () => SessionState): void {
         key: UI_PANE_WIDTHS_SETTING_KEY,
         value: JSON.stringify({
           leftPct: s.leftWidthPct,
-          right: s.isRightPreviewExpanded ? s.normalRightWidth : s.rightWidth,
+          right:
+            s.isRightPreviewExpanded || s.rightPanelTab === "browser"
+              ? s.normalRightWidth
+              : s.rightWidth,
+          browserRight: s.browserRightWidth,
           bottomTerminal: s.bottomTerminalHeight,
           editor: s.editorWidthPct,
           previewRight: s.previewRightWidth,
@@ -6557,6 +6653,37 @@ function schedulePaneWidthPersist(get: () => SessionState): void {
       console.error("setting.set(paneWidths) failed:", err);
     }
   }, 400);
+}
+
+let browserTabsPersistTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleBrowserTabsPersist(get: () => SessionState): void {
+  if (!get().browserRestoreTabs) return;
+  if (browserTabsPersistTimer) clearTimeout(browserTabsPersistTimer);
+  browserTabsPersistTimer = setTimeout(async () => {
+    browserTabsPersistTimer = null;
+    const s = get();
+    if (!s.browserRestoreTabs) return;
+    const payload: Record<string, Array<{ url: string; title: string; favicon?: string }>> = {};
+    for (const [pid, list] of Object.entries(s.browserTabsByProject)) {
+      const keep = list
+        .filter((t) => t.url && t.url.trim() !== "" && t.url.trim() !== "about:blank")
+        .slice(0, 12)
+        .map((t) => ({
+          url: t.url,
+          title: t.title,
+          ...(t.favicon ? { favicon: t.favicon } : {}),
+        }));
+      if (keep.length > 0) payload[pid] = keep;
+    }
+    try {
+      await api.setting.set({
+        key: BROWSER_SAVED_TABS_SETTING_KEY,
+        value: JSON.stringify(payload),
+      });
+    } catch (err) {
+      console.error("setting.set(browser.savedTabs) failed:", err);
+    }
+  }, 600);
 }
 
 /** The effective working-environment root of the ACTIVE session: the thread's
@@ -6779,6 +6906,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   browserActiveTabIdByProject: {},
   pendingBrowserUrl: null,
   browserViewSuppressed: 0,
+  browserResizing: false,
+  browserDownloads: [],
+  browserAuthRequest: null,
+  browserSearchEngine: "bing",
+  browserRestoreTabs: true,
+  closedBrowserTabsByProject: {},
+  browserLastGlobalTab: "files",
+  browserRightWidth: 560,
   // Draggable pane sizes. Persisted as one JSON blob (UI_PANE_WIDTHS_SETTING_KEY);
   // init() hydrates + clamps. These defaults match the original hardcoded
   // widths so the first-run layout is unchanged.
@@ -7536,6 +7671,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           TERMINAL_POSITION_SETTING_KEY,
           TERMINAL_CLI_ENABLED_SETTING_KEY,
           UI_QUICK_REPLIES_SETTING_KEY,
+          BROWSER_SEARCH_ENGINE_SETTING_KEY,
+          BROWSER_RESTORE_TABS_SETTING_KEY,
+          BROWSER_SAVED_TABS_SETTING_KEY,
         ],
       })
       .catch((err) => {
@@ -7614,6 +7752,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         const parsed = JSON.parse(paneRaw) as Partial<{
           leftPct: number;
           right: number;
+          browserRight: number;
           bottomTerminal: number;
           editor: number;
           previewRight: number;
@@ -7646,6 +7785,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           if (Number.isFinite(parsed.previewRight)) {
             const leftPct = Number.isFinite(parsed.leftPct) ? parsed.leftPct! : get().leftWidthPct;
             patch.previewRightWidth = clampRightWidth(parsed.previewRight!, centerRightRowWidth(get().leftOpen, leftPct));
+          }
+          if (Number.isFinite(parsed.browserRight)) {
+            const leftPct = Number.isFinite(parsed.leftPct) ? parsed.leftPct! : get().leftWidthPct;
+            patch.browserRightWidth = clampRightWidth(parsed.browserRight!, centerRightRowWidth(get().leftOpen, leftPct));
           }
           if (Number.isFinite(parsed.fileTreeSplitPct)) {
             patch.fileTreeSplitPct = clampFileTreeSplitPct(parsed.fileTreeSplitPct!);
@@ -7704,11 +7847,90 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const titleGenEnabledRaw = ds[UI_TITLE_GEN_ENABLED_SETTING_KEY];
       const titleGenModelRaw = ds[UI_TITLE_GEN_MODEL_SETTING_KEY];
 
-      // Only the global rail tabs restore at boot ("browser"/"orch" would
-      // auto-open their panels; "turns"/"sidechat" are session-scoped tabs
-      // opened per session via the rail's "+" menu — a persisted value from
-      // an older build is ignored the same way).
-      if (tabRaw === "files" || tabRaw === "git") set({ rightPanelTab: tabRaw });
+      if (tabRaw === "files" || tabRaw === "git" || tabRaw === "browser") {
+        if (tabRaw === "browser" && !get().isRightPreviewExpanded) {
+          const s = get();
+          set({
+            rightPanelTab: "browser",
+            rightWidth: clampRightWidth(
+              s.browserRightWidth,
+              centerRightRowWidth(s.leftOpen, s.leftWidthPct),
+            ),
+          });
+        } else {
+          set({ rightPanelTab: tabRaw });
+        }
+      }
+      const searchEngineRaw = ds[BROWSER_SEARCH_ENGINE_SETTING_KEY];
+      if (
+        searchEngineRaw === "bing" ||
+        searchEngineRaw === "baidu" ||
+        searchEngineRaw === "google" ||
+        searchEngineRaw === "duckduckgo"
+      ) {
+        set({ browserSearchEngine: searchEngineRaw });
+      }
+      const restoreTabsRaw = ds[BROWSER_RESTORE_TABS_SETTING_KEY];
+      const restoreTabsEnabled = restoreTabsRaw !== "0";
+      set({ browserRestoreTabs: restoreTabsEnabled });
+      if (restoreTabsEnabled) {
+        const savedTabsRaw = ds[BROWSER_SAVED_TABS_SETTING_KEY];
+        if (savedTabsRaw) {
+          try {
+            const parsed = JSON.parse(savedTabsRaw) as Record<
+              string,
+              Array<{ url?: string; title?: string; favicon?: string }>
+            >;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              const restoredByProject: Record<string, BrowserTab[]> = {};
+              const restoredActiveByProject: Record<string, string | null> = {};
+              for (const [pid, entries] of Object.entries(parsed)) {
+                if (!Array.isArray(entries)) continue;
+                const tabs: BrowserTab[] = entries
+                  .filter((e) => e && typeof e.url === "string" && e.url.trim().length > 0)
+                  .slice(0, 12)
+                  .map((e, idx) => ({
+                    id: `restored-${pid}-${idx}-${Date.now()}`,
+                    browserId: "",
+                    url: e.url!,
+                    title: typeof e.title === "string" ? e.title : "",
+                    favicon: typeof e.favicon === "string" ? e.favicon : undefined,
+                    loading: false,
+                    canGoBack: false,
+                    canGoForward: false,
+                    pickMode: false,
+                    device: "desktop" as const,
+                    lazy: true,
+                  }));
+                if (tabs.length > 0) {
+                  restoredByProject[pid] = tabs;
+                  restoredActiveByProject[pid] = tabs[0].id;
+                }
+              }
+              if (Object.keys(restoredByProject).length > 0) {
+                const curPid = get().activeProjectId;
+                const activeTabs = curPid ? (restoredByProject[curPid] ?? []) : [];
+                set((s) => ({
+                  browserTabsByProject: { ...restoredByProject, ...s.browserTabsByProject },
+                  browserActiveTabIdByProject: {
+                    ...restoredActiveByProject,
+                    ...s.browserActiveTabIdByProject,
+                  },
+                  ...(s.browserTabs.length === 0 && activeTabs.length > 0
+                    ? {
+                        browserTabs: activeTabs,
+                        browserActiveTabId: activeTabs[0].id,
+                        browserTabCount: activeTabs.length,
+                      }
+                    : {}),
+                }));
+              }
+            }
+          } catch {
+            /* malformed saved tabs — ignore */
+          }
+        }
+      }
       const termPosRaw = ds[TERMINAL_POSITION_SETTING_KEY];
       if (termPosRaw === "bottom" || termPosRaw === "right") {
         set({ terminalPosition: termPosRaw });
@@ -7899,7 +8121,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
     // Hide active browser view from previous project to prevent view leakage
     const currentTab = get().browserTabs.find((t) => t.id === get().browserActiveTabId);
-    if (currentTab) {
+    if (currentTab?.browserId) {
       void api.browser.hide({ browserId: currentTab.browserId });
     }
     const nextBrowserTabs = get().browserTabsByProject[projectId] ?? [];
@@ -10252,10 +10474,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const transcripts = get().subagentTranscriptsBySession[sid];
       const agents = get().subagentsBySession[sid];
       const contextSnap = get().contextSnapshotBySession[sid];
+      const todos = get().todosBySession[sid];
+      const planDraft = get().planBySession[sid];
       if (
         (transcripts && Object.keys(transcripts).length > 0) ||
         (agents && agents.length > 0) ||
-        contextSnap
+        contextSnap ||
+        (todos && todos.length > 0) ||
+        planDraft
       ) {
         set((s) => {
           const mapRow = (x: Session) =>
@@ -10267,6 +10493,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
                     : {}),
                   ...(agents && agents.length > 0 ? { subagents: agents } : {}),
                   ...(contextSnap ? { contextSnapshot: contextSnap } : {}),
+                  ...(todos && todos.length > 0 ? { todos } : {}),
+                  ...(planDraft ? { planDraft } : {}),
                 }
               : x;
           const patch: Partial<SessionState> = {};
@@ -10280,6 +10508,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           }
           if (s.pinnedSessions.some((x) => x.id === sid)) {
             patch.pinnedSessions = s.pinnedSessions.map(mapRow);
+          }
+          if (s.streamSessions.some((x) => x.id === sid)) {
+            patch.streamSessions = s.streamSessions.map(mapRow);
           }
           return patch;
         });
@@ -12085,14 +12316,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setBrowserDeviceToolbarOpen: (open) => set({ browserDeviceToolbarOpen: open }),
   suppressBrowserView: (suppressed) =>
     set((s) => ({ browserViewSuppressed: Math.max(0, s.browserViewSuppressed + (suppressed ? 1 : -1)) })),
-  setBrowserTabs: (tabs) =>
+  setBrowserTabs: (tabs) => {
     set((s) => {
       const pid = s.activeProjectId;
       return {
         browserTabs: tabs,
+        browserTabCount: tabs.length,
         browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: tabs } : s.browserTabsByProject,
       };
-    }),
+    });
+    scheduleBrowserTabsPersist(get);
+  },
   setBrowserActiveTabId: (id) =>
     set((s) => {
       const pid = s.activeProjectId;
@@ -12101,25 +12335,31 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         browserActiveTabIdByProject: pid ? { ...s.browserActiveTabIdByProject, [pid]: id } : s.browserActiveTabIdByProject,
       };
     }),
-  addBrowserTab: (tab) =>
+  addBrowserTab: (tab) => {
     set((s) => {
       const pid = s.activeProjectId;
       const next = [...s.browserTabs, tab];
       return {
         browserTabs: next,
+        browserTabCount: next.length,
         browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
       };
-    }),
-  removeBrowserTab: (id) =>
+    });
+    scheduleBrowserTabsPersist(get);
+  },
+  removeBrowserTab: (id) => {
     set((s) => {
       const pid = s.activeProjectId;
       const next = s.browserTabs.filter((t) => t.id !== id);
       return {
         browserTabs: next,
+        browserTabCount: next.length,
         browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
       };
-    }),
-  patchBrowserTab: (browserId, patch) =>
+    });
+    scheduleBrowserTabsPersist(get);
+  },
+  patchBrowserTab: (browserId, patch) => {
     set((s) => {
       const pid = s.activeProjectId;
       const next = s.browserTabs.map((t) => (t.browserId === browserId ? { ...t, ...patch } : t));
@@ -12127,7 +12367,109 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         browserTabs: next,
         browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
       };
+    });
+    if (patch.url !== undefined || patch.title !== undefined || patch.favicon !== undefined) {
+      scheduleBrowserTabsPersist(get);
+    }
+  },
+  patchBrowserTabById: (id, patch) => {
+    set((s) => {
+      const pid = s.activeProjectId;
+      const next = s.browserTabs.map((t) => (t.id === id ? { ...t, ...patch } : t));
+      return {
+        browserTabs: next,
+        browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
+      };
+    });
+    if (patch.url !== undefined || patch.title !== undefined || patch.favicon !== undefined) {
+      scheduleBrowserTabsPersist(get);
+    }
+  },
+  appendBrowserConsoleError: (browserId, entry) =>
+    set((s) => {
+      const pid = s.activeProjectId;
+      const logItem: BrowserConsoleLogEntry = {
+        ...entry,
+        id: `${entry.timestamp}-${Math.random().toString(36).slice(2, 7)}`,
+      };
+      const next = s.browserTabs.map((t) => {
+        if (t.browserId !== browserId) return t;
+        const prev = t.consoleErrors ?? [];
+        const updated = [...prev, logItem].slice(-100);
+        return { ...t, consoleErrors: updated };
+      });
+      return {
+        browserTabs: next,
+        browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
+      };
     }),
+  clearBrowserConsoleErrors: (browserId) =>
+    set((s) => {
+      const pid = s.activeProjectId;
+      const next = s.browserTabs.map((t) =>
+        t.browserId === browserId ? { ...t, consoleErrors: [] } : t,
+      );
+      return {
+        browserTabs: next,
+        browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
+      };
+    }),
+  setBrowserResizing: (resizing) => set({ browserResizing: resizing }),
+  upsertBrowserDownload: (item) =>
+    set((s) => {
+      const idx = s.browserDownloads.findIndex((d) => d.downloadId === item.downloadId);
+      const next =
+        idx >= 0
+          ? s.browserDownloads.map((d, i) => (i === idx ? item : d))
+          : [item, ...s.browserDownloads];
+      return { browserDownloads: next.slice(0, 12) };
+    }),
+  removeBrowserDownload: (downloadId) =>
+    set((s) => ({
+      browserDownloads: s.browserDownloads.filter((d) => d.downloadId !== downloadId),
+    })),
+  setBrowserAuthRequest: (req) => set({ browserAuthRequest: req }),
+  setBrowserSearchEngine: (engine) => {
+    set({ browserSearchEngine: engine });
+    void api.setting.set({ key: BROWSER_SEARCH_ENGINE_SETTING_KEY, value: engine }).catch(() => {});
+  },
+  setBrowserRestoreTabs: (restore) => {
+    set({ browserRestoreTabs: restore });
+    void api.setting
+      .set({ key: BROWSER_RESTORE_TABS_SETTING_KEY, value: restore ? "1" : "0" })
+      .catch(() => {});
+    if (!restore) {
+      void api.setting.set({ key: BROWSER_SAVED_TABS_SETTING_KEY, value: "" }).catch(() => {});
+    } else {
+      scheduleBrowserTabsPersist(get);
+    }
+  },
+  pushClosedBrowserTab: (entry) => {
+    if (!entry.url || entry.url === "about:blank") return;
+    const pid = get().activeProjectId ?? "__global__";
+    set((s) => {
+      const prev = s.closedBrowserTabsByProject[pid] ?? [];
+      return {
+        closedBrowserTabsByProject: {
+          ...s.closedBrowserTabsByProject,
+          [pid]: [entry, ...prev].slice(0, 15),
+        },
+      };
+    });
+  },
+  popClosedBrowserTab: () => {
+    const pid = get().activeProjectId ?? "__global__";
+    const list = get().closedBrowserTabsByProject[pid] ?? [];
+    if (list.length === 0) return null;
+    const [head, ...rest] = list;
+    set((s) => ({
+      closedBrowserTabsByProject: {
+        ...s.closedBrowserTabsByProject,
+        [pid]: rest,
+      },
+    }));
+    return head;
+  },
   openUrlInBrowser: (url) => {
     // Reveal the browser tab + stage the URL.
     get().setRightPanelTab("browser");
@@ -12206,8 +12548,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       s.rightWidth - deltaPx,
       centerRightRowWidth(s.leftOpen, s.leftWidthPct),
     );
+    const effTab =
+      (s.activeSessionId ? s.sessionRightTabsBySession[s.activeSessionId]?.active : null) ??
+      s.rightPanelTab;
     if (s.isRightPreviewExpanded) {
       set({ rightWidth: next, previewRightWidth: next });
+    } else if (effTab === "browser") {
+      set({ rightWidth: next, browserRightWidth: next });
     } else {
       set({ rightWidth: next, normalRightWidth: next });
     }
@@ -12243,8 +12590,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
   resetRightWidth: () => {
     const s = get();
+    const effTab =
+      (s.activeSessionId ? s.sessionRightTabsBySession[s.activeSessionId]?.active : null) ??
+      s.rightPanelTab;
     if (s.isRightPreviewExpanded) {
       set({ rightWidth: 950, previewRightWidth: 950 });
+    } else if (effTab === "browser") {
+      const target = clampRightWidth(560, centerRightRowWidth(s.leftOpen, s.leftWidthPct));
+      set({ rightWidth: target, browserRightWidth: target });
     } else {
       set({ rightWidth: 250, normalRightWidth: 250 });
     }
@@ -14610,15 +14963,86 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const sid = get().activeSessionId;
     set((s) => {
       const cur = sid ? s.sessionRightTabsBySession[sid] : undefined;
-      if (!sid || !cur || cur.active === null) return { rightPanelTab: tab };
+      const prevEffTab = cur?.active ?? s.rightPanelTab;
+      const widthPatch: Partial<SessionState> = {};
+      // Auto-expand to dedicated browserRightWidth when entering browser tab,
+      // and restore normalRightWidth when leaving browser tab (unless in file
+      // preview expanded mode or wide mode).
+      if (!s.isRightPreviewExpanded && !s.widePanelOpen) {
+        if (tab === "browser" && prevEffTab !== "browser") {
+          widthPatch.normalRightWidth = s.rightWidth;
+          widthPatch.rightWidth = clampRightWidth(
+            s.browserRightWidth,
+            centerRightRowWidth(s.leftOpen, s.leftWidthPct),
+          );
+        } else if (tab !== "browser" && prevEffTab === "browser") {
+          widthPatch.rightWidth = s.normalRightWidth;
+        }
+      }
+      if (tab !== "browser") {
+        widthPatch.browserLastGlobalTab = tab;
+      } else if (s.rightPanelTab !== "browser") {
+        widthPatch.browserLastGlobalTab = s.rightPanelTab;
+      }
+      if (!sid || !cur || cur.active === null) {
+        return { rightPanelTab: tab, ...widthPatch };
+      }
       return {
         rightPanelTab: tab,
+        ...widthPatch,
         sessionRightTabsBySession: { ...s.sessionRightTabsBySession, [sid]: { ...cur, active: null } },
       };
     });
     void api.setting.set({ key: UI_RIGHT_PANEL_TAB_SETTING_KEY, value: tab }).catch((err) => {
       console.error("setting.set(rightPanelTab) failed:", err);
     });
+  },
+
+  stepRightPanelTab: (delta) => {
+    const s = get();
+    const sid = s.activeSessionId;
+    const sessionTabs = sid ? s.sessionRightTabsBySession[sid] : undefined;
+    const activeTab = sessionTabs?.active ?? s.rightPanelTab;
+
+    // Mirror RightPanel.tsx's exact visual rail order: fixed global tabs first,
+    // followed by the active session's opened session-scoped tabs.
+    const globalOrder: RightPanelGlobalTab[] = ["files", "git"];
+    if (s.terminalPosition !== "bottom") globalOrder.push("terminal");
+    globalOrder.push("browser");
+    if (isElectron) globalOrder.push("orch");
+
+    const sessionTabOrder: readonly SessionRightPanelTabId[] = [
+      "turns",
+      "sidechat",
+      "sched",
+      "github",
+    ];
+    const openSession = [...(sessionTabs?.open ?? [])];
+    if (activeTab === "sched" && !openSession.includes("sched")) openSession.push("sched");
+    if (activeTab === "github" && !openSession.includes("github")) openSession.push("github");
+    const visibleSession = sessionTabOrder.filter((id) => openSession.includes(id));
+
+    const visibleTabs: Array<RightPanelGlobalTab | SessionRightPanelTabId> = [
+      ...globalOrder,
+      ...visibleSession,
+    ];
+    if (visibleTabs.length <= 1) return;
+
+    const idx = visibleTabs.indexOf(activeTab);
+    const nextIdx =
+      idx === -1
+        ? delta > 0
+          ? 0
+          : visibleTabs.length - 1
+        : (idx + delta + visibleTabs.length) % visibleTabs.length;
+    const next = visibleTabs[nextIdx];
+    if (!next) return;
+
+    if (sessionTabOrder.includes(next as SessionRightPanelTabId)) {
+      get().openSessionRightTab(next as SessionRightPanelTabId);
+    } else {
+      get().setRightPanelTab(next as RightPanelGlobalTab);
+    }
   },
 
   openSessionRightTab: (tab, sessionId) => {

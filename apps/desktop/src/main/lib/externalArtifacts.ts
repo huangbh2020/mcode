@@ -27,6 +27,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { expandTilde } from "@main/lib/bashWriteGuard.js";
 import { log } from "@main/lib/logger.js";
+import { AGY_APP_DATA_DIR_NAME } from "@main/providers/antigravity-acp/antigravityEnv.js";
 import {
   findContainingWorkspaceRoot,
   isPasteTempPath,
@@ -107,21 +108,27 @@ function recordInMemory(absPath: string, sessionId?: string): void {
 /** Static app/agent-managed directories safe for read-only viewing outside
  *  project roots. Never includes broad system/user roots (`userData` root,
  *  `temp` root, `~` root, etc.). */
-export function isManagedArtifactPath(absPath: string): boolean {
+export function isManagedArtifactPath(
+  absPath: string,
+  dirOverrides?: { home?: string; userDataDir?: string; downloadsDir?: string },
+): boolean {
   const abs = resolve(absPath);
-  const home = homedir();
+  const home = dirOverrides?.home ?? homedir();
 
-  let userDataDir = "";
-  let downloadsDir = "";
-  try {
-    userDataDir = app.getPath("userData");
-    downloadsDir = app.getPath("downloads");
-  } catch {
-    // Electron app.getPath may be unavailable in pure Node smoke scripts.
+  let userDataDir = dirOverrides?.userDataDir ?? "";
+  let downloadsDir = dirOverrides?.downloadsDir ?? "";
+  if (dirOverrides?.userDataDir === undefined || dirOverrides?.downloadsDir === undefined) {
+    try {
+      if (dirOverrides?.userDataDir === undefined) userDataDir = app.getPath("userData");
+      if (dirOverrides?.downloadsDir === undefined) downloadsDir = app.getPath("downloads");
+    } catch {
+      // Electron app.getPath may be unavailable in pure Node smoke scripts.
+    }
   }
 
   const staticRoots = [
     join(home, ".gemini", "antigravity", "brain"),
+    join(home, ".gemini", AGY_APP_DATA_DIR_NAME, "brain"),
     join(home, ".mcode", "plans"),
     join(home, ".mcode", "scratch"),
     join(home, ".mcode", "artifacts"),
@@ -139,13 +146,22 @@ export function isManagedArtifactPath(absPath: string): boolean {
   }
 
   // Isolated Antigravity account brain directories:
-  // `<userData>/antigravity-homes/<accountId>/brain/...`
+  //   `<userData>/antigravity-homes/<accountId>/antigravity-cli/brain/...`
+  //   `<userData>/antigravity-homes/<accountId>/antigravity/brain/...`
+  //   `<userData>/antigravity-homes/<accountId>/brain/...`
   if (userDataDir) {
     const agyHomes = join(userDataDir, "antigravity-homes");
     if (pathWithin(agyHomes, abs)) {
       const rel = relative(agyHomes, abs);
       const parts = rel.split(sep).filter(Boolean);
-      if (parts.length >= 2 && parts[1] === "brain") {
+      const p1 = CASE_INSENSITIVE ? parts[1]?.toLowerCase() : parts[1];
+      const p2 = CASE_INSENSITIVE ? parts[2]?.toLowerCase() : parts[2];
+      if (
+        (parts.length >= 2 && p1 === "brain") ||
+        (parts.length >= 3 &&
+          (p1 === AGY_APP_DATA_DIR_NAME || p1 === "antigravity") &&
+          p2 === "brain")
+      ) {
         return true;
       }
     }
@@ -218,6 +234,7 @@ export function extractMutatedFilePaths(toolName: string, input: unknown): strin
     "file_path",
     "filePath",
     "path",
+    "Path",
     "notebook_path",
     "TargetFile",
     "target_file",
@@ -304,8 +321,11 @@ function collectSessionBrainFiles(sessionId: string): string[] {
   }
 
   const dirs: string[] = [];
-  const homeBrain = join(homedir(), ".gemini", "antigravity", "brain");
-  for (const id of ids) dirs.push(join(homeBrain, id));
+  const home = homedir();
+  for (const sub of ["antigravity", AGY_APP_DATA_DIR_NAME]) {
+    const homeBrain = join(home, ".gemini", sub, "brain");
+    for (const id of ids) dirs.push(join(homeBrain, id));
+  }
 
   try {
     const agyHomes = join(app.getPath("userData"), "antigravity-homes");
@@ -314,6 +334,8 @@ function collectSessionBrainFiles(sessionId: string): string[] {
       if (!acc.isDirectory()) continue;
       for (const id of ids) {
         dirs.push(join(agyHomes, acc.name, "brain", id));
+        dirs.push(join(agyHomes, acc.name, AGY_APP_DATA_DIR_NAME, "brain", id));
+        dirs.push(join(agyHomes, acc.name, "antigravity", "brain", id));
       }
     }
   } catch {
