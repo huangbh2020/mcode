@@ -6,8 +6,15 @@ import {
 import { Select, Input, Switch, Button } from "@renderer/components/ui/index.js";
 import { IconList, IconListDetails, IconGripHorizontal, IconX } from "@renderer/lib/icons.js";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
-import type { ChatDensity, AutoArchiveConfig, Locale } from "@contracts/ipc";
-import type { ReactNode } from "react";
+import {
+  QUIT_POLICY_SETTING_KEY,
+  QuitPolicySchema,
+  type ChatDensity,
+  type AutoArchiveConfig,
+  type Locale,
+  type QuitPolicy,
+} from "@contracts/ipc";
+import { useEffect, useState, type ReactNode } from "react";
 import { SettingRow } from "./SettingRow.js";
 import { PanelHeader } from "./PanelHeader.js";
 import { SettingsSection } from "./SettingsSection.js";
@@ -73,6 +80,30 @@ export function GeneralPanel() {
   // ── Stream-tail quick replies ──
   const quickRepliesConfig = useSessionStore((s) => s.quickRepliesConfig);
   const setQuickRepliesConfig = useSessionStore((s) => s.setQuickRepliesConfig);
+
+  // ── Quit policy (close button while sessions run) ──
+  // Local get/set like the other single-consumer settings — the preference is
+  // read by the MAIN process at close time, so it needs no sessionStore
+  // hydration; this Select only mirrors it for editing.
+  const [quitPolicy, setQuitPolicy] = useState<QuitPolicy>("ask");
+  useEffect(() => {
+    let cancelled = false;
+    void window.api.setting
+      .get({ key: QUIT_POLICY_SETTING_KEY })
+      .then(({ value }) => {
+        if (cancelled) return;
+        const parsed = QuitPolicySchema.safeParse(value).success ? (value as QuitPolicy) : "ask";
+        setQuitPolicy(parsed);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const changeQuitPolicy = (v: QuitPolicy) => {
+    setQuitPolicy(v);
+    void window.api.setting.set({ key: QUIT_POLICY_SETTING_KEY, value: v });
+  };
 
   // ── Session auto-archive rules ──
   const autoArchiveConfig = useSessionStore((s) => s.autoArchiveConfig);
@@ -278,6 +309,39 @@ export function GeneralPanel() {
               </Button>
             )}
           </div>
+        </SettingRow>
+
+        {/* ── Quit policy: close-button behavior while sessions run ── */}
+        <SettingRow
+          title={t("settings.general.quitPolicy")}
+          desc={t("settings.general.quitPolicyDesc")}
+          htmlFor="setting-quit-policy"
+        >
+          <Select.Root value={quitPolicy} onValueChange={(v) => changeQuitPolicy(v as QuitPolicy)}>
+            <Select.Trigger id="setting-quit-policy" className="w-full">
+              <Select.Value>
+                {(val: QuitPolicy) =>
+                  val === "force"
+                    ? t("settings.general.quitPolicyForce")
+                    : t("settings.general.quitPolicyAsk")
+                }
+              </Select.Value>
+            </Select.Trigger>
+            <Select.Portal>
+              <Select.Positioner>
+                <Select.Popup>
+                  <Select.List>
+                    <Select.Item value="ask">
+                      <Select.ItemText>{t("settings.general.quitPolicyAsk")}</Select.ItemText>
+                    </Select.Item>
+                    <Select.Item value="force">
+                      <Select.ItemText>{t("settings.general.quitPolicyForce")}</Select.ItemText>
+                    </Select.Item>
+                  </Select.List>
+                </Select.Popup>
+              </Select.Positioner>
+            </Select.Portal>
+          </Select.Root>
         </SettingRow>
       </SettingsSection>
 

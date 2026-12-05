@@ -2323,6 +2323,7 @@ export interface SessionState {
     info: {
       url?: string;
       title?: string;
+      loading?: boolean;
       device?: BrowserDevicePreset;
       orientation?: BrowserOrientation;
     },
@@ -3108,6 +3109,110 @@ function fromRecords(records: MessageRecord[]): ChatMessage[] {
   return out;
 }
 
+/** Repair turn boundaries in a freshly-hydrated transcript (pure; returns the
+ *  SAME array when nothing needs fixing).
+ *
+ *  WHY: turnMeta — the per-turn grouping key the renderer stamps on a turn's
+ *  OPENER and closes via turn.done's endedAt — only reaches the DB when a
+ *  renderer persists the stamped rows. A turn whose terminal turn.done was
+ *  lost (app killed mid-turn, the stop-race guard dropping a late
+ *  turn.done{interrupted}, a mobile SSE flap) leaves persisted rows whose
+ *  opener turnMeta never closes. On the next hydrate that phantom "open turn"
+ *  poisons everything downstream:
+ *  - flushDeltas' isNewTurn stays false for EVERY later turn, so their openers
+ *    are never stamped → groupMessagesForRender renders those turns as orphan
+ *    singles (bare thinking card + reply, no TurnPanel) — the "回答完了但过程
+ *    数据不收缩" symptom, permanent across restarts;
+ *  - the phantom itself renders as an eternally-running panel.
+ *
+ *  Two repairs, walking the list once:
+ *  1. Close phantom open turns — any open turnMeta in DB rows is a phantom
+ *     (a live turn's rows are never persisted before its terminal event).
+ *     The real end is unknown; approximate it with the turn's own LAST
+ *     content row (the turn ended when content stopped landing).
+ *  2. Re-open orphaned runs — an assistant message with NO turnMeta directly
+ *     after a user message was created while a phantom blocked isNewTurn.
+ *     Synthesize its opener turnMeta so the turn groups and collapses like
+ *     any other. Assistant messages that CONTINUE an open turn or follow
+ *     another assistant message are members, not openers — untouched.
+ *
+ *  Callers gate on !runningBySession[sid]: a running session may legitimately
+ *  hold an open opener in DB (turn.files persists it mid-turn) which must not
+ *  be closed — the live bucket wins the merge instead.
+ *
+ *  Imported Pi-terminal sessions are excluded wholesale: their flat
+ *  no-turnMeta shape is the intended rendering, not corruption. */
+export function repairTurnBoundaries(sessionId: string, messages: ChatMessage[]): ChatMessage[] {
+  if (sessionId.startsWith("piimp-")) return messages;
+  let changed = false;
+  const next = messages.slice();
+  /** Index of the currently-open turn's opener, -1 when no turn is open. */
+  let openIdx = -1;
+  /** Last content arrival seen inside the open turn — the phantom's best
+   *  known end (its terminal event was lost, so the exact instant isn't
+   *  recoverable from rows alone). */
+  let openLastAt = 0;
+  /** Role of the previous row — a turn can only open after a user message
+   *  (every turn starts with a user prompt; assistant-to-assistant
+   *  transitions inside one turn are members). */
+  let prevRole: "user" | "assistant" | null = null;
+  const closeOpen = (): void => {
+    if (openIdx < 0) return;
+    const idx = openIdx;
+    const op = next[idx];
+    const lastAt = openLastAt;
+    openIdx = -1;
+    openLastAt = 0;
+    if (!op.turnMeta || op.turnMeta.endedAt !== undefined) return;
+    next[idx] = {
+      ...op,
+      turnMeta: { ...op.turnMeta, endedAt: Math.max(op.turnMeta.startedAt, lastAt) },
+    };
+    changed = true;
+  };
+  for (let i = 0; i < next.length; i++) {
+    const m = next[i];
+    if (m.role === "user") {
+      closeOpen();
+      prevRole = "user";
+      continue;
+    }
+    // Assistant row.
+    if (m.turnMeta) {
+      // A new opener arrives while a turn is still open — the previous turn
+      // ended without its user-followup being persisted (or two openers
+      // collided). Close the previous one at this row's arrival.
+      closeOpen();
+      openIdx = m.turnMeta.endedAt === undefined ? i : -1;
+      openLastAt = m.createdAt;
+    } else if (openIdx < 0 && prevRole === "user") {
+      // Orphaned opener: the turn that should own this message lost its stamp
+      // because a phantom open turn blocked isNewTurn when it streamed.
+      next[i] = { ...m, turnMeta: { startedAt: m.createdAt } };
+      openIdx = i;
+      openLastAt = m.createdAt;
+      changed = true;
+    } else if (openIdx >= 0) {
+      openLastAt = Math.max(openLastAt, m.createdAt);
+    }
+    prevRole = "assistant";
+  }
+  // Transcript ends mid-turn (its terminal event was lost): close with the
+  // turn's own last content row.
+  closeOpen();
+  return changed ? next : messages;
+}
+
+/** Whether any assistant message in the list holds an open (unclosed)
+ *  turnMeta — i.e. a turn is streaming right now. Gates the phantom-boundary
+ *  hydration repair: an automation- or remote-client-driven turn is live even
+ *  though runningBySession[sid] is false (the renderer never called
+ *  sendPrompt), and its legitimately-open opener must not be closed. */
+function hasOpenTurnMeta(messages: ChatMessage[] | undefined): boolean {
+  if (!messages) return false;
+  return messages.some((m) => m.role === "assistant" && m.turnMeta && m.turnMeta.endedAt === undefined);
+}
+
 /** Stable empty arrays so selectors never return a fresh [] (Zustand Object.is). */
 export const EMPTY_MESSAGES: ChatMessage[] = [];
 export const EMPTY_TODOS: TodoItem[] = [];
@@ -3717,7 +3822,15 @@ async function refreshLoadedTailsOnReconnect(
             limit: FIRST_MESSAGE_PAGE_SIZE,
           });
           const live = get().messagesBySession[sessionId] ?? EMPTY_MESSAGES;
-          const fetched = fromRecords(messages);
+          const fetchedRaw = fromRecords(messages);
+          // Phantom-boundary heal, same rationale as prefetchSessionMessages
+          // (a turn that finished while this client was disconnected has its
+          // turn.done replayed by nobody — unclosed openers block all later
+          // turns from grouping). Skipped while a turn is streaming.
+          const fetched =
+            !!get().runningBySession[sessionId] || hasOpenTurnMeta(live)
+              ? fetchedRaw
+              : repairTurnBoundaries(sessionId, fetchedRaw);
           if (fetched.length === 0 && live.length === 0) return;
           const isRunning = !!get().runningBySession[sessionId];
           const byId = new Map(fetched.map((m) => [m.id, m]));
@@ -6005,6 +6118,17 @@ function clearStreamRate(sessionId: string): void {
 let flushScheduled = false;
 let flushRafId: number | null = null;
 let flushTimerId: ReturnType<typeof setTimeout> | null = null;
+let lastDeltaFlushAt = 0;
+
+/** Minimum interval between paced store commits (~60 Hz ceiling).
+ *  14 ms keeps 60 Hz panels running smoothly at native 60 fps (~16.7 ms)
+ *  while capping 120/144/240 Hz panels to ~48–60 Hz so high-refresh displays
+ *  don't run 2–4× redundant React + Markdown passes per second. */
+const PACED_MIN_FRAME_MS = 14;
+
+function nowPerfMs(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
 
 function cancelScheduledDeltaFlush(): void {
   flushScheduled = false;
@@ -6024,9 +6148,8 @@ function cancelScheduledDeltaFlush(): void {
  * (near-immediate when sparse).
  *
  * - Sparse deltas (>100ms interval): microtask for zero-latency first-character arrival.
- * - Continuous streaming: requestAnimationFrame aligns batching with the native
- *   display refresh rate (60/120 Hz) for silky-smooth progressive streaming,
- *   never artificially bottlenecked by a fixed timer delay.
+ * - Continuous streaming: requestAnimationFrame capped at ~60 Hz with time-scaled
+ *   pacing budget and syntax-boundary-aware slicing for silky, flicker-free output.
  */
 const deltaArrivals: number[] = [];
 const MAX_WINDOW = 5;
@@ -6039,16 +6162,42 @@ function avgIntervalMs(): number {
 }
 
 function recordDeltaArrival(): void {
-  const now = performance.now();
+  const now = nowPerfMs();
   deltaArrivals.push(now);
   if (deltaArrivals.length > MAX_WINDOW) deltaArrivals.shift();
 }
 
-/** Slice `text` at up to `maxUnits` UTF-16 code units without splitting a
- *  surrogate pair (e.g. emoji), returning `[taken, rest]`. */
+const MD_SYNTAX_CHAR = new Set(["*", "_", "`", "$", "~", "[", "]", "\\", ":"]);
+
+/** Slice `text` at roughly `maxUnits` UTF-16 code units without splitting a
+ *  surrogate pair (e.g. emoji) or bisecting short Markdown delimiter runs
+ *  (`**`, `` ``` ``, `$$`, `::`), returning `[taken, rest]`. */
 function sliceCodeUnitsSafe(text: string, maxUnits: number): [string, string] {
   if (text.length <= maxUnits) return [text, ""];
   let cut = maxUnits;
+
+  // If the cut lands mid-run of repeated Markdown delimiter chars, consume up
+  // to 4 extra units to avoid emitting a half-open token (e.g. lone `*` that
+  // flashes raw before turning bold on the next frame).
+  const prevCh = text[cut - 1];
+  if (MD_SYNTAX_CHAR.has(prevCh)) {
+    const limit = Math.min(text.length, cut + 4);
+    while (cut < limit && MD_SYNTAX_CHAR.has(text[cut])) {
+      cut += 1;
+    }
+  } else {
+    // Prefer snapping cleanly to a newline right after `cut` (within +2 chars)
+    // so paragraph / code-line boundaries land intact.
+    const snapLimit = Math.min(text.length, cut + 2);
+    for (let i = cut; i < snapLimit; i++) {
+      if (text[i] === "\n") {
+        cut = i + 1;
+        break;
+      }
+    }
+  }
+
+  if (cut >= text.length) return [text, ""];
   const lastCode = text.charCodeAt(cut - 1);
   if (lastCode >= 0xd800 && lastCode <= 0xdbff && cut < text.length) {
     cut += 1;
@@ -6056,26 +6205,29 @@ function sliceCodeUnitsSafe(text: string, maxUnits: number): [string, string] {
   return [text.slice(0, cut), text.slice(cut)];
 }
 
-/** Adaptive per-frame character budget for smooth typewriter pacing.
- *  Small backlogs release 1–2 chars/frame for a steady typing rhythm; larger
- *  bursts scale proportionally so the display catches up within ~120–250ms. */
-function smoothPacingBudget(backlog: number): number {
-  if (backlog <= 6) return 1;
-  if (backlog <= 18) return 2;
-  return Math.ceil(backlog / 7);
+/** Time-scaled adaptive per-frame character budget for smooth pacing.
+ *  - Tiny backlogs (<= 6 chars) drain in one shot instead of spinning 6 full
+ *    React + Markdown commits for 1 char each.
+ *  - Medium backlogs release >= 4 chars per ~16.7ms frame (~240 chars/s).
+ *  - Large bursts scale proportionally with `dtMs` to catch up in ~100–160ms. */
+function smoothPacingBudget(backlog: number, dtMs: number): number {
+  if (backlog <= 6) return backlog;
+  const scale = Math.min(3, Math.max(0.85, dtMs / 16.67));
+  if (backlog <= 24) return Math.max(4, Math.round(4 * scale));
+  return Math.max(6, Math.ceil((backlog / 6) * scale));
 }
 
 /** Take a paced slice from `entry.segs` for one display frame. Non-text
  *  segments (thinking) drain immediately so reasoning folds aren't slowed;
  *  text segments release up to the adaptive budget and leave any remainder. */
-function takePacedSegments(segs: DeltaSeg[]): { emit: DeltaSeg[]; rest: DeltaSeg[] } {
+function takePacedSegments(segs: DeltaSeg[], dtMs: number): { emit: DeltaSeg[]; rest: DeltaSeg[] } {
   let textBacklog = 0;
   for (const seg of segs) {
     if (seg.k === "text") textBacklog += seg.text.length;
   }
   if (textBacklog === 0) return { emit: segs, rest: [] };
 
-  let budget = smoothPacingBudget(textBacklog);
+  let budget = smoothPacingBudget(textBacklog, dtMs);
   const emit: DeltaSeg[] = [];
   const rest: DeltaSeg[] = [];
 
@@ -6128,7 +6280,7 @@ function scheduleDeltaFlush(): void {
     // Sparse deltas: flush on next microtask (near-immediate).
     queueMicrotask(() => flushDeltas(false));
   } else {
-    // Continuous streaming: natural rAF batching locked to native display refresh.
+    // Continuous streaming: natural rAF batching capped to ~60 Hz.
     if (typeof requestAnimationFrame !== "undefined") {
       flushRafId = requestAnimationFrame(() => {
         flushRafId = null;
@@ -6151,6 +6303,18 @@ function flushDeltas(drainAll = false, onlySessionId?: string): void {
   }
   if (deltaBuf.size === 0) return;
 
+  const now = nowPerfMs();
+  if (!drainAll && !onlySessionId && lastDeltaFlushAt > 0 && now - lastDeltaFlushAt < PACED_MIN_FRAME_MS) {
+    // High-refresh display (120/144/240 Hz): skip intermediate rAF ticks so
+    // store commits stay capped at ~60 Hz without dropping 60 Hz frames.
+    scheduleNextPacedFrame();
+    return;
+  }
+  const dtMs = lastDeltaFlushAt > 0 ? Math.min(64, Math.max(14, now - lastDeltaFlushAt)) : 16.67;
+  if (!onlySessionId) {
+    lastDeltaFlushAt = now;
+  }
+
   // Snapshot the target slice and remove it from deltaBuf atomically so new
   // deltas that arrive during this flush start a fresh accumulation rather
   // than being lost. When `onlySessionId` is provided (e.g. one session's
@@ -6170,11 +6334,14 @@ function flushDeltas(drainAll = false, onlySessionId?: string): void {
     deltaBuf.clear();
   }
 
-  const activeSid = useSessionStore.getState().activeSessionId;
+  const state = useSessionStore.getState();
   const entries: DeltaEntry[] = [];
   for (const [key, entry] of rawEntries) {
-    if (!drainAll && entry.sessionId === activeSid) {
-      const { emit, rest } = takePacedSegments(entry.segs);
+    const visible =
+      entry.sessionId === state.activeSideChatId ||
+      isSessionChatOnScreen(entry.sessionId, state);
+    if (!drainAll && visible) {
+      const { emit, rest } = takePacedSegments(entry.segs, dtMs);
       if (emit.length > 0) {
         entries.push({ sessionId: entry.sessionId, messageId: entry.messageId, segs: emit });
       }
@@ -8978,8 +9145,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         sessionId,
         limit: FIRST_MESSAGE_PAGE_SIZE,
       });
-      const fetched = fromRecords(messages);
+      // Heal phantom turn boundaries (lost turn.done → unclosed openers →
+      // every later turn renders as non-collapsing orphan process rows).
+      // Skipped while the session is running OR its live bucket holds an open
+      // turn (automation/remote-driven turns keep runningBySession false —
+      // see hasOpenTurnMeta): the legit open opener may exist in DB
+      // (turn.files persists it mid-turn) and the live bucket wins the merge.
+      // The repaired rows are persisted so the DB stops re-seeding the
+      // phantom on every open.
+      const fetchedRaw = fromRecords(messages);
       const live = get().messagesBySession[sessionId];
+      const fetched =
+        get().runningBySession[sessionId] || hasOpenTurnMeta(live)
+          ? fetchedRaw
+          : repairTurnBoundaries(sessionId, fetchedRaw);
+      if (fetched !== fetchedRaw) {
+        void api.session.upsertMessages({ sessionId, messages: toRecords(sessionId, fetched) });
+      }
       let merged: ChatMessage[];
       if (live && live.length > 0) {
         const byId = new Map(fetched.map((m) => [m.id, m]));
@@ -9053,7 +9235,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         beforeCreatedAt: head.createdAt,
         beforeId: head.id,
       });
-      const older = fromRecords(messages);
+      // Same phantom-boundary heal as prefetchSessionMessages (older pages can
+      // carry corruption the first page predates). Page-local walk is safe: a
+      // page that starts mid-turn sees prevRole=assistant and touches nothing;
+      // a page starting at a user message repairs from there.
+      const olderRaw = fromRecords(messages);
+      const older =
+        get().runningBySession[sessionId] || hasOpenTurnMeta(list)
+          ? olderRaw
+          : repairTurnBoundaries(sessionId, olderRaw);
+      if (older !== olderRaw) {
+        void api.session.upsertMessages({ sessionId, messages: toRecords(sessionId, older) });
+      }
       set((s) => {
         const cur = s.messagesBySession[sessionId] ?? EMPTY_MESSAGES;
         // Avoid duplicates if the cursor drifted (defensive; the (createdAt,id)
@@ -11446,6 +11639,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return;
     }
 
+    // The endedAt THIS event stamped on open turnMeta messages (turn.done /
+    // error) — captured out of the updater so the terminal persist below can
+    // include the just-closed rows in its incremental tail. Without this, a
+    // phantom opener from an EARLIER turn that this event closes (endedAt
+    // stamping touches every open turnMeta) sits before the turn anchor and
+    // never re-persists — the repair survives in memory but the next hydrate
+    // re-seeds the corruption.
+    let closedTurnEndedAt: number | null = null;
     set((s) => {
       const list = s.messagesBySession[sid] ?? [];
       let next: ChatMessage[] = list;
@@ -11650,6 +11851,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           // An error terminates the turn just like turn.done - stamp the
           // end time so the duration row freezes.
           const errEndedAt = Date.now();
+          closedTurnEndedAt = errEndedAt;
           next = next.map((m) =>
             m.turnMeta && m.turnMeta.endedAt === undefined
               ? { ...m, turnMeta: { ...m.turnMeta, endedAt: errEndedAt } }
@@ -11727,6 +11929,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           // same system clock, so this stays compatible with the renderer-side
           // startedAt used for durations. Falls back to now for older senders.
           const endedAt = e.endedAt ?? Date.now();
+          closedTurnEndedAt = endedAt;
           next = next.map((m) =>
             m.turnMeta && m.turnMeta.endedAt === undefined
               ? { ...m, turnMeta: { ...m.turnMeta, endedAt } }
@@ -11894,11 +12097,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         // Identify this turn's messages by the captured send-time anchor.
         // Falls back to full saveMessages when the anchor is missing (e.g. a
         // turn done arrived for a session we never started, or resumed mid-
-        // turn) — preserving the old robustness.
+        // turn) — preserving the old robustness. The endedAt clause pulls in
+        // messages whose open turnMeta THIS event just closed — phantom
+        // openers from earlier turns sit before the anchor and would
+        // otherwise keep their stale (unclosed) row in the DB forever, so
+        // every hydrate re-seeded the corruption (see repairTurnBoundaries).
         const tail =
           turnStartAtCapture != null
             ? snapshot.filter(
-                (m) => m.createdAt >= turnStartAtCapture || m.turnMeta?.startedAt === turnStartAtCapture,
+                (m) =>
+                  m.createdAt >= turnStartAtCapture ||
+                  m.turnMeta?.startedAt === turnStartAtCapture ||
+                  (closedTurnEndedAt != null && m.turnMeta?.endedAt === closedTurnEndedAt),
               )
             : snapshot;
         const toSave = tail.length > 0 ? tail : snapshot;
@@ -12360,15 +12570,31 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     scheduleBrowserTabsPersist(get);
   },
   patchBrowserTab: (browserId, patch) => {
+    let matched = false;
     set((s) => {
       const pid = s.activeProjectId;
-      const next = s.browserTabs.map((t) => (t.browserId === browserId ? { ...t, ...patch } : t));
-      return {
-        browserTabs: next,
-        browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
-      };
+      if (s.browserTabs.some((t) => t.browserId === browserId)) {
+        matched = true;
+        const next = s.browserTabs.map((t) => (t.browserId === browserId ? { ...t, ...patch } : t));
+        return {
+          browserTabs: next,
+          browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
+        };
+      }
+      // Background tab belonging to a non-active project: keep its stored
+      // tab list in sync so switching back shows up-to-date url/title/loading.
+      for (const [otherPid, list] of Object.entries(s.browserTabsByProject)) {
+        if (list.some((t) => t.browserId === browserId)) {
+          matched = true;
+          const nextList = list.map((t) => (t.browserId === browserId ? { ...t, ...patch } : t));
+          return {
+            browserTabsByProject: { ...s.browserTabsByProject, [otherPid]: nextList },
+          };
+        }
+      }
+      return s;
     });
-    if (patch.url !== undefined || patch.title !== undefined || patch.favicon !== undefined) {
+    if (matched && (patch.url !== undefined || patch.title !== undefined || patch.favicon !== undefined)) {
       scheduleBrowserTabsPersist(get);
     }
   },
@@ -12392,16 +12618,28 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         ...entry,
         id: `${entry.timestamp}-${Math.random().toString(36).slice(2, 7)}`,
       };
-      const next = s.browserTabs.map((t) => {
-        if (t.browserId !== browserId) return t;
-        const prev = t.consoleErrors ?? [];
-        const updated = [...prev, logItem].slice(-100);
-        return { ...t, consoleErrors: updated };
-      });
-      return {
-        browserTabs: next,
-        browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
-      };
+      const appendToList = (list: BrowserTab[]) =>
+        list.map((t) => {
+          if (t.browserId !== browserId) return t;
+          const prev = t.consoleErrors ?? [];
+          const updated = [...prev, logItem].slice(-100);
+          return { ...t, consoleErrors: updated };
+        });
+      if (s.browserTabs.some((t) => t.browserId === browserId)) {
+        const next = appendToList(s.browserTabs);
+        return {
+          browserTabs: next,
+          browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
+        };
+      }
+      for (const [otherPid, list] of Object.entries(s.browserTabsByProject)) {
+        if (list.some((t) => t.browserId === browserId)) {
+          return {
+            browserTabsByProject: { ...s.browserTabsByProject, [otherPid]: appendToList(list) },
+          };
+        }
+      }
+      return s;
     }),
   clearBrowserConsoleErrors: (browserId) =>
     set((s) => {
@@ -12480,13 +12718,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const pid = s.activeProjectId;
     const existing = s.browserTabs.find((t) => t.browserId === browserId);
     if (existing) {
-      if (info.url || info.title) {
+      const hasMeta =
+        Boolean(info.url) || Boolean(info.title) || typeof info.loading === "boolean";
+      if (hasMeta) {
         const next = s.browserTabs.map((t) =>
           t.browserId === browserId
             ? {
                 ...t,
-                ...(typeof info.url === "string" ? { url: info.url } : {}),
-                ...(typeof info.title === "string" ? { title: info.title } : {}),
+                ...(info.url ? { url: info.url, loadError: null, crashed: false } : {}),
+                ...(info.title ? { title: info.title } : {}),
+                ...(typeof info.loading === "boolean"
+                  ? { loading: info.loading, ...(info.loading ? { loadError: null, crashed: false } : {}) }
+                  : {}),
               }
             : t,
         );
@@ -12494,6 +12737,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           browserTabs: next,
           browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
         });
+        if (info.url || info.title) scheduleBrowserTabsPersist(get);
       }
       if (s.browserActiveTabId !== existing.id) {
         set({
@@ -12510,20 +12754,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       browserId,
       url: info.url ?? "",
       title: info.title ?? "",
-      loading: false,
+      loading: info.loading ?? false,
       canGoBack: false,
       canGoForward: false,
       pickMode: false,
       device: info.device ?? "desktop",
       orientation: info.orientation,
+      zoomFactor: 1,
     };
     const next = [...s.browserTabs, tab];
     set({
       browserTabs: next,
+      browserTabCount: next.length,
       browserActiveTabId: tab.id,
       browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
       browserActiveTabIdByProject: pid ? { ...s.browserActiveTabIdByProject, [pid]: tab.id } : s.browserActiveTabIdByProject,
     });
+    if (tab.url) scheduleBrowserTabsPersist(get);
     return true;
   },
 

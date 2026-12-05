@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState , useMemo } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   DndContext,
   PointerSensor,
@@ -12,7 +12,8 @@ import {
   SortableContext,
   horizontalListSortingStrategy,
 } from "@dnd-kit/sortable";
-import { basename } from "@renderer/lib/path.js";
+import { Menu } from "@base-ui/react/menu";
+import { Popover } from "@base-ui/react/popover";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconChevronDown,
@@ -20,15 +21,25 @@ import {
   IconClipboard,
   IconLayoutColumns,
   IconLayoutSidebarRight,
+  IconMessage,
   IconPlus,
+  IconSearch,
   IconStack2,
   IconX,
+  SpinnerIcon,
 } from "@renderer/lib/icons.js";
-import { Menu } from "@base-ui/react/menu";
+import { getProviderIcon } from "@renderer/lib/providerIcon.js";
+import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
-import { useSessionStore, orchRunningAnchors, backgroundActivityKey } from "@renderer/stores/sessionStore.js";
+import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
+import {
+  useSessionStore,
+  orchRunningAnchors,
+  backgroundActivityKey,
+} from "@renderer/stores/sessionStore.js";
 import { NewSessionMenu } from "./NewSessionMenu.js";
-import { TabBarChevronButton, TabBarOverflowMenu, TabInverseCorners } from "./TabBarChrome.js";
+import { ProjectAvatar } from "./ProjectAvatar.js";
+import { TabBarChevronButton } from "./TabBarChrome.js";
 import { SortableSessionTab, findSession } from "./SessionTabs.js";
 import {
   MENU_ITEM_CLASS,
@@ -42,76 +53,25 @@ import {
 import { resolveShortcut, acceleratorToDisplayString } from "@renderer/lib/shortcuts.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 
-/** Stable empty array so the selector never returns a fresh [] (Zustand
- *  Object.is rule — a new [] every render causes an infinite loop). */
+/** Stable empty array so selectors never return a fresh [] (Zustand Object.is rule). */
 const EMPTY_OPEN_FILES: string[] = [];
 
-/** Returns true when the leftmost rendered tab in UnifiedTabsBar is active. */
+/** Retained for compatibility — always false under floating pill tabs. */
 export function useIsFirstTabActive(): boolean {
-  return useSessionStore((s) => {
-    const activeId = s.activeSessionId;
-    const wide = s.widePanelOpen;
-    const placement = s.tabsFilePreviewPlacement;
-    const pid = s.activeProjectId;
-    const activeFile = pid ? s.ideActiveFileByProject[pid] ?? null : null;
-    const planTabActive = activeId ? s.planTabActiveBySession[activeId] ?? false : false;
-    const editorFocused =
-      !wide &&
-      s.centerTabFocus === "editor" &&
-      ((!!activeFile && placement !== "sidebar") || planTabActive);
-
-    if (s.openTabs.length > 0) {
-      if (editorFocused) return false;
-      const firstId = s.openTabs[0];
-      if (firstId === activeId) return true;
-      return !!activeId && !!s.splitGroupsBySession[firstId]?.includes(activeId);
-    }
-
-    const openFiles =
-      placement === "sidebar" || wide || !pid
-        ? EMPTY_OPEN_FILES
-        : s.ideOpenFilesByProject[pid] ?? EMPTY_OPEN_FILES;
-    if (openFiles.length > 0) {
-      return editorFocused && !planTabActive && openFiles[0] === activeFile;
-    }
-
-    const hasPlanTab = !!(activeId && s.planDrawerPlanBySession[activeId]) && !wide;
-    return hasPlanTab && editorFocused && planTabActive;
-  });
+  return false;
 }
 
-/** The unified tab strip: ONE row holding the open session tabs AND the
- *  editor's file tabs (+ the per-session plan pseudo-tab) side by side. Both
- *  kinds share the same chip style; a vertical divider separates the session
- *  group from the editor group (plus the provider icon vs file-type icon as
- *  a secondary cue). Clicking a session tab shows that session's chat
- *  full-width; clicking a file / plan tab shows the editor full-width (the
- *  `centerTabFocus` store flag — see UnifiedTabbedPane in App.tsx).
+/* ───────────────────────── 顶部通栏：会话 Tab 栏 ───────────────────────── */
+
+/** Top titlebar session tab strip (Plan A: floating rounded pills on the muted
+ *  titlebar frame). Dedicated solely to session tabs so wide titlebar space is
+ *  never crowded by editor file tabs (file/plan tabs live in CenterFileSubbar
+ *  inside the center pane and only appear on demand).
  *
- *  EMBEDDED IN THE TITLEBAR (2026-10-31): this is no longer a standalone
- *  strip below the titlebar — it renders as the flexible middle region of
- *  the single-row titlebar (Titlebar.tsx), so the bar is 40px total and the
- *  session title appears exactly once (on its tab). Consequences:
- *   - No strip chrome of its own (no bg/border — the titlebar provides it).
- *   - Single-row ONLY: the 40px titlebar cannot grow for the multi-row wrap
- *     (the native overlay controls would misalign), so `tabBarMultiRow` is
- *     ignored here — the right panel's OpenTabsBar still honors it.
- *   - Interactive children opt out of the window-drag region individually
- *     (`WebkitAppRegion: "no-drag"`); empty track space stays draggable,
- *     like a browser tab strip.
- *   - Wide-panel mode hides the file/plan tabs and the placement toggle
- *     (the editor has no surface there — same contract as the old
- *     SessionTabs swap in UnifiedTabbedPane).
- *
- *  Interaction model mirrors OpenTabsBar (VS Code / browser-style): drag to
- *  reorder (within the same kind — a session can't be dropped among files
- *  and vice versa), chevrons + wheel scroll on overflow, a `⋯` overflow menu
- *  listing every tab, middle-click close. File tabs additionally keep their
- *  right-click context menu and dirty dots; session tabs keep their running
- *  spinners and unread badges. */
-export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = {}) {
+ *  Layout:
+ *   [‹] [floating session tabs (112~186px flex)] [›] [+ ⌄] [N ⌄] [min 44px drag zone] */
+export function UnifiedTabsBar() {
   const { t } = useI18n();
-  // ── Session tabs ──
   const tabs = useSessionStore((s) => s.openTabs);
   const activeId = useSessionStore((s) => s.activeSessionId);
   const sessionsByProject = useSessionStore((s) => s.sessionsByProject);
@@ -119,10 +79,6 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
   const streamSessions = useSessionStore((s) => s.streamSessions);
   const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
   const runningBySession = useSessionStore((s) => s.runningBySession);
-  // Per-tab background activity — drives the amber chip dot when the turn is
-  // over but work isn't. The selector returns a STRING signature (a fresh
-  // Set/object per evaluation would loop useSyncExternalStore — the project's
-  // selector-stability rule); the active Set is derived in a memo.
   const backgroundSig = useSessionStore((s) =>
     Object.keys({ ...s.bashTasksBySession, ...s.subagentsBySession })
       .map((id) => `${id}:${backgroundActivityKey(s, id)}`)
@@ -140,13 +96,10 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
   const orchRunsBySession = useSessionStore((s) => s.orchRunsBySession);
   const orchAnchors = useMemo(() => orchRunningAnchors(orchRunsBySession), [orchRunsBySession]);
   const unreadBySession = useSessionStore((s) => s.unreadBySession);
-  const selectSession = useSessionStore((s) => s.selectSession);
   const closeTab = useSessionStore((s) => s.closeTab);
   const reorderTab = useSessionStore((s) => s.reorderTab);
-  // Per-tab split groups: the focused session may be a non-tab MEMBER pane
-  // of some tab's grid — that tab is the active one (its group owns the
-  // center). Member panes never appear as tabs.
   const splitGroupsBySession = useSessionStore((s) => s.splitGroupsBySession);
+
   const isTabActive = useCallback(
     (id: string) => {
       if (id === activeId) return true;
@@ -155,10 +108,7 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
     },
     [activeId, splitGroupsBySession],
   );
-  // Chip display follows the FOCUSED session when the focus sits on one of
-  // a tab's group's member panes (name + icon + markers); identity stays
-  // the root id (sessionId prop → close/dnd/registry). Same contract as
-  // SessionTabs.
+
   const displayedIdFor = useCallback(
     (id: string) => {
       if (activeId && splitGroupsBySession[id]?.includes(activeId)) return activeId;
@@ -166,65 +116,24 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
     },
     [activeId, splitGroupsBySession],
   );
-  // Multi-row wrapping is a right-panel OpenTabsBar feature only — the 40px
-  // titlebar cannot grow for wrapped rows (native overlay misalignment), so
-  // this strip is always single-row regardless of the store flag.
 
-  // ── File tabs (scoped to the active project) ──
-  // Hidden in wide-panel mode: the editor has no surface there (file tabs
-  // would be dead controls) — same contract as the old SessionTabs swap.
-  const widePanelOpen = useSessionStore((s) => s.widePanelOpen);
-  const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
-  const toggleTabsFilePreviewPlacement = useSessionStore((s) => s.toggleTabsFilePreviewPlacement);
-  const pid = useSessionStore((s) => s.activeProjectId);
-  const openFiles = useSessionStore((s) => {
-    if (s.tabsFilePreviewPlacement === "sidebar" || s.widePanelOpen) return EMPTY_OPEN_FILES;
-    const p = s.activeProjectId;
-    return p ? s.ideOpenFilesByProject[p] ?? EMPTY_OPEN_FILES : EMPTY_OPEN_FILES;
-  });
-  const activeFile = useSessionStore((s) =>
-    pid ? s.ideActiveFileByProject[pid] ?? null : null,
-  );
-  const setActiveFile = useSessionStore((s) => s.setIdeActiveFile);
-  const reorderIdeFile = useSessionStore((s) => s.reorderIdeFile);
-  const clearIdeActiveFile = useSessionStore((s) => s.clearIdeActiveFile);
-  const enqueueChatFile = useSessionStore((s) => s.enqueueChatFile);
-  const dirtySet = useDirtyFiles();
-  // File-tab close entries funnel through the same unsaved-changes guard as
-  // the sidebar tab bar (save & close / discard / cancel on dirty files).
-  const closeGuard = useIdeCloseGuard();
+  const activateSessionTab = useCallback((id: string) => {
+    const st = useSessionStore.getState();
+    if (st.rightPanelMaximized) st.setRightPanelMaximized(false);
+    if (st.leftPeekOpen) st.setLeftPeekOpen(false);
+    if (st.rightPeekOpen) st.setRightPeekOpen(false);
+    if (st.planTabActiveBySession[id]) st.setPlanTabActive(id, false);
+    if (st.centerTabFocus !== "chat") st.setCenterTabFocus("chat");
+    const alreadyActive =
+      st.activeSessionId === id ||
+      (!!st.activeSessionId && !!st.splitGroupsBySession[id]?.includes(st.activeSessionId));
+    if (!alreadyActive) {
+      void st.selectSession(id);
+    }
+  }, []);
 
-  // ── Editor focus + plan pseudo-tab (scoped to the active session) ──
-  const centerTabFocus = useSessionStore((s) => s.centerTabFocus);
-  const planText = useSessionStore(
-    (s) => (activeId ? s.planDrawerPlanBySession[activeId] ?? null : null),
-  );
-  const planTabActive = useSessionStore(
-    (s) => (activeId ? s.planTabActiveBySession[activeId] ?? false : false),
-  );
-  const setPlanTabActive = useSessionStore((s) => s.setPlanTabActive);
-  const closePlanDrawer = useSessionStore((s) => s.closePlanDrawer);
-  const hasPlanTab = !!planText;
-
-  // The editor owns the content area only while focused AND it has content
-  // (an active file or an active plan tab) — matches UnifiedTabbedPane's
-  // visibility gate so the bar's active highlighting never disagrees with
-  // what's on screen. Never in wide mode: the editor has no surface there,
-  // so a stale editor focus must not gray out every session tab.
-  const editorFocused =
-    !widePanelOpen &&
-    centerTabFocus === "editor" &&
-    ((!!activeFile && tabsFilePreviewPlacement !== "sidebar") || planTabActive);
-
-  // Right-click context menu state for file tabs (lifted to the bar level,
-  // same pattern as OpenTabsBar).
-  const [ctxMenu, setCtxMenu] = useState<{ path: string; x: number; y: number } | null>(null);
-  // Right-click context menu state for SESSION tabs (close family + split).
   const [sessionCtx, setSessionCtx] = useState<{ id: string; x: number; y: number } | null>(null);
-
   const scrollRef = useRef<HTMLDivElement>(null);
-  // Maps a tab key (session id | file path | PLAN_TAB_KEY) → its DOM node,
-  // used to scroll the active tab fully into view.
   const tabNodes = useRef<Map<string, HTMLDivElement>>(new Map());
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
@@ -232,13 +141,10 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
   const recomputeScrollState = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    // 1px tolerance to avoid float-rounding flakiness at the right edge.
-    setCanScrollLeft(el.scrollLeft > 0);
+    setCanScrollLeft(el.scrollLeft > 1);
     setCanScrollRight(el.scrollLeft < el.scrollWidth - el.clientWidth - 1);
   }, []);
 
-  // Keep scroll-boundary state fresh on mount, on any tab add/remove, and on
-  // container resize. (Scroll position itself is tracked by onScroll.)
   useEffect(() => {
     recomputeScrollState();
     const el = scrollRef.current;
@@ -246,112 +152,86 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
     const ro = new ResizeObserver(() => recomputeScrollState());
     ro.observe(el);
     return () => ro.disconnect();
-  }, [tabs.length, openFiles.length, hasPlanTab, recomputeScrollState]);
+  }, [tabs.length, recomputeScrollState]);
 
-  // Layout-effect recompute on ANY tab-list mutation (identity, not just
-  // count): a renamed tab / different title lengths change the track's
-  // scrollWidth without changing counts, and the arrows must appear in the
-  // same commit the overflow appears — a post-paint useEffect would show one
-  // frame where the strip overflows with no arrows.
   useLayoutEffect(() => {
     recomputeScrollState();
-  }, [tabs, openFiles, recomputeScrollState]);
+  }, [tabs, recomputeScrollState]);
 
-  // Scroll the active tab FULLY into view whenever it changes — works for
-  // all three tab kinds. Double-rAF so React's commit + the browser's layout
-  // both settle before measuring (the active-state classes change tab
-  // widths). See OpenTabsBar for the full rationale.
-  const activeTabKey = editorFocused ? (planTabActive ? PLAN_TAB_KEY : activeFile) : activeId;
+  const activeRootId = useMemo(() => {
+    if (!activeId) return null;
+    if (tabs.includes(activeId)) return activeId;
+    for (const id of tabs) {
+      if (splitGroupsBySession[id]?.includes(activeId)) return id;
+    }
+    return null;
+  }, [activeId, tabs, splitGroupsBySession]);
+
   useEffect(() => {
-    if (!activeTabKey) return;
+    if (!activeRootId) return;
     let raf1 = 0;
     let raf2 = 0;
-    let t = 0;
-    const scrollTabFullyIntoView = () => {
-      const node = tabNodes.current.get(activeTabKey);
+    let timer = 0;
+    const scrollTabIntoView = () => {
+      const node = tabNodes.current.get(activeRootId);
       const el = scrollRef.current;
       if (!node || !el) return;
       const nodeRect = node.getBoundingClientRect();
       const viewRect = el.getBoundingClientRect();
-      const BUFFER = 10; // px - keep the close button clear of the edge fade
+      const BUFFER = 10;
       if (nodeRect.left < viewRect.left + 1) {
-        el.scrollBy({ left: nodeRect.left - viewRect.left - 2, behavior: "smooth" });
+        el.scrollBy({ left: nodeRect.left - viewRect.left - 4, behavior: "smooth" });
       } else if (nodeRect.right > viewRect.right - BUFFER) {
         el.scrollBy({ left: nodeRect.right - viewRect.right + BUFFER, behavior: "smooth" });
       }
     };
-    const doScroll = () => {
-      scrollTabFullyIntoView();
-      // Re-check after the smooth scroll settles in case the layout shifted.
-      t = window.setTimeout(() => {
-        scrollTabFullyIntoView();
+    const run = () => {
+      scrollTabIntoView();
+      timer = window.setTimeout(() => {
+        scrollTabIntoView();
         recomputeScrollState();
-      }, 280);
+      }, 260);
     };
     raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(doScroll);
+      raf2 = requestAnimationFrame(run);
     });
     return () => {
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
-      if (t) clearTimeout(t);
+      if (timer) clearTimeout(timer);
     };
-  }, [activeTabKey, tabs.length, openFiles.length, hasPlanTab, recomputeScrollState]);
+  }, [activeRootId, tabs.length, recomputeScrollState]);
 
   const scrollByPage = useCallback((dir: 1 | -1) => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollBy({ left: dir * el.clientWidth * 0.8, behavior: "smooth" });
+    el.scrollBy({ left: dir * Math.max(200, el.clientWidth * 0.75), behavior: "smooth" });
   }, []);
 
-  const onWheel = useCallback(
-    (e: React.WheelEvent) => {
-      // Translate vertical wheel into horizontal scroll so a plain mouse
-      // wheel can navigate the strip. Trackpad horizontal is already deltaX.
-      const el = scrollRef.current;
-      if (!el) return;
-      if (e.deltaY !== 0 && e.deltaX === 0) {
-        el.scrollLeft += e.deltaY;
-      }
-    },
-    [],
-  );
+  const onWheel = useCallback((e: React.WheelEvent) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (e.deltaY !== 0 && e.deltaX === 0) {
+      el.scrollLeft += e.deltaY;
+    }
+  }, []);
 
-  // ── Drag-and-drop (reorder, within the same tab kind) ─────────────────
-  // A 6px movement activates a drag; anything less is treated as a click.
-  // Both kinds live under ONE DndContext; onDragEnd dispatches by which
-  // list both ids belong to — cross-kind drops (session onto file or vice
-  // versa) are ignored since the two orders live in separate store lists.
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(TouchSensor, {
-      activationConstraint: { delay: 120, tolerance: 8 },
-    }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 120, tolerance: 8 } }),
   );
 
   const onDragEnd = useCallback(
     (e: DragEndEvent) => {
       const { active, over } = e;
       if (!over || active.id === over.id) return;
-      const activeIdStr = String(active.id);
-      const overIdStr = String(over.id);
-      const sFrom = tabs.indexOf(activeIdStr);
-      const sTo = tabs.indexOf(overIdStr);
-      if (sFrom !== -1 && sTo !== -1) {
-        reorderTab(sFrom, sTo);
-        return;
-      }
-      const fFrom = openFiles.indexOf(activeIdStr);
-      const fTo = openFiles.indexOf(overIdStr);
-      if (fFrom !== -1 && fTo !== -1) reorderIdeFile(fFrom, fTo);
+      const from = tabs.indexOf(String(active.id));
+      const to = tabs.indexOf(String(over.id));
+      if (from !== -1 && to !== -1) reorderTab(from, to);
     },
-    [tabs, openFiles, reorderTab, reorderIdeFile],
+    [tabs, reorderTab],
   );
 
-  // ── Session tab context-menu actions (browser-style close family).
-  // closeTab intentionally does NOT cancel an in-flight turn, so the bulk
-  // closes are safe against running sessions — they leave the tab strip,
-  // the session keeps living (sidebar, badges). ──
   const closeSessionTabs = useCallback(
     (ids: readonly string[]) => {
       for (const id of ids) void closeTab(id);
@@ -369,22 +249,17 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
     [tabs, closeTab, closeSessionTabs],
   );
 
-  // Plan tab surface: hidden in wide-panel mode (the WidePlanDialog overlay
-  // owns the plan there — same contract as the old SessionTabs swap).
-  const showPlanTab = hasPlanTab && !widePanelOpen;
-  const showOverflowMenu = canScrollLeft || canScrollRight;
+  const activeIndex = useMemo(
+    () => tabs.findIndex((id) => isTabActive(id)),
+    [tabs, isTabActive],
+  );
 
   return (
     <div
       role="tablist"
       aria-label={t("layout.tabStripAria")}
-      // overflow-hidden: hard containment — every level of the flex chain is
-      // min-w-0 and the track scrolls, but if the strip is ever squeezed
-      // below its own chrome (shrink-0 chevrons/⋯), clipping HERE beats
-      // spilling over the git pill and workbench toggles to its right.
-      className="relative z-10 flex min-w-0 flex-1 items-center gap-0.5 self-stretch overflow-hidden pr-1.5"
+      className="relative z-10 flex min-w-0 flex-1 items-center gap-1 self-stretch overflow-hidden"
     >
-      {/* Left chevron — only when there's content scrolled off the left edge. */}
       {canScrollLeft && (
         <TabBarChevronButton
           dir="left"
@@ -393,20 +268,13 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
         />
       )}
 
-      {/* Scrollable tab track: sessions, then files, then the plan tab — one
-          seamless strip, no grouping divider. The track itself stays inside
-          the titlebar's drag region: dragging empty track space moves the
-          window (browser convention); every interactive child opts out
-          individually with WebkitAppRegion: "no-drag". */}
-      <div className="relative flex min-w-0 flex-1 items-stretch self-stretch">
+      {/* 弹性 Tab 轨道：最多占满除去固定按钮与最小拖拽留白外的空间 */}
+      <div className="relative flex h-full min-w-0 flex-[0_1_auto] max-w-[calc(100%-108px)] items-center">
         <div
           ref={scrollRef}
           onScroll={recomputeScrollState}
           onWheel={onWheel}
-          className={cn(
-            "no-scrollbar flex flex-1 items-end gap-1.5 overflow-x-auto pt-1.5 pr-2.5",
-            flushLeft && !canScrollLeft ? "pl-0" : "pl-2.5",
-          )}
+          className="no-scrollbar flex h-full min-w-0 items-center gap-[3px] overflow-x-auto px-0.5"
         >
           <DndContext
             sensors={sensors}
@@ -416,14 +284,23 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
             <SortableContext items={tabs} strategy={horizontalListSortingStrategy}>
               {tabs.map((id, idx) => {
                 const displayId = displayedIdFor(id);
-                const sess = findSession(sessionsByProject, pinnedSessions, streamSessions, displayId, orchWorkersById);
+                const sess = findSession(
+                  sessionsByProject,
+                  pinnedSessions,
+                  streamSessions,
+                  displayId,
+                  orchWorkersById,
+                );
+                const active = isTabActive(id);
+                const showDivider = !active && idx < tabs.length - 1 && idx !== activeIndex - 1;
                 return (
                   <SortableSessionTab
                     key={id}
+                    variant="floating"
+                    showDivider={showDivider}
                     session={sess}
                     sessionId={id}
-                    isFirst={flushLeft && !canScrollLeft && idx === 0}
-                    isActive={isTabActive(id) && !editorFocused}
+                    isActive={active}
                     running={!!runningBySession[displayId] || orchAnchors[displayId] != null}
                     backgroundActive={
                       !runningBySession[displayId] &&
@@ -436,7 +313,7 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
                       if (node) tabNodes.current.set(id, node);
                       else tabNodes.current.delete(id);
                     }}
-                    onActivate={() => void selectSession(id)}
+                    onActivate={() => activateSessionTab(id)}
                     onClose={() => closeTab(id)}
                     onContextMenu={(e) => {
                       e.preventDefault();
@@ -446,133 +323,17 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
                 );
               })}
             </SortableContext>
-
-            {/* Browser-style new-session split button: sits immediately after
-                the session tabs (before the file-tab divider when files are
-                open) so it clearly creates a session. When the strip overflows
-                it pins into the right-hand fixed cluster below so it never
-                scrolls out of reach. */}
-            {!showOverflowMenu && (
-              <NewSessionTabButton pinned={false} hasLeadingTabs={tabs.length > 0} />
-            )}
-
-            {/* Group divider: session group (tabs + inline new-session trigger)
-                on the left, editor tabs (files + the plan pseudo-tab) on the
-                right. Rendered whenever both sides have visible content. */}
-            {(tabs.length > 0 || !showOverflowMenu) && (openFiles.length > 0 || showPlanTab) && (
-              <div
-                aria-hidden
-                className="mx-2 mb-2 h-[18px] w-[2px] shrink-0 rounded-full bg-gradient-to-b from-sky-400 via-violet-500 to-emerald-400"
-              />
-            )}
-
-            <SortableContext items={openFiles} strategy={horizontalListSortingStrategy}>
-              {openFiles.map((path, idx) => (
-                <SortableFileTab
-                  key={path}
-                  path={path}
-                  variant="attached"
-                  isFirst={flushLeft && !canScrollLeft && showOverflowMenu && tabs.length === 0 && idx === 0}
-                  isActive={path === activeFile && editorFocused && !planTabActive}
-                  dirty={dirtySet.has(path)}
-                  registerNode={(node) => {
-                    if (node) tabNodes.current.set(path, node);
-                    else tabNodes.current.delete(path);
-                  }}
-                  onActivate={() => {
-                    setActiveFile(path);
-                    // Deactivate the plan tab so the file tab takes focus.
-                    if (activeId && planTabActive) {
-                      setPlanTabActive(activeId, false);
-                    }
-                  }}
-                  onClose={() => closeGuard.requestClose({ kind: "one", path })}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setCtxMenu({ path, x: e.clientX, y: e.clientY });
-                  }}
-                />
-              ))}
-            </SortableContext>
           </DndContext>
-
-          {/* Plan tab - not draggable, sits after the file tabs. Clicking
-              activates the plan view (clears activeFile, sets planTabActive,
-              which flips the unified focus to the editor); the × closes the
-              plan tab entirely. */}
-          {showPlanTab && (
-            <div
-              ref={(node) => {
-                if (node) tabNodes.current.set(PLAN_TAB_KEY, node);
-                else tabNodes.current.delete(PLAN_TAB_KEY);
-              }}
-              role="tab"
-              aria-selected={planTabActive && editorFocused}
-              title={t("ide.editor.viewPlan")}
-              onMouseDown={(e) => {
-                if (e.button === 0 && !(planTabActive && editorFocused) && activeId) {
-                  clearIdeActiveFile();
-                  setPlanTabActive(activeId, true);
-                }
-              }}
-              onClick={() => {
-                if (!(planTabActive && editorFocused) && activeId) {
-                  clearIdeActiveFile();
-                  setPlanTabActive(activeId, true);
-                }
-              }}
-              style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-              className={cn(
-                "group relative flex h-[34px] max-w-[160px] cursor-pointer select-none items-center gap-1.5 rounded-t-xl rounded-b-none px-2.5 text-[11px] min-w-0 shrink-0",
-                planTabActive && editorFocused
-                  ? "z-10 pb-px bg-surface text-content font-medium border-t border-x border-edge"
-                  : "text-content-muted hover:text-content hover:bg-surface-hover/50 border-t border-x border-transparent",
-              )}
-            >
-              {planTabActive && editorFocused && (
-                <TabInverseCorners showLeft={!(flushLeft && !canScrollLeft && showOverflowMenu && tabs.length === 0 && openFiles.length === 0)} />
-              )}
-              <IconClipboard size={12} className="shrink-0 text-emerald-500" />
-              <span className="min-w-0 flex-1 truncate">{t("ide.editor.planTab")}</span>
-              {/* Close button leaves the layout on inactive tabs (title fills
-                  the chip); appears on hover, always visible while active. */}
-              <button
-                type="button"
-                aria-label={t("ide.editor.closePlanTabAria")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (activeId) closePlanDrawer(activeId);
-                }}
-                onPointerDown={(e) => e.stopPropagation()}
-                onMouseDown={(e) => e.stopPropagation()}
-                className={cn(
-                  // Always in flow (opacity swap) — same hover-jump fix as
-                  // the session/file chips.
-                  "ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-all hover:bg-black/10 dark:hover:bg-white/15 hover:text-content",
-                  planTabActive && editorFocused
-                    ? "opacity-100"
-                    : "opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100",
-                )}
-                title={t("common.close")}
-              >
-                <IconX size={10} />
-              </button>
-            </div>
-          )}
         </div>
 
-        {/* Edge fades — overlay only, pointer-events disabled so they never
-          intercept tab clicks. Shown per-direction based on scroll state.
-          Fade from the titlebar's own bg so the fade blends into the bar. */}
         {canScrollLeft && (
-          <div className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-surface-muted to-transparent" />
+          <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-5 bg-gradient-to-r from-surface-muted to-transparent" />
         )}
         {canScrollRight && (
-          <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-surface-muted to-transparent" />
+          <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-5 bg-gradient-to-l from-surface-muted to-transparent" />
         )}
       </div>
 
-      {/* Right chevron — only when there's content scrolled off the right edge. */}
       {canScrollRight && (
         <TabBarChevronButton
           dir="right"
@@ -581,99 +342,521 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
         />
       )}
 
-      {/* Pinned new-session trigger when the strip overflows, keeping one-click
-          session creation reachable regardless of scroll position. */}
-      {showOverflowMenu && <NewSessionTabButton pinned hasLeadingTabs={false} />}
+      {/* 紧随 Tab 后的新建会话分割按钮 (+ / ⌄) */}
+      <NewSessionTabButton hasLeadingTabs={tabs.length > 0} />
 
-      {/* Placement toggle: switch between center tabs and sidebar preview.
-          Neutral active state — green is reserved for attention signals
-          (running spinner / worktree merge-back / unread), not layout
-          toggles. Hidden in wide-panel mode (no editor surface). */}
-      {!widePanelOpen && (
-        <button
-          type="button"
-          onClick={toggleTabsFilePreviewPlacement}
-          title={
-            tabsFilePreviewPlacement === "center"
-              ? t("ide.files.placementCenterHint")
-              : t("ide.files.placementSidebarHint")
-          }
-          aria-label={
-            tabsFilePreviewPlacement === "center"
-              ? t("ide.files.placementCenterHint")
-              : t("ide.files.placementSidebarHint")
-          }
-          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-          className={cn(
-            "flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors",
-            tabsFilePreviewPlacement === "sidebar"
-              ? "bg-accent/15 text-accent"
-              : "text-content-subtle hover:bg-surface-hover hover:text-content",
-          )}
-        >
-          <IconLayoutSidebarRight size={14} />
-        </button>
-      )}
-
-      {/* Overflow menu — lists every tab (sessions first, then files, then
-          the plan tab) for quick jumping. Shown when the strip overflows. */}
-      {showOverflowMenu && (
-        <TabBarOverflowMenu
-          heading={t("ide.editor.openTabs")}
-          items={[
-            ...tabs.map((id) => {
-              const displayId = displayedIdFor(id);
-              const sess = findSession(sessionsByProject, pinnedSessions, streamSessions, displayId, orchWorkersById);
-              return {
-                key: id,
-                label: sess?.title ?? t("layout.tabUnknownSession"),
-                active: isTabActive(id) && !editorFocused,
-                dotClass:
-                  runningBySession[displayId] || orchAnchors[displayId] != null
-                    ? "bg-accent animate-pulse"
-                    : backgroundActiveSet.has(displayId)
-                      ? "bg-warning animate-pulse"
-                      : "bg-content-subtle/50",
-              };
-            }),
-            ...openFiles.map((path) => ({
-              key: path,
-              label: basename(path),
-              title: path,
-              active: path === activeFile && editorFocused && !planTabActive,
-              dotClass: dirtySet.has(path) ? "bg-accent animate-pulse" : undefined,
-            })),
-            ...(showPlanTab
-              ? [{
-                  key: PLAN_TAB_KEY,
-                  label: t("ide.editor.planTab"),
-                  title: t("ide.editor.viewPlan"),
-                  active: planTabActive && editorFocused,
-                  dotClass: undefined as string | undefined,
-                }]
-              : []),
-          ]}
-          onSelect={(key) => {
-            if (key === PLAN_TAB_KEY) {
-              if (activeId) {
-                clearIdeActiveFile();
-                setPlanTabActive(activeId, true);
-              }
-              return;
-            }
-            if (tabs.includes(key)) {
-              void selectSession(key);
-              return;
-            }
-            setActiveFile(key);
-            if (activeId && planTabActive) {
-              setPlanTabActive(activeId, false);
-            }
-          }}
+      {/* 全部已开会话计数速查弹窗 (N ⌄) */}
+      {tabs.length >= 2 && (
+        <AllSessionTabsPopover
+          tabs={tabs}
+          activeRootId={activeRootId}
+          displayedIdFor={displayedIdFor}
+          runningBySession={runningBySession}
+          orchAnchors={orchAnchors}
+          backgroundActiveSet={backgroundActiveSet}
+          unreadBySession={unreadBySession}
+          onSelect={activateSessionTab}
+          onCloseTab={(id) => void closeTab(id)}
         />
       )}
 
-      {/* Right-click context menu for file tabs (same menu as OpenTabsBar). */}
+      {/* 强制保留的窗口拖拽留白区（继承 Titlebar 的 -webkit-app-region: drag） */}
+      <div className="h-full min-w-[44px] flex-1" aria-hidden />
+
+      <SessionTabContextMenu
+        ctxMenu={sessionCtx}
+        onClose={() => setSessionCtx(null)}
+        actions={sessionCtxActions}
+        total={tabs.length}
+        isLast={sessionCtx != null && tabs.indexOf(sessionCtx.id) === tabs.length - 1}
+      />
+    </div>
+  );
+}
+
+/* ───────────────────────── 全部会话可搜索速查弹窗 (N ⌄) ───────────────────────── */
+
+function AllSessionTabsPopover({
+  tabs,
+  activeRootId,
+  displayedIdFor,
+  runningBySession,
+  orchAnchors,
+  backgroundActiveSet,
+  unreadBySession,
+  onSelect,
+  onCloseTab,
+}: {
+  tabs: string[];
+  activeRootId: string | null;
+  displayedIdFor: (id: string) => string;
+  runningBySession: Record<string, boolean>;
+  orchAnchors: Record<string, number>;
+  backgroundActiveSet: Set<string>;
+  unreadBySession: Record<string, number>;
+  onSelect: (id: string) => void;
+  onCloseTab: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const popupRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useSuppressBrowserView(open, popupRef);
+
+  const projects = useSessionStore((s) => s.projects);
+  const projectColors = useSessionStore((s) => s.projectColors);
+  const sessionsByProject = useSessionStore((s) => s.sessionsByProject);
+  const pinnedSessions = useSessionStore((s) => s.pinnedSessions);
+  const streamSessions = useSessionStore((s) => s.streamSessions);
+  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
+
+  const items = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return tabs
+      .map((id) => {
+        const displayId = displayedIdFor(id);
+        const sess = findSession(
+          sessionsByProject,
+          pinnedSessions,
+          streamSessions,
+          displayId,
+          orchWorkersById,
+        );
+        const project = sess ? projects.find((p) => p.id === sess.projectId) : undefined;
+        const title = sess?.title?.trim() || t("layout.tabUnknownSession");
+        return { id, displayId, sess, project, title };
+      })
+      .filter((item) => {
+        if (!q) return true;
+        return (
+          item.title.toLowerCase().includes(q) ||
+          (item.project?.name.toLowerCase().includes(q) ?? false)
+        );
+      });
+  }, [
+    tabs,
+    query,
+    displayedIdFor,
+    sessionsByProject,
+    pinnedSessions,
+    streamSessions,
+    orchWorkersById,
+    projects,
+    t,
+  ]);
+
+  useEffect(() => {
+    if (open) {
+      setQuery("");
+      const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, [open]);
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
+        type="button"
+        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+        title={t("layout.showAllTabs")}
+        aria-label={t("layout.showAllTabs")}
+        className={cn(
+          "inline-flex h-[26px] shrink-0 items-center gap-0.5 rounded-md border px-1.5 text-[11px] font-medium tabular-nums transition-colors focus:outline-none",
+          open
+            ? "border-edge bg-surface text-content shadow-sm"
+            : "border-edge/70 bg-surface-hover/55 text-content-muted hover:bg-surface-hover hover:text-content",
+        )}
+      >
+        <span>{tabs.length}</span>
+        <IconChevronDown size={11} className="shrink-0 opacity-75" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="end" sideOffset={6}>
+          <Popover.Popup
+            ref={popupRef}
+            className="z-50 flex w-[300px] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl outline-none"
+          >
+            <div className="flex items-center gap-1.5 border-b border-edge px-2.5 py-2">
+              <IconSearch size={13} className="shrink-0 text-content-subtle" />
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && items.length > 0) {
+                    e.preventDefault();
+                    onSelect(items[0].id);
+                    setOpen(false);
+                  } else if (e.key === "Escape") {
+                    setOpen(false);
+                  }
+                }}
+                placeholder={t("layout.searchOpenSessions")}
+                className="min-w-0 flex-1 bg-transparent text-xs text-content placeholder:text-content-subtle focus:outline-none"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  className="rounded p-0.5 text-content-subtle hover:bg-surface-hover hover:text-content"
+                >
+                  <IconX size={11} />
+                </button>
+              )}
+            </div>
+            <div className="max-h-[min(60vh,320px)] overflow-y-auto p-1">
+              {items.length === 0 ? (
+                <div className="px-3 py-5 text-center text-xs text-content-subtle">
+                  {t("layout.noMatchingSessions")}
+                </div>
+              ) : (
+                items.map(({ id, displayId, sess, project, title }) => {
+                  const isActive = id === activeRootId;
+                  const running = !!runningBySession[displayId] || orchAnchors[displayId] != null;
+                  const bgActive = !running && backgroundActiveSet.has(displayId);
+                  const unread = unreadBySession[displayId] ?? 0;
+                  const { Icon: ProviderIcon, color: providerColor } = getProviderIcon(
+                    sess?.providerId,
+                  );
+                  return (
+                    <div
+                      key={id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        onSelect(id);
+                        setOpen(false);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onSelect(id);
+                          setOpen(false);
+                        }
+                      }}
+                      className={cn(
+                        "group flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors",
+                        isActive
+                          ? "bg-accent/12 font-medium text-accent-strong dark:text-accent"
+                          : "text-content-muted hover:bg-surface-muted hover:text-content",
+                      )}
+                    >
+                      {project && (
+                        <ProjectAvatar
+                          name={project.name}
+                          color={projectDisplayColor(project, projectColors)}
+                        />
+                      )}
+                      <ProviderIcon size={12} className={cn("shrink-0", providerColor)} />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate">{title}</div>
+                        {project && (
+                          <div className="truncate text-[10px] font-normal text-content-subtle">
+                            {project.name}
+                          </div>
+                        )}
+                      </div>
+                      {running ? (
+                        <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
+                      ) : bgActive ? (
+                        <span className="apple-live-dot shrink-0 bg-warning" />
+                      ) : null}
+                      {!isActive && unread > 0 && (
+                        <span className="min-w-[15px] shrink-0 rounded-full bg-accent px-1 text-center text-[9px] font-medium leading-[15px] text-white group-hover:hidden">
+                          {unread > 9 ? "9+" : unread}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={t("layout.closeTab")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCloseTab(id);
+                        }}
+                        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle opacity-0 transition-opacity hover:bg-black/10 hover:text-content group-hover:opacity-100 dark:hover:bg-white/15"
+                      >
+                        <IconX size={11} />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+/* ───────────────────────── 中栏按需浮现：轻量文件 / Plan 上下文条 ───────────────────────── */
+
+interface CenterFileSubbarSnapshot {
+  openFiles: string[];
+  activeFile: string | null;
+  showPlanTab: boolean;
+  planTabActive: boolean;
+  editorFocused: boolean;
+}
+
+/** Smooth collapse/expand duration fallback (ms) — slightly above the 180ms
+ *  CSS height transition so unmount never cuts the animation short if
+ *  transitionend is missed (e.g. background window or reduced motion). */
+const SUBBAR_EXIT_FALLBACK_MS = 220;
+
+/** On-demand lightweight file & plan context strip inside the center pane (32px).
+ *  Collapses smoothly to 0px while purely chatting so the center pane gains full
+ *  vertical reading height without a jarring 32px jump. Freezes the outgoing tab
+ *  snapshot during the exit transition so file chips glide away intact instead of
+ *  flashing an empty bar first. */
+export function CenterFileSubbar() {
+  const { t } = useI18n();
+  const widePanelOpen = useSessionStore((s) => s.widePanelOpen);
+  const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
+  const toggleTabsFilePreviewPlacement = useSessionStore((s) => s.toggleTabsFilePreviewPlacement);
+  const pid = useSessionStore((s) => s.activeProjectId);
+  const activeId = useSessionStore((s) => s.activeSessionId);
+  const openFiles = useSessionStore((s) => {
+    if (s.tabsFilePreviewPlacement === "sidebar" || s.widePanelOpen) return EMPTY_OPEN_FILES;
+    const p = s.activeProjectId;
+    return p ? s.ideOpenFilesByProject[p] ?? EMPTY_OPEN_FILES : EMPTY_OPEN_FILES;
+  });
+  const activeFile = useSessionStore((s) =>
+    pid ? s.ideActiveFileByProject[pid] ?? null : null,
+  );
+  const setActiveFile = useSessionStore((s) => s.setIdeActiveFile);
+  const reorderIdeFile = useSessionStore((s) => s.reorderIdeFile);
+  const clearIdeActiveFile = useSessionStore((s) => s.clearIdeActiveFile);
+  const enqueueChatFile = useSessionStore((s) => s.enqueueChatFile);
+  const centerTabFocus = useSessionStore((s) => s.centerTabFocus);
+  const setCenterTabFocus = useSessionStore((s) => s.setCenterTabFocus);
+  const planText = useSessionStore((s) =>
+    activeId ? s.planDrawerPlanBySession[activeId] ?? null : null,
+  );
+  const planTabActive = useSessionStore((s) =>
+    activeId ? s.planTabActiveBySession[activeId] ?? false : false,
+  );
+  const setPlanTabActive = useSessionStore((s) => s.setPlanTabActive);
+  const closePlanDrawer = useSessionStore((s) => s.closePlanDrawer);
+
+  const dirtySet = useDirtyFiles();
+  const closeGuard = useIdeCloseGuard();
+  const [ctxMenu, setCtxMenu] = useState<{ path: string; x: number; y: number } | null>(null);
+  const tabNodes = useRef<Map<string, HTMLDivElement>>(new Map());
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  const showPlanTab = !!planText && !widePanelOpen;
+  const visible = !widePanelOpen && (openFiles.length > 0 || showPlanTab);
+
+  const editorFocused =
+    !widePanelOpen &&
+    centerTabFocus === "editor" &&
+    ((!!activeFile && tabsFilePreviewPlacement !== "sidebar") || planTabActive);
+
+  // Keep the inner bar mounted across the 180ms height collapse with a frozen
+  // snapshot of the outgoing project/session's tabs so chips don't vanish on
+  // frame 0 before the bar finishes folding away.
+  const [exitRendered, setExitRendered] = useState(visible);
+  const [snapshot, setSnapshot] = useState<CenterFileSubbarSnapshot>(() => ({
+    openFiles,
+    activeFile,
+    showPlanTab,
+    planTabActive,
+    editorFocused,
+  }));
+
+  useEffect(() => {
+    if (!visible) return;
+    setExitRendered(true);
+    setSnapshot((prev) =>
+      prev.openFiles === openFiles &&
+      prev.activeFile === activeFile &&
+      prev.showPlanTab === showPlanTab &&
+      prev.planTabActive === planTabActive &&
+      prev.editorFocused === editorFocused
+        ? prev
+        : { openFiles, activeFile, showPlanTab, planTabActive, editorFocused },
+    );
+  }, [visible, openFiles, activeFile, showPlanTab, planTabActive, editorFocused]);
+
+  useEffect(() => {
+    if (visible) return;
+    setCtxMenu(null);
+    if (!exitRendered) return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      setExitRendered(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setExitRendered(false), SUBBAR_EXIT_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [visible, exitRendered]);
+
+  const shouldMountInner = visible || exitRendered;
+  const displayOpenFiles = visible ? openFiles : snapshot.openFiles;
+  const displayActiveFile = visible ? activeFile : snapshot.activeFile;
+  const displayShowPlanTab = visible ? showPlanTab : snapshot.showPlanTab;
+  const displayPlanTabActive = visible ? planTabActive : snapshot.planTabActive;
+  const displayEditorFocused = visible ? editorFocused : snapshot.editorFocused;
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 120, tolerance: 8 } }),
+  );
+
+  const onDragEnd = useCallback(
+    (e: DragEndEvent) => {
+      const { active, over } = e;
+      if (!over || active.id === over.id) return;
+      const from = openFiles.indexOf(String(active.id));
+      const to = openFiles.indexOf(String(over.id));
+      if (from !== -1 && to !== -1) reorderIdeFile(from, to);
+    },
+    [openFiles, reorderIdeFile],
+  );
+
+  const onWheel = useCallback((e: React.WheelEvent) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (e.deltaY !== 0 && e.deltaX === 0) {
+      el.scrollLeft += e.deltaY;
+    }
+  }, []);
+
+  const onShellTransitionEnd = useCallback(
+    (e: React.TransitionEvent<HTMLDivElement>) => {
+      if (e.target !== e.currentTarget || e.propertyName !== "height") return;
+      if (!visible) setExitRendered(false);
+    },
+    [visible],
+  );
+
+  return (
+    <>
+      <div
+        className="center-file-subbar-shell"
+        data-open={visible ? "true" : "false"}
+        aria-hidden={!visible || undefined}
+        onTransitionEnd={onShellTransitionEnd}
+      >
+        {shouldMountInner && (
+          <div
+            inert={!visible || undefined}
+            className="center-file-subbar-inner flex h-8 shrink-0 items-center gap-1.5 border-b border-edge/80 bg-surface-card px-2 text-[11.5px]"
+          >
+            {/* 返回当前对话胶囊 */}
+            <button
+              type="button"
+              onClick={() => {
+                if (activeId && planTabActive) setPlanTabActive(activeId, false);
+                setCenterTabFocus("chat");
+              }}
+              className={cn(
+                "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 font-medium transition-colors",
+                !displayEditorFocused
+                  ? "border-edge bg-surface text-content shadow-sm"
+                  : "border-transparent text-content-muted hover:bg-surface-hover/65 hover:text-content",
+              )}
+            >
+              <IconMessage size={12} className="shrink-0 text-accent" />
+              <span>{t("layout.backToChat")}</span>
+            </button>
+
+            <span className="h-3.5 w-px shrink-0 bg-edge/80" aria-hidden />
+
+            {/* 可滚动的文件 + Plan 标签轨 */}
+            <div
+              ref={scrollRef}
+              onWheel={onWheel}
+              className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+            >
+              <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+                <SortableContext items={displayOpenFiles} strategy={horizontalListSortingStrategy}>
+                  {displayOpenFiles.map((path) => (
+                    <SortableFileTab
+                      key={path}
+                      path={path}
+                      variant="vscode"
+                      isActive={path === displayActiveFile && displayEditorFocused && !displayPlanTabActive}
+                      dirty={dirtySet.has(path)}
+                      registerNode={(node) => {
+                        if (node) tabNodes.current.set(path, node);
+                        else tabNodes.current.delete(path);
+                      }}
+                      onActivate={() => {
+                        setActiveFile(path);
+                        if (activeId && planTabActive) {
+                          setPlanTabActive(activeId, false);
+                        }
+                      }}
+                      onClose={() => closeGuard.requestClose({ kind: "one", path })}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setCtxMenu({ path, x: e.clientX, y: e.clientY });
+                      }}
+                    />
+                  ))}
+                </SortableContext>
+              </DndContext>
+
+              {displayShowPlanTab && (
+                <div
+                  ref={(node) => {
+                    if (node) tabNodes.current.set(PLAN_TAB_KEY, node);
+                    else tabNodes.current.delete(PLAN_TAB_KEY);
+                  }}
+                  role="tab"
+                  aria-selected={displayPlanTabActive && displayEditorFocused}
+                  title={t("ide.editor.viewPlan")}
+                  onClick={() => {
+                    if (activeId) {
+                      clearIdeActiveFile();
+                      setPlanTabActive(activeId, true);
+                    }
+                  }}
+                  className={cn(
+                    "group flex h-6 max-w-[150px] shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2 text-[11.5px] transition-colors",
+                    displayPlanTabActive && displayEditorFocused
+                      ? "border-edge bg-surface font-medium text-content shadow-sm"
+                      : "border-transparent text-content-muted hover:bg-surface-hover/65 hover:text-content",
+                  )}
+                >
+                  <IconClipboard size={12} className="shrink-0 text-emerald-500" />
+                  <span className="min-w-0 flex-1 truncate">{t("ide.editor.planTab")}</span>
+                  <button
+                    type="button"
+                    aria-label={t("ide.editor.closePlanTabAria")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (activeId) closePlanDrawer(activeId);
+                    }}
+                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle hover:bg-black/10 hover:text-content dark:hover:bg-white/15"
+                    title={t("common.close")}
+                  >
+                    <IconX size={10} />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 移至右侧栏预览快捷入口 */}
+            {displayOpenFiles.length > 0 && (
+              <button
+                type="button"
+                onClick={toggleTabsFilePreviewPlacement}
+                title={t("ide.files.placementCenterHint")}
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content"
+              >
+                <IconLayoutSidebarRight size={13} className="shrink-0" />
+                <span className="hidden sm:inline">{t("layout.moveFilesToSidebar")}</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
       <FileTabContextMenu
         ctxMenu={ctxMenu}
         onClose={() => setCtxMenu(null)}
@@ -685,37 +868,15 @@ export function UnifiedTabsBar({ flushLeft = false }: { flushLeft?: boolean } = 
           addToChat: (p) => enqueueChatFile(p),
         }}
       />
-
-      {/* Right-click context menu for session tabs (browser-style close
-          family + the split-view opener). */}
-      <SessionTabContextMenu
-        ctxMenu={sessionCtx}
-        onClose={() => setSessionCtx(null)}
-        actions={sessionCtxActions}
-        total={tabs.length}
-        isLast={sessionCtx != null && tabs.indexOf(sessionCtx.id) === tabs.length - 1}
-      />
-
-      {/* Unsaved-changes confirm for close requests that touch dirty files. */}
       {closeGuard.dialog}
-    </div>
+    </>
   );
 }
 
 /* ───────────────────────── new session tab button ───────────────────────── */
 
-/** Compact ghost split button (`+` / `▾`) living in the session tab bar.
- *  Primary `+` starts a standard chat session in the active project; the
- *  trailing chevron opens `NewSessionMenu` for terminal CLI sessions and more. */
-function NewSessionTabButton({
-  pinned,
-  hasLeadingTabs,
-}: {
-  /** True when docked in the right-hand fixed cluster during tab overflow. */
-  pinned: boolean;
-  /** True when preceded by at least one session tab inside the track. */
-  hasLeadingTabs: boolean;
-}) {
+/** Compact ghost split button (`+` / `▾`) living in the top session tab bar. */
+function NewSessionTabButton({ hasLeadingTabs }: { hasLeadingTabs: boolean }) {
   const { t } = useI18n();
   const startSession = useSessionStore((s) => s.startSession);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
@@ -731,8 +892,7 @@ function NewSessionTabButton({
     <div
       className={cn(
         "group/new flex h-[26px] shrink-0 items-stretch rounded-md transition-colors",
-        !pinned && "mb-1",
-        !pinned && (hasLeadingTabs ? "ml-0.5" : "ml-1.5"),
+        hasLeadingTabs ? "ml-0.5" : "ml-1",
         canNewSession
           ? "text-content-subtle hover:bg-surface-hover/70 hover:text-content"
           : "cursor-not-allowed text-content-subtle/45 opacity-55",
@@ -763,7 +923,7 @@ function NewSessionTabButton({
       />
       <NewSessionMenu
         disabled={!canNewSession}
-        align={pinned ? "end" : "start"}
+        align="start"
         triggerTitle={t("layout.newSessionMenu.more")}
         triggerClassName={cn(
           "flex items-center justify-center rounded-r-md px-1 transition-colors focus:outline-none",
@@ -780,8 +940,6 @@ function NewSessionTabButton({
 
 /* ───────────────────────── session tab context menu ───────────────────────── */
 
-/** Actions available from the session-tab context menu. Passed in from the
- *  strip so the menu component stays presentational. */
 export interface SessionTabContextMenuActions {
   close: (id: string) => void;
   closeOthers: (id: string) => void;
@@ -790,13 +948,6 @@ export interface SessionTabContextMenuActions {
   openInSplit: (id: string) => void;
 }
 
-/** Cursor-anchored right-click menu for session tabs — the browser tab-bar
- *  family (close / close others / close to the right / close all) plus the
- *  split-view opener: the split gesture otherwise has NO menu entry anywhere
- *  (drag or sidebar context menu only), so this is also its discoverability
- *  fix. Presentational, same form as FileTabContextMenu; the strip owns
- *  state and actions. Bulk closes are safe against running sessions —
- *  closeTab never cancels an in-flight turn. */
 export function SessionTabContextMenu({
   ctxMenu,
   onClose,
@@ -807,9 +958,7 @@ export function SessionTabContextMenu({
   ctxMenu: { id: string; x: number; y: number } | null;
   onClose: () => void;
   actions: SessionTabContextMenuActions;
-  /** Open session-tab count — gates 关闭其他 (meaningless with ≤1 tab). */
   total: number;
-  /** Whether the right-clicked tab is the strip's last — gates 关闭右侧. */
   isLast: boolean;
 }) {
   const { t } = useI18n();

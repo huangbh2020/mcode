@@ -146,7 +146,7 @@ export function FilesPanel() {
       return (
         <div className="flex h-8 shrink-0 items-center gap-2 border-b border-edge bg-surface-muted/30 pl-2.5 pr-1.5">
           <span
-            className="min-w-0 flex-1 truncate text-[11px] font-medium text-content-subtle/70 select-none"
+            className="ide-empty-fade-in min-w-0 flex-1 truncate text-[11px] font-medium text-content-subtle/70 select-none"
             title={activeFile ?? undefined}
           >
             {activeFile ? basename(activeFile) : t("ide.files.editorPlaceholder")}
@@ -158,7 +158,7 @@ export function FilesPanel() {
     if (!activeFile) {
       return (
         <div className="flex h-8 shrink-0 items-center border-b border-edge bg-surface-muted/30 px-2.5">
-          <span className="text-[11px] font-medium text-content-subtle/70 select-none">
+          <span className="ide-empty-fade-in text-[11px] font-medium text-content-subtle/70 select-none">
             {t("ide.files.editorPlaceholder")}
           </span>
         </div>
@@ -169,7 +169,7 @@ export function FilesPanel() {
 
   // Editor column body: active file editor or empty placeholder.
   const editorBody = activeFile ? (
-    <div className="min-h-0 flex-1 overflow-hidden">
+    <div className="ide-empty-fade-in min-h-0 flex-1 overflow-hidden">
       <Suspense
         fallback={
           <div className="flex h-full items-center justify-center gap-1.5 text-[11px] text-content-subtle">
@@ -181,7 +181,7 @@ export function FilesPanel() {
       </Suspense>
     </div>
   ) : (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center select-none p-6 text-center text-content-subtle">
+    <div className="ide-empty-fade-in flex min-h-0 flex-1 flex-col items-center justify-center select-none p-6 text-center text-content-subtle">
       <IconCode size={36} className="mb-2.5 text-content-subtle/50" />
       <div className="text-xs font-medium text-content-muted">{t("ide.files.noFileOpen")}</div>
       <div className="mt-1 text-[11px] text-content-subtle">{t("ide.files.noFileOpenHint")}</div>

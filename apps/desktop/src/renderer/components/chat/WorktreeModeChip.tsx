@@ -148,8 +148,9 @@ export function WorktreeModeChip({
   // A fresh session is either a recognized empty session row (title === "New session"
   // and no materialized worktree), or a session with no messages yet in messagesBySession.
   const isSideChat = session?.kind === "side";
-  const sessionMessages = useSessionStore((s) => (sessionId ? s.messagesBySession[sessionId] : undefined));
-  const hasNoMessages = sessionMessages ? sessionMessages.length === 0 : true;
+  const hasNoMessages = useSessionStore(
+    (s) => !(sessionId ? s.messagesBySession[sessionId]?.length : 0),
+  );
   const isFreshSession =
     !isSideChat &&
     (session == null || session.title === "New session" || hasNoMessages);

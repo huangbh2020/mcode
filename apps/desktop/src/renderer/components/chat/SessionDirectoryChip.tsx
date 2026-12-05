@@ -69,8 +69,9 @@ export function SessionDirectoryChip({ sessionId }: { sessionId: string | null }
   // list buckets) — its directory is bound to the parent, so no switcher.
   // (The old `!session ||` read the miss as "fresh" and rendered a switcher
   // whose rows were dead clicks inside the side-chat panel.)
-  const sessionMessages = useSessionStore((s) => (sessionId ? s.messagesBySession[sessionId] : undefined));
-  const hasNoMessages = sessionMessages ? sessionMessages.length === 0 : true;
+  const hasNoMessages = useSessionStore(
+    (s) => !(sessionId ? s.messagesBySession[sessionId]?.length : 0),
+  );
   const isFresh =
     session != null &&
     session.kind !== "side" &&

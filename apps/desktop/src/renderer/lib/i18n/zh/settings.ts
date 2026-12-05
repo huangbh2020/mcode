@@ -37,6 +37,10 @@ export const zh = {
   "settings.general.languageDesc": "切换应用界面显示语言，修改后立即生效。",
   "settings.general.languageZh": "简体中文",
   "settings.general.languageEn": "English",
+  "settings.general.quitPolicy": "关闭行为",
+  "settings.general.quitPolicyDesc": "有会话正在执行任务时，点击标题栏关闭按钮的行为。",
+  "settings.general.quitPolicyAsk": "每次询问",
+  "settings.general.quitPolicyForce": "直接退出",
 
   // ── VoicePanel (语音输入) ──
   "settings.voice.title": "语音输入",

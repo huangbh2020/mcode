@@ -9,7 +9,7 @@ import "@renderer/lib/monacoSetup.js";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { useMonacoTheme } from "../ide/FileEditor.js";
+import { useMonacoTheme } from "@renderer/lib/monacoHelpers.js";
 import {
   IconClipboard,
   IconPencil,

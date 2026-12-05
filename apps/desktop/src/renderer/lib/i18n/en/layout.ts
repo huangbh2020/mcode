@@ -153,6 +153,12 @@ export const en = {
   "layout.tabUnknownSession": "(unknown session)",
   "layout.closeTab": "Close tab",
   "layout.showAllTabs": "Show all tabs",
+  "layout.searchOpenSessions": "Search open sessions…",
+  "layout.noMatchingSessions": "No matching sessions",
+  "layout.backToChat": "Back to chat",
+  "layout.projectCount": "{n} projects",
+  "layout.projectOpenSessions": "{n} open",
+  "layout.moveFilesToSidebar": "Move to sidebar",
   "layout.tabFiles": "Files",
   "layout.tabGithub": "GitHub PRs/issues",
   "layout.tabTerminal": "Terminal",
@@ -388,4 +394,11 @@ export const en = {
   "layout.mobile.relayPublicUrl": "Custom HTTPS public URL (optional)",
   "layout.mobile.relayPublicUrlPlaceholder": "e.g. https://mcode.example.com",
   "layout.mobile.relayPublicUrlHint": "If you reverse-proxy the public port with Caddy or Nginx, set your HTTPS domain so QR & share links use HTTPS (enabling PWA & clipboard).",
+
+  /* ── quit confirmation (close button while chat turns run) ── */
+  "layout.quitConfirmTitle": "Quit Mcode",
+  "layout.quitConfirmDesc": "{n} session(s) still running — quitting will interrupt them",
+  "layout.quitConfirmButton": "Quit",
+  "layout.quitConfirmRemember": "Remember; don't ask again",
+  "layout.quitConfirmMore": "…and {n} more",
 } as const;

@@ -239,27 +239,32 @@ export type BeforeContentMap = Map<string, string>;
  *  a module-level constant avoids triggering Markdown's useMemo on every call. */
 const EMPTY_SKILL_NAMES: ReadonlyArray<string> = [];
 
+const BUILT_IN_CMD_NAMES: ReadonlyArray<string> = BUILT_IN_COMMANDS.map((c) => c.name);
+const knownSkillNamesCache = new WeakMap<ReadonlyArray<{ name: string }>, ReadonlyArray<string>>();
+
 /** All skill names + built-in command names currently known to the app. Used
  *  by text-block rendering so that ANY `/<name>` occurrence in message text is
  *  highlighted — not just the ones explicitly inserted as pills in the composer
  *  (which are recorded in `block.skillNames`). This covers plain-typed
  *  references and DB-restored messages where `skillNames` was never set.
  *
- *  Memoized on the store's `skills` array reference (stable unless the skill
- *  list changes), so every caller gets the same array identity for free. */
+ *  Cached in a module-level WeakMap keyed by the store's `skills` array
+ *  reference so EVERY BlockView shares the exact same array identity — and
+ *  Markdown's `skillPluginCache` compiles the regex once for the whole app. */
 function useKnownSkillNames(): ReadonlyArray<string> {
   const skills = useSessionStore((s) => s.skills);
-  return useMemo(() => {
-    if (skills.length === 0) {
-      // Still include built-in commands even before skills load.
-      const cmdOnly = BUILT_IN_COMMANDS.map((c) => c.name);
-      return cmdOnly.length > 0 ? cmdOnly : EMPTY_SKILL_NAMES;
-    }
+  if (skills.length === 0) {
+    return BUILT_IN_CMD_NAMES.length > 0 ? BUILT_IN_CMD_NAMES : EMPTY_SKILL_NAMES;
+  }
+  let cached = knownSkillNamesCache.get(skills);
+  if (!cached) {
     const names = new Set<string>();
     for (const s of skills) names.add(s.name);
     for (const c of BUILT_IN_COMMANDS) names.add(c.name);
-    return Array.from(names);
-  }, [skills]);
+    cached = Array.from(names);
+    knownSkillNamesCache.set(skills, cached);
+  }
+  return cached;
 }
 
 /** Toggle a collapsible card while keeping the clicked header at the same
@@ -1364,7 +1369,11 @@ export const ProcessViewport = memo(function ProcessViewport({
   const lastMetricsRef = useRef({ sh: -1, ch: -1, st: -1 });
   const syncRafRef = useRef<number | null>(null);
   const followRafRef = useRef<number | null>(null);
-  const programmaticScrollRef = useRef(false);
+  // Time-bounded window for ignoring the browser's own scroll event from our
+  // programmatic `scrollTop = target` write. Unlike a sticky boolean flag, a
+  // deadline never leaks when the write was a no-op (no scroll event fired).
+  const programmaticScrollUntilRef = useRef(0);
+  const lastScrollTopRef = useRef(0);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
 
   useEffect(() => {
@@ -1426,14 +1435,41 @@ export const ProcessViewport = memo(function ProcessViewport({
     });
   }, [active, applyIndicatorsNow]);
 
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      const el = viewportRef.current;
+      if (!el || !bounded) return;
+      if (e.deltaY < 0 && el.scrollTop > 0) {
+        // User scrolled upward inside the bounded process box: disengage
+        // auto-follow synchronously and cancel any pending snap-to-bottom rAF.
+        autoFollowRef.current = false;
+        programmaticScrollUntilRef.current = 0;
+        if (followRafRef.current !== null) {
+          cancelAnimationFrame(followRafRef.current);
+          followRafRef.current = null;
+        }
+      }
+    },
+    [bounded],
+  );
+
   const handleScroll = useCallback(() => {
-    if (programmaticScrollRef.current) {
-      programmaticScrollRef.current = false;
-      return;
-    }
     const el = viewportRef.current;
     if (!el || !bounded) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
+    const st = el.scrollTop;
+    const prevSt = lastScrollTopRef.current;
+    lastScrollTopRef.current = st;
+    // Any upward movement immediately overrides programmatic follow.
+    if (st < prevSt - 2) {
+      autoFollowRef.current = false;
+      programmaticScrollUntilRef.current = 0;
+      scheduleSyncIndicators();
+      return;
+    }
+    if (performance.now() <= programmaticScrollUntilRef.current) {
+      return;
+    }
+    const nearBottom = el.scrollHeight - st - el.clientHeight <= 28;
     autoFollowRef.current = nearBottom;
     scheduleSyncIndicators();
   }, [bounded, scheduleSyncIndicators]);
@@ -1462,8 +1498,12 @@ export const ProcessViewport = memo(function ProcessViewport({
       followRafRef.current = null;
       const cur = viewportRef.current;
       if (cur && autoFollowRef.current) {
-        programmaticScrollRef.current = true;
-        cur.scrollTop = cur.scrollHeight;
+        const targetTop = Math.max(0, cur.scrollHeight - cur.clientHeight);
+        if (targetTop > cur.scrollTop + 1) {
+          programmaticScrollUntilRef.current = performance.now() + 80;
+          lastScrollTopRef.current = targetTop;
+          cur.scrollTop = targetTop;
+        }
         applyIndicatorsNow();
       }
     });
@@ -1502,6 +1542,7 @@ export const ProcessViewport = memo(function ProcessViewport({
       <div
         ref={viewportRef}
         onScroll={handleScroll}
+        onWheel={handleWheel}
         className={cn("chat-process-viewport", bounded && "is-bounded")}
       >
         <div ref={contentRef}>{children}</div>
@@ -2020,17 +2061,17 @@ const BlockView = memo(function BlockView({
     }
 
     case "thinking": {
-      // Thinking is shown as raw text, so a model-emitted file citation is
-      // spelled out as the path it names instead of left as markup.
-      const text = flattenFileCitations(block.text);
+      // Pass raw block text straight to Collapsible: when collapsed during
+      // live streaming it only slices & flattens the latest ~280 chars
+      // instead of regex-scanning the entire multi-KB thinking buffer at 60 Hz.
       return (
         <Collapsible
           label={t("chatStream.thinking")}
-          hint={summarize(text)}
+          hint=""
           defaultOpen={defaultOpen}
           running={Boolean(thinkingActive)}
         >
-          {text}
+          {block.text}
         </Collapsible>
       );
     }
@@ -4466,6 +4507,38 @@ const GenericToolCard = memo(function GenericToolCard({
   );
 });
 
+/** Max raw chars sliced for the collapsed 2-line thinking preview so long
+ *  streaming reasoning blocks stay O(1) per frame instead of regex-flattening
+ *  tens of KB at 60 Hz. */
+const THINKING_PREVIEW_SLICE = 280;
+
+/** Build a compact 2-line preview of a thinking block. While `running` is true
+ *  we show the LATEST trailing slice (so the user sees live reasoning progress
+ *  instead of frozen opening lines); once settled we show the opening summary. */
+function buildThinkingPreview(raw: string, running: boolean): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (running && trimmed.length > THINKING_PREVIEW_SLICE) {
+    let start = trimmed.length - THINKING_PREVIEW_SLICE;
+    // Prefer starting on a clean line/word boundary within the first 40 chars
+    // of the window so the preview doesn't begin mid-word.
+    const nl = trimmed.indexOf("\n", start);
+    if (nl !== -1 && nl - start < 60) {
+      start = nl + 1;
+    } else {
+      const sp = trimmed.indexOf(" ", start);
+      if (sp !== -1 && sp - start < 24) start = sp + 1;
+    }
+    const tail = flattenFileCitations(trimmed.slice(start)).replace(/\s+/g, " ").trim();
+    return tail ? `… ${tail}` : "";
+  }
+  const head =
+    trimmed.length > THINKING_PREVIEW_SLICE
+      ? trimmed.slice(0, THINKING_PREVIEW_SLICE)
+      : trimmed;
+  return flattenFileCitations(head).replace(/\s+/g, " ").trim();
+}
+
 /** 方案 B「极简社论」思考块：标题 + 2 行柔和摘要预览，点击展开完整推理段落。 */
 const Collapsible = memo(function Collapsible({
   label,
@@ -4482,9 +4555,18 @@ const Collapsible = memo(function Collapsible({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const holdFold = useFoldHold();
-  const bodyText = typeof children === "string" ? children.trim() : "";
-  const fullText = bodyText || hint;
-  const preview = fullText.replace(/\s+/g, " ");
+  const rawBody = typeof children === "string" ? children : "";
+  // Only flatten the full body when actually expanded; collapsed mode slices
+  // a bounded O(1) window (latest tail while streaming, head once settled).
+  const fullText = useMemo(() => {
+    if (!open) return "";
+    const trimmed = rawBody.trim();
+    return trimmed ? flattenFileCitations(trimmed) : hint;
+  }, [open, rawBody, hint]);
+  const preview = useMemo(() => {
+    if (open) return "";
+    return buildThinkingPreview(rawBody, running) || hint;
+  }, [open, rawBody, running, hint]);
 
   return (
     <div className="px-2 py-1 [font-size:var(--chat-fs-sm)]">
@@ -4511,10 +4593,7 @@ const Collapsible = memo(function Collapsible({
             holdFold(true);
             toggleHoldPosition(e, setOpen);
           }}
-          className={cn(
-            "mt-0.5 block w-full text-left line-clamp-2 text-[12.5px] leading-relaxed text-content-subtle transition-colors hover:text-content-muted",
-            running && "shimmer-text shimmer-text-subtle",
-          )}
+          className="mt-0.5 block w-full text-left line-clamp-2 text-[12.5px] leading-relaxed text-content-subtle transition-colors hover:text-content-muted"
         >
           {preview}
         </button>

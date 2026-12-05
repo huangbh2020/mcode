@@ -22,7 +22,7 @@
  *   - `activeId` is computed by ChatPane from LegendList's real per-item
  *     positions (`getState().positionAtIndex`) on scroll.
  */
-import { useState, useMemo, useRef, useEffect, useCallback } from "react";
+import { memo, useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
 import { IconBookmark } from "@renderer/lib/icons.js";
@@ -140,7 +140,7 @@ interface DashEntry {
   title?: string | null;
 }
 
-export function MessageTimeline({
+export const MessageTimeline = memo(function MessageTimeline({
   messages,
   activeId = null,
   userItemIndices,
@@ -268,7 +268,7 @@ export function MessageTimeline({
       )}
     </div>
   );
-}
+});
 
 /** Stage 1: sparse dash stack with individual hover preview cards. */
 function ComfortableTimeline({

@@ -1,8 +1,9 @@
 import { app, BrowserWindow, session } from "electron";
-import { createMainWindow } from "@main/window.js";
+import { createMainWindow, setQuitProbe, requestQuit } from "@main/window.js";
 import { registerIpcHandlers } from "@main/ipc/index.js";
 import { initDb, closeDb, awaitDb } from "@main/store/db.js";
 import { initTheme } from "@main/lib/theme.js";
+import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { TerminalManager } from "@main/terminal/TerminalManager.js";
 import { BridgeRegistry } from "@main/providers/bridge/bridgeRegistry.js";
 import { lspManager } from "@main/lsp/LspManager.js";
@@ -10,7 +11,8 @@ import { BrowserManager } from "@main/browser/BrowserManager.js";
 import { startMobileServer, stopMobileServer } from "@main/mobile/MobileHttpServer.js";
 import { relayManager } from "@main/relay/RelayManager.js";
 import { RELAY_AUTO_START_SETTING_KEY } from "@contracts/relay";
-import { SettingRepo } from "@main/store/repositories.js";
+import { QUIT_POLICY_SETTING_KEY } from "@contracts/ipc";
+import { SettingRepo, SessionRepo } from "@main/store/repositories.js";
 import { initUpdater, isQuittingForUpdate } from "@main/updater.js";
 import { initAutoArchiver } from "@main/session/AutoArchiver.js";
 import { notificationManager } from "@main/notifications/NotificationManager.js";
@@ -198,6 +200,36 @@ app.whenReady().then(async () => {
   createMainWindow();
   logStartup("createMainWindow returned");
 
+  // Quit interception probe (see window.ts): return null to allow the close,
+  // a result to intercept and confirm. Scope = GUI chat-family turns only
+  // (kind chat/side, approval waits included via handle.isRunning) —
+  // automation/orch-worker runs and terminal PTYs are intentionally NOT
+  // counted (their loss on quit is accepted / healed on next boot).
+  // Every failure path returns null: the interceptor may slow a quit by one
+  // dialog at most, it must never be able to prevent one.
+  setQuitProbe(() => {
+    if (isQuittingForUpdate()) return null; // installer is a live child — never trap
+    let policy: string | null = null;
+    try {
+      policy = SettingRepo.get(QUIT_POLICY_SETTING_KEY);
+    } catch {
+      // DB not open yet (close within the first ~100ms) → default to asking;
+      // no turn can exist before the DB does, so the count below stays 0.
+    }
+    if (policy === "force") return null;
+    try {
+      const chat = runtimeManager.runningSessionIds().filter((id) => {
+        const kind = SessionRepo.get(id)?.kind;
+        return kind === "chat" || kind === "side";
+      });
+      if (chat.length === 0) return null;
+      const titles = chat.slice(0, 3).map((id) => SessionRepo.get(id)?.title ?? id);
+      return { count: chat.length, titles };
+    } catch {
+      return null; // DB hiccup at close time → allow, never trap the user
+    }
+  });
+
   // Warm the Claude CLI lookup + version probe in idle time (deferred 3s),
   // so the first turn's send→first-reply path doesn't pay for them.
   // Fire-and-forget; failures surface on real first use.
@@ -331,7 +363,12 @@ app.on("before-quit", (event) => {
     const preQuit = Promise.all([BrowserManager.saveCookieVault().catch(() => {}), reap]);
     void Promise.race([preQuit, timeout]).finally(() => {
       sessionCookiesFlushed = true;
-      app.quit();
+      // requestQuit, not app.quit: on the confirmed-quit path the window is
+      // still alive, so this re-entry closes it and RE-FIRES `close` — the
+      // interceptor must see quitConfirmed (set by requestQuit) or it would
+      // abort the quit forever. On the natural path the window is already
+      // closed and this is a no-op difference.
+      requestQuit();
     });
     return;
   }

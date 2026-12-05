@@ -50,11 +50,26 @@ export function OrchWorkerConsole({ task }: { task: TaskNode }) {
     [workerMessages],
   );
 
-  // 展开时跟随尾部:新块到达即滚到底(与 WorkerTranscript 同款意图)。
+  // 展开时仅在用户停留在底部时跟随尾部，避免上滚阅读历史输出时被强制拽回底部。
   const scrollRef = useRef<HTMLDivElement>(null);
+  const autoFollowRef = useRef(true);
+  const followRafRef = useRef<number | null>(null);
   useEffect(() => {
-    if (open) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
+    if (!open || !autoFollowRef.current) return;
+    if (followRafRef.current !== null) return;
+    followRafRef.current = requestAnimationFrame(() => {
+      followRafRef.current = null;
+      const el = scrollRef.current;
+      if (el && autoFollowRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
   }, [blocks, open]);
+  useEffect(() => {
+    return () => {
+      if (followRafRef.current !== null) cancelAnimationFrame(followRafRef.current);
+    };
+  }, []);
 
   // 用时从派发时间戳推导(运行中取 now);父组件(画布)运行中有秒级心跳,
   // 重渲染时此处重算即同步走表,无需自备定时器。
@@ -81,7 +96,21 @@ export function OrchWorkerConsole({ task }: { task: TaskNode }) {
         {open ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
       </button>
       {open && (
-        <div ref={scrollRef} className="oc-console-body">
+        <div
+          ref={scrollRef}
+          className="oc-console-body"
+          onWheel={(e) => {
+            const el = scrollRef.current;
+            if (e.deltaY < 0 && el && el.scrollTop > 0) {
+              autoFollowRef.current = false;
+            }
+          }}
+          onScroll={() => {
+            const el = scrollRef.current;
+            if (!el) return;
+            autoFollowRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+          }}
+        >
           {blocks.length === 0 ? (
             <div className="flex items-center gap-2 px-2 py-3 text-[0.686em] text-content-subtle">
               {t("orch.console.waiting")}

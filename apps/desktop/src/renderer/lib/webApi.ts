@@ -956,6 +956,8 @@ const on: Api["on"] = {
   // Voice ASR is desktop-only; the web shell never emits results.
   voiceResult: () => () => {},
   voiceDownloadProgress: () => () => {},
+  // Quit interception is desktop-only (a browser tab just closes itself).
+  appQuitRequest: () => () => {},
 };
 
 /* ────────────────────────── assembly ────────────────────────── */

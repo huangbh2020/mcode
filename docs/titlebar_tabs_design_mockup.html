@@ -1,0 +1,2297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mcode 页面排版优化 · 方案 A 精修稿（顶栏左侧当前项目 + 悬浮会话 Tab）</title>
+  <style>
+    /* =====================================================================
+     * 100% 同步自 apps/desktop/src/renderer/styles.css 的真实主题 Token
+     * ===================================================================== */
+    :root {
+      --surface: 255 255 255;
+      --surface-muted: 240 242 246;
+      --surface-hover: 226 229 235;
+      --surface-card: 249 250 252;
+      --surface-card-header: 243 245 249;
+      --surface-card-well: 244 246 250;
+      --surface-card-item: 255 255 255;
+      --content: 9 9 11;
+      --content-muted: 63 63 70;
+      --content-subtle: 92 97 108;
+      --edge: 208 212 220;
+      --panel-edge: 216 220 227;
+      --input-edge: 202 205 212;
+      --accent: 2 132 199;
+      --accent-strong: 3 105 161;
+      --danger: 220 38 38;
+      --warning: 180 83 9;
+      --info: 124 58 237;
+      --success: 4 120 87;
+      --shadow-card: 0 1px 3px rgb(15 23 42 / 0.06), 0 1px 2px rgb(15 23 42 / 0.04);
+      --tab-pill-shadow: 0 1px 2px rgb(15 23 42 / 0.08), 0 0 0 1px rgb(208 212 220 / 0.9);
+      --popup-shadow: 0 12px 32px rgb(15 23 42 / 0.14), 0 0 0 1px rgb(208 212 220 / 0.9);
+      font-weight: 500;
+      color-scheme: light;
+    }
+
+    html.dark {
+      --surface: 42 46 55;
+      --surface-muted: 32 35 42;
+      --surface-hover: 63 69 82;
+      --surface-card: 51 56 67;
+      --surface-card-header: 57 63 75;
+      --surface-card-well: 36 40 48;
+      --surface-card-item: 59 65 78;
+      --content: 244 246 250;
+      --content-muted: 204 209 219;
+      --content-subtle: 156 163 178;
+      --edge: 75 82 98;
+      --panel-edge: 75 82 98;
+      --input-edge: 93 101 120;
+      --accent: 56 189 248;
+      --accent-strong: 56 189 248;
+      --danger: 248 113 113;
+      --warning: 251 191 36;
+      --info: 167 139 250;
+      --success: 16 185 129;
+      --shadow-card: 0 2px 10px rgb(0 0 0 / 0.24), 0 1px 2px rgb(0 0 0 / 0.16);
+      --tab-pill-shadow: 0 1px 3px rgb(0 0 0 / 0.3), 0 0 0 1px rgb(93 101 120 / 0.65);
+      --popup-shadow: 0 16px 40px rgb(0 0 0 / 0.48), 0 0 0 1px rgb(75 82 98 / 0.9);
+      font-weight: 400;
+      color-scheme: dark;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: #e5e9f0;
+      color: rgb(var(--content));
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    html.dark body {
+      background: #14171d;
+    }
+
+    /* =====================================================================
+     * 顶部评审控制台 (Design Review Toolbar)
+     * ===================================================================== */
+    .review-bar {
+      height: 48px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 16px;
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      z-index: 100;
+    }
+
+    .review-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .review-badge {
+      background: linear-gradient(135deg, #0284c7, #6366f1);
+      color: #fff;
+      font-weight: 700;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      letter-spacing: 0.3px;
+      flex-shrink: 0;
+    }
+
+    .review-group {
+      display: flex;
+      align-items: center;
+      background: rgba(255, 255, 255, 0.08);
+      padding: 3px;
+      border-radius: 8px;
+      gap: 2px;
+    }
+
+    .review-btn {
+      border: none;
+      background: transparent;
+      color: #cbd5e1;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .review-btn:hover {
+      color: #fff;
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .review-btn.active {
+      background: #0284c7;
+      color: #fff;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    }
+
+    .review-right {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+
+    .review-toggle {
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.05);
+      color: #cbd5e1;
+      font-size: 11px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.14s;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+
+    .review-toggle:hover {
+      background: rgba(255, 255, 255, 0.12);
+      color: #fff;
+    }
+
+    .review-toggle.on {
+      border-color: #38bdf8;
+      background: rgba(56, 189, 248, 0.18);
+      color: #7dd3fc;
+    }
+
+    /* =====================================================================
+     * 模拟桌面端窗口外壳 (Stage)
+     * ===================================================================== */
+    .stage {
+      flex: 1;
+      min-height: 0;
+      padding: 12px 16px 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      overflow: hidden;
+    }
+
+    .metrics-strip {
+      width: 100%;
+      max-width: 1480px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+      color: rgb(var(--content-muted));
+      padding: 0 4px;
+      flex-shrink: 0;
+    }
+
+    .metrics-pills {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .metric-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgb(var(--surface));
+      border: 1px solid rgb(var(--edge));
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+    }
+
+    .metric-pill strong {
+      color: rgb(var(--content));
+      font-weight: 600;
+    }
+
+    .metric-pill.good strong {
+      color: rgb(var(--success));
+    }
+
+    .metric-pill.warn strong {
+      color: rgb(var(--danger));
+    }
+
+    /* Electron 窗口主体 */
+    .app-window {
+      width: 100%;
+      max-width: 1480px;
+      flex: 1;
+      min-height: 0;
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      background: rgb(var(--surface-muted));
+      padding: 0 3px 3px;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22), 0 0 0 1px rgb(var(--edge));
+      position: relative;
+    }
+
+    /* =====================================================================
+     * 顶部工具栏 (Titlebar) · 方案 A 雾灰底壳 + 左侧项目标识 + 悬浮胶囊 Tab
+     * ===================================================================== */
+    .titlebar {
+      position: relative;
+      z-index: 20;
+      margin: 0 -3px;
+      height: 42px;
+      padding: 2px 0 0 10px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: rgb(var(--surface-muted));
+      border-bottom: 1px solid transparent;
+      transition: background-color 0.15s, border-color 0.15s;
+    }
+
+    .app-window[data-mode="current"] .titlebar {
+      height: 40px;
+      padding-top: 0;
+      background: rgb(var(--surface));
+      border-bottom-color: rgb(var(--edge));
+    }
+
+    /* 左侧：品牌 + 当前所处项目 */
+    .tb-left-cluster {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .tb-brand {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 8px;
+      border: none;
+      background: transparent;
+      color: rgb(var(--content));
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.12s;
+    }
+
+    .tb-brand:hover {
+      background: rgb(var(--surface-hover) / 0.75);
+    }
+
+    .brand-icon {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: linear-gradient(135deg, #1e293b 0%, #312e81 55%, #0284c7 100%);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 11px;
+      letter-spacing: -0.5px;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+      flex-shrink: 0;
+    }
+
+    .brand-name {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: -0.2px;
+    }
+
+    .app-window[data-brand="icon"] .brand-name {
+      display: none;
+    }
+
+    .tb-slash {
+      color: rgb(var(--content-subtle) / 0.45);
+      font-size: 13px;
+      font-weight: 400;
+      padding: 0 1px;
+      flex-shrink: 0;
+    }
+
+    /* 新增核心优化：顶栏左侧「当前所处项目」徽章/切换器 */
+    .tb-project-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      max-width: 176px;
+      padding: 0 8px 0 6px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: rgb(var(--surface) / 0.55);
+      color: rgb(var(--content));
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.14s, border-color 0.14s, box-shadow 0.14s;
+    }
+
+    html.dark .tb-project-chip {
+      background: rgb(var(--surface) / 0.65);
+    }
+
+    .tb-project-chip:hover,
+    .tb-project-chip.open {
+      background: rgb(var(--surface));
+      border-color: rgb(var(--edge));
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    }
+
+    .tb-project-chip .proj-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .tb-project-chip .proj-chevron {
+      color: rgb(var(--content-subtle));
+      flex-shrink: 0;
+      transition: transform 0.14s;
+    }
+
+    .tb-project-chip.open .proj-chevron {
+      transform: rotate(180deg);
+    }
+
+    /* 左侧项目与中间会话 Tab 之间的呼吸分割线 */
+    .tb-sep {
+      width: 1px;
+      height: 16px;
+      background: rgb(var(--edge));
+      flex-shrink: 0;
+      margin: 0 6px;
+    }
+
+    /* 现状模式：顶栏中央上下文标题 */
+    .tb-current-center {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 12px;
+      height: 100%;
+    }
+
+    /* 拖拽区可视化提示 */
+    .drag-zone {
+      position: relative;
+      min-width: 44px;
+      flex: 1 0 44px;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .show-drag .drag-zone::after,
+    .show-drag .tb-current-center::before {
+      content: "拖拽区 (drag)";
+      font-size: 10px;
+      font-weight: 600;
+      color: rgb(var(--accent-strong));
+      background: repeating-linear-gradient(
+        -45deg,
+        rgb(var(--accent) / 0.12),
+        rgb(var(--accent) / 0.12) 6px,
+        rgb(var(--accent) / 0.04) 6px,
+        rgb(var(--accent) / 0.04) 12px
+      );
+      border: 1px dashed rgb(var(--accent) / 0.7);
+      border-radius: 6px;
+      padding: 2px 6px;
+      white-space: nowrap;
+      position: absolute;
+      inset: 5px 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+
+    .show-drag .tb-current-center {
+      position: relative;
+    }
+
+    .show-drag .tb-current-center::before {
+      content: "大量闲置空白区域 (drag)";
+      inset: 5px 12px;
+      z-index: 0;
+    }
+
+    .show-drag .tb-current-center > * {
+      position: relative;
+      z-index: 1;
+      background: rgb(var(--surface));
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+
+    /* 顶栏右侧功能按钮群 */
+    .tb-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+      padding-right: 4px;
+    }
+
+    .tb-icon-btn {
+      width: 28px;
+      height: 28px;
+      border: none;
+      background: transparent;
+      border-radius: 6px;
+      color: rgb(var(--content-muted));
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.12s;
+      flex-shrink: 0;
+    }
+
+    .tb-icon-btn:hover {
+      background: rgb(var(--surface-hover));
+      color: rgb(var(--content));
+    }
+
+    .tb-icon-btn.active {
+      background: rgb(var(--accent) / 0.15);
+      color: rgb(var(--accent));
+    }
+
+    .git-pill {
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface));
+      color: rgb(var(--content-muted));
+      font-size: 11.5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .git-pill:hover {
+      background: rgb(var(--surface-hover) / 0.7);
+    }
+
+    .git-plus {
+      color: rgb(var(--success));
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Windows 原生窗口三键 */
+    .win-controls {
+      display: flex;
+      align-items: stretch;
+      height: 100%;
+      width: 132px;
+      flex-shrink: 0;
+      margin-left: 2px;
+    }
+
+    .win-btn {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: rgb(var(--content-muted));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.1s;
+    }
+
+    .win-btn:hover {
+      background: rgb(var(--surface-hover));
+      color: rgb(var(--content));
+    }
+
+    .win-btn.close:hover {
+      background: #e81123;
+      color: #fff;
+    }
+
+    /* =====================================================================
+     * 方案 A 顶部悬浮胶囊 Tab 栏
+     * ===================================================================== */
+    .tb-tabs-shell {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      overflow: hidden;
+    }
+
+    .tb-tabs-track-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      flex: 0 1 auto;
+      max-width: calc(100% - 96px); /* 始终为 + / ▾ 和拖拽缓冲预留 */
+      height: 100%;
+    }
+
+    .tb-tabs-track {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      min-width: 0;
+      height: 100%;
+      padding: 0 2px;
+    }
+
+    .tb-tabs-track::-webkit-scrollbar {
+      display: none;
+    }
+
+    .scroll-fade-l,
+    .scroll-fade-r {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 22px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.15s;
+      z-index: 5;
+    }
+
+    .scroll-fade-l {
+      left: 0;
+      background: linear-gradient(to right, rgb(var(--surface-muted)), transparent);
+    }
+
+    .scroll-fade-r {
+      right: 0;
+      background: linear-gradient(to left, rgb(var(--surface-muted)), transparent);
+    }
+
+    .scroll-fade-l.visible,
+    .scroll-fade-r.visible {
+      opacity: 1;
+    }
+
+    /* 单个悬浮胶囊 Tab */
+    .top-tab {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      min-width: 112px;
+      max-width: 186px;
+      flex: 1 1 164px;
+      padding: 0 7px 0 8px;
+      border-radius: 8px;
+      font-size: 11.5px;
+      color: rgb(var(--content-muted));
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s, box-shadow 0.12s;
+      border: 1px solid transparent;
+    }
+
+    .top-tab:not(.active):not(:last-child)::after {
+      content: "";
+      position: absolute;
+      right: -2px;
+      top: 7px;
+      bottom: 7px;
+      width: 1px;
+      background: rgb(var(--edge) / 0.75);
+      pointer-events: none;
+    }
+
+    .top-tab:hover::after,
+    .top-tab.before-active::after {
+      opacity: 0;
+    }
+
+    .top-tab:hover:not(.active) {
+      background: rgb(var(--surface-hover) / 0.65);
+      color: rgb(var(--content));
+    }
+
+    .top-tab.active {
+      background: rgb(var(--surface));
+      color: rgb(var(--content));
+      font-weight: 600;
+      box-shadow: var(--tab-pill-shadow);
+    }
+
+    /* 激活态底部极克制的品牌强调指示线 */
+    .top-tab.active::before {
+      content: "";
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: -1px;
+      height: 2px;
+      border-radius: 2px;
+      background: rgb(var(--accent));
+      opacity: 0.9;
+    }
+
+    .proj-avatar {
+      width: 16px;
+      height: 16px;
+      border-radius: 4.5px;
+      color: #fff;
+      font-size: 9.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .top-tab .proj-avatar {
+      width: 14px;
+      height: 14px;
+      font-size: 9px;
+      border-radius: 4px;
+    }
+
+    .provider-ico {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .tab-title {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .tab-spinner {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: 1.8px solid rgb(var(--accent) / 0.25);
+      border-top-color: rgb(var(--accent));
+      animation: spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .tab-unread {
+      min-width: 15px;
+      height: 15px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: rgb(var(--accent));
+      color: #fff;
+      font-size: 9.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .top-tab:hover .tab-unread,
+    .center-tab:hover .tab-unread {
+      display: none;
+    }
+
+    .tab-close {
+      width: 16px;
+      height: 16px;
+      border: none;
+      background: transparent;
+      border-radius: 4px;
+      color: rgb(var(--content-subtle));
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      opacity: 0;
+      transition: all 0.1s;
+    }
+
+    .top-tab.active .tab-close,
+    .top-tab:hover .tab-close,
+    .center-tab.active .tab-close,
+    .center-tab:hover .tab-close {
+      opacity: 1;
+    }
+
+    .tab-close:hover {
+      background: rgb(var(--content) / 0.1);
+      color: rgb(var(--content));
+    }
+
+    .tb-tab-action {
+      height: 26px;
+      min-width: 26px;
+      padding: 0 5px;
+      border: none;
+      background: transparent;
+      border-radius: 6px;
+      color: rgb(var(--content-muted));
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      cursor: pointer;
+      flex-shrink: 0;
+      font-size: 11px;
+      transition: all 0.12s;
+    }
+
+    .tb-tab-action:hover {
+      background: rgb(var(--surface-hover));
+      color: rgb(var(--content));
+    }
+
+    .tb-tab-action.count-btn {
+      padding: 0 7px;
+      background: rgb(var(--surface-hover) / 0.55);
+      border: 1px solid rgb(var(--edge) / 0.7);
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+    }
+
+    .tb-tab-action.count-btn:hover {
+      background: rgb(var(--surface-hover));
+    }
+
+    /* 通用下拉浮窗（项目切换 / 全部会话速查） */
+    .floating-popover {
+      position: absolute;
+      top: 42px;
+      width: 280px;
+      background: rgb(var(--surface));
+      border-radius: 10px;
+      box-shadow: var(--popup-shadow);
+      z-index: 80;
+      overflow: hidden;
+      display: none;
+      flex-direction: column;
+    }
+
+    .floating-popover.open {
+      display: flex;
+    }
+
+    .popover-hd {
+      padding: 8px 10px 6px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: rgb(var(--content-subtle));
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      border-bottom: 1px solid rgb(var(--edge) / 0.7);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .popover-search {
+      padding: 8px;
+      border-bottom: 1px solid rgb(var(--edge));
+    }
+
+    .popover-search input {
+      width: 100%;
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid rgb(var(--input-edge));
+      background: rgb(var(--surface-card));
+      color: rgb(var(--content));
+      padding: 0 8px;
+      font-size: 12px;
+      outline: none;
+    }
+
+    .popover-search input:focus {
+      border-color: rgb(var(--accent));
+    }
+
+    .popover-list {
+      max-height: 290px;
+      overflow-y: auto;
+      padding: 4px;
+    }
+
+    .popover-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: rgb(var(--content-muted));
+      cursor: pointer;
+    }
+
+    .popover-item:hover {
+      background: rgb(var(--surface-muted));
+      color: rgb(var(--content));
+    }
+
+    .popover-item.active {
+      background: rgb(var(--accent) / 0.12);
+      color: rgb(var(--accent-strong));
+      font-weight: 600;
+    }
+
+    .proj-path-sub {
+      font-size: 10.5px;
+      color: rgb(var(--content-subtle));
+      font-weight: 400;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* =====================================================================
+     * 下方三栏主工作区 (严格复刻 App.tsx 3px 呼吸缝 + 独立圆角分舱)
+     * ===================================================================== */
+    .workspace-row {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      gap: 3px;
+      background: rgb(var(--surface-muted));
+      overflow: hidden;
+    }
+
+    .pane {
+      display: flex;
+      flex-direction: column;
+      background: rgb(var(--surface));
+      border: 1px solid rgb(var(--edge));
+      border-radius: 12px;
+      overflow: hidden;
+      min-height: 0;
+    }
+
+    .left-pane {
+      width: 248px;
+      flex-shrink: 0;
+    }
+
+    .left-pane.collapsed {
+      display: none;
+    }
+
+    .pane-header-40 {
+      height: 40px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 8px;
+      border-bottom: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface));
+    }
+
+    .seg-tabs {
+      flex: 1;
+      display: flex;
+      background: rgb(var(--surface-muted));
+      padding: 2px;
+      border-radius: 8px;
+      font-size: 12px;
+    }
+
+    .seg-tab {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 4px 6px;
+      border-radius: 6px;
+      color: rgb(var(--content-muted));
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .seg-tab.active {
+      background: rgb(var(--surface));
+      color: rgb(var(--content));
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+      font-weight: 600;
+    }
+
+    .seg-badge {
+      background: rgb(var(--surface-hover));
+      color: rgb(var(--content-muted));
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 999px;
+      line-height: 15px;
+    }
+
+    .left-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .proj-group-hd {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: rgb(var(--content));
+      border-radius: 6px;
+    }
+
+    .sidebar-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 8px 6px 18px;
+      border-radius: 7px;
+      font-size: 12px;
+      color: rgb(var(--content-muted));
+      cursor: pointer;
+      transition: background 0.1s;
+    }
+
+    .sidebar-row:hover {
+      background: rgb(var(--surface-muted));
+      color: rgb(var(--content));
+    }
+
+    .sidebar-row.active {
+      background: rgb(var(--accent) / 0.12);
+      color: rgb(var(--accent-strong));
+      font-weight: 600;
+    }
+
+    .left-footer {
+      height: 36px;
+      border-top: 1px solid rgb(var(--edge));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      font-size: 11.5px;
+      color: rgb(var(--content-subtle));
+      flex-shrink: 0;
+    }
+
+    /* ── 中栏 ── */
+    .center-pane {
+      flex: 1;
+      min-width: 480px;
+      position: relative;
+    }
+
+    .center-legacy-tabs {
+      height: 40px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding-right: 6px;
+      border-bottom: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface-muted) / 0.75);
+    }
+
+    .center-legacy-track {
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      display: flex;
+      align-items: flex-end;
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 6px 6px 0 6px;
+    }
+
+    .center-legacy-track::-webkit-scrollbar {
+      display: none;
+    }
+
+    .center-tab {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      height: 34px;
+      max-width: 200px;
+      flex-shrink: 0;
+      padding: 0 9px;
+      border-radius: 10px 10px 0 0;
+      font-size: 11px;
+      color: rgb(var(--content-muted));
+      cursor: pointer;
+      border: 1px solid transparent;
+      border-bottom: none;
+    }
+
+    .center-tab.active {
+      background: rgb(var(--surface));
+      color: rgb(var(--content));
+      font-weight: 600;
+      border-color: rgb(var(--edge));
+      margin-bottom: -1px;
+      z-index: 2;
+    }
+
+    /* 按需浮现的轻量文件上下文条 */
+    .center-file-subbar {
+      height: 32px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 10px;
+      border-bottom: 1px solid rgb(var(--edge) / 0.8);
+      background: rgb(var(--surface-card));
+      font-size: 11.5px;
+    }
+
+    .file-pill-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+    }
+
+    .file-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 6px;
+      color: rgb(var(--content-muted));
+      cursor: pointer;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+
+    .file-pill:hover {
+      background: rgb(var(--surface-hover) / 0.6);
+      color: rgb(var(--content));
+    }
+
+    .file-pill.active {
+      background: rgb(var(--surface));
+      border-color: rgb(var(--edge));
+      color: rgb(var(--content));
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    }
+
+    .chat-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      max-width: 820px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .msg-user {
+      align-self: flex-end;
+      background: rgb(82 82 91 / 0.13);
+      color: rgb(var(--content));
+      padding: 9px 14px;
+      border-radius: 14px 14px 4px 14px;
+      font-size: 13.5px;
+      line-height: 1.55;
+      max-width: 82%;
+    }
+
+    html.dark .msg-user {
+      background: rgb(113 113 122 / 0.28);
+    }
+
+    .msg-card {
+      background: rgb(var(--surface-card));
+      border: 1px solid rgb(var(--edge) / 0.85);
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: var(--shadow-card);
+    }
+
+    .msg-card-hd {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 12px;
+      background: rgb(var(--surface-card-header));
+      font-size: 11.5px;
+      color: rgb(var(--content-muted));
+      border-bottom: 1px solid rgb(var(--edge) / 0.5);
+    }
+
+    .msg-card-bd {
+      padding: 10px 12px;
+      font-size: 12px;
+      color: rgb(var(--content-subtle));
+      line-height: 1.6;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    .msg-assistant {
+      font-size: 13.5px;
+      line-height: 1.7;
+      color: rgb(var(--content));
+    }
+
+    .msg-assistant code {
+      background: rgb(var(--surface-muted));
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    .composer-wrap {
+      padding: 0 20px 14px;
+      max-width: 820px;
+      width: 100%;
+      margin: 0 auto;
+      flex-shrink: 0;
+    }
+
+    .composer-box {
+      border: 1px solid rgb(var(--input-edge));
+      background: rgb(var(--surface-card));
+      border-radius: 14px;
+      padding: 10px 12px 8px;
+      box-shadow: var(--shadow-card);
+    }
+
+    .composer-placeholder {
+      font-size: 13px;
+      color: rgb(var(--content-subtle));
+      min-height: 32px;
+    }
+
+    .composer-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: rgb(var(--content-muted));
+    }
+
+    .composer-chips {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .composer-chip {
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: rgb(var(--surface-muted));
+      border: 1px solid rgb(var(--edge) / 0.7);
+      font-size: 11px;
+    }
+
+    .send-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      border: none;
+      background: rgb(var(--accent));
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    /* ── 右栏 ── */
+    .right-pane {
+      width: 316px;
+      flex-shrink: 0;
+    }
+
+    .right-pane.collapsed {
+      display: none;
+    }
+
+    .rail-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      border: none;
+      background: transparent;
+      color: rgb(var(--content-muted));
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .rail-btn.active {
+      background: rgb(var(--accent) / 0.14);
+      color: rgb(var(--accent));
+    }
+
+    .right-proj-bar {
+      padding: 6px 10px;
+      font-size: 11px;
+      color: rgb(var(--content-subtle));
+      background: rgb(var(--surface-card));
+      border-bottom: 1px solid rgb(var(--edge) / 0.6);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .file-tree {
+      padding: 8px;
+      font-size: 12px;
+      color: rgb(var(--content-muted));
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      overflow-y: auto;
+    }
+
+    .tree-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    .tree-row:hover {
+      background: rgb(var(--surface-muted));
+      color: rgb(var(--content));
+    }
+
+    .tree-row.active {
+      background: rgb(var(--accent) / 0.12);
+      color: rgb(var(--accent-strong));
+      font-weight: 600;
+    }
+
+    /* 方案说明抽屉 */
+    .spec-drawer {
+      position: fixed;
+      top: 48px;
+      right: 0;
+      bottom: 0;
+      width: 430px;
+      max-width: 92vw;
+      background: rgb(var(--surface));
+      border-left: 1px solid rgb(var(--edge));
+      box-shadow: -16px 0 40px rgba(0, 0, 0, 0.22);
+      z-index: 95;
+      transform: translateX(100%);
+      transition: transform 0.22s cubic-bezier(0.32, 0.72, 0, 1);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .spec-drawer.open {
+      transform: translateX(0);
+    }
+
+    .spec-hd {
+      padding: 14px 16px;
+      border-bottom: 1px solid rgb(var(--edge));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+      font-size: 14px;
+    }
+
+    .spec-bd {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px 24px;
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: rgb(var(--content-muted));
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .spec-card {
+      background: rgb(var(--surface-card));
+      border: 1px solid rgb(var(--edge));
+      border-radius: 10px;
+      padding: 12px;
+    }
+
+    .spec-card h4 {
+      color: rgb(var(--content));
+      font-size: 13px;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .spec-card ul {
+      padding-left: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .spec-tag {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgb(var(--accent) / 0.14);
+      color: rgb(var(--accent-strong));
+      font-weight: 600;
+    }
+
+    .c-claude { color: #d97757; }
+    .c-gemini { color: #2563eb; }
+    .c-codex { color: #059669; }
+    .c-term { color: #64748b; }
+
+    @media (max-width: 1180px) {
+      .right-pane { width: 240px; }
+      .left-pane { width: 205px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- ======================== 顶部评审控制台 ======================== -->
+  <header class="review-bar">
+    <div class="review-left">
+      <span class="review-badge">方案 A · 精修稿</span>
+      <div class="review-group" id="modeSwitcher">
+        <button class="review-btn" data-mode="current">当前现状</button>
+        <button class="review-btn active" data-mode="plan-a">方案 A · 左侧项目 + 悬浮会话 Tab</button>
+      </div>
+      <div class="review-group" id="brandSwitcher" title="对比顶栏左侧品牌区展示形态">
+        <button class="review-btn active" data-brand="full">Logo + Mcode + 项目</button>
+        <button class="review-btn" data-brand="icon">仅 Logo + 项目（更宽）</button>
+      </div>
+      <div class="review-group" id="countSwitcher" title="切换打开的会话数量，测试溢出表现">
+        <button class="review-btn" data-count="3">3 会话</button>
+        <button class="review-btn active" data-count="7">7 会话</button>
+        <button class="review-btn" data-count="12">12 会话</button>
+      </div>
+    </div>
+    <div class="review-right">
+      <button class="review-toggle" id="btnToggleFiles">📄 打开文件态</button>
+      <button class="review-toggle" id="btnToggleDrag">✋ 拖拽区</button>
+      <button class="review-toggle" id="btnToggleTheme">🌙 深色</button>
+      <button class="review-toggle" id="btnToggleSpec">📐 精修说明</button>
+    </div>
+  </header>
+
+  <!-- ======================== 预览主舞台 ======================== -->
+  <div class="stage">
+    <div class="metrics-strip">
+      <div class="metrics-pills" id="metricsPills"></div>
+      <div style="font-size:11.5px; color: rgb(var(--content-subtle));">
+        试试：切换不同项目的会话 Tab（如 <b>api-gateway</b>），观察左侧项目标识实时联动；也可直接点击左侧项目胶囊快速切换项目
+      </div>
+    </div>
+
+    <div class="app-window" id="appWindow" data-mode="plan-a" data-brand="full">
+      <!-- ==================== 顶部通栏工具栏 ==================== -->
+      <div class="titlebar" id="titlebar">
+        <!-- 左侧：Brand + 当前所处项目 -->
+        <div class="tb-left-cluster">
+          <button class="tb-brand" id="btnToggleLeft" title="隐藏/显示左侧面板 (Ctrl+B)">
+            <span class="brand-icon">M</span>
+            <span class="brand-name">Mcode</span>
+          </button>
+
+          <!-- 方案 A 左侧「当前所处项目」标识（可点击弹出项目切换器） -->
+          <span class="tb-slash" id="tbProjSlash">/</span>
+          <button class="tb-project-chip" id="tbProjectChip" title="当前项目（点击快速切换项目）">
+            <span class="proj-avatar" id="tbProjAvatar" style="background:#059669">M</span>
+            <span class="proj-name" id="tbProjName">my-claude-gui</span>
+            <svg class="proj-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+        </div>
+
+        <!-- 现状模式：顶栏中间只有居中的纯文本上下文 -->
+        <div class="tb-current-center" id="tbCurrentCenter" style="display:none;"></div>
+
+        <!-- 方案 A：顶栏会话 Tab 栏 -->
+        <div class="tb-tabs-shell" id="tbTabsShell">
+          <span class="tb-sep"></span>
+          <button class="tb-tab-action" id="tbScrollLeft" style="display:none;" title="向左滚动">‹</button>
+          <div class="tb-tabs-track-wrap" id="tbTrackWrap">
+            <div class="scroll-fade-l" id="tbFadeL"></div>
+            <div class="tb-tabs-track" id="tbTabsTrack"></div>
+            <div class="scroll-fade-r" id="tbFadeR"></div>
+          </div>
+          <button class="tb-tab-action" id="tbScrollRight" style="display:none;" title="向右滚动">›</button>
+          <button class="tb-tab-action" id="tbNewTab" title="在当前项目新建会话">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button class="tb-tab-action count-btn" id="tbAllTabsBtn" title="查看全部打开的会话 (支持搜索)">
+            <span id="tbAllTabsCount">7</span>
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <!-- 窗口拖拽留白缓冲区 -->
+          <div class="drag-zone" title="空白区可拖动窗口"></div>
+        </div>
+
+        <!-- 左侧项目切换浮窗 -->
+        <div class="floating-popover" id="projectPopover" style="width:270px;">
+          <div class="popover-hd">
+            <span>切换当前项目</span>
+            <span id="projectCountLabel">4 个项目</span>
+          </div>
+          <div class="popover-list" id="projectPopoverList"></div>
+        </div>
+
+        <!-- 全部会话下拉速查浮窗 -->
+        <div class="floating-popover" id="tabsPopover" style="width:296px;">
+          <div class="popover-search">
+            <input type="text" id="popoverSearchInput" placeholder="搜索已打开的会话或项目..." />
+          </div>
+          <div class="popover-list" id="popoverList"></div>
+        </div>
+
+        <!-- 右侧全局工具群 -->
+        <div class="tb-right">
+          <button class="tb-icon-btn" title="搜索 (Ctrl+K)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+          </button>
+          <button class="git-pill" title="当前项目 Git 快速提交与分支切换">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 3v6m0 6v6"/></svg>
+            <span class="git-plus" id="gitChangeCount">+3</span>
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <button class="tb-icon-btn" title="显示底部终端">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3m5 0h5"/></svg>
+          </button>
+          <button class="tb-icon-btn active" id="btnToggleRight" title="隐藏/显示右侧面板">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+          </button>
+        </div>
+
+        <!-- Windows 原生窗口三键占位 -->
+        <div class="win-controls">
+          <button class="win-btn" title="最小化">
+            <svg width="11" height="11" viewBox="0 0 12 12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button class="win-btn" title="最大化">
+            <svg width="10" height="10" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button class="win-btn close" title="关闭">
+            <svg width="11" height="11" viewBox="0 0 12 12"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- ==================== 下方三栏分舱工作区 ==================== -->
+      <div class="workspace-row">
+        <!-- 左栏：项目 / 动态 -->
+        <aside class="pane left-pane" id="leftPane">
+          <div class="pane-header-40">
+            <div class="seg-tabs">
+              <div class="seg-tab active">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+                项目
+              </div>
+              <div class="seg-tab">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg>
+                动态
+                <span class="seg-badge" id="leftOpenCount">7</span>
+              </div>
+            </div>
+            <button class="tb-icon-btn" title="添加项目">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
+          <div class="left-list" id="leftList"></div>
+          <div class="left-footer">
+            <span>⚙ 设置</span>
+            <span>📱 手机端 · 已归档</span>
+          </div>
+        </aside>
+
+        <!-- 中栏：对话区 -->
+        <main class="pane center-pane" id="centerPane">
+          <!-- 现状模式：中栏内部被挤压的 40px 标签栏 -->
+          <div class="center-legacy-tabs" id="centerLegacyTabs" style="display:none;">
+            <button class="tb-tab-action" id="cScrollLeft" title="向左">‹</button>
+            <div class="center-legacy-track" id="centerLegacyTrack"></div>
+            <button class="tb-tab-action" id="cScrollRight" title="向右">›</button>
+            <button class="tb-tab-action" id="cNewTab" title="新建会话">+</button>
+            <button class="tb-icon-btn active" style="width:26px;height:26px;" title="文件预览位置">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+            </button>
+            <button class="tb-tab-action" title="全部标签">⋮</button>
+          </div>
+
+          <!-- 方案 A：仅在打开代码文件/Plan 时按需浮现的轻量上下文条 -->
+          <div class="center-file-subbar" id="centerFileSubbar" style="display:none;">
+            <div class="file-pill-group">
+              <div class="file-pill active" id="pillChat" onclick="selectCenterView('chat')">
+                💬 返回当前对话
+              </div>
+              <div class="file-pill" id="pillFile1" onclick="selectCenterView('file1')">
+                <span style="color:#0284c7;">TS</span> Titlebar.tsx
+                <span style="opacity:.5;font-size:10px;">×</span>
+              </div>
+              <div class="file-pill" id="pillFile2" onclick="selectCenterView('file2')">
+                <span style="color:#0284c7;">TS</span> UnifiedTabsBar.tsx
+                <span style="opacity:.5;font-size:10px;">×</span>
+              </div>
+              <div class="file-pill" id="pillPlan" onclick="selectCenterView('plan')">
+                <span style="color:#10b981;">📋</span> 实现计划
+                <span style="opacity:.5;font-size:10px;">×</span>
+              </div>
+            </div>
+            <button class="tb-tab-action" title="切回右侧栏预览文件" style="font-size:11px;">
+              → 移至右栏预览
+            </button>
+          </div>
+
+          <!-- 对话流 / 文件预览区 -->
+          <div class="chat-body">
+            <div class="chat-messages" id="chatMessages"></div>
+            <div class="composer-wrap">
+              <div class="composer-box">
+                <div class="composer-placeholder">输入消息，/ 调用命令，@ 引用文件…</div>
+                <div class="composer-toolbar">
+                  <div class="composer-chips">
+                    <span class="composer-chip">Claude · sonnet-4.5</span>
+                    <span class="composer-chip">权限：默认</span>
+                    <span class="composer-chip">深度思考：中</span>
+                  </div>
+                  <button class="send-btn" title="发送">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </main>
+
+        <!-- 右栏：文件 / Git / 浏览器 / 编排 -->
+        <aside class="pane right-pane" id="rightPane">
+          <div class="pane-header-40" style="justify-content:space-between;">
+            <div style="display:flex;align-items:center;gap:4px;">
+              <button class="rail-btn active" title="文件">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
+              </button>
+              <button class="rail-btn" title="Git">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-12 2-12 7"/></svg>
+              </button>
+              <button class="rail-btn" title="应用内浏览器">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/></svg>
+              </button>
+              <button class="rail-btn" title="多代理编排">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M12 7v5m0 0l-6 5m6-5l6 5"/></svg>
+              </button>
+            </div>
+            <div style="display:flex;align-items:center;gap:2px;">
+              <button class="rail-btn" title="最大化右栏">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/></svg>
+              </button>
+              <button class="rail-btn" title="添加会话级面板">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="right-proj-bar">
+            <span id="rightProjPath">d:\00-huangbh-project\my-claude-gui</span>
+            <span>main</span>
+          </div>
+          <div class="file-tree">
+            <div class="tree-row">▾ 📁 apps/desktop/src/renderer</div>
+            <div class="tree-row" style="padding-left:20px;">▾ 📁 components/layout</div>
+            <div class="tree-row active" style="padding-left:34px;">📄 Titlebar.tsx</div>
+            <div class="tree-row" style="padding-left:34px;">📄 UnifiedTabsBar.tsx</div>
+            <div class="tree-row" style="padding-left:34px;">📄 SessionTabs.tsx</div>
+            <div class="tree-row" style="padding-left:34px;">📄 TabBarChrome.tsx</div>
+            <div class="tree-row" style="padding-left:34px;">📄 ThreePaneLayout.tsx</div>
+            <div class="tree-row" style="padding-left:34px;">📄 LeftBar.tsx</div>
+            <div class="tree-row" style="padding-left:34px;">📄 RightPanel.tsx</div>
+            <div class="tree-row" style="padding-left:20px;">📄 App.tsx</div>
+            <div class="tree-row" style="padding-left:20px;">📄 styles.css</div>
+            <div class="tree-row">▸ 📁 packages/contracts</div>
+            <div class="tree-row">▸ 📁 docs</div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== 精修说明侧抽屉 ======================== -->
+  <aside class="spec-drawer" id="specDrawer">
+    <div class="spec-hd">
+      <span>📐 方案 A 精修细节说明</span>
+      <button class="tb-icon-btn" id="btnCloseSpec">✕</button>
+    </div>
+    <div class="spec-bd">
+      <div class="spec-card">
+        <h4>1. 顶栏左侧「当前所处项目」设计 <span class="spec-tag">本次优化</span></h4>
+        <ul>
+          <li><b>结构层级</b>：<code>[Mcode 品牌开关] / [彩色首字母头像 + 当前项目名 ▾]</code> + 竖向呼吸线 → 紧接右侧的会话 Tab 栏。</li>
+          <li><b>为什么好用</b>：即使左侧栏折叠、或同时打开多个项目的会话 Tab，用户目光扫向左上角就能立刻确认当前 Git、终端、文件树归属哪个工程，不再迷路。</li>
+          <li><b>双向联动 + 快捷切换</b>：点击不同项目的会话 Tab，左侧项目自动同步刷新；反过来点击左侧项目胶囊，可弹出项目列表一键切换项目（自动聚焦到该项目的最近会话）。</li>
+          <li><b>宽度策略</b>：项目胶囊限宽 <code>max-w-[176px]</code> 截断并支持 hover 显示完整路径；顶部控制台还提供 <b>「Logo + Mcode + 项目」</b> 与 <b>「仅 Logo + 项目」</b> 两种紧凑度对比（后者可额外为 Tab 省出 ~50px）。</li>
+        </ul>
+      </div>
+
+      <div class="spec-card">
+        <h4>2. 方案 A 视觉层次与三栏分舱融合 <span class="spec-tag">视觉定稿</span></h4>
+        <ul>
+          <li>顶栏背景采用与外层呼吸缝一致的 <code>bg-surface-muted</code>（浅色 <code>#f0f2f6</code> / 深色 <code>#20232a</code>），取消多余的底部分割线。</li>
+          <li>左侧项目胶囊用半透明柔和底色（<code>bg-surface/55</code>），悬停抬升为纯白卡片，既清晰可辨，又不会抢走当前激活会话 Tab 的视觉焦点。</li>
+          <li>激活会话 Tab 采用纯白（深色 <code>#2a2e37</code>）圆角悬浮卡片 + 细腻轮廓阴影 + 底部极细品牌强调线，清晰突出当前工作线程。</li>
+        </ul>
+      </div>
+
+      <div class="spec-card">
+        <h4>3. 空间测算（含左侧项目后依然充裕） <span class="spec-tag">实测校验</span></h4>
+        <ul>
+          <li>1440px 窗口下，左侧 Brand + 项目约占 <code>170~220px</code>，右侧工具区 + Windows 三键约占 <code>310px</code>，扣除 <code>48px</code> 拖拽缓冲后，Tab 轨道仍保有 <b>~800~860px</b> 净宽。</li>
+          <li>配合弹性收缩 <code>112px ~ 186px</code>，同屏可完整容纳 <b>5~6 个会话</b>；超过时由 <code>▾ N</code> 带搜索的速查菜单与滚轮横向滚动无缝兜底。</li>
+        </ul>
+      </div>
+    </div>
+  </aside>
+
+  <script>
+    const PROJECTS = [
+      { id: "p1", name: "my-claude-gui", short: "M", color: "#059669", path: "d:\\00-huangbh-project\\my-claude-gui", gitChanges: "+3" },
+      { id: "p2", name: "api-gateway", short: "A", color: "#0284c7", path: "d:\\00-huangbh-project\\api-gateway", gitChanges: "+7" },
+      { id: "p3", name: "design-tokens", short: "D", color: "#7c3aed", path: "d:\\00-huangbh-project\\design-tokens", gitChanges: "+1" },
+      { id: "p4", name: "mobile-shell", short: "S", color: "#d97706", path: "d:\\00-huangbh-project\\mobile-shell", gitChanges: "+2" },
+      { id: "p5", name: "docs-site", short: "W", color: "#e11d48", path: "d:\\00-huangbh-project\\docs-site", gitChanges: "干净" },
+    ];
+
+    const ALL_SESSIONS = [
+      { id: "s1", projectId: "p1", provider: "claude", title: "优化软件退出逻辑避免残留", running: false, unread: 0 },
+      { id: "s2", projectId: "p1", provider: "gemini", title: "统一主会话与子Agent消息格式", running: true, unread: 0 },
+      { id: "s3", projectId: "p1", provider: "claude", title: "修复回答完成后过程数据未收缩", running: false, unread: 0 },
+      { id: "s4", projectId: "p1", provider: "codex", title: "顶部工具栏迁移会话Tab排版重构", running: false, unread: 2 },
+      { id: "s5", projectId: "p2", provider: "claude", title: "排查限流中间件并发竞态问题", running: true, unread: 0 },
+      { id: "s6", projectId: "p1", provider: "term", title: "pnpm dev 本地构建调试终端", running: false, unread: 0 },
+      { id: "s7", projectId: "p3", provider: "claude", title: "深色通透雾灰主题对比度校准", running: false, unread: 1 },
+      { id: "s8", projectId: "p2", provider: "gemini", title: "升级 OpenTelemetry 链路追踪", running: false, unread: 0 },
+      { id: "s9", projectId: "p1", provider: "claude", title: "Git 提交面板支持快捷分支切换", running: false, unread: 0 },
+      { id: "s10", projectId: "p4", provider: "claude", title: "手机端局域网断线重连优化", running: false, unread: 3 },
+      { id: "s11", projectId: "p1", provider: "codex", title: "编写 CLI 传输层冒烟测试用例", running: false, unread: 0 },
+      { id: "s12", projectId: "p5", provider: "claude", title: "整理 Mcode v2.4 发版更新日志", running: false, unread: 0 },
+    ];
+
+    const state = {
+      mode: "plan-a",
+      brand: "full", // "full" | "icon"
+      sessions: ALL_SESSIONS.slice(0, 7).map((s) => ({ ...s })),
+      activeId: "s3",
+      showFiles: false,
+      centerView: "chat",
+      showDrag: false,
+      dark: false,
+      leftOpen: true,
+      rightOpen: true,
+      openPopover: null, // "project" | "tabs" | null
+      nextIdx: 13,
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const getProject = (pid) => PROJECTS.find((p) => p.id === pid) || PROJECTS[0];
+    const getActiveSession = () => state.sessions.find((s) => s.id === state.activeId) || state.sessions[0];
+
+    function providerSvg(type) {
+      if (type === "claude") {
+        return `<span class="provider-ico c-claude" title="Claude"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.1 6.7 6.4-2.8-4.5 5.4 5.8 4-7 .6.8 7L12 17l-3.6 5.9.8-7-7-.6 5.8-4-4.5-5.4 6.4 2.8z"/></svg></span>`;
+      }
+      if (type === "gemini") {
+        return `<span class="provider-ico c-gemini" title="Gemini / Pi"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C12 7.5 16.5 12 22 12C16.5 12 12 16.5 12 22C12 16.5 7.5 12 2 12C7.5 12 12 7.5 12 2Z"/></svg></span>`;
+      }
+      if (type === "codex") {
+        return `<span class="provider-ico c-codex" title="Codex"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg></span>`;
+      }
+      return `<span class="provider-ico c-term" title="终端会话"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 17l6-5-6-5M12 19h8"/></svg></span>`;
+    }
+
+    function closeAllPopovers() {
+      state.openPopover = null;
+      $("tabsPopover").classList.remove("open");
+      $("projectPopover").classList.remove("open");
+      $("tbProjectChip").classList.remove("open");
+    }
+
+    function selectSession(id) {
+      state.activeId = id;
+      const target = state.sessions.find((s) => s.id === id);
+      if (target) target.unread = 0;
+      state.centerView = "chat";
+      closeAllPopovers();
+      render();
+      requestAnimationFrame(() => {
+        const track = state.mode === "current" ? $("centerLegacyTrack") : $("tbTabsTrack");
+        const activeEl = track.querySelector(".active");
+        if (activeEl) activeEl.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+      });
+    }
+
+    function selectProjectFromDropdown(projectId) {
+      const existing = state.sessions.find((s) => s.projectId === projectId);
+      if (existing) {
+        selectSession(existing.id);
+      } else {
+        const p = getProject(projectId);
+        const n = state.nextIdx++;
+        const item = {
+          id: "s" + n,
+          projectId,
+          provider: "claude",
+          title: `${p.name} 新会话 #${n}`,
+          running: false,
+          unread: 0,
+        };
+        state.sessions = [...state.sessions, item];
+        selectSession(item.id);
+      }
+    }
+
+    function closeSession(id, ev) {
+      if (ev) ev.stopPropagation();
+      if (state.sessions.length <= 1) return;
+      const idx = state.sessions.findIndex((s) => s.id === id);
+      state.sessions = state.sessions.filter((s) => s.id !== id);
+      if (state.activeId === id) {
+        const next = state.sessions[Math.min(idx, state.sessions.length - 1)];
+        state.activeId = next.id;
+      }
+      render();
+    }
+
+    function addNewSession() {
+      const active = getActiveSession();
+      const pid = active ? active.projectId : "p1";
+      const n = state.nextIdx++;
+      const item = {
+        id: "s" + n,
+        projectId: pid,
+        provider: "claude",
+        title: `新会话 #${n} · 页面细节微调`,
+        running: false,
+        unread: 0,
+      };
+      state.sessions = [...state.sessions, item];
+      selectSession(item.id);
+    }
+
+    window.selectCenterView = function (view) {
+      state.centerView = view;
+      renderChatAndFiles();
+    };
+
+    function renderActiveProjectHeader() {
+      const active = getActiveSession();
+      const proj = getProject(active ? active.projectId : "p1");
+      $("tbProjAvatar").style.background = proj.color;
+      $("tbProjAvatar").textContent = proj.short;
+      $("tbProjName").textContent = proj.name;
+      $("tbProjectChip").title = `${proj.name} (${proj.path}) · 点击快速切换项目`;
+      $("rightProjPath").textContent = proj.path;
+      $("gitChangeCount").textContent = proj.gitChanges;
+      $("gitChangeCount").style.color = proj.gitChanges === "干净" ? "rgb(var(--content-subtle))" : "rgb(var(--success))";
+    }
+
+    function renderTopTabs() {
+      const track = $("tbTabsTrack");
+      const activeIdx = state.sessions.findIndex((s) => s.id === state.activeId);
+      track.innerHTML = state.sessions.map((s, i) => {
+        const proj = getProject(s.projectId);
+        const isActive = s.id === state.activeId;
+        const beforeActive = i === activeIdx - 1;
+        return `
+          <div class="top-tab ${isActive ? "active" : ""} ${beforeActive ? "before-active" : ""}" data-id="${s.id}" title="${proj.name} / ${s.title}">
+            <span class="proj-avatar" style="background:${proj.color}">${proj.short}</span>
+            ${providerSvg(s.provider)}
+            ${s.running ? `<span class="tab-spinner" title="运行中"></span>` : ""}
+            <span class="tab-title">${s.title}</span>
+            ${!isActive && s.unread > 0 ? `<span class="tab-unread">${s.unread}</span>` : ""}
+            <button class="tab-close" data-close="${s.id}" title="关闭标签">×</button>
+          </div>
+        `;
+      }).join("");
+
+      track.querySelectorAll(".top-tab").forEach((el) => {
+        el.addEventListener("click", () => selectSession(el.dataset.id));
+      });
+      track.querySelectorAll(".tab-close").forEach((btn) => {
+        btn.addEventListener("click", (e) => closeSession(btn.dataset.close, e));
+      });
+
+      $("tbAllTabsCount").textContent = String(state.sessions.length);
+      requestAnimationFrame(updateScrollFades);
+    }
+
+    function renderCenterLegacyTabs() {
+      const track = $("centerLegacyTrack");
+      const active = getActiveSession();
+      const proj = active ? getProject(active.projectId) : null;
+      $("tbCurrentCenter").innerHTML = active && proj
+        ? `<span class="proj-avatar" style="background:${proj.color}">${proj.short}</span>
+           <span style="color:rgb(var(--content-muted));font-weight:600;">${proj.name}</span>
+           <span style="opacity:.4;">/</span>
+           <span style="color:rgb(var(--content-subtle));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${active.title}</span>`
+        : "";
+
+      track.innerHTML = state.sessions.map((s) => {
+        const p = getProject(s.projectId);
+        const isActive = s.id === state.activeId;
+        return `
+          <div class="center-tab ${isActive ? "active" : ""}" data-id="${s.id}" title="${s.title}">
+            <span class="proj-avatar" style="background:${p.color}">${p.short}</span>
+            ${providerSvg(s.provider)}
+            ${s.running ? `<span class="tab-spinner"></span>` : ""}
+            <span class="tab-title">${s.title}</span>
+            ${!isActive && s.unread > 0 ? `<span class="tab-unread">${s.unread}</span>` : ""}
+            <button class="tab-close" data-close="${s.id}">×</button>
+          </div>
+        `;
+      }).join("");
+
+      track.querySelectorAll(".center-tab").forEach((el) => {
+        el.addEventListener("click", () => selectSession(el.dataset.id));
+      });
+      track.querySelectorAll(".tab-close").forEach((btn) => {
+        btn.addEventListener("click", (e) => closeSession(btn.dataset.close, e));
+      });
+    }
+
+    function renderLeftList() {
+      $("leftOpenCount").textContent = String(state.sessions.length);
+      const grouped = {};
+      state.sessions.forEach((s) => {
+        if (!grouped[s.projectId]) grouped[s.projectId] = [];
+        grouped[s.projectId].push(s);
+      });
+
+      $("leftList").innerHTML = Object.entries(grouped).map(([pid, items]) => {
+        const p = getProject(pid);
+        return `
+          <div class="proj-group-hd">
+            <span style="font-size:10px;opacity:.6;">▾</span>
+            <span class="proj-avatar" style="background:${p.color}">${p.short}</span>
+            <span>${p.name}</span>
+          </div>
+          ${items.map((s) => `
+            <div class="sidebar-row ${s.id === state.activeId ? "active" : ""}" data-id="${s.id}">
+              ${providerSvg(s.provider)}
+              <span class="tab-title">${s.title}</span>
+              ${s.running ? `<span class="tab-spinner"></span>` : ""}
+              ${s.id !== state.activeId && s.unread > 0 ? `<span class="tab-unread">${s.unread}</span>` : ""}
+            </div>
+          `).join("")}
+        `;
+      }).join("");
+
+      $("leftList").querySelectorAll(".sidebar-row").forEach((el) => {
+        el.addEventListener("click", () => selectSession(el.dataset.id));
+      });
+    }
+
+    function renderChatAndFiles() {
+      const active = getActiveSession();
+      const proj = active ? getProject(active.projectId) : PROJECTS[0];
+      const subbar = $("centerFileSubbar");
+      const showSubbar = state.mode !== "current" && state.showFiles;
+      subbar.style.display = showSubbar ? "flex" : "none";
+
+      ["pillChat", "pillFile1", "pillFile2", "pillPlan"].forEach((id) => $(id).classList.remove("active"));
+      if (state.centerView === "chat") $("pillChat").classList.add("active");
+      if (state.centerView === "file1") $("pillFile1").classList.add("active");
+      if (state.centerView === "file2") $("pillFile2").classList.add("active");
+      if (state.centerView === "plan") $("pillPlan").classList.add("active");
+
+      const box = $("chatMessages");
+      if (showSubbar && state.centerView !== "chat") {
+        const fname = state.centerView === "file1" ? "Titlebar.tsx" : state.centerView === "file2" ? "UnifiedTabsBar.tsx" : "实现计划.md";
+        box.innerHTML = `
+          <div class="msg-card">
+            <div class="msg-card-hd">
+              <span>📄 ${proj.name} / apps/desktop/src/renderer/components/layout/${fname}</span>
+              <span>只读预览 · Monaco Editor</span>
+            </div>
+            <div class="msg-card-bd" style="white-space:pre;line-height:1.7;">
+// 方案 A：雾灰顶栏 + 左侧品牌 &amp; 当前项目 + 悬浮胶囊会话 Tab
+export function Titlebar({ leftOpen, rightOpen, onToggleLeft, onToggleRight }: Props) {
+  return (
+    &lt;div className="flex h-[42px] items-center bg-surface-muted"&gt;
+      &lt;BrandToggle onClick={onToggleLeft} /&gt;
+      &lt;ActiveProjectChip /&gt;       {/* 左侧明确显示当前所处项目，支持快捷切换 */}
+      &lt;TopSessionTabsBar /&gt;       {/* 悬浮胶囊会话 Tab + 计数速查 */}
+      &lt;DragBuffer className="min-w-[44px] flex-1" /&gt;
+      &lt;RightWorkbenchControls /&gt;
+    &lt;/div&gt;
+  );
+}</div>
+          </div>
+        `;
+        return;
+      }
+
+      box.innerHTML = `
+        <div class="msg-user">
+          当前项目：<b>${proj.name}</b> ｜ 当前会话：<b>${active ? active.title : ""}</b><br/>
+          采用方案 A，并在顶部工具栏左侧保留当前所处项目展示。
+        </div>
+        <div class="msg-card">
+          <div class="msg-card-hd">
+            <span>⚡ 方案 A 精修布局校验</span>
+            <span>左侧项目 + 悬浮会话 Tab</span>
+          </div>
+          <div class="msg-card-bd">
+✓ 顶栏左侧：Mcode 品牌开关 / [${proj.short} ${proj.name} ▾]（随当前激活会话自动联动，点击可快速切换项目）
+✓ 顶栏中部：雾灰底壳 + 悬浮白卡片会话 Tab（112~186px 弹性收缩 + 计数速查菜单）
+✓ 顶栏右侧：保留最小 44px 窗口拖拽缓冲区 + 搜索 / Git(${proj.gitChanges}) / 终端 / 右栏开关 / 原生三键
+          </div>
+        </div>
+        <div class="msg-assistant">
+          你可以重点测试以下两项交互：
+          <br/>1. <b>跨项目实时联动</b>：点击第 5 个 Tab（<code>api-gateway</code>）或第 7 个 Tab（<code>design-tokens</code>），左上角的项目标识、右侧 Git 胶囊与文件树路径都会同步切换；反过来点击左上角项目胶囊 <code>${proj.name} ▾</code> 也能一键切换项目。
+          <br/>2. <b>左侧紧凑度对比</b>：点击顶部黑色控制台的 <b>「Logo + Mcode + 项目」</b> 与 <b>「仅 Logo + 项目（更宽）」</b>，对比哪种左侧比例更符合你的手感。
+        </div>
+      `;
+    }
+
+    function updateScrollFades() {
+      if (state.mode === "current") {
+        updateMetrics();
+        return;
+      }
+      const track = $("tbTabsTrack");
+      const canL = track.scrollLeft > 2;
+      const canR = track.scrollLeft < track.scrollWidth - track.clientWidth - 2;
+      $("tbFadeL").classList.toggle("visible", canL);
+      $("tbFadeR").classList.toggle("visible", canR);
+      $("tbScrollLeft").style.display = canL ? "inline-flex" : "none";
+      $("tbScrollRight").style.display = canR ? "inline-flex" : "none";
+      updateMetrics();
+    }
+
+    function updateMetrics() {
+      const isCurrent = state.mode === "current";
+      const track = isCurrent ? $("centerLegacyTrack") : $("tbTabsTrack");
+      const trackW = Math.round(track.getBoundingClientRect().width);
+      const tabEls = Array.from(track.children);
+      const trackRect = track.getBoundingClientRect();
+      let fullyVisible = 0;
+      tabEls.forEach((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.left >= trackRect.left - 2 && r.right <= trackRect.right + 2) fullyVisible++;
+      });
+
+      const chromeH = isCurrent ? 80 : (state.showFiles ? 74 : 42);
+      $("metricsPills").innerHTML = `
+        <span class="metric-pill ${isCurrent ? "warn" : "good"}">
+          Tab 轨道可用宽：<strong>${trackW}px</strong>
+        </span>
+        <span class="metric-pill ${fullyVisible < Math.min(state.sessions.length, 5) ? "warn" : "good"}">
+          同屏完整可见：<strong>${fullyVisible} / ${state.sessions.length} 个会话</strong>
+        </span>
+        <span class="metric-pill ${isCurrent ? "warn" : "good"}">
+          顶部总占高：<strong>${chromeH}px</strong> ${isCurrent ? "(双层叠加)" : "(已含左侧当前项目 + 释放 38px 高度)"}
+        </span>
+      `;
+    }
+
+    function renderProjectPopover() {
+      const active = getActiveSession();
+      const activePid = active ? active.projectId : "p1";
+      $("projectCountLabel").textContent = `${PROJECTS.length} 个项目`;
+      $("projectPopoverList").innerHTML = PROJECTS.map((p) => {
+        const count = state.sessions.filter((s) => s.projectId === p.id).length;
+        return `
+          <div class="popover-item ${p.id === activePid ? "active" : ""}" data-pid="${p.id}">
+            <span class="proj-avatar" style="background:${p.color}">${p.short}</span>
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <span class="tab-title">${p.name}</span>
+                <span style="font-size:10.5px;opacity:.7;">${count > 0 ? count + " 个会话" : "新建"}</span>
+              </div>
+              <div class="proj-path-sub">${p.path}</div>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      $("projectPopoverList").querySelectorAll(".popover-item").forEach((el) => {
+        el.addEventListener("click", () => selectProjectFromDropdown(el.dataset.pid));
+      });
+    }
+
+    function renderTabsPopover(filter = "") {
+      const q = filter.trim().toLowerCase();
+      const list = state.sessions.filter((s) => {
+        const p = getProject(s.projectId);
+        return !q || s.title.toLowerCase().includes(q) || p.name.toLowerCase().includes(q);
+      });
+      $("popoverList").innerHTML = list.length
+        ? list.map((s) => {
+            const p = getProject(s.projectId);
+            return `
+              <div class="popover-item ${s.id === state.activeId ? "active" : ""}" data-id="${s.id}">
+                <span class="proj-avatar" style="background:${p.color}">${p.short}</span>
+                ${providerSvg(s.provider)}
+                <div style="min-width:0;flex:1;">
+                  <div class="tab-title">${s.title}</div>
+                  <div class="proj-path-sub">${p.name}</div>
+                </div>
+                ${s.running ? `<span class="tab-spinner"></span>` : ""}
+                ${s.unread > 0 ? `<span class="tab-unread">${s.unread}</span>` : ""}
+              </div>
+            `;
+          }).join("")
+        : `<div style="padding:14px;text-align:center;font-size:12px;color:rgb(var(--content-subtle));">未找到匹配的会话</div>`;
+
+      $("popoverList").querySelectorAll(".popover-item").forEach((el) => {
+        el.addEventListener("click", () => selectSession(el.dataset.id));
+      });
+    }
+
+    function openPopover(type) {
+      const wasSame = state.openPopover === type;
+      closeAllPopovers();
+      if (wasSame) return;
+
+      state.openPopover = type;
+      const winRect = $("appWindow").getBoundingClientRect();
+      if (type === "project") {
+        const btnRect = $("tbProjectChip").getBoundingClientRect();
+        const pop = $("projectPopover");
+        pop.style.left = Math.max(8, btnRect.left - winRect.left) + "px";
+        renderProjectPopover();
+        pop.classList.add("open");
+        $("tbProjectChip").classList.add("open");
+      } else if (type === "tabs") {
+        const btnRect = $("tbAllTabsBtn").getBoundingClientRect();
+        const pop = $("tabsPopover");
+        const left = Math.max(12, Math.min(btnRect.right - winRect.left - 296, winRect.width - 308));
+        pop.style.left = left + "px";
+        $("popoverSearchInput").value = "";
+        renderTabsPopover("");
+        pop.classList.add("open");
+        setTimeout(() => $("popoverSearchInput").focus(), 20);
+      }
+    }
+
+    function render() {
+      const win = $("appWindow");
+      win.dataset.mode = state.mode;
+      win.dataset.brand = state.brand;
+      win.classList.toggle("show-drag", state.showDrag);
+      document.documentElement.classList.toggle("dark", state.dark);
+
+      const isCurrent = state.mode === "current";
+      $("tbProjSlash").style.display = isCurrent ? "none" : "inline";
+      $("tbProjectChip").style.display = isCurrent ? "none" : "inline-flex";
+      $("tbCurrentCenter").style.display = isCurrent ? "flex" : "none";
+      $("tbTabsShell").style.display = isCurrent ? "none" : "flex";
+      $("centerLegacyTabs").style.display = isCurrent ? "flex" : "none";
+
+      $("leftPane").classList.toggle("collapsed", !state.leftOpen);
+      $("rightPane").classList.toggle("collapsed", !state.rightOpen);
+      $("btnToggleRight").classList.toggle("active", state.rightOpen);
+
+      renderActiveProjectHeader();
+      if (isCurrent) {
+        renderCenterLegacyTabs();
+      } else {
+        renderTopTabs();
+      }
+      renderLeftList();
+      renderChatAndFiles();
+      requestAnimationFrame(updateScrollFades);
+    }
+
+    // ======================== 事件绑定 ========================
+    $("modeSwitcher").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-mode]");
+      if (!btn) return;
+      state.mode = btn.dataset.mode;
+      $("modeSwitcher").querySelectorAll(".review-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      closeAllPopovers();
+      render();
+    });
+
+    $("brandSwitcher").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-brand]");
+      if (!btn) return;
+      state.brand = btn.dataset.brand;
+      $("brandSwitcher").querySelectorAll(".review-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      render();
+    });
+
+    $("countSwitcher").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-count]");
+      if (!btn) return;
+      const count = Number(btn.dataset.count);
+      state.sessions = ALL_SESSIONS.slice(0, count).map((s) => ({ ...s }));
+      if (!state.sessions.some((s) => s.id === state.activeId)) {
+        state.activeId = state.sessions[state.sessions.length - 1].id;
+      }
+      $("countSwitcher").querySelectorAll(".review-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      render();
+    });
+
+    $("btnToggleFiles").addEventListener("click", (e) => {
+      state.showFiles = !state.showFiles;
+      if (!state.showFiles) state.centerView = "chat";
+      e.currentTarget.classList.toggle("on", state.showFiles);
+      render();
+    });
+
+    $("btnToggleDrag").addEventListener("click", (e) => {
+      state.showDrag = !state.showDrag;
+      e.currentTarget.classList.toggle("on", state.showDrag);
+      render();
+    });
+
+    $("btnToggleTheme").addEventListener("click", (e) => {
+      state.dark = !state.dark;
+      e.currentTarget.textContent = state.dark ? "☀️ 浅色" : "🌙 深色";
+      e.currentTarget.classList.toggle("on", state.dark);
+      render();
+    });
+
+    $("btnToggleSpec").addEventListener("click", () => $("specDrawer").classList.toggle("open"));
+    $("btnCloseSpec").addEventListener("click", () => $("specDrawer").classList.remove("open"));
+    $("btnToggleLeft").addEventListener("click", () => { state.leftOpen = !state.leftOpen; render(); });
+    $("btnToggleRight").addEventListener("click", () => { state.rightOpen = !state.rightOpen; render(); });
+
+    $("tbProjectChip").addEventListener("click", (e) => {
+      e.stopPropagation();
+      openPopover("project");
+    });
+
+    $("tbAllTabsBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      openPopover("tabs");
+    });
+
+    $("tbNewTab").addEventListener("click", addNewSession);
+    $("cNewTab").addEventListener("click", addNewSession);
+
+    $("tbScrollLeft").addEventListener("click", () => $("tbTabsTrack").scrollBy({ left: -240, behavior: "smooth" }));
+    $("tbScrollRight").addEventListener("click", () => $("tbTabsTrack").scrollBy({ left: 240, behavior: "smooth" }));
+    $("cScrollLeft").addEventListener("click", () => $("centerLegacyTrack").scrollBy({ left: -200, behavior: "smooth" }));
+    $("cScrollRight").addEventListener("click", () => $("centerLegacyTrack").scrollBy({ left: 200, behavior: "smooth" }));
+
+    $("tbTabsTrack").addEventListener("scroll", updateScrollFades);
+    $("tbTabsTrack").addEventListener("wheel", (e) => {
+      if (e.deltaY !== 0 && e.deltaX === 0) {
+        e.preventDefault();
+        $("tbTabsTrack").scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
+
+    $("centerLegacyTrack").addEventListener("wheel", (e) => {
+      if (e.deltaY !== 0 && e.deltaX === 0) {
+        e.preventDefault();
+        $("centerLegacyTrack").scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
+
+    $("popoverSearchInput").addEventListener("input", (e) => renderTabsPopover(e.target.value));
+
+    document.addEventListener("click", (e) => {
+      if (!state.openPopover) return;
+      if ($("tabsPopover").contains(e.target) || $("projectPopover").contains(e.target)) return;
+      closeAllPopovers();
+    });
+
+    window.addEventListener("resize", () => requestAnimationFrame(updateScrollFades));
+
+    render();
+  </script>
+</body>
+</html>

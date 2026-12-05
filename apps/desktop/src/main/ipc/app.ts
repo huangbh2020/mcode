@@ -10,6 +10,7 @@
 import type { IpcMain } from "electron";
 import { app } from "electron";
 import { IPC, type AppInfoResult } from "@contracts/ipc";
+import { requestQuit } from "@main/window.js";
 
 export function registerAppHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.APP_INFO, (): AppInfoResult => ({
@@ -20,4 +21,9 @@ export function registerAppHandlers(ipcMain: IpcMain): void {
     platform: process.platform,
     arch: process.arch,
   }));
+  // Quit-confirm dialog answered "yes": set the quit-confirmed flag (lets the
+  // close interceptor / before-quit close re-fire pass) and quit.
+  ipcMain.handle(IPC.APP_CONFIRM_QUIT, () => {
+    requestQuit();
+  });
 }

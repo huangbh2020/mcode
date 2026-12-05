@@ -755,7 +755,7 @@ export class SdkMessageAdapter {
       `claude turn settled: subtype=${this.state.lastResultSubtype} agents=${roster.length} bgBashCommands=${bgBash} resultAt=+${this.state.lastResultAt} agentEdge=+${this.state.lastAgentActivityAt} — finalizing turn in ${SETTLE_GRACE_MS}ms`,
     );
     setTimeout(() => {
-      void this.finalizeLogical(this.state.lastResultReason ?? "interrupted");
+      void this.finalizeLogical(this.state.lastResultReason ?? this.noResultFallbackReason());
     }, SETTLE_GRACE_MS);
   }
 
@@ -990,11 +990,11 @@ export class SdkMessageAdapter {
     //    over the result-derived reason: a stream that broke after an
     //    intermediate result ended in an error, not in that stop_reason.
     if (!this.state.turnDoneEmitted) {
-      this.emitTurnDone(finalReason ?? this.state.lastResultReason ?? "interrupted");
+      this.emitTurnDone(finalReason ?? this.state.lastResultReason ?? this.noResultFallbackReason());
       // The provider's turn tracker resolves here when the generator closed
       // BEFORE the logical end did (crash / abort / process death) — without
       // this the TurnHandle would stay "running" forever.
-      this.hooks?.onLogicalEnd?.(finalReason ?? this.state.lastResultReason ?? "interrupted");
+      this.hooks?.onLogicalEnd?.(finalReason ?? this.state.lastResultReason ?? this.noResultFallbackReason());
     }
   }
 
@@ -1481,6 +1481,22 @@ export class SdkMessageAdapter {
       sessionId: this.sessionId,
       reason,
     } satisfies TurnDoneEvent);
+  }
+
+  /** Fallback turn.done reason for a stream that ended with NO result message.
+   *
+   *  "interrupted" must mean the USER stopped the turn — the renderer's
+   *  stop-race guard drops any turn.done{reason:"interrupted"} whose
+   *  interruptedBySession sentinel isn't set, so mislabeling a non-abort
+   *  stream end as "interrupted" made the renderer discard the turn's
+   *  terminal event entirely: the session stayed "busy" forever and the
+   *  unclosed turnMeta poisoned every later turn's grouping after a reload
+   *  (see sessionStore.repairTurnBoundaries). A generator close without an
+   *  abort and without a result is an abnormal end (CLI died, feed closed
+   *  early, gateway cut the stream) → "error". Only a real abort keeps
+   *  "interrupted". */
+  private noResultFallbackReason(): TurnDoneEvent["reason"] {
+    return this.abortSignal?.aborted ? "interrupted" : "error";
   }
 
   /** Emit the current subagent roster as a single `subagent.update` event.

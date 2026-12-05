@@ -28,8 +28,14 @@ interface SortableTabProps {
   session: Session | undefined;
   sessionId: string;
   isActive: boolean;
-  /** True when this is the leftmost tab in the strip (flush with card left edge). */
+  /** Visual presentation: "floating" (Plan A rounded pill in muted titlebar)
+   *  or "attached" (legacy Chrome-style bottom-merged tab). */
+  variant?: "floating" | "attached";
+  /** True when this is the leftmost tab in the strip (attached variant only). */
   isFirst?: boolean;
+  /** True when a subtle vertical separator should appear at the right edge
+   *  between two inactive floating tabs. */
+  showDivider?: boolean;
   running: boolean;
   /** Background work running past the turn's end — amber pulsing dot on the
    *  chip (deliberately not a spinner: the turn isn't active). */
@@ -57,7 +63,9 @@ export function SortableSessionTab({
   session,
   sessionId,
   isActive,
+  variant = "floating",
   isFirst = false,
+  showDivider = false,
   running,
   backgroundActive,
   unreadCount,
@@ -118,18 +126,21 @@ export function SortableSessionTab({
   );
 
   // Middle-click closes (browser tab-bar convention); primary mouse-down
-  // activates immediately without waiting for mouse-up click.
+  // activates immediately without waiting for mouse-up click (also returns
+  // focus from center file/plan preview back to chat when clicking an active tab).
   const onMouseDown = useCallback(
     (e: React.MouseEvent) => {
       if (e.button === 1) {
         e.preventDefault();
         onClose();
-      } else if (e.button === 0 && !isActive) {
+      } else if (e.button === 0) {
         onActivate();
       }
     },
-    [onClose, onActivate, isActive],
+    [onClose, onActivate],
   );
+
+  const isFloating = variant === "floating";
 
   return (
     <div
@@ -138,26 +149,46 @@ export function SortableSessionTab({
       {...attributes}
       {...listeners}
       onClick={() => {
-        // Fallback if activated without mousedown; already-active clicks no-op.
-        if (!isActive) onActivate();
+        // Fallback if activated via keyboard / without mousedown.
+        onActivate();
       }}
       onMouseDown={onMouseDown}
       onContextMenu={onContextMenu}
       role="tab"
       aria-selected={isActive}
-      title={title}
+      title={project ? `${project.name} / ${title}` : title}
       className={cn(
-        // Chrome-style attached tab: top rounded corners + outward bottom curves
-        // (TabInverseCorners) merging seamlessly into the bg-surface content below.
-        // No transition-all: switching tabs must feel instantaneous.
-        "group relative flex h-[34px] max-w-[200px] cursor-pointer select-none items-center gap-1.5 rounded-t-xl rounded-b-none px-2.5 text-[11px] min-w-0 shrink-0",
-        isActive
-          ? "z-10 pb-px bg-surface text-content font-medium border-t border-x border-edge"
-          : "text-content-muted hover:text-content hover:bg-surface-hover/50 border-t border-x border-transparent",
+        "group relative flex cursor-pointer select-none items-center gap-1.5 min-w-0",
+        isFloating
+          ? cn(
+              // 方案 A 悬浮胶囊：弹性收缩 (112px ~ 186px)，在雾灰顶栏上以微阴影白卡片浮起。
+              "h-[30px] min-w-[112px] max-w-[186px] flex-[1_1_164px] rounded-lg px-2 text-[11.5px] transition-colors",
+              isActive
+                ? "z-10 border border-edge/90 bg-surface font-medium text-content shadow-[0_1px_2px_rgb(15_23_42/0.08)] dark:shadow-[0_1px_3px_rgb(0_0_0/0.3)]"
+                : "border border-transparent text-content-muted hover:bg-surface-hover/65 hover:text-content",
+            )
+          : cn(
+              "h-[34px] max-w-[200px] shrink-0 rounded-t-xl rounded-b-none px-2.5 text-[11px]",
+              isActive
+                ? "z-10 pb-px bg-surface text-content font-medium border-t border-x border-edge"
+                : "text-content-muted hover:text-content hover:bg-surface-hover/50 border-t border-x border-transparent",
+            ),
         isDragging && "shadow-lg opacity-80 z-20",
       )}
     >
-      {isActive && <TabInverseCorners showLeft={!isFirst} />}
+      {isFloating && isActive && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-x-2.5 -bottom-px h-[2px] rounded-full bg-accent/90"
+        />
+      )}
+      {isFloating && !isActive && showDivider && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute -right-[2px] top-[7px] bottom-[7px] w-px bg-edge/75 transition-opacity group-hover:opacity-0"
+        />
+      )}
+      {!isFloating && isActive && <TabInverseCorners showLeft={!isFirst} />}
       {/* Project identity leads the tab: the owning project's colored
           initial, so tabs from different projects read apart at a glance
           (same mark as the sidebars' project rows). */}

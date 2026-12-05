@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { cn } from "@renderer/lib/cn.js";
 import {
@@ -20,17 +20,36 @@ import {
 import { useSessionStore, type SessionRightPanelTabId } from "@renderer/stores/sessionStore.js";
 import { resolveShortcut, acceleratorToDisplayString } from "@renderer/lib/shortcuts.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
-import { FilesPanel } from "@renderer/components/ide/FilesPanel.js";
-import { GitPanel } from "@renderer/components/ide/GitPanel.js";
-import { TerminalPanel } from "@renderer/components/ide/TerminalPanel.js";
-import { TurnFlowPanel } from "@renderer/components/ide/TurnFlowPanel.js";
-import { OrchPanel } from "@renderer/components/ide/OrchPanel.js";
-import { GitHubPanel } from "@renderer/components/github/GitHubPanel.js";
-import { SchedPanel } from "@renderer/components/automation/SchedPanel.js";
-import { BrowserPanel } from "@renderer/components/browser/BrowserPanel.js";
-import { SideChatPanel } from "@renderer/components/chat/SideChatPanel.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { isElectron } from "@renderer/lib/platform.js";
+
+const FilesPanel = lazy(() =>
+  import("@renderer/components/ide/FilesPanel.js").then((m) => ({ default: m.FilesPanel })),
+);
+const GitPanel = lazy(() =>
+  import("@renderer/components/ide/GitPanel.js").then((m) => ({ default: m.GitPanel })),
+);
+const TerminalPanel = lazy(() =>
+  import("@renderer/components/ide/TerminalPanel.js").then((m) => ({ default: m.TerminalPanel })),
+);
+const TurnFlowPanel = lazy(() =>
+  import("@renderer/components/ide/TurnFlowPanel.js").then((m) => ({ default: m.TurnFlowPanel })),
+);
+const OrchPanel = lazy(() =>
+  import("@renderer/components/ide/OrchPanel.js").then((m) => ({ default: m.OrchPanel })),
+);
+const GitHubPanel = lazy(() =>
+  import("@renderer/components/github/GitHubPanel.js").then((m) => ({ default: m.GitHubPanel })),
+);
+const SchedPanel = lazy(() =>
+  import("@renderer/components/automation/SchedPanel.js").then((m) => ({ default: m.SchedPanel })),
+);
+const BrowserPanel = lazy(() =>
+  import("@renderer/components/browser/BrowserPanel.js").then((m) => ({ default: m.BrowserPanel })),
+);
+const SideChatPanel = lazy(() =>
+  import("@renderer/components/chat/SideChatPanel.js").then((m) => ({ default: m.SideChatPanel })),
+);
 
 /** Right panel: a horizontal icon rail docked at the top + a main panel
  *  area (IDE-style). The rail's fixed icons are the GLOBAL tabs — files /
@@ -344,21 +363,23 @@ export function RightPanel() {
           (mobile-first) renders inline here; the PC-fullscreen overlay is
           rendered at the App root and covers the whole workspace. */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
-        {tab === "files" && <FilesPanel />}
-        {tab === "git" && <GitPanel />}
-        {tab === "github" && <GitHubPanel />}
-        {terminalPosition === "right" && (
-          <div className={cn("h-full w-full", tab === "terminal" ? "" : "hidden")}>
-            <TerminalPanel active={tab === "terminal" && rightOpen} />
+        <Suspense fallback={null}>
+          {tab === "files" && <FilesPanel />}
+          {tab === "git" && <GitPanel />}
+          {tab === "github" && <GitHubPanel />}
+          {terminalPosition === "right" && (
+            <div className={cn("h-full w-full", tab === "terminal" ? "" : "hidden")}>
+              <TerminalPanel active={tab === "terminal" && rightOpen} />
+            </div>
+          )}
+          {tab === "turns" && <TurnFlowPanel />}
+          {tab === "sidechat" && <SideChatPanel />}
+          {tab === "orch" && isElectron && <OrchPanel />}
+          {tab === "sched" && <SchedPanel />}
+          <div className={cn("h-full w-full", tab === "browser" ? "" : "hidden")}>
+            <BrowserPanel mode="sidebar" />
           </div>
-        )}
-        {tab === "turns" && <TurnFlowPanel />}
-        {tab === "sidechat" && <SideChatPanel />}
-        {tab === "orch" && isElectron && <OrchPanel />}
-        {tab === "sched" && <SchedPanel />}
-        <div className={cn("h-full w-full", tab === "browser" ? "" : "hidden")}>
-          <BrowserPanel mode="sidebar" />
-        </div>
+        </Suspense>
       </div>
     </div>
   );

@@ -1296,6 +1296,14 @@ class BrowserManagerImpl {
     const win = getMainWindow();
     if (!win || win.isDestroyed()) return { ok: false, error: "主窗口未就绪" };
     try {
+      // Single-window browser surface: hide any other currently visible view
+      // before surfacing this one so an adopted/switched agent tab can never
+      // be occluded by a stale view left onscreen.
+      for (const [otherId, other] of this.browsers) {
+        if (otherId !== id && other.visible) {
+          this.hide(otherId);
+        }
+      }
       // Re-attach in case it was removed (e.g. by close/hide using removeChildView).
       win.contentView.addChildView(live.view);
       const b = live.lastBounds.width > 1 ? live.lastBounds : defaultOnscreenBounds();
@@ -1959,17 +1967,22 @@ class BrowserManagerImpl {
    *  `browser:event` with type "agentOpened". The optional `device` override
    *  tells the renderer which emulation preset the agent requested, so the
    *  adopted tab reflects it (e.g. mobile → phone-width column). */
-  notifyAgentOpened(id: string, opts?: { device?: BrowserDevicePreset }): void {
+  notifyAgentOpened(
+    id: string,
+    opts?: { device?: BrowserDevicePreset; url?: string; loading?: boolean },
+  ): void {
     const live = this.get(id);
     if (!live) return;
+    const url = opts?.url?.trim() || live.view.webContents.getURL();
     sendToRenderer(IPC.BROWSER_EVENT, {
       channel: IPC.BROWSER_EVENT,
       browserId: id,
       type: "agentOpened",
       payload: {
-        url: live.view.webContents.getURL(),
+        url,
         title: live.view.webContents.getTitle(),
         device: opts?.device ?? live.device,
+        ...(typeof opts?.loading === "boolean" ? { loading: opts.loading } : {}),
       },
     });
   }

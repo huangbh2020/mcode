@@ -6,7 +6,7 @@ import { useI18n } from "@renderer/lib/i18n/index.js";
 import { extname } from "@renderer/lib/path.js";
 import { analyzeCompactDiff } from "@renderer/lib/lineDiff.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { useMonacoTheme, languageForExt } from "@renderer/components/ide/FileEditor.js";
+import { useMonacoTheme, languageForExt } from "@renderer/lib/monacoHelpers.js";
 import { IconArrowsSplit, IconExternalLink, IconSquare } from "@renderer/lib/icons.js";
 import { DiffView } from "./DiffView.js";
 

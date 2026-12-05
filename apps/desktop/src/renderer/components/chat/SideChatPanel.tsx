@@ -14,25 +14,38 @@
  * (no composer — the subagent is driven by the model, not the user) fed by
  * the `subagent.transcript` event channel.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "@contracts/session";
 import type { SubagentSnapshot, SubagentTranscriptBlock } from "@contracts/runtime";
 import { cn } from "@renderer/lib/cn.js";
+import { copyText } from "@renderer/lib/clipboard.js";
+import { fmtTokens } from "@renderer/lib/contextWindow.js";
+import { flattenFileCitations } from "@renderer/lib/fileCitation.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { formatRelativeTime } from "@renderer/lib/time.js";
 import {
   IconArrowLeft,
+  IconArrowUp,
+  IconCheck,
   IconChevronDown,
   IconChevronUp,
+  IconCopy,
   IconGitFork,
   IconMessages,
   IconPlus,
   IconTrash,
 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { useSessionStore, type Block, type ChatMessage } from "@renderer/stores/sessionStore.js";
+import {
+  useSessionStore,
+  type Block,
+  type ChatMessage,
+  type TurnMeta,
+} from "@renderer/stores/sessionStore.js";
 import { ConfirmDialog } from "@renderer/components/ui/index.js";
 import { ChatPane } from "@renderer/components/chat/ChatPane.js";
-import { MessageBlocks } from "./MessageBlocks.js";
+import { MessageBlocks, TurnPanel } from "./MessageBlocks.js";
+import { RenderErrorBoundary } from "./RenderErrorBoundary.js";
 import { SUBAGENT_STATUS_META, fmtUsage } from "./activityShared.js";
 
 export function SideChatPanel() {
@@ -86,6 +99,12 @@ export function SideChatPanel() {
         : undefined,
     [activeSessionId, mainSessions, pinnedSessions],
   );
+  const parentProjectId = parentRow?.projectId ?? null;
+  const parentProjectPath = useSessionStore((s) => {
+    const pid = parentProjectId ?? s.activeProjectId;
+    return pid ? (s.projects.find((p) => p.id === pid)?.path ?? null) : null;
+  });
+  const effectiveProjectPath = parentRow?.worktreePath ?? parentProjectPath;
 
   // Hydrate the active parent's list (covers first open + main-session
   // switches; the fetch itself is cheap and idempotent).
@@ -96,8 +115,10 @@ export function SideChatPanel() {
   if (viewedSubagent && activeSessionId) {
     return (
       <SubagentView
+        key={viewedSubagent.taskId}
         agent={viewedSubagent}
         sessionId={activeSessionId}
+        projectPath={effectiveProjectPath}
         onBack={() => setViewSubagentTaskId(null)}
       />
     );
@@ -381,6 +402,180 @@ function mapTranscriptBlock(b: SubagentTranscriptBlock): Block {
 
 const SUBAGENT_PROMPT_VISIBLE_LINES = 5;
 
+/** Bookkeeping tools that belong to the process ledger but must not anchor the
+ *  process/reply split (mirrors ChatPane's META_TOOL_NAMES). */
+const SUBAGENT_META_TOOL_NAMES = new Set(["TaskUpdate", "TaskCreate", "TodoWrite"]);
+
+function isSubagentMetaTool(b: Block): boolean {
+  return b.kind === "tool_use" && SUBAGENT_META_TOOL_NAMES.has(b.toolName);
+}
+
+/** Format a duration (ms) identically to ChatPane's TurnFooterMeta:
+ *  < 1s → "<1s", < 60s → "12.3s", < 60m → "1m 23s", else → "1h 05m". */
+function fmtSubagentDuration(ms: number): string {
+  if (ms < 1000) return "<1s";
+  const totalSec = Math.floor(ms / 1000);
+  if (totalSec < 60) return `${(ms / 1000).toFixed(1)}s`;
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  if (m < 60) return `${m}m ${String(s).padStart(2, "0")}s`;
+  const h = Math.floor(m / 60);
+  const mm = m % 60;
+  return `${h}h ${String(mm).padStart(2, "0")}m`;
+}
+
+/** Partition a subagent's chronological transcript blocks into the process
+ *  ledger (`panelBlocks` → TurnPanel) and the visible reply (`replyBlocks` →
+ *  MessageBlocks below TurnPanel), matching ChatPane's main-session turn
+ *  layout for both running and completed turns. */
+function splitSubagentBlocks(
+  blocks: Block[],
+  running: boolean,
+  errorText?: string,
+): { panelBlocks: Block[]; replyBlocks: Block[] } {
+  const panelBlocks: Block[] = [];
+  const replyBlocks: Block[] = [];
+
+  if (!running) {
+    // Completed turn: mirrors ChatPane's groupMessagesForRender — everything up
+    // to and including the last real tool call, plus any thinking or meta-tool
+    // blocks, folds into TurnPanel; everything after stays visible below.
+    let lastToolIdx = -1;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.kind === "tool_use" && !isSubagentMetaTool(b)) {
+        lastToolIdx = i;
+      }
+    }
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.kind === "thinking" || i <= lastToolIdx || isSubagentMetaTool(b)) {
+        panelBlocks.push(b);
+      } else {
+        replyBlocks.push(b);
+      }
+    }
+  } else {
+    // Running turn: mirrors ChatPane's wrapLiveSpine — procedural steps and
+    // short intermediate narration stay inside the live ledger card, while
+    // pure-text streams or long/multiline trailing reply prose render below
+    // so they are never clipped by the bounded process viewport.
+    let lastProcIdx = -1;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.kind === "thinking" || b.kind === "tool_use") {
+        lastProcIdx = i;
+      }
+    }
+    if (lastProcIdx < 0) {
+      replyBlocks.push(...blocks);
+    } else {
+      let trailingTextLen = 0;
+      let trailingMultiline = false;
+      for (let i = lastProcIdx + 1; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (b.kind === "text") {
+          const trimmed = b.text.trim();
+          trailingTextLen += trimmed.length;
+          if (!trailingMultiline && trimmed.includes("\n")) trailingMultiline = true;
+        }
+      }
+      const peelTrailing = trailingMultiline || trailingTextLen > 160;
+      if (peelTrailing) {
+        for (let i = 0; i < blocks.length; i++) {
+          if (i <= lastProcIdx) panelBlocks.push(blocks[i]);
+          else replyBlocks.push(blocks[i]);
+        }
+      } else {
+        panelBlocks.push(...blocks);
+      }
+    }
+  }
+
+  if (errorText && !replyBlocks.some((b) => b.kind === "error")) {
+    replyBlocks.push({ kind: "error", message: errorText });
+  }
+
+  return { panelBlocks, replyBlocks };
+}
+
+/** Flatten blocks into plain clipboard text (mirrors ChatPane's blocksToText). */
+function blocksToPlainText(blocks: ReadonlyArray<Block>): string {
+  const out: string[] = [];
+  for (const b of blocks) {
+    if (b.kind === "text") {
+      out.push(flattenFileCitations(b.text));
+    } else if (b.kind === "thinking") {
+      const trimmed = flattenFileCitations(b.text).trim();
+      if (trimmed) out.push(`> ${trimmed.replace(/\n/g, "\n> ")}`);
+    }
+  }
+  return out.join("\n\n").trim();
+}
+
+function SubagentCopyButton({ text, labeled = false }: { text: string; labeled?: boolean }) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  const onCopy = useCallback(async () => {
+    const ok = await copyText(text);
+    if (!ok) return;
+    setCopied(true);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setCopied(false);
+    }, 1500);
+  }, [text]);
+
+  if (labeled) {
+    return (
+      <button
+        type="button"
+        onClick={() => void onCopy()}
+        title={copied ? t("common.copied") : t("common.copy")}
+        aria-label={copied ? t("common.copied") : t("common.copy")}
+        className={cn(
+          "inline-flex items-center gap-1 rounded-md transition-colors hover:bg-surface-hover",
+          copied ? "text-accent" : "text-content-subtle hover:text-content",
+          isElectron ? "h-6 px-1.5 text-[11.5px]" : "h-7 px-2 text-xs active:bg-surface-hover",
+        )}
+      >
+        {copied ? (
+          <IconCheck size={isElectron ? 13.5 : 14} />
+        ) : (
+          <IconCopy size={isElectron ? 13.5 : 14} />
+        )}
+        <span>{copied ? t("common.copied") : t("common.copy")}</span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => void onCopy()}
+      title={copied ? t("common.copied") : t("common.copy")}
+      aria-label={copied ? t("common.copied") : t("common.copy")}
+      className={cn(
+        "inline-flex items-center justify-center rounded text-[10px] transition-colors hover:bg-surface-hover",
+        copied ? "text-accent" : "text-content-subtle hover:text-content-muted",
+        isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-surface-hover",
+      )}
+    >
+      {copied ? <IconCheck size={isElectron ? 12 : 14} /> : <IconCopy size={isElectron ? 12 : 14} />}
+    </button>
+  );
+}
+
 /** Fallback lookup for historical subagents persisted before SubagentSnapshot.prompt
  *  existed: locates the originating Task/Agent tool_use block in the parent
  *  session's message stream and reads its `prompt` (or `task`) input. */
@@ -412,8 +607,14 @@ function findPromptInMessages(
 
 /** Right-aligned user-style bubble displaying the prompt sent to the subagent
  *  (mirrors ChatPane's MessageRow user bubble: tinted fill, 5-line fold for
- *  long prompts with click-to-expand). */
-function SubagentPromptBubble({ text }: { text: string }) {
+ *  long prompts with click-to-expand, and hover copy action). */
+function SubagentPromptBubble({
+  text,
+  projectPath,
+}: {
+  text: string;
+  projectPath?: string | null;
+}) {
   const { t } = useI18n();
   const contentRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
@@ -449,8 +650,8 @@ function SubagentPromptBubble({ text }: { text: string }) {
   };
 
   return (
-    <div className="mb-3 flex justify-end">
-      <div className="max-w-[90%] min-w-0">
+    <div className="group flex justify-end">
+      <div className="max-w-[85%] min-w-0">
         <div
           onClick={overflow ? onBubbleClick : undefined}
           className={cn(
@@ -474,7 +675,7 @@ function SubagentPromptBubble({ text }: { text: string }) {
                 : undefined
             }
           >
-            <MessageBlocks blocks={promptBlocks} />
+            <MessageBlocks blocks={promptBlocks} projectPath={projectPath} />
           </div>
           {overflow &&
             (expanded ? (
@@ -499,6 +700,18 @@ function SubagentPromptBubble({ text }: { text: string }) {
               </button>
             ))}
         </div>
+        {text.trim().length > 0 && (
+          <div className="mt-1.5 flex items-center justify-end gap-1.5">
+            <div
+              className={cn(
+                "flex items-center transition-opacity",
+                isElectron ? "gap-0.5 opacity-0 group-hover:opacity-100" : "gap-1.5 opacity-75",
+              )}
+            >
+              <SubagentCopyButton text={text} />
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -507,14 +720,20 @@ function SubagentPromptBubble({ text }: { text: string }) {
 function SubagentView({
   agent,
   sessionId,
+  projectPath,
   onBack,
 }: {
   agent: SubagentSnapshot;
   sessionId: string;
+  projectPath?: string | null;
   onBack: () => void;
 }) {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Track whether the user is near the bottom so auto-follow while running
+  // never fights manual upward scrolling.
+  const nearBottomRef = useRef(true);
+  const mountTimeRef = useRef(Date.now());
   const rawBlocks = useSessionStore(
     (s) =>
       (agent.toolUseId ? s.subagentTranscriptsBySession[sessionId]?.[agent.toolUseId] : undefined) ??
@@ -534,10 +753,82 @@ function SubagentView({
   const usage = fmtUsage(agent);
   const meta = SUBAGENT_STATUS_META[agent.status];
 
-  // Follow the tail while the subagent is live — new blocks scroll the view
-  // to the bottom (same auto-follow intent as the main stream).
+  const { panelBlocks, replyBlocks } = useMemo(
+    () =>
+      splitSubagentBlocks(
+        blocks,
+        running,
+        agent.status === "failed" ? agent.error : undefined,
+      ),
+    [blocks, running, agent.status, agent.error],
+  );
+
+  // Derive stable TurnMeta matching ChatPane's TurnPanel contract:
+  // - running: endedAt undefined (keeps TurnPanel in live running phase)
+  // - settled: stable endedAt (never Date.now(), so memo + fold-latch stay stable)
+  const hasKnownStart =
+    agent.startedAt !== undefined ||
+    (agent.endedAt !== undefined && agent.durationMs !== undefined);
+  const derivedStart =
+    agent.startedAt ??
+    (agent.endedAt !== undefined && agent.durationMs !== undefined
+      ? agent.endedAt - agent.durationMs
+      : undefined);
+  const derivedEnd = running
+    ? undefined
+    : (agent.endedAt ?? (derivedStart !== undefined ? derivedStart + (agent.durationMs ?? 0) : 0));
+
+  const turnMeta = useMemo<TurnMeta>(
+    () =>
+      running
+        ? { startedAt: derivedStart ?? mountTimeRef.current }
+        : { startedAt: derivedStart ?? 0, endedAt: derivedEnd ?? 0 },
+    [running, derivedStart, derivedEnd],
+  );
+
+  const stepCount = useMemo(
+    () => panelBlocks.reduce((n, b) => (b.kind === "tool_use" ? n + 1 : n), 0),
+    [panelBlocks],
+  );
+  const turnStats = useMemo(
+    () => (stepCount > 0 ? { steps: stepCount } : undefined),
+    [stepCount],
+  );
+
+  const showTurnPanel =
+    running || panelBlocks.length > 0 || (replyBlocks.length > 0 && hasKnownStart);
+
+  const copyPayload = useMemo(() => {
+    const replyText = blocksToPlainText(replyBlocks);
+    return replyText || blocksToPlainText(blocks);
+  }, [replyBlocks, blocks]);
+
+  const footerDurationMs =
+    agent.durationMs ??
+    (derivedStart !== undefined && derivedEnd !== undefined
+      ? Math.max(0, derivedEnd - derivedStart)
+      : undefined);
+  const showFooter =
+    !running &&
+    (blocks.length > 0 || replyBlocks.length > 0) &&
+    (copyPayload.length > 0 || footerDurationMs !== undefined || agent.totalTokens !== undefined);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }, []);
+
+  const scrollToTop = useCallback(() => {
+    scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+
+  // Follow the tail while the subagent is live — only when the user hasn't
+  // scrolled up to inspect earlier content.
   useEffect(() => {
-    if (running) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
+    if (running && nearBottomRef.current) {
+      scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
+    }
   }, [blocks, running]);
 
   return (
@@ -575,18 +866,129 @@ function SubagentView({
         </div>
       </div>
 
-      {/* Read-only transcript — mirrors a normal conversation: the prompt sent
-          to the subagent renders as a right-aligned user bubble on top,
-          followed by the subagent's own output via MessageBlocks. */}
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
-        {promptText && <SubagentPromptBubble text={promptText} />}
-        {blocks.length === 0 ? (
-          <p className="px-2 py-4 text-xs text-content-subtle">
-            {t("sideChat.subagentWaiting")}
-          </p>
-        ) : (
-          <MessageBlocks blocks={blocks} />
-        )}
+      {/* Read-only transcript — matches ChatPane's main-session turn formatting:
+          [data-chat-root] container gutter + max-w-5xl centering, user prompt
+          bubble on top, collapsible TurnPanel for process steps (tools,
+          thinking, intermediate narration), and full-size reply prose + split
+          footer below. */}
+      <div className="relative min-h-0 flex-1" data-chat-root>
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          className="h-full overflow-y-auto pt-4 pb-6"
+        >
+          <div className="px-[var(--chat-gutter)]">
+            <div className="mx-auto max-w-5xl">
+              {promptText && (
+                <SubagentPromptBubble text={promptText} projectPath={projectPath} />
+              )}
+
+              {!running && blocks.length === 0 && replyBlocks.length === 0 ? (
+                <p
+                  className={cn(
+                    "py-4 text-xs text-content-subtle",
+                    promptText && "mt-[var(--chat-row-gap-assistant)]",
+                  )}
+                >
+                  {t("sideChat.subagentWaiting")}
+                </p>
+              ) : (
+                <div
+                  className={cn(
+                    "chat-turn group",
+                    promptText && "mt-[var(--chat-row-gap-assistant)]",
+                  )}
+                >
+                  {showTurnPanel && (
+                    <RenderErrorBoundary>
+                      <TurnPanel
+                        key={agent.taskId}
+                        blocks={panelBlocks}
+                        turnActive={running}
+                        turnMeta={turnMeta}
+                        stats={turnStats}
+                        projectPath={projectPath}
+                      />
+                    </RenderErrorBoundary>
+                  )}
+
+                  {replyBlocks.length > 0 && (
+                    <div
+                      className={cn(
+                        showTurnPanel && "mt-[var(--chat-block-gap)]",
+                        "text-content [font-size:var(--chat-font-size)]",
+                      )}
+                    >
+                      <RenderErrorBoundary>
+                        <MessageBlocks
+                          blocks={replyBlocks}
+                          isStreamingTail={running}
+                          liveTurn={running}
+                          projectPath={projectPath}
+                        />
+                      </RenderErrorBoundary>
+                    </div>
+                  )}
+
+                  {running && (
+                    <div className="mt-1.5 flex items-center gap-1.5">
+                      <span className="chat-caret" aria-hidden />
+                    </div>
+                  )}
+
+                  {showFooter && (
+                    <div
+                      className={cn(
+                        "mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-t border-edge/25 pt-2 transition-opacity",
+                        isElectron ? "opacity-70 group-hover:opacity-100" : "opacity-85",
+                      )}
+                    >
+                      <div className="-ml-1.5 inline-flex items-center gap-1">
+                        {copyPayload.length > 0 && (
+                          <SubagentCopyButton text={copyPayload} labeled />
+                        )}
+                        <button
+                          type="button"
+                          onClick={scrollToTop}
+                          title={t("chatStream.backToTurnTopTooltip")}
+                          aria-label={t("chatStream.backToTurnTopTooltip")}
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
+                            isElectron
+                              ? "h-6 px-1.5 text-[11.5px]"
+                              : "h-7 px-2 text-xs active:bg-surface-hover",
+                          )}
+                        >
+                          <IconArrowUp size={isElectron ? 13.5 : 14} />
+                          <span>{t("chatStream.backToTurnTop")}</span>
+                        </button>
+                      </div>
+                      {(footerDurationMs !== undefined || agent.totalTokens !== undefined) && (
+                        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] leading-none text-content-subtle">
+                          {footerDurationMs !== undefined && (
+                            <span className="shrink-0 tabular-nums">
+                              {fmtSubagentDuration(footerDurationMs)}
+                            </span>
+                          )}
+                          {footerDurationMs !== undefined && agent.totalTokens !== undefined && (
+                            <span aria-hidden="true" className="shrink-0 opacity-45">
+                              ·
+                            </span>
+                          )}
+                          {agent.totalTokens !== undefined && (
+                            <span className="shrink-0 tabular-nums">
+                              {t("chatStream.tokensUsed", { n: fmtTokens(agent.totalTokens) })}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );

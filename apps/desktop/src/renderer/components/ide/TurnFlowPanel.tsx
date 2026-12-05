@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import type { Block, ChatMessage } from "@renderer/stores/sessionStore.js";
 import type { SubagentSnapshot, TurnUsageRecord } from "@contracts/runtime";
@@ -121,7 +121,10 @@ export function TurnFlowPanel() {
     [sessionId, openSubagentTranscript],
   );
 
-  const groups = useMemo(() => buildTurnGroups(messages), [messages]);
+  // Defer high-frequency streaming text deltas so the side-panel turn graph
+  // never steals main-thread budget from the active chat stream.
+  const deferredMessages = useDeferredValue(messages);
+  const groups = useMemo(() => buildTurnGroups(deferredMessages), [deferredMessages]);
   const usageByTurn = useMemo(
     () => matchUsageRecords(groups, usageHistory),
     [groups, usageHistory],

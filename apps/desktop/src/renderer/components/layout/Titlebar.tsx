@@ -1,14 +1,22 @@
+import { useMemo, useRef, useState } from "react";
+import { Menu } from "@base-ui/react/menu";
 import { cn } from "@renderer/lib/cn.js";
 import { isMac } from "@renderer/lib/platform.js";
 import {
   IconArrowLeft,
-  IconLayoutSidebarRightExpand,
+  IconCheck,
+  IconChevronDown,
+  IconFolderPlus,
   IconGitFork,
-  IconTerminal2,
+  IconLayoutSidebarRight,
+  IconLayoutSidebarRightExpand,
   IconSearch,
+  IconTerminal2,
 } from "@renderer/lib/icons.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import { findSession } from "@renderer/components/layout/SessionTabs.js";
+import { UnifiedTabsBar } from "@renderer/components/layout/UnifiedTabsBar.js";
 import { worktreeDisplayName } from "@renderer/lib/worktree.js";
 import { ToolbarGitCommit } from "@renderer/components/layout/ToolbarGitCommit.js";
 import { WorktreeMergeToolbarButton } from "@renderer/components/chat/WorktreeMergeBack.js";
@@ -22,48 +30,18 @@ type Mode = "workspace" | "settings" | "sched";
 
 interface Props {
   mode: Mode;
-  /** Left sidebar visibility (workspace mode only - drives the left-strip
-   *  width so the toggle button doesn't jump when the panel opens/closes). */
   leftOpen: boolean;
-  /** Right sidebar visibility (workspace mode only). */
   rightOpen: boolean;
   onToggleLeft?: () => void;
   onToggleRight?: () => void;
-  /** Fullscreen-overlay modes: returns to the workspace view. */
   onBack?: () => void;
 }
 
-/** Custom toolbar — sits at the top of the right (main) column, behind the
- *  native window controls (titleBarStyle: hidden) so the toggle buttons
- *  share the same row as min/max/close. -webkit-app-region: drag makes the
- *  bar draggable; the buttons opt out with -webkit-app-region: no-drag so
- *  clicks pass through. The left sidebar runs the FULL window height beside
- *  it (see App.tsx), so this bar no longer has a sidebar-aligned left strip;
- *  bg-surface-muted matches the sidebar so the two read as one continuous
- *  frame around the center + right panes.
- *
- *  SINGLE-ROW MERGE (2026-10-31): the old second row (the standalone
- *  session/file tab strip) is gone — UnifiedTabsBar renders as the flexible
- *  middle region of this 40px row, so the session title appears exactly once
- *  (on its tab) and the chrome costs 40px instead of 72px. Layout:
- *   - workspace: sidebar-reopen toggle (only while closed) → tab strip
- *     (flex-1; empty space stays draggable like a browser tab strip) →
- *     worktree chip (worktree sessions only) → git pill → worktree
- *     merge-back (conditional, the ONE accent-green signal)
- *     → terminal toggle (conditional) → right-panel toggle → the reserved
- *     native-controls zone (Windows).
- *   - settings:  a "返回工作区" back button + a "设置" heading (no strip —
- *     the overlay covers the workspace).
- *   - browser overlay / wide-panel mode: the matching back button ("返回工作
- *     台" / "退出宽屏"). Wide-panel keeps the strip (sessions remain
- *     visible; file/plan tabs hide inside UnifiedTabsBar); the fullscreen
- *     browser overlay hides it (it covers the workspace entirely).
- *
- *  Platform reservation: on macOS the traffic lights sit on the LEFT — they
- *  overlay the full-height sidebar while it's open (LeftBar's header reserves
- *  room), but when the sidebar is closed the bar starts at x=0 and reserves
- *  the left padding itself. On Windows/Linux the titleBarOverlay controls
- *  (min/max/close) sit on the RIGHT, so the bar reserves right padding. */
+/** 方案 A 顶部通栏（h-10 / 40px，bg-surface-muted 雾灰底壳，无底部分割线，
+ *  与下方三栏独立圆角分舱的 3px 呼吸缝浑然一体）：
+ *   - 左侧：仅 BrandLogo（点击折叠/展开左栏）+ `/` + 当前所处项目切换胶囊（ActiveProjectChip）
+ *   - 中部：悬浮胶囊会话 Tab 栏（UnifiedTabsBar，含弹性收缩、+ 新建、N ⌄ 速查、最小 44px 窗口拖拽缓冲）
+ *   - 右侧：搜索 + Worktree + Git 快速提交 + 合并回流 + 底部终端 + 右栏开关 + 原生窗口三键预留 */
 export function Titlebar({
   mode,
   leftOpen,
@@ -74,77 +52,57 @@ export function Titlebar({
 }: Props) {
   const { t } = useI18n();
   const isSettings = mode === "settings";
-  // 定时任务查看页 shares the settings-mode chrome (back button + page title,
-  // side toggles suppressed) — only the heading text differs.
   const isSchedPage = mode === "sched";
   const isOverlayPage = isSettings || isSchedPage;
-  // The browser overlay toggle now lives in the right-panel rail, but the
-  // overlay still forces the side panels closed and hides their toggles when
-  // open. Read its state straight from the store; the "返回工作台" button
-  // below uses setBrowserPanelOpen to exit the overlay.
   const browserPanelOpen = useSessionStore((s) => s.browserPanelOpen);
   const setBrowserPanelOpen = useSessionStore((s) => s.setBrowserPanelOpen);
-  // Wide-panel (3:7) mode hides the left sidebar + center editor and shows the
-  // chat column + full right panel. It gets the same titlebar treatment as the
-  // browser overlay: the left strip swaps to a back button and the right-panel
-  // / terminal / editor toggles are hidden.
   const widePanelOpen = useSessionStore((s) => s.widePanelOpen);
   const setWidePanelOpen = useSessionStore((s) => s.setWidePanelOpen);
   const isBrowserMode = (!!browserPanelOpen || widePanelOpen) && !isOverlayPage;
-  // The fullscreen browser overlay covers the whole workspace, so its side-panel
-  // / terminal toggles hide while it's open. Wide-panel mode keeps them: the
-  // terminal bar still renders below the split and the right-panel toggle
-  // shows/hides the wide mode's right column.
   const isBrowserOverlay = !!browserPanelOpen && !isOverlayPage;
   const terminalPosition = useSessionStore((s) => s.terminalPosition);
   const bottomTerminalOpen = useSessionStore((s) => s.bottomTerminalOpen);
   const setBottomTerminalOpen = useSessionStore((s) => s.setBottomTerminalOpen);
+  const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
+  const toggleTabsFilePreviewPlacement = useSessionStore((s) => s.toggleTabsFilePreviewPlacement);
   const setCommandPaletteOpen = useSessionStore((s) => s.setCommandPaletteOpen);
 
-  // Subscribe once to the shortcut overrides so every toggle button's tooltip
-  // shows the *effective* chord (override ?? default). Re-resolved per render
-  // via `hintFor` below — cheap (a handful of lookups).
   const overrides = useSessionStore((s) => s.shortcutOverrides);
-  /** Append the effective shortcut for `commandId` to a label, e.g.
-   *  "隐藏左侧面板" → "隐藏左侧面板 (⌘B)". Returns the label unchanged when
-   *  the command has no binding. */
   const hintFor = (commandId: string): string => {
     const a = resolveShortcut(commandId, overrides);
     return a ? ` (${acceleratorToDisplayString(a)})` : "";
   };
 
+  // 仅 Logo 图标（省出 ~50px 宽度给顶部会话 Tab）
   const brandElement =
     !isOverlayPage && !isBrowserMode ? (
       <button
         type="button"
         onClick={onToggleLeft}
-        className="flex shrink-0 items-center gap-2 rounded-lg px-1.5 py-1 transition-colors hover:bg-surface-hover/70"
+        className="flex shrink-0 items-center justify-center rounded-lg p-1 transition-colors hover:bg-surface-hover/75"
         style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
         title={
           (leftOpen ? t("layout.hideLeftPanel") : t("layout.showLeftPanel")) +
           hintFor("layout.toggle-left")
         }
+        aria-label={leftOpen ? t("layout.hideLeftPanel") : t("layout.showLeftPanel")}
       >
         <BrandLogo size={22} />
-        <span className="text-[13px] font-semibold tracking-tight text-content">Mcode</span>
       </button>
     ) : (
-      <div className="flex shrink-0 items-center gap-2 px-1.5 py-1">
+      <div className="flex shrink-0 items-center justify-center p-1">
         <BrandLogo size={22} />
-        <span className="text-[13px] font-semibold tracking-tight text-content">Mcode</span>
       </div>
     );
 
   return (
     <div
-      className="relative z-20 -mx-[3px] flex h-10 shrink-0 items-stretch overflow-hidden border-b border-edge bg-surface"
+      className="relative z-20 -mx-[3px] flex h-10 shrink-0 items-stretch overflow-hidden bg-surface-muted"
       style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
     >
       <div
         className={cn(
-          isOverlayPage
-            ? "relative flex flex-1 items-center gap-1.5 overflow-hidden bg-surface pl-2.5 pr-2"
-            : "relative grid flex-1 grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-2 overflow-hidden bg-surface pl-2.5 pr-2",
+          "relative flex flex-1 items-center gap-1 overflow-hidden bg-surface-muted pl-2.5 pr-2",
           !isMac && "pr-[138px]",
           // 通栏顶栏始终从窗口最左侧开始，macOS 统一预留交通灯空间。
           isMac && "pl-[78px]",
@@ -156,7 +114,7 @@ export function Titlebar({
         {isOverlayPage ? (
           <>
             {brandElement}
-            <span className="mx-0.5 h-3.5 w-px shrink-0 bg-edge" aria-hidden />
+            <span className="mx-1 h-3.5 w-px shrink-0 bg-edge" aria-hidden />
             <button
               onClick={onBack}
               className={cn(
@@ -175,9 +133,10 @@ export function Titlebar({
           </>
         ) : (
           <>
-            {/* 左侧：品牌 Logo + 宽屏/浏览器覆盖层返回按钮 */}
-            <div className="flex items-center gap-1.5 justify-self-start">
+            {/* 左侧：仅 Logo + 当前所处项目切换器 + 宽屏/浏览器覆盖层返回按钮 */}
+            <div className="flex shrink-0 items-center gap-1">
               {brandElement}
+              {!isBrowserOverlay && <ActiveProjectChip />}
               {isBrowserMode && (
                 <>
                   <span className="mx-0.5 h-3.5 w-px shrink-0 bg-edge" aria-hidden />
@@ -202,13 +161,18 @@ export function Titlebar({
               )}
             </div>
 
-            {/* 中央：原生窗口标题风格的纯文本上下文（项目 / 会话），无边框且可拖拽 */}
-            <div className="flex min-w-0 max-w-[440px] items-center justify-center justify-self-center overflow-hidden">
-              {!isBrowserOverlay && <ActiveContextTitle />}
-            </div>
+            {/* 中部：顶部通栏会话 Tab 栏（含右侧最小 44px 拖拽留白区） */}
+            {!isBrowserOverlay ? (
+              <>
+                <span className="mx-1 h-4 w-px shrink-0 bg-edge" aria-hidden />
+                <UnifiedTabsBar />
+              </>
+            ) : (
+              <div className="flex-1" />
+            )}
 
             {/* 右侧：搜索图标 + Worktree + Git + 合并回流 + 终端/右栏开关 */}
-            <div className="flex items-center gap-1.5 justify-self-end">
+            <div className="flex shrink-0 items-center gap-1.5">
               {!isBrowserOverlay && (
                 <button
                   type="button"
@@ -222,26 +186,37 @@ export function Titlebar({
                 </button>
               )}
 
-              {/* Worktree chip — the active thread's isolated-checkout name.
-                  Renders only for worktree sessions; local threads leave no
-                  gap (the component returns null). Neutral tone: the accent
-                  green is reserved for the merge-back button next to it. */}
               <ActiveWorktreeChip />
-              {/* Git indicator - change-count / clean-status pill that opens the
-                  quick-commit popover (which also hosts the branch switcher,
-                  moved off the titlebar 2026-11-10 to reclaim width). Placed
-                  right-aligned with the workbench controls. */}
               <ToolbarGitCommit />
-              {/* Worktree merge-back (Land) — session-scoped, right-aligned with
-                  the panel toggles. Shown only while the active session runs in
-                  a worktree with unmerged changes; self-hiding otherwise (the
-                  component returns null). Hidden while the browser overlay is
-                  open, same as the panel toggles (kept during wide mode). */}
               {!isBrowserOverlay && <WorktreeMergeToolbarButton />}
 
-              {/* Bottom terminal toggle - shown only when terminal is docked at bottom.
-                  Active state is neutral (bg-surface-hover): accent green is reserved
-                  for attention signals, not layout toggles. */}
+              {/* 编辑器 / 文件预览位置切换（中间面板 ↔ 右侧边栏双栏预览），非宽屏与非浏览器覆盖层下常驻 */}
+              {!widePanelOpen && !isBrowserOverlay && (
+                <button
+                  type="button"
+                  onClick={toggleTabsFilePreviewPlacement}
+                  className={cn(
+                    "flex shrink-0 items-center justify-center rounded-md p-1.5 transition-colors",
+                    tabsFilePreviewPlacement === "sidebar"
+                      ? "bg-accent/15 text-accent"
+                      : "text-content-muted hover:bg-surface-hover hover:text-content",
+                  )}
+                  title={
+                    tabsFilePreviewPlacement === "center"
+                      ? t("ide.files.placementCenterHint")
+                      : t("ide.files.placementSidebarHint")
+                  }
+                  aria-label={
+                    tabsFilePreviewPlacement === "center"
+                      ? t("ide.files.placementCenterHint")
+                      : t("ide.files.placementSidebarHint")
+                  }
+                  style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+                >
+                  <IconLayoutSidebarRight size={16} className="shrink-0" />
+                </button>
+              )}
+
               {terminalPosition === "bottom" && !isBrowserOverlay && (
                 <button
                   onClick={() => setBottomTerminalOpen(!bottomTerminalOpen)}
@@ -261,12 +236,6 @@ export function Titlebar({
                 </button>
               )}
 
-              {/* Right-panel toggle - hidden while the browser overlay is open
-                  (the browser forces the right panel closed and manages its own
-                  restore on exit). During wide mode it stays: it hides/shows the
-                  wide mode's right column (chat goes full width when hidden).
-                  Active state is neutral (bg-surface-hover) — see the terminal
-                  toggle note. */}
               {!isBrowserOverlay && (
                 <button
                   onClick={onToggleRight}
@@ -276,7 +245,10 @@ export function Titlebar({
                       ? "bg-accent/15 text-accent"
                       : "text-content-muted hover:bg-surface-hover hover:text-content",
                   )}
-                  title={(rightOpen ? t("layout.hideRightPanel") : t("layout.showRightPanel")) + hintFor("layout.toggle-right")}
+                  title={
+                    (rightOpen ? t("layout.hideRightPanel") : t("layout.showRightPanel")) +
+                    hintFor("layout.toggle-right")
+                  }
                   style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
                 >
                   <IconLayoutSidebarRightExpand
@@ -296,14 +268,25 @@ export function Titlebar({
   );
 }
 
-/** Centered native-style window title: displays the owning project and active
- *  session title (`project / session`). Clicking the session title switches
- *  back to that session's chat view (leaving editor/plan tabs, maximized right
- *  panel, peek drawers, or wide-mode plan overlay); the project segment and
- *  surrounding track stay in the titlebar's drag region. */
-function ActiveContextTitle() {
+/** 顶栏左侧「当前所处项目」快捷切换胶囊：
+ *  随当前激活会话自动同步所属项目，点击弹出项目列表快捷切换。
+ *  切换项目时优先复用/打开该项目会话，不清空用户已在其他项目打开的并行会话 Tab。 */
+function ActiveProjectChip() {
   const { t } = useI18n();
-  const session = useSessionStore((s) => {
+  const [open, setOpen] = useState(false);
+  const popupRef = useRef<HTMLDivElement>(null);
+  useSuppressBrowserView(open, popupRef);
+
+  const projects = useSessionStore((s) => s.projects);
+  const projectColors = useSessionStore((s) => s.projectColors);
+  const activeProjectId = useSessionStore((s) => s.activeProjectId);
+  const openTabs = useSessionStore((s) => s.openTabs);
+  const sessionsByProject = useSessionStore((s) => s.sessionsByProject);
+  const pinnedSessions = useSessionStore((s) => s.pinnedSessions);
+  const streamSessions = useSessionStore((s) => s.streamSessions);
+  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
+
+  const activeSession = useSessionStore((s) => {
     if (!s.activeSessionId) return null;
     return (
       s.sessions.find((x) => x.id === s.activeSessionId) ??
@@ -317,78 +300,189 @@ function ActiveContextTitle() {
       null
     );
   });
-  const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const targetProjectId = session?.projectId ?? activeProjectId;
-  const project = useSessionStore((s) =>
-    targetProjectId ? s.projects.find((p) => p.id === targetProjectId) ?? null : null,
+
+  const activeProjects = useMemo(
+    () => projects.filter((p) => !p.archived),
+    [projects],
   );
-  const projectColors = useSessionStore((s) => s.projectColors);
-  if (!project && !session) return null;
+  const targetProjectId = activeSession?.projectId ?? activeProjectId;
+  const currentProject = useMemo(
+    () =>
+      (targetProjectId ? projects.find((p) => p.id === targetProjectId) : null) ??
+      activeProjects[0] ??
+      null,
+    [targetProjectId, projects, activeProjects],
+  );
 
-  const sessionTitle = session ? session.title?.trim() || t("lib.untitledSession") : null;
+  // 统计每个项目当前在顶部 Tab 栏已打开的会话数量
+  const openCountByProject = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const id of openTabs) {
+      const sess = findSession(
+        sessionsByProject,
+        pinnedSessions,
+        streamSessions,
+        id,
+        orchWorkersById,
+      );
+      if (sess?.projectId) {
+        map.set(sess.projectId, (map.get(sess.projectId) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [openTabs, sessionsByProject, pinnedSessions, streamSessions, orchWorkersById]);
 
-  const handleSwitchToSession = () => {
-    if (!session) return;
+  const handleSelectProject = (projectId: string) => {
     const st = useSessionStore.getState();
     if (st.rightPanelMaximized) st.setRightPanelMaximized(false);
     if (st.leftPeekOpen) st.setLeftPeekOpen(false);
     if (st.rightPeekOpen) st.setRightPeekOpen(false);
-    if (st.widePanelOpen && st.planTabActiveBySession[session.id]) {
-      st.setPlanTabActive(session.id, false);
+    if (!st.expandedProjects[projectId]) {
+      void st.toggleProjectExpanded(projectId);
     }
-    const inOpenTabOrSplit =
-      st.openTabs.includes(session.id) ||
-      Object.values(st.splitGroupsBySession).some((members) => members.includes(session.id));
-    if (inOpenTabOrSplit) {
-      void st.selectSession(session.id);
-    } else {
-      void st.openTab(session.id);
+
+    // 1) 若顶部 Tab 栏里已有该项目的会话，直接切过去（保留其他项目并行 Tab）
+    const existingTabId = st.openTabs.find((id) => {
+      const sess = findSession(
+        st.sessionsByProject,
+        st.pinnedSessions,
+        st.streamSessions,
+        id,
+        st.orchWorkersById,
+      );
+      return sess?.projectId === projectId;
+    });
+    if (existingTabId) {
+      if (st.planTabActiveBySession[existingTabId]) {
+        st.setPlanTabActive(existingTabId, false);
+      }
+      if (st.centerTabFocus !== "chat") st.setCenterTabFocus("chat");
+      void st.selectSession(existingTabId);
+      return;
     }
+
+    // 2) 否则优先打开该项目最近一条未归档会话（仍保留已有 Tab）
+    const latest =
+      (st.sessionsByProject[projectId] ?? []).find((s) => !s.archived && s.kind !== "automation") ??
+      st.pinnedSessions.find(
+        (s) => s.projectId === projectId && !s.archived && s.kind !== "automation",
+      );
+    if (latest) {
+      void st.openTab(latest.id);
+      return;
+    }
+
+    // 3) 若该项目尚无会话，回退到标准项目切换
+    void st.selectProject(projectId);
   };
 
+  if (!currentProject && activeProjects.length === 0) return null;
+
   return (
-    <div className="flex min-w-0 max-w-full select-none items-center gap-1.5 text-xs">
-      {project && (
-        <span
-          className="flex min-w-0 max-w-[160px] shrink-0 items-center gap-1.5 font-medium text-content-muted"
-          title={`${project.name} (${project.path})`}
-        >
-          <ProjectAvatar
-            name={project.name}
-            color={projectDisplayColor(project, projectColors)}
-          />
-          <span className="truncate">{project.name}</span>
-        </span>
-      )}
-      {project && sessionTitle && (
-        <span className="shrink-0 text-content-subtle/50" aria-hidden>
-          /
-        </span>
-      )}
-      {session && sessionTitle && (
-        <button
-          type="button"
-          onClick={handleSwitchToSession}
+    <>
+      <span className="shrink-0 select-none text-[13px] text-content-subtle/45" aria-hidden>
+        /
+      </span>
+      <Menu.Root open={open} onOpenChange={setOpen}>
+        <Menu.Trigger
           style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-          className="min-w-0 truncate rounded px-1.5 py-0.5 font-normal text-content-subtle transition-colors hover:bg-surface-hover/70 hover:text-content"
-          title={t("layout.switchToSession", { title: sessionTitle })}
+          title={
+            currentProject
+              ? `${currentProject.name} (${currentProject.path}) · ${t("layout.switchProject")}`
+              : t("layout.switchProject")
+          }
+          className={cn(
+            "inline-flex h-7 max-w-[172px] shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium text-content transition-all focus:outline-none",
+            open
+              ? "border-edge bg-surface shadow-sm"
+              : "border-transparent bg-surface/55 hover:border-edge hover:bg-surface hover:shadow-sm",
+          )}
         >
-          {sessionTitle}
-        </button>
-      )}
-    </div>
+          {currentProject && (
+            <ProjectAvatar
+              name={currentProject.name}
+              color={projectDisplayColor(currentProject, projectColors)}
+            />
+          )}
+          <span className="min-w-0 truncate">
+            {currentProject ? currentProject.name : t("layout.switchProject")}
+          </span>
+          <IconChevronDown
+            size={12}
+            className={cn(
+              "shrink-0 text-content-subtle transition-transform duration-150",
+              open && "rotate-180",
+            )}
+          />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner side="bottom" align="start" sideOffset={6}>
+            <Menu.Popup
+              ref={popupRef}
+              className="z-50 flex w-[276px] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl outline-none"
+            >
+              <div className="flex items-center justify-between border-b border-edge/70 px-3 py-2 text-[10.5px] font-medium text-content-subtle">
+                <span>{t("layout.switchProject")}</span>
+                <span className="tabular-nums">
+                  {t("layout.projectCount", { n: activeProjects.length })}
+                </span>
+              </div>
+              <div className="max-h-[min(60vh,300px)] overflow-y-auto p-1">
+                {activeProjects.map((p) => {
+                  const isSelected = p.id === currentProject?.id;
+                  const openCount = openCountByProject.get(p.id) ?? 0;
+                  return (
+                    <Menu.Item
+                      key={p.id}
+                      onClick={() => handleSelectProject(p.id)}
+                      className={cn(
+                        "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs outline-none select-none",
+                        "data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
+                        isSelected
+                          ? "bg-accent/10 font-medium text-accent-strong dark:text-accent"
+                          : "text-content-muted",
+                      )}
+                    >
+                      <ProjectAvatar
+                        name={p.name}
+                        color={projectDisplayColor(p, projectColors)}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate">{p.name}</span>
+                          {openCount > 0 && (
+                            <span className="shrink-0 text-[10px] font-normal tabular-nums text-content-subtle">
+                              {t("layout.projectOpenSessions", { n: openCount })}
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate text-[10px] font-normal text-content-subtle">
+                          {p.path}
+                        </div>
+                      </div>
+                      {isSelected && <IconCheck size={13} className="shrink-0 text-accent" />}
+                    </Menu.Item>
+                  );
+                })}
+              </div>
+              <div className="border-t border-edge/70 p-1">
+                <Menu.Item
+                  onClick={() => void useSessionStore.getState().addProjectFromFolder()}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-accent outline-none select-none data-[highlighted]:bg-surface-muted"
+                >
+                  <IconFolderPlus size={13} className="shrink-0" />
+                  <span className="truncate">{t("layout.addProject")}</span>
+                </Menu.Item>
+              </div>
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+    </>
   );
 }
 
-/** Active-session worktree chip: fork icon + the worktree's display name
- *  (custom name if renamed, else directory basename), full path in the hover
- *  tooltip. Sits at the head of the right cluster, next to the merge-back
- *  button. Deliberately NEUTRAL (text-content-subtle): it's identity context,
- *  not a warning — the accent green beside it belongs to the merge-back
- *  button ("this session has work waiting to land"). Renders only while the
- *  ACTIVE session runs in a materialized worktree — local threads render
- *  nothing. Atomic selectors (primitive / stable ref) per the store's
- *  Object.is rule; the session may live in any list bucket. */
+/** Active-session worktree chip: fork icon + the worktree's display name. */
 function ActiveWorktreeChip() {
   const worktreePath = useSessionStore((s) => {
     if (!s.activeSessionId) return null;
@@ -414,9 +508,3 @@ function ActiveWorktreeChip() {
     </div>
   );
 }
-
-/** Editor column toggle removed (2026-11-10, titlebar space triage): the
- *  `</>` button was cut; editor visibility is owned by the tab strip (clicking
- *  a file/plan tab activates the editor column, closing them deactivates it).
- *  layout.hideEditor / showEditor / noOpenFiles keys remain in the dicts for
- *  future surfaces. */

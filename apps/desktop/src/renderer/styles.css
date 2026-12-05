@@ -3389,7 +3389,7 @@ html.sketch.dark body::after {
   height: 1.15em;
   margin-left: 3px;
   vertical-align: -0.15em;
-  background-color: var(--accent);
+  background-color: rgb(var(--accent));
   border-radius: 1.5px;
   animation: stream-caret-pulse 0.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
@@ -3403,4 +3403,101 @@ html.sketch.dark body::after {
   background: rgb(var(--surface));
   color: rgb(var(--content));
   border-bottom: 1.5px solid rgb(var(--accent));
+}
+
+/* ───────────── 中栏文件上下文条 & 编辑器覆层平滑进出 ─────────────
+ * CenterFileSubbar 在切到无打开文件的 Tab 时平滑收起（32px ↔ 0px），
+ * 内层固定 32px 随外框轻柔上收并先行淡出，避免硬卸载引发的 32px 垂直跳变；
+ * 编辑器覆层退场时保持 pointer-events: none 柔和淡出，底层目标对话立即可交互。
+ */
+.center-file-subbar-shell {
+  flex-shrink: 0;
+  height: 0;
+  overflow: hidden;
+  transition: height 180ms var(--chat-ease-out);
+}
+
+.center-file-subbar-shell[data-open="true"] {
+  height: 32px;
+  transition: height 200ms var(--chat-ease-out);
+}
+
+.center-file-subbar-inner {
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+  transition:
+    opacity 130ms ease,
+    transform 180ms var(--chat-ease-out);
+}
+
+.center-file-subbar-shell[data-open="true"] .center-file-subbar-inner {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+  transition:
+    opacity 180ms var(--chat-ease-out),
+    transform 200ms var(--chat-ease-out);
+}
+
+@starting-style {
+  .center-file-subbar-shell[data-open="true"] .center-file-subbar-inner {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.center-editor-layer {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 150ms var(--chat-ease-out),
+    transform 160ms var(--chat-ease-out);
+}
+
+@starting-style {
+  .center-editor-layer[data-state="open"] {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.center-editor-layer[data-state="closing"] {
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition:
+    opacity 140ms ease-out,
+    transform 150ms var(--chat-ease-out);
+}
+
+@keyframes ide-empty-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ide-empty-fade-in {
+  animation: ide-empty-fade-in 160ms var(--chat-ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .center-file-subbar-shell,
+  .center-file-subbar-shell[data-open="true"],
+  .center-file-subbar-inner,
+  .center-file-subbar-shell[data-open="true"] .center-file-subbar-inner,
+  .center-editor-layer,
+  .center-editor-layer[data-state="closing"] {
+    transition: none;
+    transform: none;
+  }
+
+  .ide-empty-fade-in {
+    animation: none;
+  }
 }

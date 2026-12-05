@@ -155,6 +155,12 @@ export const zh = {
   "layout.tabUnknownSession": "(未知会话)",
   "layout.closeTab": "关闭标签页",
   "layout.showAllTabs": "显示全部标签",
+  "layout.searchOpenSessions": "搜索已打开的会话…",
+  "layout.noMatchingSessions": "未找到匹配的会话",
+  "layout.backToChat": "返回当前对话",
+  "layout.projectCount": "{n} 个项目",
+  "layout.projectOpenSessions": "{n} 个会话",
+  "layout.moveFilesToSidebar": "移至右栏预览",
   "layout.tabFiles": "文件",
   "layout.tabGithub": "GitHub PR/议题",
   "layout.tabTerminal": "终端",
@@ -390,4 +396,11 @@ export const zh = {
   "layout.mobile.relayPublicUrl": "自定义 HTTPS 公共地址（可选）",
   "layout.mobile.relayPublicUrlPlaceholder": "例如：https://mcode.example.com",
   "layout.mobile.relayPublicUrlHint": "若你在 VPS 上用 Caddy / Nginx 反代到公网端口，填写 HTTPS 域名后二维码将自动使用安全链接（支持主屏幕 PWA 与剪贴板）。",
+
+  /* ── quit confirmation (close button while chat turns run) ── */
+  "layout.quitConfirmTitle": "退出 Mcode",
+  "layout.quitConfirmDesc": "{n} 个会话正在执行任务，退出会中断它们",
+  "layout.quitConfirmButton": "退出",
+  "layout.quitConfirmRemember": "记住选择，以后直接退出",
+  "layout.quitConfirmMore": "…等 {n} 个会话",
 } as const;

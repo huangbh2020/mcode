@@ -9,6 +9,40 @@ import { IPC } from "@contracts/ipc";
 
 let mainWindow: BrowserWindow | null = null;
 
+/* ── Quit interception (close button while chat turns are running) ──
+ *
+ * The native titlebar X goes straight to this process, so the interception
+ * lives here: when a probe says GUI chat turns are in flight, `close` is
+ * preventDefault'ed and the renderer is asked to show a confirm dialog. The
+ * probe is INJECTED (setQuitProbe) rather than imported — window.ts is
+ * imported by RuntimeManager (sendToRenderer), so importing RuntimeManager
+ * (or SettingRepo / updater) from here would close an import cycle.
+ *
+ * `quitConfirmed` is the escape hatch for the two quit paths that keep the
+ * window ALIVE until after `before-quit` finishes its first (preventDefault)
+ * pass: the second `app.quit()` re-entry then closes the live window and
+ * RE-FIRES `close`. Without the flag the interceptor would abort that close
+ * and the app could never quit. Both paths (renderer confirm RPC / native
+ * fallback, OOM give-up dialog) funnel through requestQuit(). */
+
+type QuitProbeResult = { count: number; titles: string[] };
+/** Return null to allow the close (nothing running / policy bypass / update
+ *  install); a result intercepts the close and prompts the renderer. */
+type QuitProbe = () => QuitProbeResult | null;
+let quitConfirmed = false;
+let quitProbe: QuitProbe | null = null;
+
+export function setQuitProbe(fn: QuitProbe | null): void {
+  quitProbe = fn;
+}
+
+/** Mark the quit as user-confirmed, then quit. Bypasses the close interceptor
+ *  (see the quitConfirmed note above) and the before-quit close re-fire. */
+export function requestQuit(): void {
+  quitConfirmed = true;
+  app.quit();
+}
+
 /** Background color matching the effective theme, so the first frame (before
  *  React mounts) doesn't flash the wrong color. Mirrors --surface in CSS
  *  (styles.css): light = #ffffff (sketch paper #fcfaf3), dark = #1a1d24
@@ -38,12 +72,12 @@ function overlayColors() {
   const dark = getEffectiveTheme() === "dark";
   const sketch = getThemeStylePreference() === "sketch";
   return {
-    // 同步通栏顶栏的 --surface 底色（亮 #ffffff / 暗方案4 #2a2e37 / 手绘浅 #fcfaf3 / 手绘深 #3b3126），
-    // 让 Windows 原生最小化/最大化/关闭按钮区域与工具栏融为一体，无色差。
-    color: dark ? (sketch ? "#3b3126" : "#2a2e37") : sketch ? "#fcfaf3" : "#ffffff",
+    // 同步方案 A 通栏顶栏的 --surface-muted 底色（亮 #f0f2f6 / 暗 #20232a / 手绘浅 #f6f2e7 / 手绘深 #332a20），
+    // 让 Windows 原生最小化/最大化/关闭按钮区域与雾灰顶栏融为一体，无色差。
+    color: dark ? (sketch ? "#332a20" : "#20232a") : sketch ? "#f6f2e7" : "#f0f2f6",
     symbolColor: dark ? (sketch ? "#aca089" : "#9ca3b2") : sketch ? "#8d8371" : "#71717a",
-    // 39px = h-10(40px) - 1px border-b，留出底部 1px 灰色分割线不被原生 overlay 遮盖。
-    height: 39,
+    // 与顶栏 h-10 (40px) 完全等高；方案 A 顶栏无底部 1px 分割线，可直接铺满 40px。
+    height: 40,
   };
 }
 
@@ -187,6 +221,49 @@ export function createMainWindow(): BrowserWindow {
     mainWindow = null;
   });
 
+  // Intercept the native close (titlebar X / Alt+F4 / taskbar Close) while GUI
+  // chat turns are running: ask the renderer to confirm instead of silently
+  // killing the in-flight turn (its CLI child dies with us). macOS is exempt —
+  // window-all-closed doesn't quit there, so closing the window never
+  // interrupts a turn. Renderer dead/crashed/loading → native fallback dialog,
+  // so the close can never wedge.
+  mainWindow.on("close", (e) => {
+    if (quitConfirmed) return;
+    if (process.platform === "darwin") return;
+    const win = mainWindow;
+    if (!win || win.isDestroyed()) return;
+    const probe = quitProbe?.() ?? null;
+    if (!probe) return;
+    e.preventDefault();
+    const wc = win.webContents;
+    if (!wc.isCrashed() && !wc.isLoading()) {
+      // Raise first so a minimized/hidden window doesn't swallow the dialog.
+      if (!win.isVisible()) win.show();
+      win.focus();
+      sendToRenderer(IPC.APP_QUIT_REQUEST, {
+        channel: IPC.APP_QUIT_REQUEST,
+        runningSessions: probe.count,
+        titles: probe.titles,
+      });
+      return;
+    }
+    const options: Electron.MessageBoxOptions = {
+      type: "warning",
+      title: "Mcode",
+      message: "会话正在运行 (Session still running)",
+      detail:
+        `${probe.count} 个会话正在执行任务,现在退出会中断。\n` +
+        `${probe.count} session(s) still running; quitting will interrupt them.`,
+      buttons: ["退出 (Quit)", "取消 (Cancel)"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    };
+    void dialog.showMessageBox(win, options).then(({ response }) => {
+      if (response === 0) requestQuit();
+    });
+  });
+
   // Forward renderer console messages to stderr so we can debug blank screens
   // without watching DevTools, AND persist them to main.log so they survive
   // even when launched from the Start Menu (no stderr sink). The renderer's
@@ -302,7 +379,10 @@ export function createMainWindow(): BrowserWindow {
         scheduleOomReload(1);
       } else {
         log.warn("quitting from OOM recovery dialog");
-        app.quit();
+        // requestQuit, not app.quit: the window is alive here, and the
+        // before-quit re-entry would re-fire close — which the quit
+        // interceptor must not trap (quitConfirmed flag).
+        requestQuit();
       }
     });
   }

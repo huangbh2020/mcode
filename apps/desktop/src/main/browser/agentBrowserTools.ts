@@ -514,7 +514,7 @@ export async function browserNavigate(
   // yank the user's current tab. We DON'T show() here either: the agent's
   // tools work on hidden views (offscreen CDP capture / synthetic input), and
   // the user opens the panel themselves when they want to watch.
-  BrowserManager.notifyAgentOpened(browserId, { device });
+  BrowserManager.notifyAgentOpened(browserId, { device, url, loading: true });
 
   const res = BrowserManager.loadUrl(browserId, url);
   if (!res.ok) return errorResult(res.error ?? "导航失败");

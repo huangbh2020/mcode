@@ -16,7 +16,7 @@ import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { Button, Input } from "@renderer/components/ui/index.js";
 import { OpenCodeBrandIcon } from "@renderer/lib/opencodeBrandIcon.js";
-import { IconRefresh, IconExternalLink, IconLogout } from "@tabler/icons-react";
+import { IconRefresh, IconExternalLink, IconLogout } from "@renderer/lib/icons.js";
 import type { OpenCodeIntegrationStatus } from "@contracts/ipc";
 
 const ZEN_AUTH_URL = "https://opencode.ai/auth";

@@ -294,6 +294,9 @@ const api = {
     /** Quit and install a downloaded update. */
     quitAndInstall: (() =>
       ipcRenderer.invoke(IPC.APP_QUIT_AND_INSTALL)) as RpcMap["app.quitAndInstall"],
+    /** Confirm quitting from the quit-confirm dialog (app:quitRequest). Main
+     *  sets its quit-confirmed flag and quits. */
+    confirmQuit: (() => ipcRenderer.invoke(IPC.APP_CONFIRM_QUIT)) as RpcMap["app.confirmQuit"],
   },
 
   /** Open a project root in the OS file manager. Main refuses any path that
@@ -1050,6 +1053,19 @@ const api = {
       ipcRenderer.on(IPC.VOICE_DOWNLOAD_PROGRESS, listener);
       return () => {
         ipcRenderer.off(IPC.VOICE_DOWNLOAD_PROGRESS, listener);
+      };
+    },
+    /** Fires when the user closes the window while GUI chat turns are still
+     *  running — main has intercepted the close and waits for
+     *  `app.confirmQuit` before quitting. The renderer shows the confirm
+     *  dialog. */
+    appQuitRequest(handler: (msg: Extract<MainToRendererMessage, { channel: "app:quitRequest" }>) => void): () => void {
+      const listener = (_e: unknown, msg: MainToRendererMessage) => {
+        if (msg.channel === IPC.APP_QUIT_REQUEST) handler(msg);
+      };
+      ipcRenderer.on(IPC.APP_QUIT_REQUEST, listener);
+      return () => {
+        ipcRenderer.off(IPC.APP_QUIT_REQUEST, listener);
       };
     },
   },

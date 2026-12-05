@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "@renderer/lib/api.js";
 import { cn } from "@renderer/lib/cn.js";
 import { useSessionStore, selectGitPanelSplitLayout } from "@renderer/stores/sessionStore.js";
@@ -6,10 +6,13 @@ import type { GitRepo } from "@contracts/ipc";
 import { GitRepoCard } from "./GitRepoCard.js";
 import { GitHistoryView } from "./GitHistoryView.js";
 import { WorktreeManagerPanel } from "./WorktreeManagerPanel.js";
-import { GitDiffPreviewPane } from "./GitDiffPreviewPane.js";
 import { Divider } from "@renderer/components/layout/Divider.js";
 import { IconGitBranch, IconGitCommit, IconGitFork, IconLoader2, IconRefresh } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+
+const GitDiffPreviewPane = lazy(() =>
+  import("./GitDiffPreviewPane.js").then((m) => ({ default: m.GitDiffPreviewPane })),
+);
 
 type GitSubTab = "changes" | "history" | "worktrees";
 
@@ -155,7 +158,15 @@ export function GitPanel() {
               className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-surface"
               style={{ flexGrow: 0, flexBasis: `${gitDiffSplitPct}%` }}
             >
-              <GitDiffPreviewPane />
+              <Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center text-content-subtle">
+                    <IconLoader2 size={16} className="animate-spin" />
+                  </div>
+                }
+              >
+                <GitDiffPreviewPane />
+              </Suspense>
             </div>
 
             {/* Draggable Divider */}

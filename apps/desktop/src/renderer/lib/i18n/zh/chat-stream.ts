@@ -413,6 +413,7 @@ export const zh = {
   // ── Mermaid 流程图渲染 ──
   "chatStream.mermaid.chart": "图表",
   "chatStream.mermaid.code": "源码",
+  "chatStream.mermaid.generating": "图表生成中…",
   "chatStream.mermaid.renderError": "图表语法解析失败",
   "chatStream.mermaid.fullscreen": "全屏查看",
   "chatStream.mermaid.clickToView": "点击全屏查看图表",

@@ -34,6 +34,10 @@ export const en = {
   "settings.general.languageDesc": "Switch the display language of the app. Applies immediately.",
   "settings.general.languageZh": "简体中文",
   "settings.general.languageEn": "English",
+  "settings.general.quitPolicy": "Close behavior",
+  "settings.general.quitPolicyDesc": "What the titlebar close button does when sessions are still running tasks.",
+  "settings.general.quitPolicyAsk": "Ask every time",
+  "settings.general.quitPolicyForce": "Quit directly",
 
   // ── VoicePanel ──
   "settings.voice.title": "Voice Input",

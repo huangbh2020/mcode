@@ -82,6 +82,47 @@ function walkTextFiles(dir: string): string[] {
   return out;
 }
 
+/**
+ * Rewrites `export { ... } from "@tabler/icons-react"` in `lib/icons.tsx` to
+ * direct per-icon `.mjs` re-exports during `vite serve` so dev mode doesn't
+ * pre-bundle and evaluate all ~5,000+ Tabler icons (5.7MB + 13MB map).
+ * Production builds keep the bare specifier so Rollup tree-shakes normally,
+ * and TypeScript keeps full icon-name checking against the package's `.d.ts`.
+ */
+function tablerPerIconDev(): Plugin {
+  return {
+    name: "mcode:tabler-per-icon-dev",
+    apply: "serve",
+    enforce: "pre",
+    transform(code, id) {
+      if (!/[\\/]src[\\/]renderer[\\/]lib[\\/]icons\.tsx$/.test(id)) return null;
+      let changed = false;
+      const out = code.replace(
+        /export\s*\{([^}]+)\}\s*from\s*["']@tabler\/icons-react["'];?/g,
+        (_match, body: string) => {
+          changed = true;
+          const stripped = body
+            .replace(/\/\*[\s\S]*?\*\//g, "")
+            .replace(/\/\/.*$/gm, "");
+          const lines: string[] = [];
+          for (const raw of stripped.split(",")) {
+            const spec = raw.trim();
+            if (!spec) continue;
+            const parts = spec.split(/\s+as\s+/);
+            const orig = parts[0].trim();
+            const exported = (parts[1] ?? parts[0]).trim();
+            lines.push(
+              `export { default as ${exported} } from "@tabler/icons-react/dist/esm/icons/${orig}.mjs";`,
+            );
+          }
+          return lines.join("\n");
+        },
+      );
+      return changed ? { code: out, map: null } : null;
+    },
+  };
+}
+
 /** Absolute path to the monaco-editor package root. Used to alias the worker
  *  entry imports so Vite's `?worker` resolver finds them on disk regardless
  *  of monaco-editor's package.json `exports` field (whose `./*.js` wildcard
@@ -192,9 +233,10 @@ export default defineConfig({
     // `?worker` import in renderer/lib/pdfjs.ts); its main build is a single
     // ESM file, so excluding costs nothing.
     optimizeDeps: {
-      exclude: ["monaco-editor", "pdfjs-dist"],
+      exclude: ["monaco-editor", "pdfjs-dist", "@tabler/icons-react"],
     },
     plugins: [
+      tablerPerIconDev(),
       react({
         babel: {
           plugins: [["babel-plugin-react-compiler", {}]],

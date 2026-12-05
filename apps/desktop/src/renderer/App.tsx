@@ -7,7 +7,7 @@ import { getSessionDragPayload, isSessionDrag } from "@renderer/lib/sessionDrag.
 import { ThreePaneLayout } from "./components/layout/ThreePaneLayout.js";
 import { Divider } from "./components/layout/Divider.js";
 import { Titlebar } from "./components/layout/Titlebar.js";
-import { UnifiedTabsBar } from "./components/layout/UnifiedTabsBar.js";
+import { CenterFileSubbar } from "./components/layout/UnifiedTabsBar.js";
 import { LeftBar } from "./components/layout/LeftBar.js";
 import { StreamSidebar } from "./components/layout/StreamSidebar.js";
 import {
@@ -18,25 +18,47 @@ import {
   AUTO_PEEK_IDLE_MS,
 } from "./components/layout/LeftPanelPeek.js";
 import { ChatPane } from "./components/chat/ChatPane.js";
-import { TerminalSessionPane } from "./components/chat/TerminalSessionPane.js";
 import { RightPanel } from "./components/layout/RightPanel.js";
-import { BottomTerminalBar } from "./components/layout/BottomTerminalBar.js";
-import { SettingsPage } from "./components/settings/SettingsPage.js";
-import { SchedPage } from "./components/automation/SchedPage.js";
-import { CommandPalette } from "./components/layout/CommandPalette.js";
-import { SearchDialog } from "./components/ide/SearchDialog.js";
 import { ModelConfigPrompt } from "./components/chat/ModelConfigPrompt.js";
 import { RuntimeUpdatePrompt } from "./components/settings/RuntimeUpdatePrompt.js";
-import { BrowserPanel } from "./components/browser/BrowserPanel.js";
 import { Toaster } from "./components/layout/Toaster.js";
 import { UpdateNotification } from "./components/layout/UpdateNotification.js";
 import { VoiceListeningOverlay } from "./components/layout/VoiceListeningOverlay.js";
+import { QuitConfirmDialog } from "./components/layout/QuitConfirmDialog.js";
+
+// Non-initial views, modals, and terminal surfaces — lazy-loaded so the
+// main window leaves its Suspense spinner as fast as possible.
+const TerminalSessionPane = lazy(() =>
+  import("./components/chat/TerminalSessionPane.js").then((m) => ({ default: m.TerminalSessionPane })),
+);
+const BottomTerminalBar = lazy(() =>
+  import("./components/layout/BottomTerminalBar.js").then((m) => ({ default: m.BottomTerminalBar })),
+);
+const SettingsPage = lazy(() =>
+  import("./components/settings/SettingsPage.js").then((m) => ({ default: m.SettingsPage })),
+);
+const SchedPage = lazy(() =>
+  import("./components/automation/SchedPage.js").then((m) => ({ default: m.SchedPage })),
+);
+const CommandPalette = lazy(() =>
+  import("./components/layout/CommandPalette.js").then((m) => ({ default: m.CommandPalette })),
+);
+const SearchDialog = lazy(() =>
+  import("./components/ide/SearchDialog.js").then((m) => ({ default: m.SearchDialog })),
+);
+const BrowserPanel = lazy(() =>
+  import("./components/browser/BrowserPanel.js").then((m) => ({ default: m.BrowserPanel })),
+);
 import { useClaudeEvents } from "./hooks/useClaudeEvents.js";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts.js";
 import { useMouseGestures } from "./hooks/useMouseGestures.js";
 import { useSuppressBrowserView } from "./hooks/useSuppressBrowserView.js";
 import { useSessionStore, selectSessionKind, browserContainerActive, splitColumnsForWidth } from "./stores/sessionStore.js";
-import type { BrowserDevicePreset } from "@contracts/ipc";
+import type {
+  BrowserConsoleErrorPayload,
+  BrowserDevicePreset,
+  BrowserLoadFailedPayload,
+} from "@contracts/ipc";
 import { api } from "./lib/api.js";
 import { useTheme } from "./lib/theme.js";
 import { useChatAppearance, useRightPanelAppearance, useThemeStyle } from "./lib/appearance.js";
@@ -134,9 +156,15 @@ export function App() {
   // (collapsed = full-width desktop, ignoring the agent's device).
   useEffect(() => {
     const off = api.on.browserEvent((msg) => {
+      const st = useSessionStore.getState();
       if (msg.type === "agentOpened") {
-        const p = (msg.payload as { url?: string; title?: string; device?: BrowserDevicePreset }) ?? {};
-        const st = useSessionStore.getState();
+        const p =
+          (msg.payload as {
+            url?: string;
+            title?: string;
+            loading?: boolean;
+            device?: BrowserDevicePreset;
+          }) ?? {};
         st.markAgentBrowsing(msg.browserId);
         const createdNew = st.adoptAgentBrowserTab(msg.browserId, p);
         // Only auto-open the device toolbar for a brand-new agent tab, so the
@@ -150,11 +178,61 @@ export function App() {
         return;
       }
       if (msg.type === "tabOpened") {
-        const st = useSessionStore.getState();
         if (browserContainerActive(st)) return; // active container consumes it
         const p = (msg.payload as { url?: string; title?: string }) ?? {};
         st.markAgentBrowsing(msg.browserId);
-        st.adoptAgentBrowserTab(msg.browserId, p);
+        st.adoptAgentBrowserTab(msg.browserId, { ...p, loading: true });
+        return;
+      }
+      // Keep store-backed tab metadata in sync globally so background
+      // navigations (e.g. agent browsing while the right panel is on files/git
+      // or before BrowserPanel commits a newly adopted tab) never leave a live
+      // view stuck with url="" and hidden behind BrowserStartPage.
+      if (msg.type === "navigation") {
+        const p =
+          (msg.payload as {
+            url?: string;
+            title?: string;
+            canGoBack?: boolean;
+            canGoForward?: boolean;
+          }) ?? {};
+        st.patchBrowserTab(msg.browserId, {
+          ...(typeof p.url === "string" ? { url: p.url } : {}),
+          ...(typeof p.title === "string" ? { title: p.title } : {}),
+          ...(typeof p.canGoBack === "boolean" ? { canGoBack: p.canGoBack } : {}),
+          ...(typeof p.canGoForward === "boolean" ? { canGoForward: p.canGoForward } : {}),
+          loadError: null,
+          crashed: false,
+        });
+      } else if (msg.type === "loading") {
+        const p = (msg.payload as { isLoading?: boolean }) ?? {};
+        if (typeof p.isLoading === "boolean") {
+          st.patchBrowserTab(msg.browserId, { loading: p.isLoading });
+        }
+      } else if (msg.type === "favicon") {
+        const p = (msg.payload as { favicon?: string }) ?? {};
+        if (typeof p.favicon === "string") {
+          st.patchBrowserTab(msg.browserId, { favicon: p.favicon });
+        }
+      } else if (msg.type === "loadFailed") {
+        const p = msg.payload as BrowserLoadFailedPayload;
+        if (p && typeof p.errorCode === "number") {
+          st.patchBrowserTab(msg.browserId, { loading: false, loadError: p });
+        }
+      } else if (msg.type === "crashed") {
+        st.patchBrowserTab(msg.browserId, { loading: false, pickMode: false, crashed: true });
+      } else if (msg.type === "pickExited") {
+        st.patchBrowserTab(msg.browserId, { pickMode: false });
+      } else if (msg.type === "consoleError") {
+        const p = msg.payload as BrowserConsoleErrorPayload;
+        if (p && typeof p.message === "string") {
+          st.appendBrowserConsoleError(msg.browserId, p);
+        }
+      } else if (msg.type === "zoomChanged") {
+        const p = (msg.payload as { factor?: number }) ?? {};
+        if (typeof p.factor === "number") {
+          st.patchBrowserTab(msg.browserId, { zoomFactor: p.factor });
+        }
       }
     });
     return off;
@@ -350,13 +428,17 @@ export function App() {
           settings views. The browser panel overlay mounts here too - it
           covers the workspace with a fixed inset overlay (z-40, below the
           z-50 dialogs so ConfirmDialog etc. still sit on top). */}
-      <CommandPalette />
-      <SearchDialog />
+      <Suspense fallback={null}>
+        <CommandPalette />
+        <SearchDialog />
+      </Suspense>
       {/* Send-time "尚未配置模型" guard (sendPrompt opens it when the active
           provider has no model configured). Root-mounted so it overlays both
           workspace and settings views. */}
       <ModelConfigPrompt />
-      <BrowserPanel mode="overlay" />
+      <Suspense fallback={null}>
+        <BrowserPanel mode="overlay" />
+      </Suspense>
       {/* Wide-mode plan dialog - mounts over the wide 3:7 workspace (fixed
           overlay below the titlebar) when a plan tab is open. Mounted here
           beside the browser overlay so it covers both the chat and right
@@ -476,7 +558,9 @@ export function App() {
             onRightPeekMouseLeave={scheduleRightPeekClose}
             bottomTerminal={
               terminalPosition === "bottom" ? (
-                <BottomTerminalBar active={bottomTerminalOpen} />
+                <Suspense fallback={null}>
+                  <BottomTerminalBar active={bottomTerminalOpen} />
+                </Suspense>
               ) : undefined
             }
             bottomTerminalOpen={terminalPosition === "bottom" && bottomTerminalOpen}
@@ -513,7 +597,9 @@ export function App() {
           */}
           {settingsOpen && (
             <div className="settings-root absolute inset-0 z-30 flex gap-[3px] bg-surface-muted">
-              <SettingsPage />
+              <Suspense fallback={null}>
+                <SettingsPage />
+              </Suspense>
             </div>
           )}
           {/* 定时任务查看页(只读) — same full-bleed overlay form as the
@@ -523,7 +609,9 @@ export function App() {
               actions, so at most one of the two overlays is ever mounted. */}
           {schedPageOpen && (
             <div className="absolute inset-0 z-30 flex bg-surface-muted">
-              <SchedPage />
+              <Suspense fallback={null}>
+                <SchedPage />
+              </Suspense>
             </div>
           )}
       </div>
@@ -543,6 +631,9 @@ export function App() {
       {/* Global voice-dictation indicator - floats top-center while any
           composer is listening. Renders null when idle. */}
       <VoiceListeningOverlay />
+      {/* Quit confirmation when the close button lands while chat turns are
+          running. Hidden until main pushes app:quitRequest. */}
+      <QuitConfirmDialog />
     </div>
   );
 }
@@ -623,7 +714,11 @@ function SessionSurface({
 }) {
   const kind = useSessionStore((s) => selectSessionKind(s, sessionId));
   if (kind === "terminal") {
-    return <TerminalSessionPane sessionId={sessionId} isActive={isActive} />;
+    return (
+      <Suspense fallback={null}>
+        <TerminalSessionPane sessionId={sessionId} isActive={isActive} />
+      </Suspense>
+    );
   }
   // A BACKGROUND tab keeps its ChatPane mounted (scroll position, live
   // stream, draft) but drops the composer: a Tiptap instance is the single
@@ -657,17 +752,38 @@ function SessionSurface({
  *  is a SIBLING of the pane host, so the hide never remounts the ChatPanes
  *  below. Monaco therefore survives the wide toggle and re-shows instantly
  *  on exit. */
+/** Frozen snapshot of the outgoing editor surface so closing/switching tabs can
+ *  fade the editor away intact without flashing "no project path" on frame 0. */
+interface EditorExitSnapshot {
+  filePath: string | null;
+  projectPath: string | null;
+  planText: string | null;
+  planTabActive: boolean;
+  planSessionId: string | null;
+  planApprovalPending: boolean;
+}
+
+/** Fallback unmount delay (ms) slightly above the 150ms CSS exit transition. */
+const EDITOR_EXIT_FALLBACK_MS = 190;
+
 function UnifiedTabbedPane({ wide }: { wide: boolean }) {
   // The active file is scoped to the active project - switching projects
   // swaps to that project's open files (or hides the editor if none).
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
+  const projects = useSessionStore((s) => s.projects);
   const activeFile = useSessionStore((s) =>
     activeProjectId ? s.ideActiveFileByProject[activeProjectId] ?? null : null,
   );
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const openTabs = useSessionStore((s) => s.openTabs);
+  const planText = useSessionStore(
+    (s) => (activeSessionId ? s.planDrawerPlanBySession[activeSessionId] ?? null : null),
+  );
   const planTabActive = useSessionStore(
     (s) => (activeSessionId ? s.planTabActiveBySession[activeSessionId] ?? false : false),
+  );
+  const planApprovalPending = useSessionStore(
+    (s) => (activeSessionId ? !!s.pendingPlanApprovalBySession[activeSessionId] : false),
   );
   const centerTabFocus = useSessionStore((s) => s.centerTabFocus);
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
@@ -687,6 +803,10 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
     return null;
   })();
   const activeGroup = activeTabId ? splitGroupsBySession[activeTabId] : undefined;
+  const activeProjectPath = useMemo(() => {
+    if (!activeProjectId) return null;
+    return projects.find((p) => p.id === activeProjectId)?.path ?? null;
+  }, [activeProjectId, projects]);
   // The editor owns the content area only while focused AND it has content.
   // In `tabs` displayMode with `sidebar` placement, file preview lives in the
   // right sidebar's dual-column preview, so the center pane keeps the chat view.
@@ -700,6 +820,70 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
   // wide-mode surface, matching isSessionChatOnScreen's wide semantics.
   const editorMounted = showEditor && !(wide && !activeFile);
   const editorVisible = showEditor && !wide;
+
+  // Keep the outgoing editor mounted IN PLACE for ~150ms while fading out above
+  // the newly-revealed chat pane (pointer-events: none so chat is immediately
+  // interactive). `editorKeepAlive` stays true while the editor is visible so
+  // frame 0 of closing never unmounts/remounts Monaco before the fade starts.
+  // Entering wide mode stays keep-alive hidden with no exit fade.
+  const [editorKeepAlive, setEditorKeepAlive] = useState(editorVisible);
+  const [editorSnapshot, setEditorSnapshot] = useState<EditorExitSnapshot | null>(() =>
+    editorVisible
+      ? {
+          filePath: activeFile,
+          projectPath: activeProjectPath,
+          planText,
+          planTabActive,
+          planSessionId: activeSessionId,
+          planApprovalPending,
+        }
+      : null,
+  );
+
+  useEffect(() => {
+    if (!editorVisible) return;
+    setEditorKeepAlive(true);
+    setEditorSnapshot((prev) =>
+      prev &&
+      prev.filePath === activeFile &&
+      prev.projectPath === activeProjectPath &&
+      prev.planText === planText &&
+      prev.planTabActive === planTabActive &&
+      prev.planSessionId === activeSessionId &&
+      prev.planApprovalPending === planApprovalPending
+        ? prev
+        : {
+            filePath: activeFile,
+            projectPath: activeProjectPath,
+            planText,
+            planTabActive,
+            planSessionId: activeSessionId,
+            planApprovalPending,
+          },
+    );
+  }, [
+    editorVisible,
+    activeFile,
+    activeProjectPath,
+    planText,
+    planTabActive,
+    activeSessionId,
+    planApprovalPending,
+  ]);
+
+  useEffect(() => {
+    if (editorVisible || !editorKeepAlive) return;
+    if (wide || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      setEditorKeepAlive(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setEditorKeepAlive(false), EDITOR_EXIT_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [editorVisible, editorKeepAlive, wide]);
+
+  const isEditorClosing = !editorVisible && editorKeepAlive && !wide && editorSnapshot !== null;
+  const renderEditorLayer = editorMounted || isEditorClosing;
+
   // `&& !editorVisible`: when the user opens a FILE from inside a split pane
   // (turn-files card, chat link…), the center editor takes over — the grid
   // yields (it lives in the hidden keep-alive container) so the file is
@@ -710,10 +894,8 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* 方案 4：会话/文件标签栏内嵌在中间面板顶部。h-10 + flushLeft 还原首 Tab 贴左无左反圆角及底边融合效果。 */}
-      <div className="flex h-10 shrink-0 items-stretch border-b border-edge bg-surface-muted/75">
-        <UnifiedTabsBar flushLeft />
-      </div>
+      {/* 方案 A：会话 Tab 已迁入顶部通栏；中栏仅在打开中间代码文件或 Plan 时按需浮现 32px 轻量上下文条，纯对话零占高。 */}
+      <CenterFileSubbar />
       {/* Split drag-in host: dropping a sidebar session below the tab bar
           splits the CURRENTLY OPEN tab in place (per-tab group) — the
           dragged session never becomes a tab. Only the content area is a
@@ -755,25 +937,39 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
               </div>
             );
           })}
-          {editorMounted && (
-            <div
-              className={cn(
-                "absolute inset-0 flex min-h-0 flex-col",
-                !editorVisible && "hidden",
-              )}
-            >
-              {/* hideTabsBar: the titlebar's unified strip already shows the
-                  file tabs — a second OpenTabsBar would duplicate them. In
-                  wide mode the strip hides file tabs entirely (widePanelOpen
-                  gate in UnifiedTabsBar). */}
-              <EditorColumn filePath={activeFile} hideTabsBar />
-            </div>
-          )}
         </div>
         {/* The active tab's split grid (per-tab group). */}
         {showSplitGrid && (
           <div className="absolute inset-0 flex min-h-0 flex-col">
             <SplitChatArea sessionIds={activeGroup} />
+          </div>
+        )}
+        {/* Editor surface — sibling of both chat containers so fading out works
+            identically over single chat and split grids without remounting any
+            ChatPane underneath. */}
+        {renderEditorLayer && (
+          <div
+            data-state={isEditorClosing ? "closing" : "open"}
+            inert={isEditorClosing || undefined}
+            onTransitionEnd={(e) => {
+              if (e.target === e.currentTarget && e.propertyName === "opacity" && isEditorClosing) {
+                setEditorKeepAlive(false);
+              }
+            }}
+            className={cn(
+              "center-editor-layer absolute inset-0 z-10 flex min-h-0 flex-col bg-surface",
+              !editorVisible && !isEditorClosing && "hidden",
+            )}
+          >
+            {/* hideTabsBar: the titlebar's unified strip already shows the
+                file tabs — a second OpenTabsBar would duplicate them. In
+                wide mode the strip hides file tabs entirely (widePanelOpen
+                gate in UnifiedTabsBar). */}
+            <EditorColumn
+              filePath={isEditorClosing ? editorSnapshot.filePath : activeFile}
+              frozen={isEditorClosing ? editorSnapshot : undefined}
+              hideTabsBar
+            />
           </div>
         )}
       </SplitDropHost>
@@ -923,7 +1119,9 @@ function SplitPaneCell({
             <SpinnerIcon size={16} className="animate-spin text-content-subtle" />
           </div>
         ) : kind === "terminal" ? (
-          <TerminalSessionPane sessionId={sessionId} isActive={focused} />
+          <Suspense fallback={null}>
+            <TerminalSessionPane sessionId={sessionId} isActive={focused} />
+          </Suspense>
         ) : (
           <ChatPane
             sessionId={sessionId}
@@ -1153,9 +1351,14 @@ function WidePlanDialog() {
 function EditorColumn({
   filePath,
   hideTabsBar = false,
+  frozen,
 }: {
   filePath: string | null;
   hideTabsBar?: boolean;
+  /** Optional frozen snapshot used exclusively while the editor surface is
+   *  fading out, keeping the outgoing file/plan mounted intact across a
+   *  cross-project or cross-session tab switch. */
+  frozen?: EditorExitSnapshot;
 }) {
   const { t } = useI18n();
   const editorMode = useSessionStore((s) => s.ideEditorMode);
@@ -1179,12 +1382,17 @@ function EditorColumn({
   );
   const closePlanDrawer = useSessionStore((s) => s.closePlanDrawer);
 
-  const showPlan = planTabActive && !!planText;
+  const effectivePlanText = frozen ? frozen.planText : planText;
+  const effectivePlanTabActive = frozen ? frozen.planTabActive : planTabActive;
+  const effectivePlanSessionId = frozen ? frozen.planSessionId : activeSessionId;
+  const effectivePlanApprovalPending = frozen ? frozen.planApprovalPending : planApprovalPending;
+  const showPlan = effectivePlanTabActive && !!effectivePlanText && !!effectivePlanSessionId;
 
-  const projectPath = useMemo(() => {
+  const liveProjectPath = useMemo(() => {
     if (!activeProjectId) return null;
     return projects.find((p) => p.id === activeProjectId)?.path ?? null;
   }, [activeProjectId, projects]);
+  const projectPath = frozen ? frozen.projectPath : liveProjectPath;
 
   return (
     <>
@@ -1199,10 +1407,10 @@ function EditorColumn({
             }
           >
             <PlanViewer
-              plan={planText!}
-              sessionId={activeSessionId!}
-              isApprovalPending={planApprovalPending}
-              onClose={() => activeSessionId && closePlanDrawer(activeSessionId)}
+              plan={effectivePlanText!}
+              sessionId={effectivePlanSessionId!}
+              isApprovalPending={effectivePlanApprovalPending}
+              onClose={() => effectivePlanSessionId && closePlanDrawer(effectivePlanSessionId)}
             />
           </Suspense>
         ) : filePath && projectPath ? (

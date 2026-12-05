@@ -25,9 +25,7 @@ import {
   type BrowserHistoryEntry,
   type BrowserAuthRequest,
   type BrowserDownloadProgress,
-  type BrowserConsoleErrorPayload,
   type BrowserFindResultPayload,
-  type BrowserLoadFailedPayload,
   type BrowserShortcutAction,
 } from "@contracts/ipc";
 import { IconAlertTriangle, IconRefresh, IconTarget, IconX } from "@renderer/lib/icons.js";
@@ -97,7 +95,6 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
   const addTab = useSessionStore((s) => s.addBrowserTab);
   const patchTabInStore = useSessionStore((s) => s.patchBrowserTab);
   const patchTabById = useSessionStore((s) => s.patchBrowserTabById);
-  const appendConsoleError = useSessionStore((s) => s.appendBrowserConsoleError);
   const clearConsoleErrors = useSessionStore((s) => s.clearBrowserConsoleErrors);
   const downloads = useSessionStore((s) => s.browserDownloads);
   const upsertDownload = useSessionStore((s) => s.upsertBrowserDownload);
@@ -542,7 +539,14 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
   }, [isActive, activeTab, ensureTabView, showActiveView]);
 
   // Show/hide the active tab's native view based on shouldShowNativeView.
+  const prevShownBrowserIdRef = useRef<string | null>(null);
+  const activeBrowserId = activeTab?.browserId || null;
   useEffect(() => {
+    const prevBrowserId = prevShownBrowserIdRef.current;
+    if (prevBrowserId && prevBrowserId !== activeBrowserId) {
+      void api.browser.hide({ browserId: prevBrowserId });
+      prevShownBrowserIdRef.current = null;
+    }
     if (!shouldShowNativeView) {
       setBrowserStageRect(null);
       if (!isActive) void api.browser.setSuppressed({ suppressed: false });
@@ -556,12 +560,14 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
         }
         void api.browser.hide({ browserId: tab.browserId });
       }
+      prevShownBrowserIdRef.current = null;
       return;
     }
     if (!menuFrozenRef.current) {
+      prevShownBrowserIdRef.current = activeBrowserId;
       showActiveView();
     }
-  }, [shouldShowNativeView, isActive, activeTabId, showActiveView, patchTabInStore]);
+  }, [shouldShowNativeView, isActive, activeTabId, activeBrowserId, showActiveView, patchTabInStore]);
 
   // Smooth freeze while dragging the right-panel resize divider so the OS
   // WebContentsView never jitters or steals pointer events mid-drag.
@@ -1296,43 +1302,14 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
         adoptWindowOpenTab(msg.browserId, p);
         return;
       }
-      const tab = tabsRef.current.find((item) => item.browserId === msg.browserId);
+      const tab = useSessionStore
+        .getState()
+        .browserTabs.find((item) => item.browserId === msg.browserId);
       if (!tab) return;
       if (msg.type === "navigation") {
+        // Tab metadata itself is updated globally in App.tsx so background
+        // tabs stay in sync; here we only refresh the active panel's history.
         refreshHistory();
-        const p = msg.payload as {
-          url?: string;
-          title?: string;
-          canGoBack?: boolean;
-          canGoForward?: boolean;
-        };
-        patchTabInStore(msg.browserId, {
-          ...(typeof p.url === "string" ? { url: p.url } : {}),
-          ...(typeof p.title === "string" ? { title: p.title } : {}),
-          ...(typeof p.canGoBack === "boolean" ? { canGoBack: p.canGoBack } : {}),
-          ...(typeof p.canGoForward === "boolean" ? { canGoForward: p.canGoForward } : {}),
-          loadError: null,
-          crashed: false,
-        });
-      } else if (msg.type === "loading") {
-        const p = msg.payload as { isLoading?: boolean };
-        if (typeof p.isLoading === "boolean") {
-          patchTabInStore(msg.browserId, { loading: p.isLoading });
-        }
-      } else if (msg.type === "favicon") {
-        const p = msg.payload as { favicon?: string };
-        if (typeof p.favicon === "string") {
-          patchTabInStore(msg.browserId, { favicon: p.favicon });
-        }
-      } else if (msg.type === "loadFailed") {
-        const p = msg.payload as BrowserLoadFailedPayload;
-        if (p && typeof p.errorCode === "number") {
-          patchTabInStore(msg.browserId, { loading: false, loadError: p });
-        }
-      } else if (msg.type === "crashed") {
-        patchTabInStore(msg.browserId, { loading: false, pickMode: false, crashed: true });
-      } else if (msg.type === "pickExited") {
-        patchTabInStore(msg.browserId, { pickMode: false });
       } else if (msg.type === "pickResult") {
         const el = msg.payload as PickedElement;
         if (el && typeof el.selector === "string") {
@@ -1350,16 +1327,6 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
           setFindActiveMatch(p.activeMatchOrdinal ?? 0);
           setFindTotalMatches(p.matches ?? 0);
         }
-      } else if (msg.type === "consoleError") {
-        const p = msg.payload as BrowserConsoleErrorPayload;
-        if (p && typeof p.message === "string") {
-          appendConsoleError(msg.browserId, p);
-        }
-      } else if (msg.type === "zoomChanged") {
-        const p = msg.payload as { factor?: number };
-        if (typeof p.factor === "number") {
-          patchTabInStore(msg.browserId, { zoomFactor: p.factor });
-        }
       } else if (msg.type === "shortcut") {
         const p = msg.payload as { action?: BrowserShortcutAction };
         if (p?.action && tab.id === activeTabIdRef.current) {
@@ -1376,9 +1343,7 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
     removeDownload,
     adoptWindowOpenTab,
     refreshHistory,
-    patchTabInStore,
     enqueueChatElement,
-    appendConsoleError,
     dispatchShortcut,
   ]);
 

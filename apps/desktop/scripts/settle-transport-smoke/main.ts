@@ -76,9 +76,10 @@ interface Harness {
     };
     exportCarryover(): AdapterCarryover;
   };
+  abort?: AbortController;
 }
 
-function makeHarness(project: string, carryover?: AdapterCarryover): Harness {
+function makeHarness(project: string, carryover?: AdapterCarryover, abort?: AbortController): Harness {
   const events: RuntimeEvent[] = [];
   const logicalEnds: string[] = [];
   let feedCloses = 0;
@@ -94,7 +95,7 @@ function makeHarness(project: string, carryover?: AdapterCarryover): Harness {
     false,
     project,
     new FileSnapshot("sess-smoke"),
-    null,
+    abort?.signal ?? null,
     null,
     [],
     undefined,
@@ -116,6 +117,7 @@ function makeHarness(project: string, carryover?: AdapterCarryover): Harness {
     logicalEnds,
     feedCloseCount: () => feedCloses,
     internals,
+    abort,
   };
 }
 
@@ -277,14 +279,26 @@ async function main(): Promise<void> {
       check("carryover: roster flushed to the renderer", updates.length >= 1, updates.length);
     }
 
-    // ── 6. flushFinal backstop: crash with no result → interrupted + hook ──
+    // ── 6. flushFinal backstop: crash with no result → error/interrupted + hook ──
+    // 2026-12-04: the no-result fallback is abort-aware. A non-abort stream
+    // end (CLI died, feed closed early) emits "error" — labeling it
+    // "interrupted" made the renderer's stop-race guard DROP the terminal
+    // event (no sentinel set), pinning the session busy forever and leaving a
+    // phantom open turnMeta that broke every later turn's grouping after a
+    // reload. Only a real abort keeps "interrupted".
     {
       const h = makeHarness(project);
       await h.adapter.flushFinal();
       const done = h.events.filter((e): e is Extract<RuntimeEvent, { type: "turn.done" }> => e.type === "turn.done");
       check("backstop: no-result close emits turn.done", done.length === 1, done);
-      check("backstop: reason interrupted", done[0]?.reason === "interrupted", done[0]);
+      check("backstop: non-abort close → reason error", done[0]?.reason === "error", done[0]);
       check("backstop: logical-end hook fired", h.logicalEnds.length === 1, h.logicalEnds);
+
+      const hAbort = makeHarness(project, undefined, new AbortController());
+      hAbort.abort.abort();
+      await hAbort.adapter.flushFinal();
+      const doneAbort = hAbort.events.filter((e): e is Extract<RuntimeEvent, { type: "turn.done" }> => e.type === "turn.done");
+      check("backstop: abort close → reason interrupted", doneAbort[0]?.reason === "interrupted", doneAbort);
     }
 
     // ── 7. The full persisted-report flow: task settles INSIDE the patience

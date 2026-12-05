@@ -1,4 +1,4 @@
-import { memo, useState, useEffect, useRef, useLayoutEffect } from "react";
+import { memo, useState, useEffect, useRef } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { Dialog } from "@renderer/components/ui/dialog.js";
@@ -14,6 +14,7 @@ import {
 
 let mermaidPromise: Promise<typeof import("mermaid")["default"]> | null = null;
 let mermaidIdCounter = 0;
+let mermaidInitTheme: "dark" | "default" | null = null;
 
 /** Collapsed height of a mermaid block before the user clicks 展开. */
 const MERMAID_COLLAPSE_MAX_PX = 400;
@@ -22,11 +23,14 @@ function ensureMermaid() {
   if (!mermaidPromise) {
     mermaidPromise = import("mermaid").then((mod) => {
       const mermaid = mod.default;
+      const theme = isDarkMode() ? "dark" : "default";
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: "strict",
+        theme,
         fontFamily: "inherit",
       });
+      mermaidInitTheme = theme;
       return mermaid;
     });
   }
@@ -72,18 +76,23 @@ function CopyBtn({ text }: { text: string }) {
 export interface MermaidBlockProps {
   rawCode: string;
   className?: string;
+  /** True while the enclosing markdown chunk is still streaming. Defers
+   *  `mermaid.render()` and displays the raw source smoothly so partial
+   *  syntax never flashes parse errors or spins the main thread at 60 Hz. */
+  streaming?: boolean;
   renderCodeFallback?: (code: string) => React.ReactNode;
 }
 
 export const MermaidBlock = memo(function MermaidBlock({
   rawCode,
+  streaming = false,
   renderCodeFallback,
 }: MermaidBlockProps) {
   const { t } = useI18n();
   const [viewMode, setViewMode] = useState<"chart" | "code">("chart");
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(!streaming);
 
   // Fullscreen lightbox dialog state
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -92,9 +101,16 @@ export const MermaidBlock = memo(function MermaidBlock({
   const [expanded, setExpanded] = useState(false);
   const [clippable, setClippable] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const contentWrapRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (streaming) {
+      setLoading(false);
+      setError(null);
+      return;
+    }
+
     let cancelled = false;
     const cleanCode = rawCode.trim();
 
@@ -115,13 +131,16 @@ export const MermaidBlock = memo(function MermaidBlock({
         const mermaid = await ensureMermaid();
         if (cancelled) return;
 
-        const dark = isDarkMode();
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: "strict",
-          theme: dark ? "dark" : "default",
-          fontFamily: "inherit",
-        });
+        const nextTheme = isDarkMode() ? "dark" : "default";
+        if (mermaidInitTheme !== nextTheme) {
+          mermaid.initialize({
+            startOnLoad: false,
+            securityLevel: "strict",
+            theme: nextTheme,
+            fontFamily: "inherit",
+          });
+          mermaidInitTheme = nextTheme;
+        }
 
         const result = await mermaid.render(renderId, cleanCode);
         if (!cancelled) {
@@ -145,16 +164,40 @@ export const MermaidBlock = memo(function MermaidBlock({
     return () => {
       cancelled = true;
     };
-  }, [rawCode]);
+  }, [rawCode, streaming]);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const el = bodyRef.current;
-    if (!el || expanded) return;
-    setClippable(el.scrollHeight > el.clientHeight + 1);
-  }, [rawCode, svg, loading, viewMode, expanded]);
+    const inner = contentWrapRef.current;
+    if (!el || !inner || expanded) return;
+    let rafId: number | null = null;
+    const measure = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        const box = bodyRef.current;
+        if (!box) return;
+        const next = box.scrollHeight > box.clientHeight + 1;
+        setClippable((prev) => (prev === next ? prev : next));
+      });
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+      };
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(inner);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [expanded, viewMode, streaming]);
 
-  const hasError = !!error;
-  const showCode = viewMode === "code" || (hasError && viewMode === "chart");
+  const hasError = !streaming && !!error;
+  const showCode = streaming || viewMode === "code" || (hasError && viewMode === "chart");
 
   return (
     <div className="my-[var(--chat-md-gap-md)] overflow-hidden rounded-lg border border-edge/80 bg-surface-card shadow-[var(--shadow-card)]">
@@ -162,36 +205,43 @@ export const MermaidBlock = memo(function MermaidBlock({
       <div className="flex items-center justify-between gap-2 border-b border-edge/70 bg-surface-card-header px-2 py-1 text-content-subtle [font-size:var(--chat-fs-xxs)]">
         <div className="flex items-center gap-2">
           <span className="font-mono font-medium text-content-muted">mermaid</span>
-          <div className="flex items-center rounded border border-edge/40 bg-surface/50 p-0.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => setViewMode("chart")}
-              className={cn(
-                "rounded px-1.5 py-0.5 transition-colors",
-                viewMode === "chart"
-                  ? "bg-surface text-content font-medium shadow-xs"
-                  : "text-content-subtle hover:text-content-muted",
-              )}
-            >
-              {t("chatStream.mermaid.chart")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("code")}
-              className={cn(
-                "rounded px-1.5 py-0.5 transition-colors",
-                viewMode === "code"
-                  ? "bg-surface text-content font-medium shadow-xs"
-                  : "text-content-subtle hover:text-content-muted",
-              )}
-            >
-              {t("chatStream.mermaid.code")}
-            </button>
-          </div>
+          {streaming ? (
+            <span className="inline-flex items-center gap-1 text-[11px] text-content-subtle">
+              <IconLoader2 size={11} className="animate-spin text-accent" />
+              <span>{t("chatStream.mermaid.generating")}</span>
+            </span>
+          ) : (
+            <div className="flex items-center rounded border border-edge/40 bg-surface/50 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setViewMode("chart")}
+                className={cn(
+                  "rounded px-1.5 py-0.5 transition-colors",
+                  viewMode === "chart"
+                    ? "bg-surface text-content font-medium shadow-xs"
+                    : "text-content-subtle hover:text-content-muted",
+                )}
+              >
+                {t("chatStream.mermaid.chart")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("code")}
+                className={cn(
+                  "rounded px-1.5 py-0.5 transition-colors",
+                  viewMode === "code"
+                    ? "bg-surface text-content font-medium shadow-xs"
+                    : "text-content-subtle hover:text-content-muted",
+                )}
+              >
+                {t("chatStream.mermaid.code")}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1">
-          {viewMode === "chart" && svg && !loading && (
+          {!streaming && viewMode === "chart" && svg && !loading && (
             <button
               type="button"
               onClick={() => setLightboxOpen(true)}
@@ -222,6 +272,7 @@ export const MermaidBlock = memo(function MermaidBlock({
           className="overflow-auto"
           style={{ maxHeight: expanded ? undefined : MERMAID_COLLAPSE_MAX_PX }}
         >
+          <div ref={contentWrapRef}>
           {showCode ? (
             <div>
               {hasError && viewMode === "chart" && (
@@ -261,6 +312,7 @@ export const MermaidBlock = memo(function MermaidBlock({
               )}
             </div>
           )}
+          </div>
         </div>
 
         {clippable && !expanded && (

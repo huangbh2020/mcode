@@ -161,7 +161,21 @@ export function initFoucGuard(): void {
  * recipes, the handwriting font stack and the icon wobble filter all live
  * there. Also refreshed into the localStorage cache the FOUC guard reads.
  */
+let sketchFontsLoaded = false;
+
+/** Lazily load the LXGW WenKai handwriting CSS only when sketch mode is active,
+ *  keeping classic mode's first paint free of ~1,700+ @font-face rules. */
+function ensureSketchFonts(): void {
+  if (sketchFontsLoaded) return;
+  sketchFontsLoaded = true;
+  void Promise.all([
+    import("lxgw-wenkai-webfont/lxgwwenkai-regular.css"),
+    import("lxgw-wenkai-webfont/lxgwwenkai-bold.css"),
+  ]);
+}
+
 export function applyThemeStyle(style: ThemeStyle): void {
+  if (style === "sketch") ensureSketchFonts();
   document.documentElement.classList.toggle("sketch", style === "sketch");
   try {
     localStorage.setItem(THEME_STYLE_CACHE_KEY, style);

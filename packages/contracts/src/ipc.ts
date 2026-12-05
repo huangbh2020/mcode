@@ -1694,6 +1694,14 @@ export const GetManySettingsSchema = z.object({ keys: z.array(z.string()) });
 export type GetManySettingsInput = z.infer<typeof GetManySettingsSchema>;
 export type GetManySettingsResult = Record<string, string | null>;
 
+/** Close-button behavior when GUI chat turns are running. `"ask"` (default)
+ *  intercepts the window close and shows a confirm dialog in the renderer;
+ *  `"force"` quits directly. Read by the main process at close time — the
+ *  renderer only mirrors it in the settings UI. */
+export const QUIT_POLICY_SETTING_KEY = "app.quitPolicy";
+export const QuitPolicySchema = z.enum(["ask", "force"]);
+export type QuitPolicy = z.infer<typeof QuitPolicySchema>;
+
 /* ── Voice input ── */
 
 /**
@@ -4507,6 +4515,17 @@ export interface AutomationEventMessage {
   automationId: string | null;
 }
 
+/** Pushed when the user closes the window while GUI chat turns (kind chat/side)
+ *  are still running. Main has already preventDefault'ed the close and waits
+ *  for the renderer's `app.confirmQuit` before proceeding. */
+export interface AppQuitRequestMessage {
+  channel: "app:quitRequest";
+  /** Number of chat-family sessions with a turn in flight. */
+  runningSessions: number;
+  /** Up to 3 session titles for the confirm dialog body. */
+  titles: string[];
+}
+
 export type MainToRendererMessage =
   | ClaudeEventMessage
   | SessionTitleUpdatedMessage
@@ -4525,7 +4544,8 @@ export type MainToRendererMessage =
   | VoiceDownloadProgressMessage
   | RuntimeEventMessage
   | OrchestratorEventMessage
-  | AutomationEventMessage;
+  | AutomationEventMessage
+  | AppQuitRequestMessage;
 
 /* ── Integrated terminal (xterm.js + node-pty) ──
  *  PTY processes live in main. Renderer only sees opaque terminalIds and
@@ -5822,6 +5842,9 @@ export interface RpcMap {
   /** Quit the app and install the downloaded update (called after
    *  `update:downloaded`). */
   "app.quitAndInstall": () => Promise<void>;
+  /** Renderer confirmed quitting (quit-confirm dialog). Main sets its
+   *  quit-confirmed flag — which lets the close interceptor pass — and quits. */
+  "app.confirmQuit": () => Promise<void>;
   /** Open a path in the OS file manager. Main refuses any path that isn't a
    *  known project root, so this can't be used to open arbitrary locations. */
   "shell.openPath": (input: OpenPathInput) => Promise<void>;
@@ -6362,6 +6385,10 @@ export const IPC = {
   APP_CHECK_FOR_UPDATES: "app:checkForUpdates",
   APP_DOWNLOAD_UPDATE: "app:downloadUpdate",
   APP_QUIT_AND_INSTALL: "app:quitAndInstall",
+  // Quit interception: main pushes this when the user closes the window while
+  // chat turns are running; renderer answers with app.confirmQuit.
+  APP_QUIT_REQUEST: "app:quitRequest",
+  APP_CONFIRM_QUIT: "app:confirmQuit",
   // Open a project root in the OS file manager (main refuses non-project paths)
   SHELL_OPEN_PATH: "shell:openPath",
   // Reveal a file/dir inside a project root in the OS file manager (selects it)

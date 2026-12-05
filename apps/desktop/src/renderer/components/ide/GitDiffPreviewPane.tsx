@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { DiffEditor } from "@monaco-editor/react";
+import "@renderer/lib/monacoSetup.js";
 import { api } from "@renderer/lib/api.js";
 import { cn } from "@renderer/lib/cn.js";
 import { joinPath, extname, basename } from "@renderer/lib/path.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { useMonacoTheme, languageForExt } from "./FileEditor.js";
+import { useMonacoTheme, languageForExt } from "@renderer/lib/monacoHelpers.js";
 import { lineDiff, diffSummary } from "@renderer/lib/lineDiff.js";
 import { Button, Dialog } from "@renderer/components/ui/index.js";
 import {

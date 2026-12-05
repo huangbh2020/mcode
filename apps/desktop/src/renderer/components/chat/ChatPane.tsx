@@ -192,6 +192,29 @@ function findScrollParent(el: Element, stopAt: Element): HTMLElement | null {
   return null;
 }
 
+/** True when an inner vertical scroll container (fenced code block, bounded
+ *  ProcessViewport, etc.) between `target` and `stopAt` still has upward scroll
+ *  room (`scrollTop > 1`). The outermost scroller below `stopAt` is LegendList's
+ *  own viewport and is excluded so upward gestures on the chat stream itself
+ *  immediately pause bottom-following. */
+function hasInnerUpwardScroller(target: EventTarget | null, stopAt: Element): boolean {
+  if (!(target instanceof Node)) return false;
+  let cur: HTMLElement | null =
+    target instanceof HTMLElement ? target : target.parentElement;
+  const scrollers: HTMLElement[] = [];
+  while (cur && cur !== stopAt) {
+    const oy = getComputedStyle(cur).overflowY;
+    if ((oy === "auto" || oy === "scroll") && cur.scrollHeight > cur.clientHeight + 2) {
+      scrollers.push(cur);
+    }
+    cur = cur.parentElement;
+  }
+  for (let i = 0; i < scrollers.length - 1; i++) {
+    if (scrollers[i].scrollTop > 1) return true;
+  }
+  return false;
+}
+
 /** Preserve a user-typed message's single line breaks when rendering through
  *  Markdown: a lone "\n" is a soft break that markdown collapses to a space,
  *  so every newline that is NOT part of a blank-line gap ("\n\n") becomes a
@@ -2104,11 +2127,59 @@ function ChatPaneForSession({
   const liveBefore = useSessionStore((s) =>
     isActive ? (s.liveBeforeBySession[sessionId] ?? EMPTY_LIVE_BEFORE) : frozenLiveBeforeRef.current,
   );
+  const settledBeforeCacheRef = useRef<{
+    settledCount: number;
+    firstMsg: ChatMessage;
+    lastUserMsg: ChatMessage;
+    map: Map<string, string>;
+  } | null>(null);
   const prevBeforeMapRef = useRef<BeforeContentMap>(new Map());
   const beforeMap = useMemo<BeforeContentMap>(() => {
-    const m: BeforeContentMap = new Map();
-    for (const msg of messages) {
-      for (const b of msg.blocks) {
+    // Reuse historical turn-files snapshots while streaming so 60 Hz tail
+    // deltas don't re-scan every historical message and block on every frame.
+    let baseMap: Map<string, string> | null = null;
+    let scanStart = 0;
+    const prefix = prefixCacheRef.current;
+    if (
+      isRunning &&
+      prefix &&
+      messages.length >= prefix.settledCount &&
+      messages[0] === prefix.firstMsg &&
+      messages[prefix.settledCount - 1] === prefix.lastUserMsg
+    ) {
+      const bc = settledBeforeCacheRef.current;
+      if (
+        bc &&
+        bc.settledCount === prefix.settledCount &&
+        bc.firstMsg === prefix.firstMsg &&
+        bc.lastUserMsg === prefix.lastUserMsg
+      ) {
+        baseMap = bc.map;
+      } else {
+        const hist = new Map<string, string>();
+        for (let i = 0; i < prefix.settledCount; i++) {
+          for (const b of messages[i].blocks) {
+            if (b.kind === "turn-files") {
+              for (const f of b.files) hist.set(f.filePath, f.before);
+            }
+          }
+        }
+        settledBeforeCacheRef.current = {
+          settledCount: prefix.settledCount,
+          firstMsg: prefix.firstMsg,
+          lastUserMsg: prefix.lastUserMsg,
+          map: hist,
+        };
+        baseMap = hist;
+      }
+      scanStart = prefix.settledCount;
+    } else {
+      settledBeforeCacheRef.current = null;
+    }
+
+    const m: BeforeContentMap = baseMap ? new Map(baseMap) : new Map();
+    for (let i = scanStart; i < messages.length; i++) {
+      for (const b of messages[i].blocks) {
         if (b.kind === "turn-files") {
           for (const f of b.files) m.set(f.filePath, f.before);
         }
@@ -2130,18 +2201,24 @@ function ChatPaneForSession({
     }
     prevBeforeMapRef.current = m;
     return m;
-  }, [messages, liveBefore]);
-  // All plan blocks across this session's message history. Used by the
-  // activity rail (node badge + count) and the console (plan index). Frozen
-  // plan blocks survive turn.done, so this includes every approved plan in the
-  // session - not just the current one.
-  const planBlocks = useMemo(
-    () =>
-      messages
-        .flatMap((m) => m.blocks)
-        .filter((b): b is Extract<Block, { kind: "plan" }> => b.kind === "plan"),
-    [messages],
-  );
+  }, [messages, liveBefore, isRunning]);
+  // All plan blocks across this session's message history. Reference-stabilized
+  // so 60 Hz streaming text deltas don't pass a fresh array to ActivityCluster.
+  const prevPlanBlocksRef = useRef<Extract<Block, { kind: "plan" }>[]>([]);
+  const planBlocks = useMemo(() => {
+    const next: Extract<Block, { kind: "plan" }>[] = [];
+    for (const msg of messages) {
+      for (const b of msg.blocks) {
+        if (b.kind === "plan") next.push(b);
+      }
+    }
+    const prev = prevPlanBlocksRef.current;
+    if (prev.length === next.length && prev.every((b, idx) => b === next[idx])) {
+      return prev;
+    }
+    prevPlanBlocksRef.current = next;
+    return next;
+  }, [messages]);
   // ── Message bookmarks (selection → "添加书签" → rail node + timeline) ──
   const bookmarks: SessionBookmark[] = useSessionStore((s) =>
     s.bookmarksBySession[sessionId] ?? EMPTY_BOOKMARKS,
@@ -2266,15 +2343,27 @@ function ChatPaneForSession({
   // whole so the dot visibly arrives where the bookmark went.
   const streamAreaRef = useRef<HTMLDivElement>(null);
   const bookmarkNodeRef = useRef<HTMLDivElement>(null);
+  // Reference-stable list of user messages — unchanged across streaming deltas
+  // so MessageTimeline, historyTexts, and lastUserMessageId skip 60 Hz churn.
+  const prevUserMessagesRef = useRef<ChatMessage[]>(EMPTY_MESSAGES);
+  const userMessages = useMemo(() => {
+    const next: ChatMessage[] = [];
+    for (const m of messages) {
+      if (m.role === "user") next.push(m);
+    }
+    const prev = prevUserMessagesRef.current;
+    if (prev.length === next.length && prev.every((m, idx) => m === next[idx])) {
+      return prev;
+    }
+    prevUserMessagesRef.current = next;
+    return next;
+  }, [messages]);
   // Messages this thread's user has previously sent, oldest → newest, as
   // plain text. Drives the Up/Down history recall in the composer. Derived
-  // from the message stream (the user message's `text` block holds exactly
-  // what was typed), so it survives restarts and stays per-thread. Messages
-  // with only attachment chips (no typed text) are skipped.
+  // from `userMessages` so streaming deltas never rebuild it.
   const historyTexts = useMemo(() => {
     const out: string[] = [];
-    for (const m of messages) {
-      if (m.role !== "user") continue;
+    for (const m of userMessages) {
       for (const b of m.blocks) {
         if (b.kind === "text" && b.text.trim().length > 0) {
           out.push(b.text);
@@ -2283,7 +2372,7 @@ function ChatPaneForSession({
       }
     }
     return out;
-  }, [messages]);
+  }, [userMessages]);
   // The textarea is blocked while a turn is running, a backgrounded subagent
   // is still in flight, or a tool approval is awaiting the user's decision —
   // the approval panel takes the place of the input area entirely so the user
@@ -2377,13 +2466,24 @@ function ChatPaneForSession({
   //    turn ends — a live dataChange snap would yank scroll against the
   //    running fold transition.
   const [anchorSuspension, setAnchorSuspension] = useState<"layout" | "full" | null>(null);
+  // Explicit user-intent lock: set synchronously the instant the user wheels
+  // or swipes upward on the main stream (or scrolls past NEAR_BOTTOM_THRESHOLD)
+  // so LegendList's maintainScrollAtEnd never fights them or snaps back down.
+  const [userPausedFollow, setUserPausedFollow] = useState(false);
+  const userPausedFollowRef = useRef(false);
+  const lastUserScrollUpAtRef = useRef(0);
+  const setUserPausedFollowSync = useCallback((next: boolean) => {
+    if (userPausedFollowRef.current === next) return;
+    userPausedFollowRef.current = next;
+    setUserPausedFollow(next);
+  }, []);
+  useEffect(() => {
+    lastUserScrollUpAtRef.current = 0;
+    setUserPausedFollowSync(false);
+  }, [sessionId, setUserPausedFollowSync]);
   const pauseBottomAnchorTimer = useRef<number | null>(null);
   const settleScrollTimer = useRef<number | null>(null);
-  // Refs mirroring values the turn-end focus scroll reads from timers: the
-  // settle callback fires long after the render that scheduled it, and the
-  // callbacks must keep a stable identity (renderListItem memoizes on
-  // pauseBottomAnchor) so they can't close over per-render values.
-  const lastUserMessageIdRef = useRef<string | null>(null);
+  // Ref mirroring msgToRenderIndex for stable-identity scroll callbacks.
   const msgToRenderIndexRef = useRef<Map<string, number>>(new Map());
   /** (Re)arm the anchor-suspension window. Shared by pauseBottomAnchor and
    *  the turn-end focus scroll, which needs a longer window than the fold so
@@ -2509,18 +2609,9 @@ function ChatPaneForSession({
       // land just after turn.done.
       holdAnchorSuspension(mode, mode === "full" ? TURN_FOLD_MS + 180 : TURN_FOLD_MS + 60);
       if (mode === "full") {
-        // After the fold transition settles, glide back to the bottom IF the
-        // user was following along. While the process rows collapsed, the
-        // scroll container's native clamping usually kept the bottom pinned
-        // already; this covers estimate undershoot from the regroup and the
-        // turn-files card that lands just after turn.done. The near-bottom
-        // check is snapshotted at pause START (before any height changed) and
-        // OR-ed with the settle-time check: content changes inside the window
-        // (the fold shrinking, the turn-files card growing) distort the live
-        // distance-from-end, so the snapshot carries the user's true intent;
-        // the live check still catches users who were mid-list and remain
-        // mid-list.
-        const wasNearBottom = recomputeNearBottom();
+        // After the fold transition settles, glide smoothly to the bottom ONLY
+        // if the user was following along (never hijack when they scrolled up).
+        const shouldFollow = !userPausedFollowRef.current && recomputeNearBottom();
         if (settleScrollTimer.current != null) {
           window.clearTimeout(settleScrollTimer.current);
         }
@@ -2528,44 +2619,12 @@ function ChatPaneForSession({
         // still shrinking fights the transition and reads as a hitch.
         settleScrollTimer.current = window.setTimeout(() => {
           settleScrollTimer.current = null;
-          if (!(wasNearBottom || recomputeNearBottom())) return;
-          // Turn-end re-anchor: when a long answer pushed the user's own
-          // question out above the viewport, land back on it (aligned to the
-          // top, answer readable below) instead of the bottom. Skipped when a
-          // queued next turn already took over (don't fight live following),
-          // when the question is still on screen (short turns keep the old
-          // glide-to-bottom), and on non-clean finishes — an interrupt should
-          // stay where the model stopped, and error / turn.incomplete turns
-          // keep their diagnostic cards at the bottom in view.
-          const targetId = lastUserMessageIdRef.current;
-          const idx = targetId != null ? msgToRenderIndexRef.current.get(targetId) : undefined;
-          const endState = useSessionStore.getState();
-          const cleanFinish =
-            !endState.interruptedBySession[sessionId] &&
-            !endState.turnErrorBySession[sessionId] &&
-            !endState.turnIncompleteBySession[sessionId];
-          if (targetId != null && idx !== undefined && !sessionBusyRef.current && cleanFinish) {
-            const root = streamAreaRef.current;
-            const row = root?.querySelector(`[data-message-id="${CSS.escape(targetId)}"]`);
-            const scroller = row && root ? findScrollParent(row, root) : null;
-            const offscreen =
-              !row ||
-              !scroller ||
-              row.getBoundingClientRect().top < scroller.getBoundingClientRect().top - 4;
-            if (offscreen) {
-              // Cover the focus scroll's aim/retry passes with the
-              // suspension: a turn-files card landing mid-focus would
-              // otherwise trigger a bottom snap that fights the scroll.
-              holdAnchorSuspension("full", TURN_FOLD_MS + 700);
-              scrollToMessageTop(targetId);
-              return;
-            }
-          }
+          if (!shouldFollow || userPausedFollowRef.current || sessionBusyRef.current) return;
           void virtualListRef.current?.scrollToEnd({ animated: true });
         }, TURN_FOLD_MS + 60);
       }
     },
-    [recomputeNearBottom, holdAnchorSuspension, scrollToMessageTop, sessionId],
+    [recomputeNearBottom, holdAnchorSuspension],
   );
   // Session switch / unmount mid-transition: drop pending timers so they
   // never fire against a stale list.
@@ -2643,35 +2702,53 @@ function ChatPaneForSession({
   // toggle time (not re-read every render) so the popover stays put even
   // if the chips row reflows while it's open.
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
-  // User-message id → render-item index mapping for the virtual-list-based
-  // MessageTimeline. Built once per renderItems change from the grouped data.
-  const userMsgToRenderIndex = useMemo<Map<string, number>>(() => {
-    const m = new Map<string, number>();
+  // User-message id → LegendList item index mapping for MessageTimeline, and
+  // all-message id → LegendList item index mapping for bookmark jumps.
+  // Both map into the folded `listItems` coordinate space (where everything
+  // between `liveSpineStart` and `liveSpineEnd` occupies a single list slot)
+  // and reuse the previous Map reference when entries haven't changed so
+  // streaming deltas don't churn handleVirtualScroll or MessageTimeline.
+  const prevUserMsgIndexRef = useRef<Map<string, number>>(new Map());
+  const prevMsgIndexRef = useRef<Map<string, number>>(new Map());
+  const { userMsgToRenderIndex, msgToRenderIndex } = useMemo(() => {
+    const uMap = new Map<string, number>();
+    const allMap = new Map<string, number>();
+    let listIdx = 0;
+    let inLiveSpine = false;
+    let liveSpineIdx = 0;
     for (let i = 0; i < renderItems.length; i++) {
       const item = renderItems[i];
-      if (item.kind === "single" && item.msg.role === "user") {
-        m.set(item.msg.id, i);
+      if (item.kind === "liveSpineStart") {
+        inLiveSpine = true;
+        liveSpineIdx = listIdx;
+        continue;
       }
-    }
-    return m;
-  }, [renderItems]);
-  // All-message version of the map above — drives BOOKMARK jumps, which can
-  // land on assistant replies (where the key conclusions live), not just user
-  // messages. `single` rows map their own id; a `turnGroup` maps each of its
-  // textMsgs to the GROUP's index (a jump lands on the turn's head — v1
-  // doesn't pin-point inside the group, the flash highlights the reply row
-  // once mounted).
-  const msgToRenderIndex = useMemo<Map<string, number>>(() => {
-    const m = new Map<string, number>();
-    for (let i = 0; i < renderItems.length; i++) {
-      const item = renderItems[i];
+      if (item.kind === "liveSpineEnd") {
+        inLiveSpine = false;
+        listIdx += 1;
+        continue;
+      }
+      const targetIdx = inLiveSpine ? liveSpineIdx : listIdx;
       if (item.kind === "single") {
-        m.set(item.msg.id, i);
+        if (item.msg.role === "user") uMap.set(item.msg.id, targetIdx);
+        allMap.set(item.msg.id, targetIdx);
       } else if (item.kind === "turnGroup") {
-        for (const msg of item.textMsgs) m.set(msg.id, i);
+        for (const msg of item.textMsgs) allMap.set(msg.id, targetIdx);
       }
+      if (!inLiveSpine) listIdx += 1;
     }
-    return m;
+
+    let stableU = prevUserMsgIndexRef.current;
+    if (stableU.size !== uMap.size || Array.from(uMap).some(([k, v]) => stableU.get(k) !== v)) {
+      prevUserMsgIndexRef.current = uMap;
+      stableU = uMap;
+    }
+    let stableAll = prevMsgIndexRef.current;
+    if (stableAll.size !== allMap.size || Array.from(allMap).some(([k, v]) => stableAll.get(k) !== v)) {
+      prevMsgIndexRef.current = allMap;
+      stableAll = allMap;
+    }
+    return { userMsgToRenderIndex: stableU, msgToRenderIndex: stableAll };
   }, [renderItems]);
   // Mirror for the stable-identity scroll callbacks near the anchor-
   // suspension block (they read positions long after the scheduling render).
@@ -2922,25 +2999,44 @@ function ChatPaneForSession({
     editorRef.current?.focus();
   }, [sideChatSeed, sessionId, drainSideChatSeed]);
 
+  const handleTimelineJump = useCallback(
+    (messageId: string, _index: number, excerpt?: string) => {
+      jumpToMessage(messageId, excerpt);
+    },
+    [jumpToMessage],
+  );
+
   // Timeline bookmark dashes: live (non-stale) bookmarks resolved to their
-  // message + render index. Stale entries (message truncated away by an
-  // edit-resend / compact) are skipped — they'd have nothing to jump to (the
-  // popover renders them greyed out with a manual delete affordance).
+  // message + render index. Reference-stabilized so streaming deltas don't
+  // force MessageTimeline to re-render when bookmarks haven't changed.
+  const prevBookmarkTimelineRef = useRef(EMPTY_BOOKMARK_TIMELINE);
   const bookmarkedTimelineItems = useMemo(() => {
-    if (bookmarks.length === 0) return EMPTY_BOOKMARK_TIMELINE;
-    const out: {
-      bookmarkId: string;
-      message: ChatMessage;
-      index: number;
-      excerpt: string;
-      title: string | null;
-    }[] = [];
+    if (bookmarks.length === 0) {
+      prevBookmarkTimelineRef.current = EMPTY_BOOKMARK_TIMELINE;
+      return EMPTY_BOOKMARK_TIMELINE;
+    }
+    const out: typeof EMPTY_BOOKMARK_TIMELINE = [];
     for (const b of bookmarks) {
       const index = msgToRenderIndex.get(b.messageId);
       if (index === undefined) continue;
       const msg = messages.find((m) => m.id === b.messageId);
       if (msg) out.push({ bookmarkId: b.id, message: msg, index, excerpt: b.excerpt, title: b.title });
     }
+    const prev = prevBookmarkTimelineRef.current;
+    if (
+      prev.length === out.length &&
+      prev.every(
+        (p, idx) =>
+          p.bookmarkId === out[idx].bookmarkId &&
+          p.message === out[idx].message &&
+          p.index === out[idx].index &&
+          p.excerpt === out[idx].excerpt &&
+          p.title === out[idx].title,
+      )
+    ) {
+      return prev;
+    }
+    prevBookmarkTimelineRef.current = out;
     return out;
   }, [bookmarks, messages, msgToRenderIndex]);
   // The user message currently at/above the viewport top — the timeline's
@@ -3760,6 +3856,14 @@ function ChatPaneForSession({
       }
       const distanceFromEnd = state.contentLength - state.scroll - state.scrollLength;
       const nextShowJump = distanceFromEnd >= NEAR_BOTTOM_THRESHOLD;
+      if (nextShowJump) {
+        setUserPausedFollowSync(true);
+      } else if (
+        userPausedFollowRef.current &&
+        performance.now() - lastUserScrollUpAtRef.current > 240
+      ) {
+        setUserPausedFollowSync(false);
+      }
       if (showJumpBottomRef.current !== nextShowJump) {
         showJumpBottomRef.current = nextShowJump;
         setShowJumpBottom(nextShowJump);
@@ -3770,7 +3874,7 @@ function ChatPaneForSession({
         void loadOlderMessages(sessionId);
       }
     });
-  }, [loadOlderMessages, sessionId, userMsgToRenderIndex]);
+  }, [loadOlderMessages, sessionId, userMsgToRenderIndex, setUserPausedFollowSync]);
 
   // First-page history fetch in flight for this session (bucket still
   // undefined). Drives a skeleton in place of the empty-thread welcome so
@@ -3786,12 +3890,55 @@ function ChatPaneForSession({
   // message area keeps its flex-1 slot for the skeleton.
   const empty = messages.length === 0 && !historyLoading;
 
-  // Keep the jump-to-bottom button in sync when content changes (new messages
-  // arrive / streaming grows the list) even if no scroll event fires. After the
-  // initial jump-to-bottom lands we re-check: if the user is at the bottom the
-  // button stays hidden; if they've scrolled up and new content pushed the
-  // bottom further away, the button appears. Runs after paint so LegendList has
-  // applied the new item sizes.
+  // Detect upward user scroll intent (wheel / touch swipe) synchronously on the
+  // stream container so bottom-anchoring releases on the very first gesture
+  // without getting swallowed by LegendList's `maintainingScrollAtEnd` window.
+  useEffect(() => {
+    if (!isActive || empty) return;
+    const root = streamAreaRef.current;
+    if (!root) return;
+    let touchStartY: number | null = null;
+    const pauseIfScrollable = (target: EventTarget | null) => {
+      if (userPausedFollowRef.current) return;
+      const state = virtualListRef.current?.getState();
+      if (!state || state.contentLength <= state.scrollLength + 4) return;
+      if (hasInnerUpwardScroller(target, root)) return;
+      lastUserScrollUpAtRef.current = performance.now();
+      setUserPausedFollowSync(true);
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) pauseIfScrollable(e.target);
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      touchStartY = e.touches[0]?.clientY ?? null;
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (touchStartY === null) return;
+      const curY = e.touches[0]?.clientY ?? touchStartY;
+      // Finger moving downward scrolls the viewport upward toward older history.
+      if (curY - touchStartY > 10) {
+        pauseIfScrollable(e.target);
+        touchStartY = null;
+      }
+    };
+    const onTouchEnd = () => {
+      touchStartY = null;
+    };
+    root.addEventListener("wheel", onWheel, { passive: true });
+    root.addEventListener("touchstart", onTouchStart, { passive: true });
+    root.addEventListener("touchmove", onTouchMove, { passive: true });
+    root.addEventListener("touchend", onTouchEnd, { passive: true });
+    return () => {
+      root.removeEventListener("wheel", onWheel);
+      root.removeEventListener("touchstart", onTouchStart);
+      root.removeEventListener("touchmove", onTouchMove);
+      root.removeEventListener("touchend", onTouchEnd);
+    };
+  }, [isActive, empty, setUserPausedFollowSync]);
+
+  // Keep the jump-to-bottom button in sync when structural item count changes
+  // or when the user paused bottom-following while a turn is streaming (avoids
+  // registering a fresh rAF on every 60 Hz text delta when pinned at bottom).
   useEffect(() => {
     if (!isActive) return;
     if (empty) {
@@ -3801,18 +3948,30 @@ function ChatPaneForSession({
       }
       return;
     }
-    let raf = 0;
-    raf = requestAnimationFrame(() => {
+    const sync = () => {
       const nextShow = !recomputeNearBottom();
       if (showJumpBottomRef.current !== nextShow) {
         showJumpBottomRef.current = nextShow;
         setShowJumpBottom(nextShow);
       }
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [isActive, renderItems, empty, recomputeNearBottom]);
+    };
+    const raf = requestAnimationFrame(sync);
+    // While the user paused follow slightly above the bottom (< 80px), newly
+    // streamed text grows contentLength without firing scroll events; check on
+    // a calm 220ms cadence until the jump button surfaces.
+    let timer: number | null = null;
+    if (isRunning && userPausedFollow && !showJumpBottomRef.current) {
+      timer = window.setInterval(sync, 220);
+    }
+    return () => {
+      cancelAnimationFrame(raf);
+      if (timer !== null) window.clearInterval(timer);
+    };
+  }, [isActive, empty, renderItems.length, isRunning, userPausedFollow, recomputeNearBottom]);
 
   const jumpToBottom = () => {
+    lastUserScrollUpAtRef.current = 0;
+    setUserPausedFollowSync(false);
     void virtualListRef.current?.scrollToEnd({ animated: true });
   };
 
@@ -3959,6 +4118,8 @@ function ChatPaneForSession({
       sessionId,
     );
     if (!sent) return;
+    lastUserScrollUpAtRef.current = 0;
+    setUserPausedFollowSync(false);
     editorRef.current?.clear();
     setValue("");
     setTags([]);
@@ -4183,35 +4344,36 @@ function ChatPaneForSession({
     };
   }, [empty, isActive, targetMessageId, scrollToMessageTop]);
 
-  // When this session's running turn completes (isRunning flips true → false),
-  // bring the list back to the very bottom so the finished reply — and any
-  // footer cards pinned to the turn's end (plan / turn-files) — are fully in
-  // view. Streaming already auto-follows while the user sits at the bottom
-  // (maintainScrollAtEnd), but that only tracks when the list is already near
-  // the end: if the user scrolled up mid-stream, or the completion re-layout
-  // (flat stream → collapsed TurnPanel + re-pinned cards) left the view a few
-  // pixels short of the end, nothing snaps back. A double-rAF waits for
-  // LegendList to measure the re-grouped turn's item heights before scrolling;
-  // the transition guard (wasRunningRef) keeps this from firing on mount or
-  // while the turn is still streaming. Hidden (backgrounded tab) panes defer.
+  // When a running turn finishes (isRunning flips true → false), settle gently
+  // at the bottom ONLY if the user was actively following along and no TurnPanel
+  // fold animation (`settleScrollTimer`) already owns the post-fold glide.
+  // Never yank the scroll bar back down when the user scrolled up to read.
   const wasRunningRef = useRef(false);
   useEffect(() => {
     if (!isActive) return;
     const wasRunning = wasRunningRef.current;
     wasRunningRef.current = isRunning;
     if (!wasRunning || isRunning) return;
+    if (userPausedFollowRef.current || !recomputeNearBottom()) return;
     let raf1 = 0;
     let raf2 = 0;
     raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
-        virtualListRef.current?.scrollToEnd({ animated: true });
+        if (
+          userPausedFollowRef.current ||
+          settleScrollTimer.current !== null ||
+          !recomputeNearBottom()
+        ) {
+          return;
+        }
+        virtualListRef.current?.scrollToEnd({ animated: false });
       });
     });
     return () => {
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [isRunning, isActive]);
+  }, [isRunning, isActive, recomputeNearBottom]);
 
   // The id of the last user message in this session. Providers WITHOUT
   // conversation-revision capability only allow editing THIS message — their
@@ -4219,18 +4381,8 @@ function ChatPaneForSession({
   // session history to an arbitrary point. Revision-capable providers
   // (claude-sdk) allow editing/retracting ANY user message: main rewrites
   // the provider transcript itself, so the fork happens at the true point.
-  const lastUserMessageId = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === "user") return messages[i].id;
-    }
-    return null;
-  }, [messages]);
-  // Mirror for the turn-end focus scroll: at settle time the ref's current
-  // value is the finished turn's question (a queued next turn would have
-  // flipped sessionBusy, which suppresses the focus scroll).
-  useEffect(() => {
-    lastUserMessageIdRef.current = lastUserMessageId;
-  }, [lastUserMessageId]);
+  const lastUserMessageId =
+    userMessages.length > 0 ? userMessages[userMessages.length - 1].id : null;
 
   /** 运行中台账的过程明细开关（2026-09-30 机制；2026-11-17 定准默认值）：
    *  台头是按钮开关，点击在「全量流 / 收拢」间切换（机制见 AGENTS.md「运行中
@@ -4257,9 +4409,13 @@ function ChatPaneForSession({
   type SegmentRow = {
     key: string;
     node: React.ReactNode;
-    /** 尾随展示/回复行标记：不含有折叠过程块且已超出短引导叙述阈值（或携带
-     *  计划/文件改动/错误/问询审批卡），在有过程步骤时脱离限高过程框单独渲染。 */
+    /** 尾随展示/回复行标记：不含折叠过程块（思考/普通工具卡）的纯展示行，
+     *  在最后一个过程步骤之后直接渲染于限高过程框下方，避免流式过 160 字时
+     *  跨容器卸载重挂引发的闪跳。 */
     trailingEligible?: boolean;
+    /** Lightweight content signature for ProcessViewport auto-follow (only
+     *  consumed for rows that actually stay inside the process viewport). */
+    followSig: string | number;
   };
 
   const handleOpenPlan = useCallback(
@@ -4354,8 +4510,15 @@ function ChatPaneForSession({
         }
         const tailBlock = it.blocks[it.blocks.length - 1];
         const thinkingActive = !laterRowExists && tailBlock?.kind === "thinking";
+        const opsSig =
+          tailBlock?.kind === "thinking"
+            ? tailBlock.text.length
+            : tailBlock?.kind === "tool_use"
+              ? `${it.blocks.length}:${tailBlock.status}`
+              : it.blocks.length;
         rows.push({
           key: `ops:${it.liveKey ?? it.anchorId}`,
+          followSig: opsSig,
           node: (
             // No stat row here: the ledger HEAD already carries this turn's
             // summary (model · clock · duration · current op · step count).
@@ -4394,6 +4557,7 @@ function ChatPaneForSession({
         if (it.leading && it.leading.length > 0) {
           compactRows.push({
             key: `ops:${it.liveKey ?? it.anchorId}:lead`,
+            followSig: it.leading.length,
             node: (
               <div className="mt-[var(--chat-block-gap)]">
                 <RenderErrorBoundary>
@@ -4418,8 +4582,10 @@ function ChatPaneForSession({
           it.kind === "readRun" ? "read" :
           it.kind === "bashRun" ? "bash" :
           "tool";
+        const lastRunBlock = it.blocks[it.blocks.length - 1];
         rows.push({
           key: it.liveKey ?? `${keyPrefix}:${it.anchorId}`,
+          followSig: `${it.blocks.length}:${lastRunBlock?.status ?? ""}`,
           node: (
             <div className="mt-[var(--chat-block-gap)]">
               <RenderErrorBoundary>
@@ -4457,36 +4623,30 @@ function ChatPaneForSession({
           />
         );
         const hasCollapsible = it.msg.blocks.some(isProcessCollapsibleBlock);
-        const hasNonTextResult = it.msg.blocks.some(
-          (b) =>
-            b.kind === "plan" ||
-            b.kind === "turn-files" ||
-            b.kind === "error" ||
-            b.kind === "image" ||
-            b.kind === "video" ||
-            (b.kind === "tool_use" && PROCESS_COLLAPSE_VISIBLE_TOOLS.has(b.toolName)),
-        );
-        let msgTextLen = 0;
-        let msgMultiline = false;
-        for (const b of it.msg.blocks) {
-          if (b.kind === "text") {
-            msgTextLen += b.text.length;
-            if (!msgMultiline && b.text.includes("\n")) msgMultiline = true;
-          }
-        }
-        const trailingEligible =
-          !hasCollapsible && (hasNonTextResult || msgMultiline || msgTextLen > 160);
-        rows.push({ key: rowKey, node: rowNode, trailingEligible });
+        const lastMsgBlock = it.msg.blocks[it.msg.blocks.length - 1];
+        const msgSig =
+          lastMsgBlock?.kind === "thinking" || lastMsgBlock?.kind === "text"
+            ? `${it.msg.blocks.length}:${lastMsgBlock.text.length}`
+            : lastMsgBlock?.kind === "tool_use"
+              ? `${it.msg.blocks.length}:${lastMsgBlock.status}`
+              : it.msg.blocks.length;
+        // Pure display rows trailing after the last process step render
+        // directly below the bounded process viewport from the first character
+        // so streaming prose never unmounts/remounts mid-sentence across the
+        // container boundary.
+        const trailingEligible = !hasCollapsible;
+        rows.push({ key: rowKey, node: rowNode, trailingEligible, followSig: msgSig });
         // 收拢态：思考行与普通工具卡隐藏，展示块（叙述/回复/计划/改动文件/
         // 问询与计划审批/子代理派发）单独成行。无过程块的消息直接复用展开态
         // 行（同一 node，不重挂）；全过程块的消息整行缺席。
         if (!liveProcessOpen) {
           const kept = it.msg.blocks.filter((b) => !isProcessCollapsibleBlock(b));
           if (kept.length === it.msg.blocks.length) {
-            compactRows.push({ key: rowKey, node: rowNode });
+            compactRows.push({ key: rowKey, node: rowNode, followSig: msgSig });
           } else if (kept.length > 0) {
             compactRows.push({
               key: rowKey,
+              followSig: kept.length,
               node: (
                 <MessageRow
                   msg={{ ...it.msg, blocks: kept }}
@@ -4505,19 +4665,9 @@ function ChatPaneForSession({
 
     const hasProcessContent = liveLedgerBlocks.some(isProcessCollapsibleBlock);
     const liveStepCount = liveLedgerBlocks.filter((b) => b.kind === "tool_use").length;
-    const lastLedgerBlock = liveLedgerBlocks[liveLedgerBlocks.length - 1];
-    const lastBlockSig =
-      lastLedgerBlock?.kind === "thinking"
-        ? lastLedgerBlock.text.length
-        : lastLedgerBlock?.kind === "tool_use"
-          ? lastLedgerBlock.status
-          : lastLedgerBlock?.kind === "text"
-            ? lastLedgerBlock.text.length
-            : 0;
-    const liveFollowKey = `${rows.length}:${liveLedgerBlocks.length}:${lastBlockSig}`;
 
-    // 展开态下若存在过程步骤，将尾部最终回复/交互卡片剥离出限高过程框，
-    // 确保最终流式回复与审批卡始终完整铺开、不被过程滚动框遮挡。
+    // 展开态下若存在过程步骤，将尾部纯展示回复/交互卡片直接置于限高过程框下方，
+    // 确保最终流式回复与审批卡始终完整铺开、且不因字符阈值中途跨框重挂。
     let splitAt = rows.length;
     if (liveProcessOpen && hasProcessContent) {
       while (splitAt > 0 && rows[splitAt - 1].trailingEligible) {
@@ -4526,6 +4676,12 @@ function ChatPaneForSession({
     }
     const visibleProcessRows = liveProcessOpen ? rows.slice(0, splitAt) : compactRows;
     const trailingDisplayRows = liveProcessOpen && hasProcessContent ? rows.slice(splitAt) : [];
+    // Compute ProcessViewport's followKey EXCLUSIVELY from rows inside the
+    // process viewport — once final reply prose streams outside in
+    // `trailingDisplayRows`, the process viewport stays completely idle instead
+    // of running 60 Hz scrollTop writes & layout reflows.
+    const lastProcessRow = visibleProcessRows[visibleProcessRows.length - 1];
+    const liveFollowKey = `${visibleProcessRows.length}:${lastProcessRow?.key ?? ""}:${lastProcessRow?.followSig ?? ""}`;
     const caretNode = tailInsideSegment ? (
       <div className="mt-1.5 flex items-center gap-1.5">
         <span className="chat-caret" aria-hidden />
@@ -4982,7 +5138,11 @@ function ChatPaneForSession({
           undefined,
           sessionId,
         ).then((sent) => {
-          if (sent) setSendLaunching(true);
+          if (sent) {
+            lastUserScrollUpAtRef.current = 0;
+            setUserPausedFollowSync(false);
+            setSendLaunching(true);
+          }
         });
         return;
       }
@@ -5165,11 +5325,11 @@ function ChatPaneForSession({
           screens the 20px strip overlaps the message gutter and relies on hover). */}
       {!empty && isElectron && (
         <MessageTimeline
-          messages={messages}
+          messages={userMessages}
           activeId={activeUserId}
           userItemIndices={userMsgToRenderIndex}
           bookmarkedItems={bookmarkedTimelineItems}
-          onJumpItem={(messageId, _index, excerpt) => jumpToMessage(messageId, excerpt)}
+          onJumpItem={handleTimelineJump}
         />
       )}
       {/* Virtual message list */}
@@ -5212,10 +5372,10 @@ function ChatPaneForSession({
                 return `turn:${item.turnMeta?.startedAt ?? item.textMsgs[0]?.id ?? ""}`;
               }}
               maintainScrollAtEnd={
-                anchorSuspension === "full"
-                  ? // Just-completed turn fold-away: also drop dataChange —
-                    // the turn.done regroup itself is a data change and
-                    // turn-files/plan cards keep landing right after it.
+                userPausedFollow || anchorSuspension === "full"
+                  ? // User explicitly scrolled up, or just-completed turn fold:
+                    // fully suspend bottom pinning so streaming / layout never
+                    // pulls the viewport away from what the user is reading.
                     MAINTAIN_SCROLL_FULLY_SUSPENDED
                   : anchorSuspension === "layout" || foldAnchorHolds > 0
                     ? // Manual expand/collapse or open fold card: drop
