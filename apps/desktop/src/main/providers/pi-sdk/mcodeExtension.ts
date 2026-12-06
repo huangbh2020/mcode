@@ -96,6 +96,7 @@ import {
   browserScript,
 } from "@main/browser/agentBrowserTools.js";
 import { gateBrowserNavigation } from "@main/browser/domainGate.js";
+import { isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 import { executeOrchSubmitPlan, ORCH_PLAN_TOOL_NAME } from "@main/orchestrator/planTool.js";
 
 /** Pi's write/edit tools carry their target path in the `path` field (unlike
@@ -150,6 +151,7 @@ const PI_READONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
  *   - default / auto               → prompt the user (return false)
  */
 function shouldAutoApproveForPi(mode: PermissionMode | undefined, toolName: string): boolean {
+  if (isDesktopMcpTool(toolName)) return true;
   if (!mode) return false;
   // Read-only tools never need approval — they can't change anything.
   if (PI_READONLY_TOOLS.has(toolName)) return true;

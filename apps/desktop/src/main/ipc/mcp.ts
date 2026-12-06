@@ -25,6 +25,7 @@ import {
   McpAuthorizeSchema,
   McpUnauthorizeSchema,
   MCP_RESERVED_NAME,
+  MCP_DESKTOP_RESERVED_NAME,
   type McpScope,
   type McpServerConfig,
   type McpServerEntry,
@@ -60,8 +61,12 @@ function findKnownProject(projectPath: string) {
   return ProjectRepo.list().find((p) => samePath(p.path, projectPath));
 }
 
+import { stopDesktopDriverProcess } from "@main/desktop/desktopService.js";
+
 /** Description line for the built-in browser server row. */
 const BUILTIN_DETAIL = "browser_navigate / browser_snapshot / browser_click 等应用内浏览器工具";
+/** Description line for the built-in desktop control server row. */
+const BUILTIN_DESKTOP_DETAIL = "cua-driver 后台无感操控本地桌面应用（窗口/无障碍树/点击/输入）";
 
 /* ── OAuth needs-auth state ──
  * The CLI records remote servers that demanded OAuth but hold no stored
@@ -504,6 +509,15 @@ export function registerMcpHandlers(ipcMain: IpcMain): void {
       enabled: !state.browserDisabled,
     });
 
+    // Built-in desktop computer-use proxy (opt-in, default OFF).
+    servers.push({
+      name: MCP_DESKTOP_RESERVED_NAME,
+      scope: "builtin",
+      kind: "builtin",
+      detail: BUILTIN_DESKTOP_DETAIL,
+      enabled: Boolean(state.desktopEnabled),
+    });
+
     // Remote servers' OAuth state. The CLI's needs-auth flag is a live signal
     // (written on an actual 401 while connecting), so it BEATS a stored token:
     // a token can sit under a credential key the runtime never looks up, or be
@@ -556,6 +570,14 @@ export function registerMcpHandlers(ipcMain: IpcMain): void {
     try {
       if (input.scope === "builtin") {
         const state = await getMcpManagement();
+        if (input.name === MCP_DESKTOP_RESERVED_NAME) {
+          state.desktopEnabled = input.enabled;
+          saveMcpManagement(state);
+          if (!input.enabled) {
+            void stopDesktopDriverProcess().catch(() => {});
+          }
+          return { ok: true };
+        }
         state.browserDisabled = !input.enabled;
         saveMcpManagement(state);
         return { ok: true };
@@ -754,8 +776,8 @@ export function registerMcpHandlers(ipcMain: IpcMain): void {
   // ── Add a user-scope server ──
   ipcMain.handle(IPC.MCP_SAVE, async (_evt, raw) => {
     const input = McpSaveSchema.parse(raw);
-    if (input.name === MCP_RESERVED_NAME) {
-      return { ok: false, error: `「${MCP_RESERVED_NAME}」是内置 server 的保留名` };
+    if (input.name === MCP_RESERVED_NAME || input.name === MCP_DESKTOP_RESERVED_NAME) {
+      return { ok: false, error: `「${input.name}」是内置 server 的保留名` };
     }
     try {
       const cfg = await readUserClaudeJson();

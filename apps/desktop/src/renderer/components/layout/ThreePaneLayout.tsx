@@ -56,6 +56,10 @@ interface Props {
   /** True when the left sidebar is collapsed so the main pane runs flush
    *  against the window's left edge (drops left border and left-edge arcs). */
   flushLeftEdge?: boolean;
+  /** When true, the center slot renders its own rounded card(s) (e.g.
+   *  side-by-side chat + editor cards separated by the 3px frame gap) instead
+   *  of wrapping the whole center area in a single bordered card. */
+  centerChromeless?: boolean;
   bottomTerminalHeight?: number;
   /** Disable width CSS transition on the right panel (e.g. while the native
    *  browser WebContentsView is active so bounds never lag-jitter behind an
@@ -105,6 +109,7 @@ export function ThreePaneLayout({
   attachToTitlebar = false,
   flushTopLeft = false,
   flushLeftEdge = false,
+  centerChromeless = false,
   bottomTerminalHeight,
   disableRightTransition = false,
   onRightDragChange,
@@ -166,8 +171,13 @@ export function ThreePaneLayout({
           rightMaximized && "hidden",
         )}
       >
-        <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-edge bg-surface">
-          <div className="min-h-0 flex-1 overflow-hidden">{center}</div>
+        <main
+          className={cn(
+            "relative flex min-h-0 flex-1 flex-col",
+            !centerChromeless && "overflow-hidden rounded-xl border border-edge bg-surface",
+          )}
+        >
+          <div className={cn("min-h-0 flex-1", !centerChromeless && "overflow-hidden")}>{center}</div>
         </main>
         {/* Bottom terminal card — keep-alive: always rendered, height collapses
             to 0 when closed so PTYs/scrollback survive. The outer box owns the

@@ -47,6 +47,8 @@ import { getFileSnapshot } from "@main/lib/fileSnapshotRegistry.js";
 import { resolveGitBash } from "@main/lib/binaryResolve.js";
 import { getEnabledPluginSkillRoots } from "@main/plugins/pluginManager.js";
 import { getMcpManagement } from "@main/lib/mcpConfig.js";
+import { DESKTOP_MCP_SERVER } from "@main/desktop/desktopMcpNames.js";
+import { prepareDesktopMcpForSession } from "@main/desktop/desktopService.js";
 import { getCustomPromptSetting } from "@main/lib/customPrompt.js";
 import {
   alignPiPrompts,
@@ -327,6 +329,23 @@ export class PiAgentSdkProvider implements AgentProvider {
     // Browser tools honor the MCP panel's built-in server switch (same gate
     // as the Claude provider's options.mcpServers injection) — read per-turn,
     // so flipping it lands on the next message.
+    const desktopMcp = await prepareDesktopMcpForSession({
+      sessionId: req.sessionId,
+      providerId: this.id,
+      cwd: req.cwd,
+      getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+      getTurnNumber: () => req.turnNumber,
+      requestApproval: ctx.requestApproval,
+      onImage: ({ toolCallId, data, mimeType }) => {
+        ctx.emit({
+          type: "browser.image",
+          sessionId: req.sessionId,
+          toolCallId,
+          data,
+          mimeType,
+        });
+      },
+    });
     const [mcpManagement, customPrompt, piMcpConfig, orchPlanNudge] = await Promise.all([
       getMcpManagement(),
       getCustomPromptSetting(),
@@ -334,7 +353,10 @@ export class PiAgentSdkProvider implements AgentProvider {
       // extension — collected off the critical path's serial reads, same
       // batch as the Claude provider's per-turn reads. Zero servers is the
       // common case: the extension still loads, it just connects nothing.
-      collectPiMcpConfig(req.cwd),
+      collectPiMcpConfig(
+        req.cwd,
+        desktopMcp ? [{ name: DESKTOP_MCP_SERVER, url: desktopMcp.url }] : undefined,
+      ),
       req.orchestration
         ? buildOrchPlanNudge(req.sessionId, ORCH_PLAN_TOOL_NAME).catch((err) => {
             ctx.log.warn(`pi: orchestration planner nudge unavailable: ${(err as Error).message}`);
@@ -623,6 +645,7 @@ export class PiAgentSdkProvider implements AgentProvider {
       } finally {
         unsubscribe();
         session.dispose();
+        desktopMcp?.dispose();
         // Settle any bash task the session teardown orphaned (turn ended with
         // an exec still in flight) and flush the roster once more.
         bashTracker.dispose();

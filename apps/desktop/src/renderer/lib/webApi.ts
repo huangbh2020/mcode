@@ -958,6 +958,8 @@ const on: Api["on"] = {
   voiceDownloadProgress: () => () => {},
   // Quit interception is desktop-only (a browser tab just closes itself).
   appQuitRequest: () => () => {},
+  // Desktop computer-use is desktop-only.
+  desktopEvent: () => () => {},
 };
 
 /* ────────────────────────── assembly ────────────────────────── */

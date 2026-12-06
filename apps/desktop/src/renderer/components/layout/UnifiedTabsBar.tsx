@@ -20,7 +20,6 @@ import {
   IconChevronRight,
   IconClipboard,
   IconLayoutColumns,
-  IconLayoutSidebarRight,
   IconMessage,
   IconPlus,
   IconSearch,
@@ -28,6 +27,7 @@ import {
   IconX,
   SpinnerIcon,
 } from "@renderer/lib/icons.js";
+import { EditorPlacementMenu } from "./EditorPlacementMenu.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
@@ -616,11 +616,10 @@ export function CenterFileSubbar() {
   const { t } = useI18n();
   const widePanelOpen = useSessionStore((s) => s.widePanelOpen);
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
-  const toggleTabsFilePreviewPlacement = useSessionStore((s) => s.toggleTabsFilePreviewPlacement);
   const pid = useSessionStore((s) => s.activeProjectId);
   const activeId = useSessionStore((s) => s.activeSessionId);
   const openFiles = useSessionStore((s) => {
-    if (s.tabsFilePreviewPlacement === "sidebar" || s.widePanelOpen) return EMPTY_OPEN_FILES;
+    if (s.tabsFilePreviewPlacement !== "center" || s.widePanelOpen) return EMPTY_OPEN_FILES;
     const p = s.activeProjectId;
     return p ? s.ideOpenFilesByProject[p] ?? EMPTY_OPEN_FILES : EMPTY_OPEN_FILES;
   });
@@ -648,11 +647,17 @@ export function CenterFileSubbar() {
   const tabNodes = useRef<Map<string, HTMLDivElement>>(new Map());
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const showPlanTab = !!planText && !widePanelOpen;
-  const visible = !widePanelOpen && (openFiles.length > 0 || showPlanTab);
+  // In `center-split`, both file tabs and the plan tab live inside the split
+  // right column's own OpenTabsBar so the left chat pane stays zero-chrome.
+  const showPlanTab = !!planText && !widePanelOpen && tabsFilePreviewPlacement !== "center-split";
+  const visible =
+    !widePanelOpen &&
+    tabsFilePreviewPlacement !== "center-split" &&
+    (openFiles.length > 0 || showPlanTab);
 
   const editorFocused =
     !widePanelOpen &&
+    tabsFilePreviewPlacement !== "center-split" &&
     centerTabFocus === "editor" &&
     ((!!activeFile && tabsFilePreviewPlacement !== "sidebar") || planTabActive);
 
@@ -841,17 +846,9 @@ export function CenterFileSubbar() {
               )}
             </div>
 
-            {/* 移至右侧栏预览快捷入口 */}
-            {displayOpenFiles.length > 0 && (
-              <button
-                type="button"
-                onClick={toggleTabsFilePreviewPlacement}
-                title={t("ide.files.placementCenterHint")}
-                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content"
-              >
-                <IconLayoutSidebarRight size={13} className="shrink-0" />
-                <span className="hidden sm:inline">{t("layout.moveFilesToSidebar")}</span>
-              </button>
+            {/* 编辑器显示位置快速切换（中栏独占 / 中栏分屏 / 右侧边栏） */}
+            {(displayOpenFiles.length > 0 || displayShowPlanTab) && (
+              <EditorPlacementMenu variant="subbar" />
             )}
           </div>
         )}

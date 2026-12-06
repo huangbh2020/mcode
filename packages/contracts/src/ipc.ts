@@ -254,11 +254,13 @@ export type DisplayMode = z.infer<typeof DisplayModeSchema>;
 export const SPLIT_SESSIONS_SETTING_KEY = "ui.splitSessions";
 
 /**
- * In `tabs` displayMode, controls whether file previews open in the center
- * unified tab bar (default) or in the right sidebar's dual-column preview.
+ * Controls where file previews/editor open:
+ * - `"center"`: full-width in the center pane (mutually exclusive with chat)
+ * - `"center-split"`: split side-by-side with chat inside the center pane (50/50 by default)
+ * - `"sidebar"`: dual-column preview inside the right sidebar's Files panel
  */
 export const TABS_FILE_PREVIEW_PLACEMENT_SETTING_KEY = "ui.tabsFilePreviewPlacement";
-export const TabsFilePreviewPlacementSchema = z.enum(["center", "sidebar"]);
+export const TabsFilePreviewPlacementSchema = z.enum(["center", "center-split", "sidebar"]);
 export type TabsFilePreviewPlacement = z.infer<typeof TabsFilePreviewPlacementSchema>;
 
 /**
@@ -1238,6 +1240,10 @@ export const ApproveSchema = z.object({
    * tool allowlists — approving github.com once must not blanket-approve
    * every other site. */
   grantDomain: z.string().min(1).max(253).optional(),
+  /* For desktop-control APP approvals: the app name being granted. When
+   * present (together with granted+always), the always-grant records the
+   * APP NAME into the trusted-desktop-apps store instead of the tool name. */
+  grantDesktopApp: z.string().min(1).max(256).optional(),
 });
 export type ApproveInput = z.infer<typeof ApproveSchema>;
 
@@ -1257,6 +1263,12 @@ export const GLOBAL_ALLOWED_TOOLS_SETTING_KEY = "approval.globalAllowedTools";
  * by main/browser/domainGate.ts (same lazy-load/persist pattern as
  * ApprovalBridge's global allowlist). */
 export const BROWSER_TRUSTED_DOMAINS_SETTING_KEY = "browser.trustedDomains";
+
+/* Setting key for the desktop-control trusted-apps list
+ * (`desktop.trustedApps`, JSON string[]). Apps listed here can be operated by
+ * mcode-desktop without per-app approval prompts (except high-risk tools like
+ * kill_app and plan mode). Managed by main/desktop/desktopAppGate.ts. */
+export const DESKTOP_TRUSTED_APPS_SETTING_KEY = "desktop.trustedApps";
 
 /* Replace the persisted trusted-domain list (whole-list semantics — the
  * settings editor「浏览器 → 受信任域名」is the single writer; approval-card
@@ -3480,6 +3492,8 @@ export type McpServerConfig = z.infer<typeof McpServerConfigSchema>;
 export interface McpManagementState {
   /** Built-in mcode-browser server disabled. Absent/false = enabled. */
   browserDisabled?: boolean;
+  /** Built-in mcode-desktop (cua-driver) server enabled. Opt-in: absent/false = disabled. */
+  desktopEnabled?: boolean;
   /** User-scope servers the user turned OFF. Their full configs are stashed
    *  here (keyed by name) so re-enabling restores them exactly; the config
    *  file meanwhile stays free of them, which is what keeps the binary from
@@ -3586,6 +3600,77 @@ const MCP_NAME_RE = /^[A-Za-z0-9_-]+$/;
 
 /** Reserved server name — collides with the built-in in-process server. */
 export const MCP_RESERVED_NAME = "mcode-browser";
+
+/** Reserved server name — collides with the built-in desktop control proxy. */
+export const MCP_DESKTOP_RESERVED_NAME = "mcode-desktop";
+
+/* ── Desktop computer-use (mcode-desktop / cua-driver) ────────────────── */
+
+export type DesktopDriverSource = "managed" | "system" | "none";
+
+export interface DesktopActiveTaskInfo {
+  sessionId: string;
+  appName?: string;
+  toolName: string;
+  startedAt: number;
+}
+
+export interface DesktopDriverStatus {
+  installed: boolean;
+  source: DesktopDriverSource;
+  path?: string;
+  version?: string;
+  pinnedVersion: string;
+  latestVersion?: string | null;
+  updateAvailable?: boolean;
+  canRollback?: boolean;
+  previousVersion?: string;
+  platformSupported: boolean;
+  permissions?: {
+    accessibility?: boolean;
+    screenRecording?: boolean;
+  };
+  emergencyStopped: boolean;
+  activeTask: DesktopActiveTaskInfo | null;
+}
+
+export type DesktopEvent =
+  | {
+      type: "progress";
+      stage: "checking" | "downloading" | "verifying" | "extracting" | "probing" | "done" | "error";
+      version?: string;
+      received?: number;
+      total?: number;
+      message?: string;
+    }
+  | {
+      type: "activity";
+      active: boolean;
+      sessionId?: string;
+      appName?: string;
+      toolName?: string;
+      emergencyStopped: boolean;
+    };
+
+export const DesktopStatusSchema = z.object({
+  force: z.boolean().optional(),
+});
+export type DesktopStatusInput = z.infer<typeof DesktopStatusSchema>;
+
+export const DesktopInstallSchema = z.object({
+  version: z.string().min(1).max(64).optional(),
+});
+export type DesktopInstallInput = z.infer<typeof DesktopInstallSchema>;
+
+export const DesktopInstallLocalSchema = z.object({
+  filePath: z.string().min(1),
+});
+export type DesktopInstallLocalInput = z.infer<typeof DesktopInstallLocalSchema>;
+
+export const DesktopSaveTrustedAppsSchema = z.object({
+  apps: z.array(z.string().min(1).max(256)).max(256),
+});
+export type DesktopSaveTrustedAppsInput = z.infer<typeof DesktopSaveTrustedAppsSchema>;
 
 /** Add a user-scope server. Rejected when the name already exists (enabled in
  *  the config file or stashed as disabled). The config is written into
@@ -4526,6 +4611,11 @@ export interface AppQuitRequestMessage {
   titles: string[];
 }
 
+export interface DesktopEventMessage {
+  channel: "desktop:event";
+  event: DesktopEvent;
+}
+
 export type MainToRendererMessage =
   | ClaudeEventMessage
   | SessionTitleUpdatedMessage
@@ -4533,6 +4623,7 @@ export type MainToRendererMessage =
   | TerminalExitMessage
   | LspEventMessage
   | BrowserEventMessage
+  | DesktopEventMessage
   | ThemeChangedMessage
   | UpdateAvailableMessage
   | UpdateDownloadProgressMessage
@@ -6122,6 +6213,28 @@ export interface RpcMap {
     input: AutomationParseIntentInput,
   ) => Promise<{ intent: ScheduleIntentResult | null }>;
 
+  // Desktop computer-use (mcode-desktop / cua-driver)
+  "desktop.status": (input?: DesktopStatusInput) => Promise<DesktopDriverStatus>;
+  "desktop.checkUpdate": () => Promise<{
+    latestVersion: string | null;
+    updateAvailable: boolean;
+    error?: string;
+  }>;
+  "desktop.install": (
+    input?: DesktopInstallInput,
+  ) => Promise<{ ok: boolean; version?: string; error?: string }>;
+  "desktop.installLocal": (
+    input: DesktopInstallLocalInput,
+  ) => Promise<{ ok: boolean; version?: string; error?: string }>;
+  "desktop.uninstall": () => Promise<{ ok: boolean; error?: string }>;
+  "desktop.rollback": () => Promise<{ ok: boolean; version?: string; error?: string }>;
+  "desktop.trustedAppsList": () => Promise<{ apps: string[] }>;
+  "desktop.trustedAppsSave": (
+    input: DesktopSaveTrustedAppsInput,
+  ) => Promise<{ apps: string[] }>;
+  "desktop.emergencyStop": () => Promise<{ ok: boolean }>;
+  "desktop.resume": () => Promise<{ ok: boolean }>;
+
   /** List orchestration templates (builtin pipeline/competition + user). */
 }
 
@@ -6502,6 +6615,18 @@ export const IPC = {
   ORCH_EVENT: "orchestrator:event",
   // Automation push events (main → renderer): a task row changed.
   AUTOMATION_EVENT: "automation:event",
+  // Desktop computer-use (mcode-desktop / cua-driver)
+  DESKTOP_STATUS: "desktop:status",
+  DESKTOP_CHECK_UPDATE: "desktop:checkUpdate",
+  DESKTOP_INSTALL: "desktop:install",
+  DESKTOP_INSTALL_LOCAL: "desktop:installLocal",
+  DESKTOP_UNINSTALL: "desktop:uninstall",
+  DESKTOP_ROLLBACK: "desktop:rollback",
+  DESKTOP_TRUSTED_APPS_LIST: "desktop:trustedAppsList",
+  DESKTOP_TRUSTED_APPS_SAVE: "desktop:trustedAppsSave",
+  DESKTOP_EMERGENCY_STOP: "desktop:emergencyStop",
+  DESKTOP_RESUME: "desktop:resume",
+  DESKTOP_EVENT: "desktop:event",
   // send/on (push events)
   CLAUDE_EVENT: "claude:event",
   SESSION_TITLE_UPDATED: "session:titleUpdated",

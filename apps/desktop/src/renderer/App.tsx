@@ -7,6 +7,7 @@ import { getSessionDragPayload, isSessionDrag } from "@renderer/lib/sessionDrag.
 import { ThreePaneLayout } from "./components/layout/ThreePaneLayout.js";
 import { Divider } from "./components/layout/Divider.js";
 import { Titlebar } from "./components/layout/Titlebar.js";
+import { EditorPlacementMenu } from "./components/layout/EditorPlacementMenu.js";
 import { CenterFileSubbar } from "./components/layout/UnifiedTabsBar.js";
 import { LeftBar } from "./components/layout/LeftBar.js";
 import { StreamSidebar } from "./components/layout/StreamSidebar.js";
@@ -24,6 +25,7 @@ import { RuntimeUpdatePrompt } from "./components/settings/RuntimeUpdatePrompt.j
 import { Toaster } from "./components/layout/Toaster.js";
 import { UpdateNotification } from "./components/layout/UpdateNotification.js";
 import { VoiceListeningOverlay } from "./components/layout/VoiceListeningOverlay.js";
+import { DesktopControlBanner } from "./components/layout/DesktopControlBanner.js";
 import { QuitConfirmDialog } from "./components/layout/QuitConfirmDialog.js";
 
 // Non-initial views, modals, and terminal surfaces — lazy-loaded so the
@@ -544,6 +546,7 @@ export function App() {
           center={<CenterPane wide={widePanelOpen} />}
           right={<RightPanel />}
           leftOpen={false}
+          centerChromeless
           attachToTitlebar={false}
           flushTopLeft={false}
           flushLeftEdge={false}
@@ -631,6 +634,7 @@ export function App() {
       {/* Global voice-dictation indicator - floats top-center while any
           composer is listening. Renders null when idle. */}
       <VoiceListeningOverlay />
+      <DesktopControlBanner />
       {/* Quit confirmation when the close button lands while chat turns are
           running. Hidden until main pushes app:quitRequest. */}
       <QuitConfirmDialog />
@@ -766,6 +770,33 @@ interface EditorExitSnapshot {
 /** Fallback unmount delay (ms) slightly above the 150ms CSS exit transition. */
 const EDITOR_EXIT_FALLBACK_MS = 190;
 
+/** Compact 40px (`h-10`) session title header rendered atop the chat card while
+ *  in `center-split` mode so its bottom border aligns flush with the left bar,
+ *  the split editor's tab bar, and the right panel toolbar. */
+function SplitChatHeader({ sessionId }: { sessionId: string | null }) {
+  const { t } = useI18n();
+  const session = useSessionStore((s) => (sessionId ? s.getSessionById(sessionId) : null));
+  const isRunning = useSessionStore((s) => (sessionId ? !!s.runningBySession[sessionId] : false));
+  const provider = getProviderIcon(session?.providerId);
+  const ProviderIcon = provider.Icon;
+  const title = session?.title?.trim() || t("lib.untitledSession");
+
+  return (
+    <header className="flex h-10 shrink-0 items-center gap-2 border-b border-edge bg-surface px-3 select-none">
+      <ProviderIcon size={14} className={cn("shrink-0", provider.color || "text-content-subtle")} />
+      <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-content" title={title}>
+        {title}
+      </span>
+      {isRunning && (
+        <span
+          className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent"
+          title={t("layout.split.running")}
+        />
+      )}
+    </header>
+  );
+}
+
 function UnifiedTabbedPane({ wide }: { wide: boolean }) {
   // The active file is scoped to the active project - switching projects
   // swaps to that project's open files (or hides the editor if none).
@@ -787,6 +818,17 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
   );
   const centerTabFocus = useSessionStore((s) => s.centerTabFocus);
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
+  const editorWidthPct = useSessionStore((s) => s.editorWidthPct);
+  const adjustEditorWidthPct = useSessionStore((s) => s.adjustEditorWidthPct);
+  const resetEditorWidthPct = useSessionStore((s) => s.resetEditorWidthPct);
+  const centerRowRef = useRef<HTMLDivElement>(null);
+  const handleEditorResize = (deltaPx: number) => {
+    const el = centerRowRef.current;
+    if (!el) return;
+    const w = el.getBoundingClientRect().width;
+    if (w <= 0) return;
+    adjustEditorWidthPct((deltaPx / w) * 100);
+  };
   // Per-tab split groups (tabs displayMode): the ACTIVE tab's grid replaces
   // its plain pane — the split lives INSIDE the tab, other tabs and the
   // strip are untouched. The focused session may be a non-tab member pane,
@@ -807,10 +849,17 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
     if (!activeProjectId) return null;
     return projects.find((p) => p.id === activeProjectId)?.path ?? null;
   }, [activeProjectId, projects]);
-  // The editor owns the content area only while focused AND it has content.
-  // In `tabs` displayMode with `sidebar` placement, file preview lives in the
-  // right sidebar's dual-column preview, so the center pane keeps the chat view.
+  // Center-split placement: chat (left) and editor (right) share the center
+  // pane side-by-side whenever a file or plan tab is active, and collapse back
+  // to full-width chat when nothing is open.
+  const isCenterSplit = tabsFilePreviewPlacement === "center-split" && !wide;
+  const showSplitEditor = isCenterSplit && (!!activeFile || (planTabActive && !!planText));
+
+  // Full-center overlay editor (used in `center` placement, and for a plan tab
+  // in `sidebar` placement): owns the content area only while focused AND it
+  // has content. Never active in `center-split` (which renders side-by-side).
   const showEditor =
+    tabsFilePreviewPlacement !== "center-split" &&
     centerTabFocus === "editor" &&
     ((!!activeFile && tabsFilePreviewPlacement !== "sidebar") || planTabActive);
   // Wide mode: only a FILE editor stays mounted (hidden keep-alive). A plan
@@ -873,15 +922,24 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
 
   useEffect(() => {
     if (editorVisible || !editorKeepAlive) return;
-    if (wide || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    if (
+      wide ||
+      tabsFilePreviewPlacement === "center-split" ||
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    ) {
       setEditorKeepAlive(false);
       return;
     }
     const timer = window.setTimeout(() => setEditorKeepAlive(false), EDITOR_EXIT_FALLBACK_MS);
     return () => clearTimeout(timer);
-  }, [editorVisible, editorKeepAlive, wide]);
+  }, [editorVisible, editorKeepAlive, wide, tabsFilePreviewPlacement]);
 
-  const isEditorClosing = !editorVisible && editorKeepAlive && !wide && editorSnapshot !== null;
+  const isEditorClosing =
+    !editorVisible &&
+    editorKeepAlive &&
+    !wide &&
+    !isCenterSplit &&
+    editorSnapshot !== null;
   const renderEditorLayer = editorMounted || isEditorClosing;
 
   // `&& !editorVisible`: when the user opens a FILE from inside a split pane
@@ -893,86 +951,121 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
   const showSplitGrid = !!activeGroup && activeGroup.length >= 2 && !editorVisible;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {/* 方案 A：会话 Tab 已迁入顶部通栏；中栏仅在打开中间代码文件或 Plan 时按需浮现 32px 轻量上下文条，纯对话零占高。 */}
-      <CenterFileSubbar />
-      {/* Split drag-in host: dropping a sidebar session below the tab bar
-          splits the CURRENTLY OPEN tab in place (per-tab group) — the
-          dragged session never becomes a tab. Only the content area is a
-          target; the tab strip keeps its own dnd-kit reorder zone. */}
-      <SplitDropHost className="relative min-h-0 flex-1">
-        {/* Normal tab content — stays MOUNTED while the grid shows (CSS
-            hidden), same keep-alive contract as tab switches: entering or
-            dissolving the split must not unmount/remount the whole pane
-            set (that was the first-drop hitch — N Tiptap teardowns plus 2
-            fresh inits in one commit). While hidden, every pane is
-            forced "background" (isActive=false) so one-shot scroll
-            effects don't run against a display:none container. */}
-        <div className={cn("absolute inset-0", showSplitGrid && "hidden")}>
-          {openTabs.map((sid) => {
-            // While this tab's grid shows, its root session lives in a FRESH
-            // pane inside the grid — skip the hidden duplicate here. A whole
-            // ChatPane tree (virtualized timeline + parsed blocks) per split
-            // tab is pure memory waste; on grid exit the pane remounts (one
-            // Tiptap init — far cheaper than the N-pane storm this
-            // container's keep-alive exists to avoid).
-            if (showSplitGrid && sid === activeTabId) return null;
-            return (
-              <div
-                key={sid}
-                className={cn(
-                  "absolute inset-0",
-                  sid === activeSessionId && !editorVisible && !showSplitGrid ? "" : "hidden",
-                )}
-              >
-                <SessionSurface
-                  sessionId={sid}
-                  isActive={sid === activeSessionId && !editorVisible && !showSplitGrid}
-                  // The composer is dropped for BACKGROUND tabs only — not
-                  // for the focused tab whose file editor is showing (that
-                  // pane is still the user's current thread; unloading its
-                  // composer on every editor focus flip would be hostile).
-                  unloadComposer={sid !== activeSessionId}
-                />
-              </div>
-            );
-          })}
-        </div>
-        {/* The active tab's split grid (per-tab group). */}
-        {showSplitGrid && (
-          <div className="absolute inset-0 flex min-h-0 flex-col">
-            <SplitChatArea sessionIds={activeGroup} />
+    <div
+      ref={centerRowRef}
+      className={cn("flex h-full min-h-0", showSplitEditor && "gap-[3px]")}
+    >
+      {/* Primary center card (chat, or full-center editor overlay in `center`
+          mode). Keeps its own rounded-xl border + bg-surface so splitting the
+          center yields two independent rounded cards separated by the same 3px
+          frame gap as the sidebars and bottom terminal, while SplitDropHost and
+          SessionSurfaces stay at a fixed tree path (zero remounts). */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-edge bg-surface">
+        {/* 中栏分屏时显示与左/右工具栏齐平的 40px 会话标题栏；非分屏保持零占高。 */}
+        {showSplitEditor && <SplitChatHeader sessionId={activeSessionId} />}
+        {/* 方案 A：会话 Tab 已迁入顶部通栏；中栏仅在打开中间独占代码文件或 Plan 时按需浮现 32px 轻量上下文条，纯对话与分屏左栏均零占高。 */}
+        <CenterFileSubbar />
+        {/* Split drag-in host: dropping a sidebar session below the tab bar
+            splits the CURRENTLY OPEN tab in place (per-tab group) — the
+            dragged session never becomes a tab. Only the content area is a
+            target; the tab strip keeps its own dnd-kit reorder zone. */}
+        <SplitDropHost className="relative min-h-0 min-w-0 flex-1">
+          {/* Normal tab content — stays MOUNTED while the grid shows (CSS
+              hidden), same keep-alive contract as tab switches: entering or
+              dissolving the split must not unmount/remount the whole pane
+              set (that was the first-drop hitch — N Tiptap teardowns plus 2
+              fresh inits in one commit). While hidden, every pane is
+              forced "background" (isActive=false) so one-shot scroll
+              effects don't run against a display:none container. */}
+          <div className={cn("absolute inset-0", showSplitGrid && "hidden")}>
+            {openTabs.map((sid) => {
+              // While this tab's grid shows, its root session lives in a FRESH
+              // pane inside the grid — skip the hidden duplicate here. A whole
+              // ChatPane tree (virtualized timeline + parsed blocks) per split
+              // tab is pure memory waste; on grid exit the pane remounts (one
+              // Tiptap init — far cheaper than the N-pane storm this
+              // container's keep-alive exists to avoid).
+              if (showSplitGrid && sid === activeTabId) return null;
+              return (
+                <div
+                  key={sid}
+                  className={cn(
+                    "absolute inset-0",
+                    sid === activeSessionId && !editorVisible && !showSplitGrid ? "" : "hidden",
+                  )}
+                >
+                  <SessionSurface
+                    sessionId={sid}
+                    isActive={sid === activeSessionId && !editorVisible && !showSplitGrid}
+                    // The composer is dropped for BACKGROUND tabs only — not
+                    // for the focused tab whose file editor is showing (that
+                    // pane is still the user's current thread; unloading its
+                    // composer on every editor focus flip would be hostile).
+                    unloadComposer={sid !== activeSessionId}
+                  />
+                </div>
+              );
+            })}
           </div>
-        )}
-        {/* Editor surface — sibling of both chat containers so fading out works
-            identically over single chat and split grids without remounting any
-            ChatPane underneath. */}
-        {renderEditorLayer && (
+          {/* The active tab's split grid (per-tab group). */}
+          {showSplitGrid && (
+            <div className="absolute inset-0 flex min-h-0 flex-col">
+              <SplitChatArea sessionIds={activeGroup} />
+            </div>
+          )}
+          {/* Full-center overlay editor surface — sibling of both chat
+              containers so fading out works identically over single chat and
+              split grids without remounting any ChatPane underneath. */}
+          {renderEditorLayer && (
+            <div
+              data-state={isEditorClosing ? "closing" : "open"}
+              inert={isEditorClosing || undefined}
+              onTransitionEnd={(e) => {
+                if (e.target === e.currentTarget && e.propertyName === "opacity" && isEditorClosing) {
+                  setEditorKeepAlive(false);
+                }
+              }}
+              className={cn(
+                "center-editor-layer absolute inset-0 z-10 flex min-h-0 flex-col bg-surface",
+                !editorVisible && !isEditorClosing && "hidden",
+              )}
+            >
+              {/* hideTabsBar: CenterFileSubbar already shows the file tabs — a
+                  second OpenTabsBar would duplicate them. */}
+              <EditorColumn
+                filePath={isEditorClosing ? editorSnapshot.filePath : activeFile}
+                frozen={isEditorClosing ? editorSnapshot : undefined}
+                hideTabsBar
+              />
+            </div>
+          )}
+        </SplitDropHost>
+      </div>
+
+      {/* Center-split right half: independent rounded card matching the workspace
+          frame language (3px gap + hideLine divider + rounded-xl border). */}
+      {showSplitEditor && (
+        <>
+          <Divider
+            orientation="vertical"
+            hideLine
+            className="z-20 -mx-[1.5px]"
+            onResize={handleEditorResize}
+            onDoubleClick={resetEditorWidthPct}
+          />
           <div
-            data-state={isEditorClosing ? "closing" : "open"}
-            inert={isEditorClosing || undefined}
-            onTransitionEnd={(e) => {
-              if (e.target === e.currentTarget && e.propertyName === "opacity" && isEditorClosing) {
-                setEditorKeepAlive(false);
-              }
-            }}
-            className={cn(
-              "center-editor-layer absolute inset-0 z-10 flex min-h-0 flex-col bg-surface",
-              !editorVisible && !isEditorClosing && "hidden",
-            )}
+            data-file-editor="true"
+            style={{ width: `${editorWidthPct}%` }}
+            className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-xl border border-edge bg-surface"
           >
-            {/* hideTabsBar: the titlebar's unified strip already shows the
-                file tabs — a second OpenTabsBar would duplicate them. In
-                wide mode the strip hides file tabs entirely (widePanelOpen
-                gate in UnifiedTabsBar). */}
             <EditorColumn
-              filePath={isEditorClosing ? editorSnapshot.filePath : activeFile}
-              frozen={isEditorClosing ? editorSnapshot : undefined}
-              hideTabsBar
+              filePath={activeFile}
+              tallTabsBar
+              tabsTrailing={<EditorPlacementMenu variant="icon" />}
             />
           </div>
-        )}
-      </SplitDropHost>
+        </>
+      )}
     </div>
   );
 }
@@ -1351,10 +1444,16 @@ function WidePlanDialog() {
 function EditorColumn({
   filePath,
   hideTabsBar = false,
+  tallTabsBar = false,
+  tabsTrailing,
   frozen,
 }: {
   filePath: string | null;
   hideTabsBar?: boolean;
+  /** Align OpenTabsBar height to 40px (`h-10`) when sitting next to SplitChatHeader. */
+  tallTabsBar?: boolean;
+  /** Optional trailing controls rendered at the right end of OpenTabsBar. */
+  tabsTrailing?: ReactNode;
   /** Optional frozen snapshot used exclusively while the editor surface is
    *  fading out, keeping the outgoing file/plan mounted intact across a
    *  cross-project or cross-session tab switch. */
@@ -1396,7 +1495,9 @@ function EditorColumn({
 
   return (
     <>
-      {!hideTabsBar && editorMode === "tabs" && <OpenTabsBar />}
+      {!hideTabsBar && editorMode === "tabs" && (
+        <OpenTabsBar tall={tallTabsBar} trailing={tabsTrailing} />
+      )}
       <div data-file-editor={showPlan ? "true" : undefined} className="min-h-0 flex-1">
         {showPlan ? (
           <Suspense

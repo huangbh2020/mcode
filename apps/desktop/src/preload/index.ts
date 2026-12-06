@@ -677,6 +677,30 @@ const api = {
    *  (user config file / project .mcp.json / built-in browser server), toggle
    *  them, add/remove user-scope servers, and import from the local Claude
    *  CLI config. Changes take effect on the next turn. */
+  /** Desktop computer-use (`mcode-desktop` / `cua-driver`) management & kill switch. */
+  desktop: {
+    status: ((input) =>
+      ipcRenderer.invoke(IPC.DESKTOP_STATUS, input)) as RpcMap["desktop.status"],
+    checkUpdate: (() =>
+      ipcRenderer.invoke(IPC.DESKTOP_CHECK_UPDATE)) as RpcMap["desktop.checkUpdate"],
+    install: ((input) =>
+      ipcRenderer.invoke(IPC.DESKTOP_INSTALL, input)) as RpcMap["desktop.install"],
+    installLocal: ((input) =>
+      ipcRenderer.invoke(IPC.DESKTOP_INSTALL_LOCAL, input)) as RpcMap["desktop.installLocal"],
+    uninstall: (() =>
+      ipcRenderer.invoke(IPC.DESKTOP_UNINSTALL)) as RpcMap["desktop.uninstall"],
+    rollback: (() =>
+      ipcRenderer.invoke(IPC.DESKTOP_ROLLBACK)) as RpcMap["desktop.rollback"],
+    trustedAppsList: (() =>
+      ipcRenderer.invoke(IPC.DESKTOP_TRUSTED_APPS_LIST)) as RpcMap["desktop.trustedAppsList"],
+    trustedAppsSave: ((input) =>
+      ipcRenderer.invoke(IPC.DESKTOP_TRUSTED_APPS_SAVE, input)) as RpcMap["desktop.trustedAppsSave"],
+    emergencyStop: (() =>
+      ipcRenderer.invoke(IPC.DESKTOP_EMERGENCY_STOP)) as RpcMap["desktop.emergencyStop"],
+    resume: (() =>
+      ipcRenderer.invoke(IPC.DESKTOP_RESUME)) as RpcMap["desktop.resume"],
+  },
+
   mcp: {
     list: ((input) =>
       ipcRenderer.invoke(IPC.MCP_LIST, input)) as RpcMap["mcp.list"],
@@ -1066,6 +1090,16 @@ const api = {
       ipcRenderer.on(IPC.APP_QUIT_REQUEST, listener);
       return () => {
         ipcRenderer.off(IPC.APP_QUIT_REQUEST, listener);
+      };
+    },
+    /** Desktop computer-use driver install progress & live activity events. */
+    desktopEvent(handler: (msg: Extract<MainToRendererMessage, { channel: "desktop:event" }>) => void): () => void {
+      const listener = (_e: unknown, msg: MainToRendererMessage) => {
+        if (msg.channel === IPC.DESKTOP_EVENT) handler(msg);
+      };
+      ipcRenderer.on(IPC.DESKTOP_EVENT, listener);
+      return () => {
+        ipcRenderer.off(IPC.DESKTOP_EVENT, listener);
       };
     },
   },

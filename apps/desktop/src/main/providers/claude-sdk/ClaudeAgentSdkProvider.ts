@@ -100,6 +100,8 @@ import {
   isReadOnlyBrowserTool,
 } from "@main/providers/browserMcpTools.js";
 import { gateBrowserNavigation } from "@main/browser/domainGate.js";
+import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
+import { prepareDesktopMcpForSession } from "@main/desktop/desktopService.js";
 
 /** Anthropic image content-block media-type allowlist — mirrors
  *  SendTurnImageSchema.mimeType (the zod enum already restricts to this set). */
@@ -311,6 +313,10 @@ function shouldAutoApprove(mode: PermissionMode | undefined, toolName: string): 
   // 任何模式免审批 —— 必须排在 `if (!mode)` 之前:default 档传来的 mode 是
   // undefined。真正有风险的动作发生在 worker 会话,各自带权限模式与审批桥。
   if (isOrchPlanTool(toolName)) return true;
+  // mcode-desktop handles its own read/write classification, App allowlist gate,
+  // self-target guard and emergency stop inside DesktopMcpHost — let it through
+  // here so the user is never double-prompted.
+  if (isDesktopMcpTool(toolName)) return true;
   if (!mode) return false;
   if (mode === "bypassPermissions" || mode === "dontAsk") return true;
   // Read-only browser tools never need approval — they can't change anything.
@@ -1143,6 +1149,20 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     if (!mcpState.browserDisabled) {
       options.hostMcpServers = {
         [BROWSER_MCP_SERVER]: buildBrowserMcpTools(req.cwd, req.sessionId, () => turnNumberBox.n),
+      };
+    }
+    const desktopMcp = await prepareDesktopMcpForSession({
+      sessionId: req.sessionId,
+      providerId: this.id,
+      cwd: req.cwd,
+      getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+      getTurnNumber: () => turnNumberBox.n,
+      requestApproval: ctx.requestApproval,
+    });
+    if (desktopMcp) {
+      options.mcpServers = {
+        ...(options.mcpServers ?? {}),
+        [DESKTOP_MCP_SERVER]: { type: "http", url: desktopMcp.url },
       };
     }
     // 会话内编排拆解:挂 orch_submit_plan 工具(宿主 MCP,纯数据提交)。

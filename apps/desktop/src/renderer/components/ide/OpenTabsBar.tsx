@@ -82,7 +82,15 @@ export const MENU_ITEM_CLASS =
  * FileEditor reports dirty changes through a lightweight event the bar
  * subscribes to — see `ideDirtyTracker`.
  */
-export function OpenTabsBar({ trailing }: { trailing?: React.ReactNode } = {}) {
+export function OpenTabsBar({
+  trailing,
+  tall = false,
+}: {
+  trailing?: React.ReactNode;
+  /** Match the 40px (`h-10`) top toolbar height of LeftBar / RightPanel when
+   *  mounted as a top-level column header (center-split mode). */
+  tall?: boolean;
+} = {}) {
 
   const { t } = useI18n();
   // Open files are scoped to the active project — switching projects swaps
@@ -265,7 +273,13 @@ export function OpenTabsBar({ trailing }: { trailing?: React.ReactNode } = {}) {
       aria-label="Open file tabs"
       className={cn(
         "flex shrink-0 items-center bg-surface-muted/40 dark:bg-surface/40 shadow-[inset_0_-1px_0_0_rgb(var(--edge))]",
-        multiRow ? "min-h-[38px]" : "h-[38px]",
+        tall
+          ? multiRow
+            ? "min-h-10"
+            : "h-10"
+          : multiRow
+            ? "min-h-[38px]"
+            : "h-[38px]",
       )}
     >
       {/* Left chevron — only when there's content scrolled off the left edge. */}
@@ -399,7 +413,7 @@ export function OpenTabsBar({ trailing }: { trailing?: React.ReactNode } = {}) {
       </div>
 
       {(canScrollRight || showOverflowMenu || trailing) && (
-        <div className="flex h-[38px] shrink-0 self-start items-center gap-0.5 px-1">
+        <div className={cn("flex shrink-0 self-start items-center gap-0.5 px-1", tall ? "h-10" : "h-[38px]")}>
           {/* Right chevron — only when there's content scrolled off the right edge. */}
           {canScrollRight && (
             <TabBarChevronButton

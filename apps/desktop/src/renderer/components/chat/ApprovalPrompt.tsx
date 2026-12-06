@@ -54,6 +54,7 @@ export function ApprovalPrompt({
   input,
   description,
   domain,
+  desktopApp,
   queuePosition,
   queueTotal,
   onDecide,
@@ -66,6 +67,8 @@ export function ApprovalPrompt({
    *  description composed here, since main stays dictionary-free) and the
    *  scope select to trust-domain labels. */
   domain?: string;
+  /** Present on desktop-control app approvals: the normalized app name. */
+  desktopApp?: string;
   /** 1-based index of this card in the queue. */
   queuePosition: number;
   /** Total cards in the queue; 1 means "no queue" (chip stays quiet). */
@@ -176,6 +179,10 @@ export function ApprovalPrompt({
             <div className="mt-1.5 text-[11.5px] text-content-subtle">
               {t("chat.approval.domainDesc", { domain })}
             </div>
+          ) : desktopApp ? (
+            <div className="mt-1.5 text-[11.5px] text-content-subtle">
+              {t("chat.approval.desktopAppDesc", { app: desktopApp })}
+            </div>
           ) : (
             description && <div className="mt-1.5 text-[11.5px] text-content-subtle">{description}</div>
           )}
@@ -225,19 +232,27 @@ export function ApprovalPrompt({
                   id: "session" as const,
                   label: domain
                     ? t("chat.approval.scopeSessionDomain", { domain })
-                    : t("chat.approval.scopeSession"),
+                    : desktopApp
+                      ? t("chat.approval.scopeSessionApp", { app: desktopApp })
+                      : t("chat.approval.scopeSession"),
                   title: domain
                     ? t("chat.approval.scopeSessionDomain", { domain })
-                    : t("chat.approval.scopeSession"),
+                    : desktopApp
+                      ? t("chat.approval.scopeSessionApp", { app: desktopApp })
+                      : t("chat.approval.scopeSession"),
                 },
                 {
                   id: "global" as const,
                   label: domain
                     ? t("chat.approval.scopeGlobalDomain", { domain })
-                    : t("chat.approval.scopeGlobal"),
+                    : desktopApp
+                      ? t("chat.approval.scopeGlobalApp", { app: desktopApp })
+                      : t("chat.approval.scopeGlobal"),
                   title: domain
                     ? t("chat.approval.scopeGlobalDomain", { domain })
-                    : t("chat.approval.scopeGlobal"),
+                    : desktopApp
+                      ? t("chat.approval.scopeGlobalApp", { app: desktopApp })
+                      : t("chat.approval.scopeGlobal"),
                 },
               ]
             ).map((opt) => {

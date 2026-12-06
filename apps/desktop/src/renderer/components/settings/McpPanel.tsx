@@ -39,6 +39,7 @@ import {
 } from "@renderer/lib/icons.js";
 import {
   MCP_RESERVED_NAME,
+  MCP_DESKTOP_RESERVED_NAME,
   type McpImportSource,
   type McpKind,
   type McpScope,
@@ -286,7 +287,7 @@ export function McpPanel() {
   const userServers = servers.filter((s) => s.scope === "user");
   const projectServers = servers.filter((s) => s.scope === "project");
   const pluginServers = servers.filter((s) => s.scope === "plugin");
-  const builtin = servers.find((s) => s.scope === "builtin");
+  const builtin = servers.find((s) => s.scope === "builtin" && s.name === MCP_RESERVED_NAME);
 
   return (
     <section className="mx-auto w-full max-w-3xl space-y-4">
@@ -640,8 +641,8 @@ function AddServerDialog({
       setError(t("settings.nameCharsError"));
       return;
     }
-    if (trimmedName === MCP_RESERVED_NAME) {
-      setError(t("settings.mcp.errReserved", { name: MCP_RESERVED_NAME }));
+    if (trimmedName === MCP_RESERVED_NAME || trimmedName === MCP_DESKTOP_RESERVED_NAME) {
+      setError(t("settings.mcp.errReserved", { name: trimmedName }));
       return;
     }
     let config: McpServerConfig;

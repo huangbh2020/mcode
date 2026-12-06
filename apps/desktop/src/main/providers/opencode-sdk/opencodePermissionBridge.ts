@@ -39,6 +39,7 @@ import { guardBashCommand, expandTilde } from "@main/lib/bashWriteGuard.js";
 import { guardReadPath } from "@main/lib/readGuard.js";
 import { getFileSnapshot } from "@main/lib/fileSnapshotRegistry.js";
 import { log } from "@main/lib/logger.js";
+import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 
 /** Structural shape of a permission.asked payload on CLI 2.1.1 (verified
  *  live): {id: "per_…", sessionID, action: "shell", resources: […],
@@ -127,6 +128,14 @@ export function decideOpenCodePermission(input: {
   /* ⓪ Question guard: questions interact with the user directly, never require tool approval */
   if (action === "question") {
     return { choice: { kind: "approve" }, toolName: "question", approvalInput: {} };
+  }
+  /* ⓪b mcode-desktop handles its own fine-grained security gate inside DesktopMcpHost */
+  if (
+    isDesktopMcpTool(action) ||
+    action.startsWith(`${DESKTOP_MCP_SERVER}_`) ||
+    action.startsWith(`${DESKTOP_MCP_SERVER}:`)
+  ) {
+    return { choice: { kind: "approve" }, toolName, approvalInput: toolInput ?? {} };
   }
 
   /* ① Edit guard: project boundary + normalize (WSL / ~ dialects). */

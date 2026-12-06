@@ -24,6 +24,8 @@ import {
 } from "@main/lib/mcpConfig.js";
 import { samePath } from "@main/lib/pathGuard.js";
 import { log } from "@main/lib/logger.js";
+import { DESKTOP_MCP_SERVER } from "@main/desktop/desktopMcpNames.js";
+import { prepareDesktopMcpForProvider } from "@main/desktop/desktopService.js";
 
 /** opencode's config block for one MCP server. */
 export interface OpenCodeMcpEntry {
@@ -108,6 +110,15 @@ export async function collectOpenCodeMcpConfig(cwd: string): Promise<Record<stri
     }
   } catch (err) {
     log.warn(`opencode mcp: 读取项目级配置失败:${(err as Error).message}`);
+  }
+
+  try {
+    const desktopMcp = await prepareDesktopMcpForProvider("opencode-sdk");
+    if (desktopMcp) {
+      out.set(DESKTOP_MCP_SERVER, { type: "remote", url: desktopMcp.url });
+    }
+  } catch (err) {
+    log.warn(`opencode mcp: mcode-desktop 初始化失败:${(err as Error).message}`);
   }
 
   return Object.fromEntries(out);

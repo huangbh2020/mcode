@@ -454,8 +454,9 @@ function TurnFooterMeta({
 }
 
 /** 运行台账的台头（运行中态，方案 B 极简社论导轨）。
- *  模型与用时已移至正文底部复制按钮右侧，台头只保留状态点 + 步数 + 实时操作 + 折叠箭头。 */
+ *  模型与完成态用时在正文底部复制按钮右侧，运行中台头保留状态点 + 步数 + 实时用时 + 实时操作 + 折叠箭头。 */
 function LiveLedgerHead({
+  turnMeta,
   blocks,
   open,
   onToggle,
@@ -466,6 +467,9 @@ function LiveLedgerHead({
   onToggle: () => void;
 }) {
   const { t } = useI18n();
+  const now = useNow(true);
+  const duration =
+    turnMeta?.startedAt !== undefined ? Math.max(0, now - turnMeta.startedAt) : null;
   const runningTool = newestRunningTool(blocks);
   const stepCount = blocks.filter((b) => b.kind === "tool_use").length;
 
@@ -482,6 +486,14 @@ function LiveLedgerHead({
           ? t("chatStream.liveStepProgress", { n: stepCount })
           : t("chatStream.ledgerRunning")}
       </span>
+      {duration !== null && (
+        <>
+          <span className="shrink-0 opacity-50">·</span>
+          <span className="shrink-0 tabular-nums text-content-subtle">
+            {fmtDuration(duration)}
+          </span>
+        </>
+      )}
       <CurrentOpTicker op={runningTool} turnActive />
       <Chevron open={open} className="shrink-0" />
     </button>
@@ -4185,6 +4197,52 @@ function ChatPaneForSession({
     setSendLaunching(true);
   };
 
+  /** Fill the composer with a restored message/prompt (text, attachment tags,
+   *  and staged images), replacing any current draft and focusing the editor. */
+  const applyDraftToComposer = useCallback(
+    (draft: {
+      idPrefix: string;
+      text: string;
+      attachments?: {
+        preview: string;
+        content: string;
+        attachmentKind?: "paste" | "file" | "quote";
+        filePath?: string;
+      }[];
+      images?: { data: string; mimeType: string }[];
+    }) => {
+      setRecallActive(false);
+      setHistoryIndex(-1);
+      setPickerKind(null);
+      recallFillRef.current = false;
+      editorRef.current?.setText(draft.text);
+      setValue(draft.text);
+      if (draft.attachments && draft.attachments.length > 0) {
+        const restored: ContentTag[] = draft.attachments.map((a, i) => ({
+          id: `${draft.idPrefix}-${i}`,
+          kind: a.attachmentKind === "file" ? "file" : "paste",
+          preview: a.preview,
+          content: a.content,
+          filePath: a.filePath,
+        }));
+        setTags(restored);
+      } else {
+        setTags([]);
+      }
+      setPendingImages(
+        draft.images && draft.images.length > 0
+          ? draft.images.map((img, i) => ({
+              id: `${draft.idPrefix}-img-${i}`,
+              name: t("chat.imageN", { n: i + 1 }),
+              dataUrl: `data:${img.mimeType};base64,${img.data}`,
+            }))
+          : [],
+      );
+      requestAnimationFrame(() => editorRef.current?.focus());
+    },
+    [t],
+  );
+
   /** Restore a queued prompt back into the composer for editing: fill the
    *  editor with its displayText, rebuild attachment tags from its stored
    *  attachments and staged-image chips from its stored images, then remove
@@ -4192,32 +4250,14 @@ function ChatPaneForSession({
    *  plain text survives in displayText), so the user re-types those — same
    *  constraint as editAndResendMessage. */
   const handleEditQueuedPrompt = (item: QueuedPrompt) => {
-    editorRef.current?.setText(item.displayText);
-    setValue(item.displayText);
-    if (item.attachments && item.attachments.length > 0) {
-      const restored: ContentTag[] = item.attachments.map((a, i) => ({
-        id: `reedit-${item.id}-${i}`,
-        kind: a.attachmentKind === "file" ? "file" : "paste",
-        preview: a.preview,
-        content: a.content,
-        filePath: a.filePath,
-      }));
-      setTags(restored);
-    } else {
-      setTags([]);
-    }
-    setPendingImages(
-      item.images && item.images.length > 0
-        ? item.images.map((img, i) => ({
-            id: `reedit-img-${item.id}-${i}`,
-            name: t("chat.imageN", { n: i + 1 }),
-            dataUrl: `data:${img.mimeType};base64,${img.data}`,
-          }))
-        : [],
-    );
+    applyDraftToComposer({
+      idPrefix: `reedit-${item.id}`,
+      text: item.displayText,
+      attachments: item.attachments,
+      images: item.images,
+    });
     removeQueuedPrompt(sessionId, item.id);
     setExpandedQueueId(null);
-    requestAnimationFrame(() => editorRef.current?.focus());
   };
 
   /** Drop the dragged queue item onto `targetId`: removes it from its old
@@ -5511,11 +5551,7 @@ function ChatPaneForSession({
               </div>
             </div>
           ) : (
-            <EmptyThreadWelcome
-              projectName={projectName}
-              projectPath={projectPath}
-              onFillPrompt={(text) => editorRef.current?.setText(text)}
-            />
+            <EmptyThreadWelcome projectName={projectName} />
           )}
         </div>
       )}
@@ -5574,6 +5610,7 @@ function ChatPaneForSession({
               input={headApproval.input}
               description={headApproval.description}
               domain={headApproval.domain}
+              desktopApp={headApproval.desktopApp}
               queuePosition={
                 pendingApprovals.filter((p) => p.sessionId === sessionId).findIndex(
                   (p) => p.requestId === headApproval.requestId,
@@ -6253,7 +6290,24 @@ function ChatPaneForSession({
         onConfirm={() => {
           const target = retractTarget;
           setRetractTarget(null);
-          if (target) void retractMessage(sessionId, target.id);
+          if (!target) return;
+          void (async () => {
+            const ok = await retractMessage(sessionId, target.id);
+            if (!ok) return;
+            const text = userMessageText(target.blocks);
+            const attachments = target.blocks.filter(
+              (b): b is Extract<Block, { kind: "attachment" }> => b.kind === "attachment",
+            );
+            const images = target.blocks.filter(
+              (b): b is Extract<Block, { kind: "image" }> => b.kind === "image" && !b.toolCallId,
+            );
+            applyDraftToComposer({
+              idPrefix: `retract-${target.id}`,
+              text,
+              attachments,
+              images,
+            });
+          })();
         }}
       />
 

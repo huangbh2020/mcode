@@ -46,6 +46,10 @@ import type { ModelRef } from "@opencode-ai/sdk/v2/types";
 import { ensureOpenCodeServer, onOpenCodeEvent } from "./opencodeServerManager.js";
 import { resolveOpenCodeCliPath } from "./opencodeBinaryResolve.js";
 import { collectOpenCodeMcpConfig } from "./opencodeMcp.js";
+import {
+  registerDesktopSession,
+  unregisterDesktopSession,
+} from "@main/desktop/desktopService.js";
 import { resolveOpenCodeModelContext } from "./opencodeModels.js";
 import { OpencodeMessageAdapter } from "./OpencodeMessageAdapter.js";
 import { OpencodeBackgroundWatcher } from "./opencodeBackground.js";
@@ -296,6 +300,14 @@ export class OpencodeProvider implements AgentProvider {
     } catch (err) {
       return failTurn(ctx, req.sessionId, "OPENCODE_SERVER_START", `OpenCode server 启动失败:${(err as Error).message}`);
     }
+    registerDesktopSession({
+      sessionId: req.sessionId,
+      providerId: this.id,
+      cwd: req.cwd,
+      getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+      getTurnNumber: () => req.turnNumber,
+      requestApproval: ctx.requestApproval,
+    });
     const client = server.client;
 
     /* ── 2. Session identity: resume the persisted id or create ── */
@@ -617,6 +629,7 @@ export class OpencodeProvider implements AgentProvider {
    *  Jobs of a deleted session keep running server-side by design (the CLI's
    *  own lifecycle) — we just stop watching/rendering them. */
   disposeSession(sessionId: string): void {
+    unregisterDesktopSession(sessionId);
     releaseSessionFamily(sessionId);
     for (const [opencodeId, watcher] of [...backgroundWatchers]) {
       if (!sessionFamily.has(opencodeId)) {

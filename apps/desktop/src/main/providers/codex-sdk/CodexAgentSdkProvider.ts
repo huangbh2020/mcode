@@ -64,6 +64,10 @@ import {
 import { getOrSetFileSnapshot } from "@main/lib/fileSnapshotRegistry.js";
 import { agentSkillsRoots } from "@main/lib/agentSkills.js";
 import { getMcpManagement } from "@main/lib/mcpConfig.js";
+import {
+  registerDesktopSession,
+  unregisterDesktopSession,
+} from "@main/desktop/desktopService.js";
 import { getCustomPromptSetting } from "@main/lib/customPrompt.js";
 import { CODEX_IDENTITY_PROMPT, SCHEDULED_TASK_PROPOSAL_NUDGE, joinPromptSections } from "@main/lib/systemPrompt.js";
 import { ASK_NATIVE_TOOL_PROMPT } from "@main/lib/askQuestion.js";
@@ -316,6 +320,14 @@ export class CodexAgentSdkProvider implements AgentProvider {
     await ensureCodexHomeIdentity();
     const mcpManagement = await getMcpManagement();
     const browserToolsEnabled = !mcpManagement.browserDisabled;
+    registerDesktopSession({
+      sessionId: req.sessionId,
+      providerId: this.id,
+      cwd: req.cwd,
+      getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+      getTurnNumber: () => req.turnNumber,
+      requestApproval: ctx.requestApproval,
+    });
 
     /* ── 2. Model resolution ("providerId/modelId", Pi-style) ── */
     const configured = new Set(providers.map((p) => p.id));
@@ -600,6 +612,7 @@ export class CodexAgentSdkProvider implements AgentProvider {
           await adapter.flushFinal();
         }
       } finally {
+        unregisterDesktopSession(req.sessionId);
         unsubscribe();
         finished = true;
         // The turn ended with the model still in plan mode (interrupt, error,

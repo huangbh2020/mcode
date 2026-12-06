@@ -20,9 +20,8 @@ import {
   IconArrowRight,
   IconDots,
   IconCopy,
+  IconCheck,
   IconX,
-  IconLayoutColumns,
-  IconLayoutSidebarRight,
   IconVideo,
   IconChevronLeft,
   IconChevronRight,
@@ -38,6 +37,7 @@ import { appResourceUrl } from "@renderer/lib/appResource.js";
 import { localPathToFileUrl } from "@renderer/lib/browserUrl.js";
 import { isUnderKnownProject } from "@renderer/lib/fileLink.js";
 import { Menu } from "@base-ui/react/menu";
+import { EDITOR_PLACEMENT_OPTIONS } from "../layout/EditorPlacementMenu.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { Markdown } from "../chat/Markdown.js";
 import {
@@ -639,7 +639,7 @@ function EditorActionsMenu({
 }) {
   const { t } = useI18n();
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
-  const toggleTabsFilePreviewPlacement = useSessionStore((s) => s.toggleTabsFilePreviewPlacement);
+  const setTabsFilePreviewPlacement = useSessionStore((s) => s.setTabsFilePreviewPlacement);
   const closeFileInIde = useSessionStore((s) => s.closeFileInIde);
 
   const copyRelPath = () => {
@@ -704,21 +704,29 @@ function EditorActionsMenu({
               </span>
             </Menu.Item>
 
-            <Menu.Item
-              onClick={toggleTabsFilePreviewPlacement}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-content-muted outline-none select-none hover:bg-surface-muted hover:text-content data-[highlighted]:bg-surface-muted data-[highlighted]:text-content"
-            >
-              {tabsFilePreviewPlacement === "sidebar" ? (
-                <IconLayoutColumns size={13} />
-              ) : (
-                <IconLayoutSidebarRight size={13} />
-              )}
-              <span>
-                {tabsFilePreviewPlacement === "sidebar"
-                  ? t("ide.files.placementCenterAction")
-                  : t("ide.files.placementSidebarAction")}
-              </span>
-            </Menu.Item>
+            <Menu.Separator className="my-1 h-px bg-edge" />
+            <div className="px-3 py-1 text-[10.5px] font-medium text-content-subtle select-none">
+              {t("ide.files.placementMenuTitle")}
+            </div>
+            {EDITOR_PLACEMENT_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              const active = tabsFilePreviewPlacement === opt.value;
+              return (
+                <Menu.Item
+                  key={opt.value}
+                  onClick={() => setTabsFilePreviewPlacement(opt.value)}
+                  className={cn(
+                    "flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs outline-none select-none hover:bg-surface-muted hover:text-content data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
+                    active ? "font-medium text-content" : "text-content-muted",
+                  )}
+                >
+                  <Icon size={13} className={cn("shrink-0", active && "text-accent")} />
+                  <span className="min-w-0 flex-1">{t(opt.labelKey)}</span>
+                  {active && <IconCheck size={13} className="shrink-0 text-accent" />}
+                </Menu.Item>
+              );
+            })}
+            <Menu.Separator className="my-1 h-px bg-edge" />
 
             {isHtml && (
               <Menu.Item

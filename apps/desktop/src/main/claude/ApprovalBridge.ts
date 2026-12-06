@@ -23,6 +23,10 @@ import {
   clearSessionBrowserDomains,
   grantBrowserDomain,
 } from "@main/browser/domainGate.js";
+import {
+  clearSessionDesktopApps,
+  grantDesktopApp,
+} from "@main/desktop/desktopAppGate.js";
 
 /** Where an "always allow" grant lives. */
 export type AlwaysAllowScope = "session" | "global";
@@ -40,6 +44,8 @@ interface PendingApproval {
    *  records THIS (into the trusted-domain store) instead of the tool name —
    *  see main/browser/domainGate.ts. */
   domain?: string;
+  /** For desktop-control app approvals: the app name being approved. */
+  desktopApp?: string;
   /** Original emitted RuntimeEvent, replayed to reconnecting mobile SSE clients
    *  so a phone waking from sleep never misses an in-flight approval prompt. */
   event: RuntimeEvent;
@@ -106,6 +112,7 @@ export class ApprovalBridge {
           input: req.input,
           description: req.description,
           domain: req.domain,
+          desktopApp: req.desktopApp,
         };
         this.pendingApprovals.set(req.requestId, {
           resolve,
@@ -113,6 +120,7 @@ export class ApprovalBridge {
           sessionId,
           toolName: req.toolName,
           domain: req.domain,
+          desktopApp: req.desktopApp,
           event,
         });
         emit(event);
@@ -135,6 +143,7 @@ export class ApprovalBridge {
     always?: boolean,
     scope?: AlwaysAllowScope,
     grantDomain?: string,
+    grantDesktopAppName?: string,
   ): string | null {
     const p = this.pendingApprovals.get(requestId);
     if (!p) return null;
@@ -146,6 +155,15 @@ export class ApprovalBridge {
     // Domain-kind grant: record the DOMAIN, never the tool name.
     if (decision.allow && always && grantDomain) {
       grantBrowserDomain(p.sessionId, grantDomain, scope === "global" ? "global" : "session");
+      return p.sessionId;
+    }
+    // Desktop-app grant: record the APP NAME, never the tool name.
+    if (decision.allow && always && (grantDesktopAppName || p.desktopApp)) {
+      grantDesktopApp(
+        p.sessionId,
+        grantDesktopAppName || p.desktopApp!,
+        scope === "global" ? "global" : "session",
+      );
       return p.sessionId;
     }
     // Record "always allow" so canUseTool auto-approves this tool next time.
@@ -370,5 +388,6 @@ export class ApprovalBridge {
     this.alwaysAllowedTools.delete(sessionId);
     this.permissionModes.delete(sessionId);
     clearSessionBrowserDomains(sessionId);
+    clearSessionDesktopApps(sessionId);
   }
 }

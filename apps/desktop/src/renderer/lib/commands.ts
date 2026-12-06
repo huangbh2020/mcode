@@ -41,6 +41,9 @@ import {
   IconList,
   IconLayoutSidebarLeftExpand,
   IconLayoutSidebarRightExpand,
+  IconLayoutSidebarRight,
+  IconLayoutColumns,
+  IconSquare,
   IconTerminal2,
   IconWorld,
   IconMessageChatbot,
@@ -107,6 +110,7 @@ type CloseFocusState = Pick<
   SessionState,
   | "widePanelOpen"
   | "centerTabFocus"
+  | "tabsFilePreviewPlacement"
   | "activeProjectId"
   | "ideActiveFileByProject"
   | "activeSessionId"
@@ -115,17 +119,34 @@ type CloseFocusState = Pick<
 
 /** What currently holds the unified center bar instead of the chat: the plan
  *  tab or an editor file. Mirrors the store's `isSessionChatOnScreen` rule —
- *  editor focused and NOT wide-panel (the center editor is hidden there, the
- *  chat column stays visible, so the session close semantic wins). Null when
- *  the chat holds the center. */
+ *  in full-center mode (`centerTabFocus === "editor"`) the editor covers the
+ *  center; in `center-split` mode both sit side-by-side so the editor only
+ *  wins when DOM focus is actually inside the editor pane. Null when the chat
+ *  owns the close target. */
 function editorCenterTarget(s: CloseFocusState): "file" | "plan" | null {
-  if (s.widePanelOpen || s.centerTabFocus !== "editor") {
+  if (s.widePanelOpen) {
     return null;
   }
   const sid = s.activeSessionId;
-  if (sid && (s.planTabActiveBySession[sid] ?? false)) return "plan";
+  const planActive = !!(sid && (s.planTabActiveBySession[sid] ?? false));
   const pid = s.activeProjectId;
-  return pid && (s.ideActiveFileByProject[pid] ?? null) ? "file" : null;
+  const activeFile = pid ? (s.ideActiveFileByProject[pid] ?? null) : null;
+
+  if (s.tabsFilePreviewPlacement === "center-split") {
+    const focusInEditor =
+      typeof document !== "undefined" &&
+      !!document.activeElement?.closest?.('[data-file-editor="true"], .monaco-editor');
+    if (!focusInEditor) return null;
+    if (planActive) return "plan";
+    return activeFile ? "file" : null;
+  }
+
+  if (s.centerTabFocus !== "editor") {
+    return null;
+  }
+  if (planActive) return "plan";
+  if (s.tabsFilePreviewPlacement === "sidebar") return null;
+  return activeFile ? "file" : null;
 }
 
 /** Internal shape: same as CommandDef but with a dictionary key instead of a
@@ -198,20 +219,20 @@ const STATIC_COMMANDS: StaticCommandDef[] = [
     icon: IconX,
     defaultAccelerator: DEFAULT_SHORTCUTS["tab.close"],
     perform: (s) => {
-      // Unified center bar: close whichever tab kind currently holds the
-      // center — the focused plan/file tab while the editor is showing,
-      // else the active session tab (legacy behavior).
-      const pid = s.activeProjectId;
-      const activeFile = pid ? s.ideActiveFileByProject[pid] ?? null : null;
-      const sid = s.activeSessionId;
-      const planActive = sid ? s.planTabActiveBySession[sid] ?? false : false;
-      if (s.centerTabFocus === "editor" && (activeFile || planActive)) {
-        if (planActive && sid) {
-          s.closePlanDrawer(sid);
-        } else if (activeFile) {
-          s.closeFileInIde(activeFile);
-        }
+      // Unified center bar / split editor: close whichever tab kind owns the
+      // close target (the focused plan/file tab when the editor holds focus,
+      // else the active session tab).
+      const target = editorCenterTarget(s);
+      if (target === "plan" && s.activeSessionId) {
+        s.closePlanDrawer(s.activeSessionId);
         return;
+      }
+      if (target === "file" && s.activeProjectId) {
+        const activeFile = s.ideActiveFileByProject[s.activeProjectId];
+        if (activeFile) {
+          s.closeFileInIde(activeFile);
+          return;
+        }
       }
       if (s.activeSessionId) s.closeTab(s.activeSessionId);
     },
@@ -510,6 +531,39 @@ const STATIC_COMMANDS: StaticCommandDef[] = [
       // column + full right panel. Entering snapshots the layout for restore on
       // exit; the right panel keeps its current tab.
       s.setWidePanelOpen(!s.widePanelOpen);
+    },
+  },
+  {
+    id: "layout.editor-placement-center",
+    labelKey: "lib.commands.editorPlacementCenter",
+    group: "布局",
+    keywords: ["editor", "placement", "layout", "center", "full", "编辑器", "中间", "独占", "标签"],
+    icon: IconSquare,
+    available: (s) => !s.widePanelOpen,
+    perform: (s) => {
+      s.setTabsFilePreviewPlacement("center");
+    },
+  },
+  {
+    id: "layout.editor-placement-center-split",
+    labelKey: "lib.commands.editorPlacementCenterSplit",
+    group: "布局",
+    keywords: ["editor", "placement", "layout", "split", "side", "center", "编辑器", "分屏", "平分", "中间", "并排"],
+    icon: IconLayoutColumns,
+    available: (s) => !s.widePanelOpen,
+    perform: (s) => {
+      s.setTabsFilePreviewPlacement("center-split");
+    },
+  },
+  {
+    id: "layout.editor-placement-sidebar",
+    labelKey: "lib.commands.editorPlacementSidebar",
+    group: "布局",
+    keywords: ["editor", "placement", "layout", "sidebar", "right", "preview", "编辑器", "右侧", "侧边栏", "双栏", "预览"],
+    icon: IconLayoutSidebarRight,
+    available: (s) => !s.widePanelOpen,
+    perform: (s) => {
+      s.setTabsFilePreviewPlacement("sidebar");
     },
   },
 

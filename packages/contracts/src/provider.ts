@@ -159,6 +159,12 @@ export interface ApprovalRequest {
    *  DOMAIN (not the tool name) into the trusted-domain store — see
    *  main/browser/domainGate.ts. */
   domain?: string;
+  /** For desktop-control app approvals: the normalized app name the agent
+   *  wants to interact with (e.g. "WeChat", "Excel"). When present, the
+   *  approval card renders app-scoped "always allow" wording, and an
+   *  always-grant records the APP NAME into the trusted-desktop-apps store —
+   *  see main/desktop/desktopAppGate.ts. */
+  desktopApp?: string;
 }
 
 /** The host's answer to an approval request. */

@@ -106,9 +106,24 @@ function toPiEntry(
  * Mcode's too). Never throws — failures degrade to `errors` entries so one
  * broken server never blocks the turn.
  */
-export async function collectPiMcpConfig(cwd: string): Promise<PiMcpConfig> {
+export async function collectPiMcpConfig(
+  cwd: string,
+  extraHttpServers?: Array<{ name: string; url: string }>,
+): Promise<PiMcpConfig> {
   const errors: string[] = [];
   const entries = new Map<string, McpServerEntry>();
+
+  if (extraHttpServers) {
+    for (const extra of extraHttpServers) {
+      const { entry, error } = toPiEntry(
+        extra.name,
+        { type: "http", url: extra.url },
+        "global",
+      );
+      if (error) errors.push(error);
+      else entries.set(extra.name, entry);
+    }
+  }
 
   // User scope: in-file = enabled (disabled ones live in the management
   // stash, so absence from the file is the filter — nothing to check here).

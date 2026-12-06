@@ -385,10 +385,12 @@ export function isSessionChatOnScreen(
     if (group) {
       if (!group.includes(sid)) return false;
       // The grid only shows while the chat owns the center — when a file
-      // open handed the center to the editor (centerTabFocus "editor"),
-      // the members are hidden again and must badge/toast normally.
+      // open handed the center to the editor in full-center mode
+      // (`centerTabFocus === "editor"`), the members are hidden again and must
+      // badge/toast normally. In `center-split` mode the chat stays visible
+      // side-by-side on the left half.
       return !(
-        s.tabsFilePreviewPlacement !== "sidebar" &&
+        s.tabsFilePreviewPlacement === "center" &&
         s.centerTabFocus === "editor" &&
         !s.widePanelOpen
       );
@@ -396,7 +398,7 @@ export function isSessionChatOnScreen(
   }
   if (sid !== s.activeSessionId) return false;
   return !(
-    s.tabsFilePreviewPlacement !== "sidebar" &&
+    s.tabsFilePreviewPlacement === "center" &&
     s.centerTabFocus === "editor" &&
     !s.widePanelOpen
   );
@@ -2193,8 +2195,9 @@ export interface SessionState {
    *  the provider-native surgery, then DB row surgery, then echoes
    *  `session.revised` to every client). This action fires the IPC and
    *  applies the same idempotent local splice (the echo may land first —
-   *  both orders converge). Throws surface as a toast. */
-  retractMessage: (sessionId: string, messageId: string) => Promise<void>;
+   *  both orders converge). Throws surface as a toast. Returns whether the
+   *  retract succeeded so the caller can restore the message into the composer. */
+  retractMessage: (sessionId: string, messageId: string) => Promise<boolean>;
   interrupt: (sessionId?: string) => Promise<void>;
   /** Stop ONE running agent command (bash task) without aborting the turn —
    *  backed by the SDK's `stop_task` control request. The roster update
@@ -2336,9 +2339,10 @@ export interface SessionState {
   adjustRightWidth: (deltaPx: number) => void;
   /** Apply an incremental delta to the bottom terminal height. */
   adjustBottomTerminalHeight: (deltaPx: number) => void;
-  /** Apply an incremental delta to the editor-column percentage. The delta
-   *  is in px; the caller converts to pct via the container width. */
-  adjustEditorWidthPct: (deltaPx: number) => void;
+  /** Apply an incremental delta (in percentage points of the center row width)
+   *  to the split editor-column share. The caller converts the divider's px
+   *  delta via the container width. */
+  adjustEditorWidthPct: (deltaPct: number) => void;
   /** Apply an incremental delta (in percentage points) to the file-preview split share. */
   adjustFileTreeSplitPct: (deltaPct: number) => void;
   /** Apply an incremental delta (in percentage points) to the git-diff split share. */
@@ -7349,10 +7353,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       console.error("apply(leftbar.pinnedProjectsOpen) failed:", err);
     }
 
-    // In tabs displayMode: file preview placement ("center" | "sidebar")
+    // File preview/editor placement ("center" | "center-split" | "sidebar")
     try {
       const value = fp[TABS_FILE_PREVIEW_PLACEMENT_SETTING_KEY];
-      if (value === "center" || value === "sidebar") set({ tabsFilePreviewPlacement: value });
+      if (value === "center" || value === "center-split" || value === "sidebar") {
+        set({ tabsFilePreviewPlacement: value });
+      }
     } catch (err) {
       console.error("apply(tabsFilePreviewPlacement) failed:", err);
     }
@@ -10435,10 +10441,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   retractMessage: async (sessionId, messageId) => {
-    if (!sessionId || !messageId) return;
+    if (!sessionId || !messageId) return false;
     // Same idle gate as editAndResendMessage: racing a running turn's event
     // ingestion would splice rows out from under the live stream.
-    if (get().runningBySession[sessionId]) return;
+    if (get().runningBySession[sessionId]) return false;
     try {
       await api.claude.reviseConversation({ sessionId, messageId, scope: "from-message" });
       // The broadcast echo (`session.revised`) splices every client
@@ -10457,6 +10463,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ...(spliced.reachedTail ? { turnFilesBySession: { ...s.turnFilesBySession, [sessionId]: [] } } : {}),
         };
       });
+      return true;
     } catch (err) {
       console.error("retractMessage: reviseConversation IPC failed:", err);
       pushToastLite(
@@ -10464,6 +10471,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         translate(get().locale, "chatStream.retract.failed"),
         err instanceof Error ? err.message : String(err),
       );
+      return false;
     }
   },
 
@@ -12815,14 +12823,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set({ bottomTerminalHeight: next });
     schedulePaneWidthPersist(get);
   },
-  adjustEditorWidthPct: (deltaPx) => {
+  adjustEditorWidthPct: (deltaPct) => {
     // The divider sits to the LEFT of the editor column. Dragging it RIGHT
     // (delta>0) should move the divider rightward, which SHRINKS the editor
     // (the pane on the right of the handle) — same sign flip as the right-bar
     // and bottom-terminal dividers. Without the flip the divider moved
     // opposite to the cursor (drag left → editor shrank → handle appeared to
     // jump right).
-    const next = clampEditorWidthPct(get().editorWidthPct - deltaPx);
+    const next = clampEditorWidthPct(get().editorWidthPct - deltaPct);
     set({ editorWidthPct: next });
     schedulePaneWidthPersist(get);
   },
@@ -12894,6 +12902,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((s) => {
       const pid = s.activeProjectId;
       const activeFile = pid ? s.ideActiveFileByProject[pid] ?? null : null;
+      const openFiles = pid ? s.ideOpenFilesByProject[pid] ?? [] : [];
+      const sid = s.activeSessionId;
+      const planActive = !!(sid && s.planTabActiveBySession[sid]);
       if (placement === "sidebar") {
         return {
           tabsFilePreviewPlacement: "sidebar",
@@ -12911,21 +12922,36 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           isRightPreviewExpanded: true,
           ...(activeFile ? { centerTabFocus: "chat" as const } : {}),
         };
-      } else {
+      }
+      const shrinkSidebar = s.isRightPreviewExpanded
+        ? {
+            rightWidth: s.normalRightWidth,
+            isRightPreviewExpanded: false,
+          }
+        : {};
+      if (placement === "center-split") {
+        // Side-by-side in the center pane: chat stays visible on the left and
+        // the editor occupies the right half whenever a file or plan is active.
+        // If files are already open but activeFile was cleared, restore the
+        // first open file so switching into split immediately shows the editor.
+        const restoreFile = !activeFile && !planActive && openFiles.length > 0 ? openFiles[0] : null;
         return {
-          tabsFilePreviewPlacement: "center",
-          // Files open in the center now: the right pane no longer hosts the
-          // preview stage, so shrink it back to its regular width — also
-          // when no file happens to be active (e.g. all were closed).
-          ...(s.isRightPreviewExpanded
-            ? {
-                rightWidth: s.normalRightWidth,
-                isRightPreviewExpanded: false,
-              }
+          tabsFilePreviewPlacement: "center-split",
+          ...shrinkSidebar,
+          centerTabFocus: "chat" as const,
+          ...(pid && restoreFile
+            ? { ideActiveFileByProject: { ...s.ideActiveFileByProject, [pid]: restoreFile } }
             : {}),
-          ...(activeFile ? { centerTabFocus: "editor" as const } : {}),
         };
       }
+      return {
+        tabsFilePreviewPlacement: "center",
+        // Files open in the center now: the right pane no longer hosts the
+        // preview stage, so shrink it back to its regular width — also
+        // when no file happens to be active (e.g. all were closed).
+        ...shrinkSidebar,
+        ...(activeFile || planActive ? { centerTabFocus: "editor" as const } : {}),
+      };
     });
     api.setting
       .set({ key: TABS_FILE_PREVIEW_PLACEMENT_SETTING_KEY, value: placement })
@@ -12933,7 +12959,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   toggleTabsFilePreviewPlacement: () => {
-    const next = get().tabsFilePreviewPlacement === "sidebar" ? "center" : "sidebar";
+    const cur = get().tabsFilePreviewPlacement;
+    const next: TabsFilePreviewPlacement =
+      cur === "center" ? "center-split" : cur === "center-split" ? "sidebar" : "center";
     get().setTabsFilePreviewPlacement(next);
   },
 
@@ -14522,6 +14550,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         // always-grant records the DOMAIN into the trusted-domain store —
         // approving github.com must not blanket-approve every other site.
         grantDomain: granted && scope ? head.domain : undefined,
+        // Desktop-app approvals (mcode-desktop): records the APP NAME into the
+        // trusted-desktop-apps store instead of blanket-approving all desktop ops.
+        grantDesktopApp: granted && scope ? head.desktopApp : undefined,
       });
     } catch (err) {
       // Don't shift on failure; surface the error to the console so the
@@ -14721,8 +14752,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       planDrawerPlanBySession: { ...s.planDrawerPlanBySession, [sessionId]: plan },
       planTabActiveBySession: { ...s.planTabActiveBySession, [sessionId]: true },
       // Opening the plan (from a plan card / approval prompt) surfaces the
-      // plan tab — in tabs displayMode that means focusing the editor view.
-      ...(s.displayMode === "tabs" ? { centerTabFocus: "editor" as const } : {}),
+      // plan tab — in full-center / sidebar mode that focuses the center
+      // editor overlay; in center-split mode the right half mounts directly.
+      ...(s.displayMode === "tabs" && s.tabsFilePreviewPlacement !== "center-split"
+        ? { centerTabFocus: "editor" as const }
+        : {}),
     }));
   },
   openMobileViewer: (target) => {
@@ -14758,9 +14792,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setPlanTabActive: (sessionId, active) => {
     set((s) => ({
       planTabActiveBySession: { ...s.planTabActiveBySession, [sessionId]: active },
-      // Activating the plan tab (tab click / restore) focuses the editor
-      // view in tabs displayMode.
-      ...(active && s.displayMode === "tabs"
+      // Activating the plan tab (tab click / restore) focuses the center
+      // editor overlay unless we're in side-by-side center-split mode.
+      ...(active && s.displayMode === "tabs" && s.tabsFilePreviewPlacement !== "center-split"
         ? { centerTabFocus: "editor" as const }
         : {}),
     }));

@@ -70,7 +70,11 @@ function getShortcutContext(
     !!el?.closest('.monaco-editor, [data-file-editor="true"]');
   if (inEditorDom(targetEl) || inEditorDom(activeEl)) return "editor";
 
-  if (!state.widePanelOpen && state.centerTabFocus === "editor") {
+  if (
+    !state.widePanelOpen &&
+    state.tabsFilePreviewPlacement !== "center-split" &&
+    state.centerTabFocus === "editor"
+  ) {
     const pid = state.activeProjectId;
     const activeFile = pid ? state.ideActiveFileByProject[pid] ?? null : null;
     const sid = state.activeSessionId;

@@ -1,6 +1,7 @@
 import { app, BrowserWindow, session } from "electron";
 import { createMainWindow, setQuitProbe, requestQuit } from "@main/window.js";
 import { registerIpcHandlers } from "@main/ipc/index.js";
+import { shutdownDesktopService } from "@main/desktop/desktopService.js";
 import { initDb, closeDb, awaitDb } from "@main/store/db.js";
 import { initTheme } from "@main/lib/theme.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
@@ -372,6 +373,7 @@ app.on("before-quit", (event) => {
     });
     return;
   }
+  void shutdownDesktopService().catch(() => {});
   BridgeRegistry.disposeAll();
   TerminalManager.disposeAll();
   lspManager.disposeAll();

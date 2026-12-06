@@ -1811,6 +1811,10 @@ export const TurnPanel = memo(function TurnPanel({
                   ? t("chatStream.liveStepProgress", { n: liveStepCount })
                   : t("chatStream.ledgerRunning")}
               </span>
+              <span className="shrink-0 opacity-50">·</span>
+              <span className="shrink-0 tabular-nums text-content-subtle">
+                {fmtDuration(duration)}
+              </span>
               <CurrentOpTicker op={runningTool} turnActive />
             </span>
           ) : (

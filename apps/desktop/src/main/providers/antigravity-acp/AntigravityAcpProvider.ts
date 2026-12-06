@@ -40,6 +40,12 @@ import {
   BROWSER_MCP_SERVER,
   buildBrowserMcpTools,
 } from "@main/providers/browserMcpTools.js";
+import { DESKTOP_MCP_SERVER } from "@main/desktop/desktopMcpNames.js";
+import {
+  prepareDesktopMcpForSession,
+  registerDesktopSession,
+  unregisterDesktopSession,
+} from "@main/desktop/desktopService.js";
 import {
   startHostMcpServer,
   type HostMcpServer,
@@ -216,10 +222,11 @@ export class AntigravityAcpProvider implements AgentProvider {
     ]);
     const customPrompt = customPromptRaw?.trim() || "";
     const browserMcpEnabled = !mcpState.browserDisabled;
+    const desktopMcpEnabled = Boolean(mcpState.desktopEnabled);
     const orchEnabled = Boolean(req.orchestration);
     const orchNudge = orchEnabled ? await buildOrchPlanNudge(req.sessionId, ORCH_PLAN_TOOL_NAME) : "";
     const combinedPrompt = joinPromptSections(customPrompt, orchNudge);
-    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${orchEnabled ? "1" : "0"}\0${launchCtx.accountId}:${launchCtx.revision}\0${combinedPrompt}`;
+    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${orchEnabled ? "1" : "0"}\0${launchCtx.accountId}:${launchCtx.revision}\0${combinedPrompt}`;
 
     const ac = new AbortController();
     let finished = false;
@@ -251,6 +258,16 @@ export class AntigravityAcpProvider implements AgentProvider {
           ));
         host = liveHost;
         liveHost.turnNumberBox.n = req.turnNumber;
+        if (desktopMcpEnabled) {
+          registerDesktopSession({
+            sessionId: req.sessionId,
+            providerId: this.id,
+            cwd: req.cwd,
+            getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+            getTurnNumber: () => liveHost.turnNumberBox.n,
+            requestApproval: ctx.requestApproval,
+          });
+        }
 
         // Sync model + effort if the user selected one in the composer.
         const catalog = await getCachedAntigravityCatalog();
@@ -421,6 +438,22 @@ export class AntigravityAcpProvider implements AgentProvider {
           headers: [],
         });
       }
+      const desktopMcp = await prepareDesktopMcpForSession({
+        sessionId: req.sessionId,
+        providerId: this.id,
+        cwd: req.cwd,
+        getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+        getTurnNumber: () => turnNumberBox.n,
+        requestApproval: ctx.requestApproval,
+      });
+      if (desktopMcp) {
+        mcpServers.push({
+          type: "http",
+          name: DESKTOP_MCP_SERVER,
+          url: desktopMcp.url,
+          headers: [],
+        });
+      }
     } catch (err) {
       closeHostMcpServers(startedMcp);
       throw err;
@@ -453,6 +486,7 @@ export class AntigravityAcpProvider implements AgentProvider {
         throw new AcpRpcError(-32601, `Unsupported ACP client method: ${method}`);
       },
       onClose: () => {
+        unregisterDesktopSession(req.sessionId);
         closeHostMcpServers(startedMcp);
         const current = this.hosts.get(req.sessionId);
         if (current && current.transport === transport) {

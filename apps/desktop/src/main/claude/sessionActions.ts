@@ -102,6 +102,7 @@ export function executeApprove(raw: unknown): boolean {
     input.always,
     input.alwaysScope,
     input.grantDomain,
+    input.grantDesktopApp,
   );
   if (!resolved) {
     log.warn(`approval: no pending request for id ${input.requestId}`);

@@ -1114,6 +1114,7 @@ class RuntimeManager {
     always?: boolean,
     alwaysScope?: "session" | "global",
     grantDomain?: string,
+    grantDesktopApp?: string,
   ): boolean {
     const sessionId = approvalBridge.resolveApproval(
       requestId,
@@ -1121,6 +1122,7 @@ class RuntimeManager {
       always,
       alwaysScope,
       grantDomain,
+      grantDesktopApp,
     );
     if (!sessionId) return false;
     this.notifyRequestResolved(sessionId, requestId, "approval");

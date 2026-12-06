@@ -256,6 +256,16 @@ async function materializeConfigToml(cwd?: string): Promise<void> {
     } catch (err) {
       log.warn(`codexModels: plugin MCP sync failed (continuing without): ${(err as Error).message}`);
     }
+    try {
+      const { DESKTOP_MCP_SERVER } = await import("@main/desktop/desktopMcpNames.js");
+      const { prepareDesktopMcpForProvider } = await import("@main/desktop/desktopService.js");
+      const desktopMcp = await prepareDesktopMcpForProvider("codex-sdk");
+      if (desktopMcp) {
+        sources.push([DESKTOP_MCP_SERVER, { type: "http", url: desktopMcp.url }]);
+      }
+    } catch (err) {
+      log.warn(`codexModels: mcode-desktop MCP sync failed (continuing without): ${(err as Error).message}`);
+    }
     let wrote = 0;
     for (const [name, cfg] of sources) {
       const toml = mcpServerToml(name, cfg);

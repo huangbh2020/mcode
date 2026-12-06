@@ -8,11 +8,11 @@ import {
   IconChevronDown,
   IconFolderPlus,
   IconGitFork,
-  IconLayoutSidebarRight,
   IconLayoutSidebarRightExpand,
   IconSearch,
   IconTerminal2,
 } from "@renderer/lib/icons.js";
+import { EditorPlacementMenu } from "@renderer/components/layout/EditorPlacementMenu.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import { findSession } from "@renderer/components/layout/SessionTabs.js";
@@ -63,8 +63,6 @@ export function Titlebar({
   const terminalPosition = useSessionStore((s) => s.terminalPosition);
   const bottomTerminalOpen = useSessionStore((s) => s.bottomTerminalOpen);
   const setBottomTerminalOpen = useSessionStore((s) => s.setBottomTerminalOpen);
-  const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
-  const toggleTabsFilePreviewPlacement = useSessionStore((s) => s.toggleTabsFilePreviewPlacement);
   const setCommandPaletteOpen = useSessionStore((s) => s.setCommandPaletteOpen);
 
   const overrides = useSessionStore((s) => s.shortcutOverrides);
@@ -190,31 +188,9 @@ export function Titlebar({
               <ToolbarGitCommit />
               {!isBrowserOverlay && <WorktreeMergeToolbarButton />}
 
-              {/* 编辑器 / 文件预览位置切换（中间面板 ↔ 右侧边栏双栏预览），非宽屏与非浏览器覆盖层下常驻 */}
+              {/* 编辑器 / 文件预览显示位置切换（中间独占 / 中间分屏 / 右侧边栏），非宽屏与非浏览器覆盖层下常驻 */}
               {!widePanelOpen && !isBrowserOverlay && (
-                <button
-                  type="button"
-                  onClick={toggleTabsFilePreviewPlacement}
-                  className={cn(
-                    "flex shrink-0 items-center justify-center rounded-md p-1.5 transition-colors",
-                    tabsFilePreviewPlacement === "sidebar"
-                      ? "bg-accent/15 text-accent"
-                      : "text-content-muted hover:bg-surface-hover hover:text-content",
-                  )}
-                  title={
-                    tabsFilePreviewPlacement === "center"
-                      ? t("ide.files.placementCenterHint")
-                      : t("ide.files.placementSidebarHint")
-                  }
-                  aria-label={
-                    tabsFilePreviewPlacement === "center"
-                      ? t("ide.files.placementCenterHint")
-                      : t("ide.files.placementSidebarHint")
-                  }
-                  style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-                >
-                  <IconLayoutSidebarRight size={16} className="shrink-0" />
-                </button>
+                <EditorPlacementMenu variant="titlebar" />
               )}
 
               {terminalPosition === "bottom" && !isBrowserOverlay && (

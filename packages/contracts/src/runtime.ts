@@ -151,6 +151,9 @@ export interface ApprovalRequestEvent {
   /** Present on browser-navigation domain approvals — see
    *  ApprovalRequest.domain in @contracts/provider. */
   domain?: string;
+  /** Present on desktop-control app approvals — see
+   *  ApprovalRequest.desktopApp in @contracts/provider. */
+  desktopApp?: string;
 }
 
 /** A todo/task update (claude's TodoWrite tool output). */
