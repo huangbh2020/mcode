@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
@@ -26,6 +26,7 @@ import {
   IconCode,
   IconRefresh,
   IconSparkles,
+  IconRobot,
 } from "@renderer/lib/icons.js";
 import { SiClaude, OpenAIBrandIcon, SiGoogle } from "@renderer/lib/icons.js";
 import { OpenCodeBrandIcon } from "@renderer/lib/opencodeBrandIcon.js";
@@ -129,10 +130,42 @@ const THINKING_MODE_OPTIONS: { value: string; labelKey: MessageId; icon: ReactNo
 function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
   return (
     <label className="block">
-      <span className="mb-0.5 block text-[0.7857em] font-medium text-content-muted">{label}</span>
+      <span className="mb-1 block text-[0.7857em] font-medium text-content-muted">{label}</span>
       {children}
-      {hint && <span className="mt-0.5 block text-[0.6428em] leading-relaxed text-content-subtle">{hint}</span>}
+      {hint && <span className="mt-1 block text-[0.7143em] leading-relaxed text-content-subtle">{hint}</span>}
     </label>
+  );
+}
+
+/** Inner section card inside the right detail pane — aligns the three family
+ *  forms with SettingsSection's visual hierarchy (eyebrow title + bordered
+ *  surface card). */
+function FormSection({
+  title,
+  desc,
+  action,
+  children,
+  className,
+}: {
+  title: ReactNode;
+  desc?: ReactNode;
+  action?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <section className={cn("space-y-1.5", className)}>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+        <div className="min-w-0">
+          <h4 className="text-[0.8571em] font-semibold text-content">{title}</h4>
+          {desc && (
+            <p className="mt-0.5 text-[0.7143em] leading-relaxed text-content-subtle">{desc}</p>
+          )}
+        </div>
+        {action && <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
+      </div>
+      <div className="rounded-lg border border-edge bg-surface p-3.5">{children}</div>
+    </section>
   );
 }
 
@@ -824,6 +857,9 @@ export function CustomModelsPanel() {
     syncTarget: "mcode",
   });
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  // Tracks which tab has already run its initial auto-selection so clicking
+  // "Cancel" isn't immediately overridden by the effect.
+  const autoSelectedTabRef = useRef<Family | null>(null);
 
   const reloadPi = async () => {
     try {
@@ -967,9 +1003,39 @@ export function CustomModelsPanel() {
    *  the per-tab "新增" buttons, which also reset the transient draft. */
   const switchTab = (next: Family) => {
     if (next === tab) return;
+    autoSelectedTabRef.current = null;
     setTab(next);
     cancel();
   };
+
+  // Auto-select the active Claude provider (or first provider in the current
+  // tab) on initial entry / tab switch so the right detail pane opens with
+  // real content instead of an empty placeholder.
+  useEffect(() => {
+    if (tab === "opencode") return;
+    if (selection !== null) {
+      autoSelectedTabRef.current = tab;
+      return;
+    }
+    if (autoSelectedTabRef.current === tab) return;
+    if (tab === "claude" && customModels.length > 0) {
+      const targetId = activeClaudeProviderId ?? syncState.activeProviderId;
+      const picked = customModels.find((m) => m.id === targetId) ?? customModels[0];
+      if (picked) {
+        autoSelectedTabRef.current = tab;
+        startEditClaude(picked);
+      }
+    } else if (tab === "pi") {
+      const firstKey = Object.keys(piProviders)[0];
+      if (firstKey) {
+        autoSelectedTabRef.current = tab;
+        startEditPi(firstKey);
+      }
+    } else if (tab === "codex" && codexProviders.length > 0) {
+      autoSelectedTabRef.current = tab;
+      startEditCodex(codexProviders[0].id);
+    }
+  }, [tab, selection, customModels, piProviders, codexProviders, activeClaudeProviderId, syncState.activeProviderId]);
 
   /** Fetch cleartext credential for the currently-open form. New mode returns
    *  the form value (already plaintext in the field); edit mode calls IPC. */
@@ -1302,16 +1368,48 @@ export function CustomModelsPanel() {
     setPendingDelete(null);
   };
 
+  const activeClaudeId = activeClaudeProviderId ?? syncState.activeProviderId;
+
   return (
     <div className="mx-auto flex h-full w-full max-w-5xl min-h-0 flex-col">
       <PanelHeader
-        className="mb-3"
+        className="mb-0"
+        icon={IconRobot}
         title={t("settings.customModels.title")}
+        action={
+          tab === "claude" ? (
+            <div className="flex items-center gap-2">
+              <span className="text-[0.7143em] text-content-subtle">
+                {t("settings.customModels.syncTargetLabel")}
+              </span>
+              <Select.Root
+                value={syncState.syncTarget}
+                onValueChange={(v) => void changeSyncTarget(v as ClaudeSettingsSyncTarget)}
+              >
+                <Select.Trigger className="h-7 min-w-[148px] text-[0.7857em]">
+                  <Select.Value>
+                    {(val: ClaudeSettingsSyncTarget) => {
+                      const o = SYNC_TARGET_OPTIONS.find((x) => x.value === val) ?? SYNC_TARGET_OPTIONS[0];
+                      return t(o.labelKey);
+                    }}
+                  </Select.Value>
+                </Select.Trigger>
+                <Select.Portal><Select.Positioner><Select.Popup><Select.List>
+                  {SYNC_TARGET_OPTIONS.map((o) => (
+                    <Select.Item key={o.value} value={o.value}>
+                      <Select.ItemText>{t(o.labelKey)}</Select.ItemText>
+                    </Select.Item>
+                  ))}
+                </Select.List></Select.Popup></Select.Positioner></Select.Portal>
+              </Select.Root>
+            </div>
+          ) : undefined
+        }
       />
 
-      {/* ───────── Claude / Pi / Codex / OpenCode family tabs ───────── */}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex w-fit items-center gap-0.5 rounded-lg border border-edge bg-surface/40 p-0.5">
+      {/* ───────── Underline family tabs + contextual toolbar ───────── */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-edge">
+        <div className="flex items-center gap-1">
           {(["claude", "pi", "codex", "opencode"] as const).map((k) => {
             const count =
               k === "claude"
@@ -1323,51 +1421,59 @@ export function CustomModelsPanel() {
                     : Object.keys(piProviders).length;
             const label =
               k === "claude" ? "Claude" : k === "codex" ? "Codex" : k === "opencode" ? "OpenCode" : "Pi";
+            const isActiveTab = tab === k;
             return (
               <button
                 key={k}
                 type="button"
                 onClick={() => switchTab(k)}
                 className={cn(
-                  "flex items-center gap-1.5 rounded-md px-3 py-1 text-[0.7857em] font-medium transition-colors",
-                  tab === k ? "bg-surface-hover text-content" : "text-content-muted hover:text-content",
+                  "relative flex items-center gap-1.5 px-3.5 py-2.5 text-[0.8571em] font-medium transition-colors",
+                  isActiveTab ? "text-accent" : "text-content-muted hover:text-content",
                 )}
               >
-                {k === "claude" ? <SiClaude size={13} className={tab === k ? "text-accent" : "text-content-subtle"} /> : null}
-                {k === "codex" ? <OpenAIBrandIcon size={13} className={tab === k ? "text-accent" : "text-content-subtle"} /> : null}
-                {k === "opencode" ? <OpenCodeBrandIcon size={13} className={tab === k ? "text-accent" : "text-content-subtle"} /> : null}
-                {label}
-                {count !== null && <span className="tabular-nums text-[0.8571em] text-content-subtle">{count}</span>}
+                {k === "claude" ? <SiClaude size={14} className={isActiveTab ? "text-accent" : "text-content-subtle"} /> : null}
+                {k === "codex" ? <OpenAIBrandIcon size={14} className={isActiveTab ? "text-accent" : "text-content-subtle"} /> : null}
+                {k === "opencode" ? <OpenCodeBrandIcon size={14} className={isActiveTab ? "text-accent" : "text-content-subtle"} /> : null}
+                <span>{label}</span>
+                {count !== null && (
+                  <span
+                    className={cn(
+                      "rounded-full px-1.5 py-0.25 tabular-nums text-[0.7857em]",
+                      isActiveTab
+                        ? "bg-accent/15 text-accent"
+                        : "bg-surface-muted text-content-subtle",
+                    )}
+                  >
+                    {count}
+                  </span>
+                )}
+                {isActiveTab && (
+                  <span className="absolute bottom-[-1px] left-2 right-2 h-0.5 rounded-full bg-accent" />
+                )}
               </button>
             );
           })}
         </div>
         {tab === "claude" && (
-          <div className="flex items-center gap-2">
-            <span className="text-[0.7143em] text-content-subtle">{t("settings.customModels.syncTargetLabel")}</span>
-            <Select.Root value={syncState.syncTarget} onValueChange={(v) => void changeSyncTarget(v as ClaudeSettingsSyncTarget)}>
-              <Select.Trigger className="h-7 min-w-[140px] text-[0.7857em]">
-                <Select.Value>
-                  {(val: ClaudeSettingsSyncTarget) => {
-                    const o = SYNC_TARGET_OPTIONS.find((x) => x.value === val) ?? SYNC_TARGET_OPTIONS[0];
-                    return t(o.labelKey);
-                  }}
-                </Select.Value>
-              </Select.Trigger>
-              <Select.Portal><Select.Positioner><Select.Popup><Select.List>
-                {SYNC_TARGET_OPTIONS.map((o) => (
-                  <Select.Item key={o.value} value={o.value}>
-                    <Select.ItemText>{t(o.labelKey)}</Select.ItemText>
-                  </Select.Item>
-                ))}
-              </Select.List></Select.Popup></Select.Positioner></Select.Portal>
-            </Select.Root>
+          <div className="pb-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => void importClaudeFromSettings()}
+              title={t("settings.customModels.importTitle")}
+              className="gap-1 text-content-muted hover:text-content"
+            >
+              <IconDownload size={13} />
+              {t("settings.customModels.importBtn")}
+            </Button>
           </div>
         )}
       </div>
 
       {tab === "claude" && syncNotice && (
-        <div className="mb-2 rounded border border-accent/30 bg-accent/10 px-2.5 py-1.5 text-[0.7857em] text-content">
+        <div className="mb-3 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-[0.7857em] text-content">
           {syncNotice}
         </div>
       )}
@@ -1379,31 +1485,18 @@ export function CustomModelsPanel() {
       {tab === "opencode" ? (
         <OpenCodeLoginPanel />
       ) : (
-      <div className="grid min-h-0 flex-1 grid-cols-[225px_1fr] gap-4">
-        {/* ───────── Left: provider list (family of the active tab) ───────── */}
-        <aside className="flex min-h-0 flex-col rounded-md border border-edge bg-surface/40">
-          <div className="flex items-center justify-between px-2.5 py-2 text-[0.7143em] font-medium uppercase tracking-wide text-content-subtle">
+      <div className="grid min-h-0 flex-1 grid-cols-[260px_1fr] gap-4">
+        {/* ───────── Left: provider list card ───────── */}
+        <aside className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-edge bg-surface-card">
+          <div className="flex items-center justify-between border-b border-edge bg-surface-card-header/60 px-3 py-2 text-[0.7143em] font-semibold uppercase tracking-wider text-content-subtle">
             <span>{t("settings.customModels.providers")}</span>
-            <div className="flex items-center gap-1.5">
-              {tab === "claude" && (
-                <button
-                  type="button"
-                  onClick={() => void importClaudeFromSettings()}
-                  title={t("settings.customModels.importTitle")}
-                  className="flex items-center gap-0.5 rounded px-1 py-0.5 text-[0.95em] font-normal normal-case tracking-normal text-accent hover:bg-surface-hover"
-                >
-                  <IconDownload size={11} />
-                  {t("settings.customModels.importBtn")}
-                </button>
-              )}
-              <span className="tabular-nums">{listItems.length}</span>
-            </div>
+            <span className="tabular-nums">{listItems.length}</span>
           </div>
-          <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-1.5">
+          <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
             {listItems.map((item) => {
               const active = isSelected(item);
               const isActivatedClaude =
-                item.kind === "claude" && (activeClaudeProviderId ?? syncState.activeProviderId) === item.id;
+                item.kind === "claude" && activeClaudeId === item.id;
               return (
                 <div
                   key={item.id}
@@ -1425,14 +1518,34 @@ export function CustomModelsPanel() {
                     }
                   }}
                   className={cn(
-                    "relative flex w-full cursor-pointer items-center justify-between gap-1.5 rounded px-2.5 py-1.5 text-left transition-colors",
-                    active ? "bg-surface-hover" : "hover:bg-surface-hover/60",
+                    "relative flex w-full cursor-pointer items-start justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                    active
+                      ? "border-accent/40 bg-surface"
+                      : "border-transparent hover:bg-surface-hover/60",
                   )}
                 >
-                  {active && <span className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-accent" />}
+                  {active && (
+                    <span className="absolute bottom-2 left-0 top-2 w-0.5 rounded-full bg-accent" />
+                  )}
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[0.7857em] font-medium text-content">{item.name}</div>
-                    <div className="mt-0.5 truncate pl-0.5 text-[0.7143em] text-content-subtle">{item.sub}</div>
+                    <div className="flex items-center gap-2">
+                      {item.kind === "claude" && (
+                        <span
+                          className={cn(
+                            "h-2 w-2 shrink-0 rounded-full",
+                            isActivatedClaude
+                              ? "bg-success ring-4 ring-success/15"
+                              : "bg-edge",
+                          )}
+                        />
+                      )}
+                      <span className="truncate text-[0.8571em] font-semibold text-content">
+                        {item.name}
+                      </span>
+                    </div>
+                    <div className="mt-1 truncate text-[0.7143em] text-content-subtle">
+                      {item.sub}
+                    </div>
                   </div>
                   {item.kind === "claude" && (
                     <button
@@ -1443,10 +1556,10 @@ export function CustomModelsPanel() {
                       }}
                       title={t("settings.customModels.activateTitle")}
                       className={cn(
-                        "shrink-0 rounded px-1.5 py-0.5 text-[0.6428em] font-medium transition-colors",
+                        "mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[0.6428em] font-medium transition-colors",
                         isActivatedClaude
                           ? "bg-accent/15 text-accent"
-                          : "border border-edge text-content-subtle hover:border-accent/40 hover:text-content",
+                          : "border border-edge bg-surface/60 text-content-subtle hover:border-accent/40 hover:text-content",
                       )}
                     >
                       {isActivatedClaude ? t("settings.customModels.activeBadge") : "✓"}
@@ -1456,8 +1569,8 @@ export function CustomModelsPanel() {
               );
             })}
             {selection?.id === "new" && selection.kind === tab && (
-              <div className="relative block w-full rounded border border-dashed border-accent/60 bg-accent/5 px-2.5 py-1.5 text-left text-[0.7857em] italic text-accent">
-                <span className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-accent" />
+              <div className="relative block w-full rounded-lg border border-dashed border-accent/60 bg-accent/5 px-3 py-2.5 text-left text-[0.8571em] font-medium text-accent">
+                <span className="absolute bottom-2 left-0 top-2 w-0.5 rounded-full bg-accent" />
                 {t(
                   tab === "pi"
                     ? "settings.customModels.newPi"
@@ -1468,35 +1581,37 @@ export function CustomModelsPanel() {
               </div>
             )}
             {listItems.length === 0 && !(selection?.id === "new" && selection.kind === tab) && (
-              <div className="px-2 py-4 text-center text-[0.7143em] leading-relaxed text-content-subtle">
+              <div className="px-3 py-8 text-center text-[0.7857em] leading-relaxed text-content-subtle">
                 {t("settings.customModels.emptyProviders")}
               </div>
             )}
           </nav>
-          <div className="border-t border-edge p-1.5">
+          <div className="border-t border-edge p-2.5">
             {tab === "claude" ? (
-              <Button variant="outline" size="sm" onClick={startNewClaude} disabled={selection?.id === "new"} className="w-full justify-center gap-1">
-                <IconPlus size={12} /> {t("settings.customModels.addClaude")}
+              <Button variant="primary" size="md" onClick={startNewClaude} disabled={selection?.id === "new"} className="w-full justify-center gap-1.5">
+                <IconPlus size={14} /> {t("settings.customModels.addClaude")}
               </Button>
             ) : tab === "codex" ? (
-              <Button variant="outline" size="sm" onClick={startNewCodex} disabled={selection?.id === "new"} className="w-full justify-center gap-1">
-                <IconPlus size={12} /> {t("settings.customModels.addCodex")}
+              <Button variant="primary" size="md" onClick={startNewCodex} disabled={selection?.id === "new"} className="w-full justify-center gap-1.5">
+                <IconPlus size={14} /> {t("settings.customModels.addCodex")}
               </Button>
             ) : (
-              <Button variant="outline" size="sm" onClick={startNewPi} disabled={selection?.id === "new"} className="w-full justify-center gap-1">
-                <IconPlus size={12} /> {t("settings.customModels.addPi")}
+              <Button variant="primary" size="md" onClick={startNewPi} disabled={selection?.id === "new"} className="w-full justify-center gap-1.5">
+                <IconPlus size={14} /> {t("settings.customModels.addPi")}
               </Button>
             )}
           </div>
         </aside>
 
-        {/* ───────── Right: family-specific form ───────── */}
-        <div className="min-h-0 overflow-y-auto rounded-md border border-edge bg-surface/40 p-3">
+        {/* ───────── Right: detail workbench card ───────── */}
+        <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-edge bg-surface-card">
           {selection?.kind === "claude" && claudeForm ? (
             <ClaudeProviderForm
               key={`claude:${claudeForm.id ?? "new"}`}
               form={claudeForm}
               setForm={setClaudeForm}
+              isActiveProvider={Boolean(claudeForm.id && activeClaudeId === claudeForm.id)}
+              onActivate={claudeForm.id ? () => void activateClaudeProvider(claudeForm.id!) : undefined}
               syncTarget={syncState.syncTarget}
               test={test}
               saving={saving}
@@ -1612,92 +1727,102 @@ function CodexProviderForm({
   const removeModel = (idx: number) => setForm({ ...form, models: form.models.filter((_, i) => i !== idx) });
 
   return (
-    <div className="space-y-2.5">
-      <div className="grid grid-cols-2 gap-2">
-        <Field label={t("settings.customModels.codexIdLabel")} hint={t("settings.customModels.codexIdHint")}>
-          <Input
-            value={form.id}
-            onChange={(e) => update("id", e.target.value)}
-            disabled={isEdit}
-            placeholder="deepseek"
-          />
-        </Field>
-        <Field label={t("settings.customModels.providerNameLabel")}>
-          <Input value={form.name} onChange={(e) => update("name", e.target.value)} placeholder="DeepSeek" />
-        </Field>
-      </div>
-
-      <Field label="Base URL" hint={t("settings.customModels.codexResponsesNote")}>
-        <Input value={form.baseUrl} onChange={(e) => update("baseUrl", e.target.value)} placeholder="https://api.deepseek.com/v1" />
-      </Field>
-
-      <Field label="API Key" hint={t("settings.customModels.apiKeyHint")}>
-        <SecretInput
-          value={form.apiKey}
-          onChange={(v) => update("apiKey", v)}
-          placeholder={isEdit ? t("settings.customModels.apiKeyKeepPlaceholder") : "sk-..."}
-          onReveal={revealToken}
-        />
-      </Field>
-
-      <div className="flex items-start justify-between gap-3 rounded border border-edge bg-surface/40 p-2.5">
-        <span className="flex flex-col gap-0.5">
-          <span className="text-[0.7857em] font-medium text-content">{t("settings.customModels.imageGen")}</span>
-          <span className="text-[0.7143em] leading-relaxed text-content-subtle">{t("settings.customModels.imageGenHint")}</span>
-        </span>
-        <Switch
-          checked={form.imageGeneration}
-          onCheckedChange={(v) => update("imageGeneration", v)}
-          label={t("settings.customModels.imageGen")}
-        />
-      </div>
-
-      {/* Models sub-table */}
-      <div>
-        <div className="mb-1 flex items-center justify-between">
-          <span className="text-[0.7857em] font-medium text-content-muted">
-            {t("settings.customModels.modelListTitle", { n: form.models.filter((m) => m.id.trim()).length })}
-          </span>
-          <button type="button" onClick={addModel} className="flex items-center gap-1 text-[0.7857em] text-accent hover:text-accent/80">
-            <IconPlus size={11} /> {t("settings.customModels.addModel")}
-          </button>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-edge bg-surface-card-header px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <OpenAIBrandIcon size={15} className="shrink-0 text-accent" />
+          <h3 className="truncate text-[0.9286em] font-semibold text-content">
+            {isEdit ? (form.name || form.id) : t("settings.customModels.newCodex")}
+          </h3>
         </div>
-        {form.models.length === 0 && (
-          <p className="rounded border border-dashed border-edge px-2 py-3 text-center text-[0.7143em] text-content-subtle">
-            {t("settings.customModels.modelsEmpty")}
-          </p>
-        )}
-        <div className="space-y-1.5">
-          {form.models.map((m, idx) => (
-            <div key={idx} className="grid grid-cols-[1fr_auto_auto] items-center gap-1.5 rounded border border-edge bg-surface/40 p-2">
-              <Input value={m.id} onChange={(e) => updateModel(idx, { id: e.target.value })} placeholder={t("settings.customModels.modelIdPlaceholder")} />
-              <label className="flex items-center gap-1 justify-self-center" title={t("settings.customModels.enable1m")}>
-                <Switch checked={m.context1m} onCheckedChange={(v) => updateModel(idx, { context1m: v })} label={t("settings.customModels.enable1m")} />
-                <span className="text-[0.6428em] text-content-muted">1M</span>
-              </label>
-              <Button variant="ghost" size="icon" onClick={() => removeModel(idx)} title={t("settings.customModels.deleteModel")}>
-                <IconTrash size={12} />
-              </Button>
+      </div>
+
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+        <FormSection title={t("settings.customModels.sectionConnection")}>
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={t("settings.customModels.codexIdLabel")} hint={t("settings.customModels.codexIdHint")}>
+                <Input
+                  value={form.id}
+                  onChange={(e) => update("id", e.target.value)}
+                  disabled={isEdit}
+                  placeholder="deepseek"
+                />
+              </Field>
+              <Field label={t("settings.customModels.providerNameLabel")}>
+                <Input value={form.name} onChange={(e) => update("name", e.target.value)} placeholder="DeepSeek" />
+              </Field>
             </div>
-          ))}
-        </div>
-      </div>
 
-      {error && (
-        <p className="rounded border border-danger/40 bg-danger/10 px-2 py-1.5 text-[0.7857em] text-danger">{error}</p>
-      )}
+            <Field label="Base URL" hint={t("settings.customModels.codexResponsesNote")}>
+              <Input value={form.baseUrl} onChange={(e) => update("baseUrl", e.target.value)} placeholder="https://api.deepseek.com/v1" />
+            </Field>
 
-      <div className="flex items-center justify-end gap-2 pt-1">
-        {onDelete && (
-          <Button variant="ghost" size="sm" onClick={onDelete} className="mr-auto text-danger hover:text-danger">
-            <IconTrash size={12} /> {t("common.delete")}
-          </Button>
+            <Field label="API Key" hint={t("settings.customModels.apiKeyHint")}>
+              <SecretInput
+                value={form.apiKey}
+                onChange={(v) => update("apiKey", v)}
+                placeholder={isEdit ? t("settings.customModels.apiKeyKeepPlaceholder") : "sk-..."}
+                onReveal={revealToken}
+              />
+            </Field>
+
+            <div className="flex items-center justify-between gap-4 border-t border-edge pt-3">
+              <span className="flex flex-col gap-0.5">
+                <span className="text-[0.8571em] font-medium text-content">{t("settings.customModels.imageGen")}</span>
+                <span className="text-[0.7143em] leading-relaxed text-content-subtle">{t("settings.customModels.imageGenHint")}</span>
+              </span>
+              <Switch
+                checked={form.imageGeneration}
+                onCheckedChange={(v) => update("imageGeneration", v)}
+                label={t("settings.customModels.imageGen")}
+              />
+            </div>
+          </div>
+        </FormSection>
+
+        <FormSection
+          title={t("settings.customModels.modelListTitle", { n: form.models.filter((m) => m.id.trim()).length })}
+          action={
+            <Button type="button" variant="outline" size="sm" onClick={addModel} className="gap-1">
+              <IconPlus size={12} /> {t("settings.customModels.addModel")}
+            </Button>
+          }
+        >
+          {form.models.length === 0 ? (
+            <p className="rounded-md border border-dashed border-edge px-3 py-4 text-center text-[0.7857em] text-content-subtle">
+              {t("settings.customModels.modelsEmpty")}
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {form.models.map((m, idx) => (
+                <div key={idx} className="grid grid-cols-[1fr_auto_auto] items-center gap-2 rounded-md border border-edge bg-surface-card/60 p-2">
+                  <Input value={m.id} onChange={(e) => updateModel(idx, { id: e.target.value })} placeholder={t("settings.customModels.modelIdPlaceholder")} />
+                  <label className="flex items-center gap-1.5 justify-self-center px-1" title={t("settings.customModels.enable1m")}>
+                    <Switch checked={m.context1m} onCheckedChange={(v) => updateModel(idx, { context1m: v })} label={t("settings.customModels.enable1m")} />
+                    <span className="text-[0.7143em] text-content-muted">1M</span>
+                  </label>
+                  <Button variant="ghost" size="icon" onClick={() => removeModel(idx)} title={t("settings.customModels.deleteModel")}>
+                    <IconTrash size={13} />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </FormSection>
+
+        {error && (
+          <p className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-[0.7857em] text-danger">{error}</p>
         )}
-        <Button variant="outline" size="sm" onClick={onCancel}>{t("common.cancel")}</Button>
-        <Button size="sm" onClick={onSave} disabled={saving}>
-          {saving ? t("settings.saving") : isEdit ? t("settings.customModels.update") : t("common.save")}
-        </Button>
       </div>
+
+      <FormActions
+        onDelete={onDelete}
+        onCancel={onCancel}
+        onSave={onSave}
+        saving={saving}
+        isEdit={isEdit}
+      />
     </div>
   );
 }
@@ -1769,6 +1894,8 @@ function TierModelInput({
 function ClaudeProviderForm({
   form,
   setForm,
+  isActiveProvider,
+  onActivate,
   syncTarget,
   test,
   saving,
@@ -1781,6 +1908,8 @@ function ClaudeProviderForm({
 }: {
   form: ClaudeFormState;
   setForm: (f: ClaudeFormState | null) => void;
+  isActiveProvider: boolean;
+  onActivate?: () => void;
   syncTarget: ClaudeSettingsSyncTarget;
   test: TestState;
   saving: boolean;
@@ -1939,375 +2068,421 @@ function ClaudeProviderForm({
   };
 
   return (
-    <div className="space-y-3">
-      {/* Quick presets bar (new mode only) */}
-      {!isEdit && (
-        <div>
-          <div className="mb-1 text-[0.7143em] font-medium text-content-subtle">
-            {t("settings.customModels.presetsLabel")}
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {CLAUDE_PROVIDER_PRESETS.map((p) => {
-              const selected = activePresetId === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => applyPreset(p)}
-                  className={cn(
-                    "rounded-md border px-2 py-1 text-[0.7143em] font-medium transition-colors",
-                    selected
-                      ? "border-accent bg-accent/15 text-accent"
-                      : "border-edge bg-surface/60 text-content-muted hover:border-accent/40 hover:text-content",
-                  )}
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Core connection fields: Name + Base URL first */}
-      <div className="grid grid-cols-[180px_1fr] gap-2">
-        <Field label={t("settings.customModels.nameLabel")}>
-          <Input
-            value={form.name}
-            onChange={(e) => update("name", e.target.value)}
-            placeholder={t("settings.customModels.namePlaceholder")}
-          />
-        </Field>
-        <Field label="Base URL">
-          <Input
-            value={form.baseUrl}
-            onChange={(e) => update("baseUrl", e.target.value)}
-            placeholder={isOpenAi ? "https://api.openai.com/v1" : "https://api.deepseek.com/anthropic"}
-          />
-        </Field>
-      </div>
-
-      {/* Token + Auth mode + API format */}
-      <div className="grid grid-cols-[1fr_108px_150px] gap-2">
-        <Field label="Token / API Key">
-          <SecretInput
-            value={form.authToken}
-            onChange={(v) => update("authToken", v)}
-            placeholder={isEdit ? t("settings.customModels.tokenKeepPlaceholder") : "sk-..."}
-            onReveal={revealToken}
-          />
-        </Field>
-        <Field label={t("settings.customModels.authLabel")}>
-          <Select.Root value={form.authMode} onValueChange={(v) => update("authMode", v as AuthMode)}>
-            <Select.Trigger className="w-full">
-              <Select.Value>
-                {(val: AuthMode) => {
-                  const o = AUTH_MODE_OPTIONS.find((x) => x.value === val) ?? AUTH_MODE_OPTIONS[0];
-                  return <span className="flex items-center gap-1.5">{o.icon}{o.label}</span>;
-                }}
-              </Select.Value>
-            </Select.Trigger>
-            <Select.Portal><Select.Positioner><Select.Popup><Select.List>
-              {AUTH_MODE_OPTIONS.map((o) => (
-                <Select.Item key={o.value} value={o.value}>
-                  {o.icon}
-                  <Select.ItemText>{o.label}</Select.ItemText>
-                </Select.Item>
-              ))}
-            </Select.List></Select.Popup></Select.Positioner></Select.Portal>
-          </Select.Root>
-        </Field>
-        <Field label={t("settings.customModels.protocolLabel")}>
-          <Select.Root value={form.protocol} onValueChange={(v) => update("protocol", v as Protocol)}>
-            <Select.Trigger className="w-full">
-              <Select.Value>
-                {(val: Protocol) => {
-                  const o = PROTOCOL_OPTIONS.find((x) => x.value === val) ?? PROTOCOL_OPTIONS[0];
-                  return (
-                    <span className="flex items-center gap-1.5 truncate">
-                      {o.icon}
-                      <span className="truncate">{val === "openai" ? "OpenAI" : "Anthropic"}</span>
-                    </span>
-                  );
-                }}
-              </Select.Value>
-            </Select.Trigger>
-            <Select.Portal><Select.Positioner><Select.Popup><Select.List>
-              {PROTOCOL_OPTIONS.map((o) => (
-                <Select.Item key={o.value} value={o.value}>
-                  {o.icon}
-                  <Select.ItemText>{t(o.labelKey)}</Select.ItemText>
-                </Select.Item>
-              ))}
-            </Select.List></Select.Popup></Select.Positioner></Select.Portal>
-          </Select.Root>
-        </Field>
-      </div>
-      {isOpenAi && (
-        <div className="space-y-1 text-[0.6428em] leading-relaxed text-content-subtle">
-          <p>{t("settings.customModels.openaiNote")}</p>
-          {(syncTarget === "claude" || syncTarget === "both") && (
-            <p className="text-warning">{t("settings.customModels.openaiSyncHint")}</p>
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Detail header bar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-edge bg-surface-card-header px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <SiClaude size={15} className="shrink-0 text-accent" />
+          <h3 className="truncate text-[0.9286em] font-semibold text-content">
+            {isEdit ? (form.name || t("settings.customModels.newClaude")) : t("settings.customModels.newClaude")}
+          </h3>
+          {isActiveProvider && (
+            <span className="shrink-0 rounded-full bg-success/15 px-2 py-0.5 text-[0.7143em] font-medium text-success">
+              {t("settings.customModels.activeBadge")}
+            </span>
           )}
         </div>
-      )}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {isEdit && !isActiveProvider && onActivate && (
+            <Button type="button" variant="outline" size="sm" onClick={onActivate} title={t("settings.customModels.activateTitle")}>
+              {t("settings.customModels.activateBtn")}
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant={envPreviewOpen ? "secondary" : "outline"}
+            size="sm"
+            onClick={() => setEnvPreviewOpen((v) => !v)}
+            className="gap-1"
+          >
+            <IconCode size={12} />
+            {t("settings.customModels.envPreviewToggle")}
+          </Button>
+        </div>
+      </div>
 
-      {/* Unified single-table Model Mapping (modeled directly on cc-switch) */}
-      <div className="space-y-2 rounded border border-edge bg-surface/30 p-2.5">
-        <div className="flex flex-wrap items-start justify-between gap-2">
+      {/* Scrollable body */}
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+        {/* Quick presets bar (new mode only) */}
+        {!isEdit && (
           <div>
-            <div className="text-[0.8571em] font-semibold text-content">
-              {t("settings.customModels.modelMappingTitle")}
+            <div className="mb-1.5 px-0.5 text-[0.7143em] font-medium text-content-subtle">
+              {t("settings.customModels.presetsLabel")}
             </div>
-            <p className="mt-0.5 text-[0.6428em] leading-relaxed text-content-subtle">
-              {t("settings.customModels.modelMappingHint")}
-            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {CLAUDE_PROVIDER_PRESETS.map((p) => {
+                const selected = activePresetId === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => applyPreset(p)}
+                    className={cn(
+                      "rounded-md border px-2.5 py-1 text-[0.75em] font-medium transition-colors",
+                      selected
+                        ? "border-accent bg-accent/15 text-accent"
+                        : "border-edge bg-surface text-content-muted hover:border-accent/40 hover:text-content",
+                    )}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={quickFillAllRoles}
-              title={t("settings.customModels.quickSetTitle")}
-              className="h-7 gap-1 px-2 text-[0.7143em]"
-            >
-              <IconSparkles size={12} />
-              {t("settings.customModels.quickSetBtn")}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void fetchUpstreamModels()}
-              disabled={fetchingModels}
-              className="h-7 gap-1 px-2 text-[0.7143em]"
-            >
-              {fetchingModels ? (
-                <IconLoader2 size={12} className="animate-spin" />
-              ) : fetchedModels.length > 0 ? (
-                <IconRefresh size={12} />
-              ) : (
-                <IconDownload size={12} />
-              )}
-              {fetchedModels.length > 0
-                ? t("settings.customModels.refreshModelsBtn", { n: fetchedModels.length })
-                : t("settings.customModels.fetchModelsBtn")}
-            </Button>
-          </div>
-        </div>
-
-        {quickSetNote && (
-          <p className="text-[0.7143em] text-accent">{quickSetNote}</p>
-        )}
-        {fetchError && (
-          <p className="rounded border border-danger/30 bg-danger/5 px-2 py-1 text-[0.7143em] text-danger">
-            {fetchError}
-          </p>
         )}
 
-        <div className="hidden grid-cols-[84px_0.85fr_1fr_62px_28px] gap-1.5 px-0.5 text-[0.6428em] font-medium text-content-subtle md:grid">
-          <span>{t("settings.customModels.modelRoleCol")}</span>
-          <span>{t("settings.customModels.modelDisplayCol")}</span>
-          <span>{t("settings.customModels.modelRequestCol")}</span>
-          <span className="text-center">{t("settings.customModels.model1mCol")}</span>
-          <span />
-        </div>
+        {/* Section 1: Core connection */}
+        <FormSection title={t("settings.customModels.sectionConnection")}>
+          <div className="space-y-3">
+            <div className="grid grid-cols-[180px_1fr] gap-3">
+              <Field label={t("settings.customModels.nameLabel")}>
+                <Input
+                  value={form.name}
+                  onChange={(e) => update("name", e.target.value)}
+                  placeholder={t("settings.customModels.namePlaceholder")}
+                />
+              </Field>
+              <Field label="Base URL">
+                <Input
+                  value={form.baseUrl}
+                  onChange={(e) => update("baseUrl", e.target.value)}
+                  placeholder={isOpenAi ? "https://api.openai.com/v1" : "https://api.deepseek.com/anthropic"}
+                />
+              </Field>
+            </div>
 
-        <div className="space-y-1.5">
-          {CLAUDE_ROLE_ROWS.map((spec) => {
-            const row = form.roles[spec.key];
-            const testingThis = test.status === "testing" && test.role === spec.key;
-            const modelBase = strip1mTag(row.model);
-            return (
-              <div key={spec.key} className="space-y-1">
-                <div className="grid grid-cols-1 items-center gap-1.5 md:grid-cols-[84px_0.85fr_1fr_62px_28px]">
-                  <div
-                    title={spec.envKey}
-                    className="flex h-7 items-center rounded border border-edge bg-surface/60 px-2 text-[0.75em] font-medium text-content-muted"
-                  >
-                    {t(spec.labelKey)}
-                  </div>
-                  {spec.hasDisplayName ? (
-                    <Input
-                      value={row.displayName}
-                      onChange={(e) => updateRole(spec.key, { displayName: e.target.value })}
-                      placeholder={modelBase || t("settings.customModels.modelDisplayNameOpt")}
-                    />
-                  ) : (
-                    <div className="flex h-7 items-center rounded border border-edge bg-surface/40 px-2 text-[0.7143em] text-content-subtle">
-                      {t("settings.customModels.subagentNoMenu")}
-                    </div>
-                  )}
-                  <TierModelInput
-                    value={row.model}
-                    onChange={(next) => updateRole(spec.key, { model: next })}
-                    placeholder={t("settings.customModels.modelIdPlaceholder")}
-                    optionIds={dropdownOptions}
-                    pickTitle={t("settings.customModels.tierPickFromList")}
-                  />
-                  <label
-                    className="flex items-center justify-center gap-1 text-[0.7143em] text-content-muted"
-                    title={t("settings.customModels.supports1mLabel")}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={row.supports1m}
-                      onChange={(e) => updateRole(spec.key, { supports1m: e.target.checked })}
-                      className="accent-accent"
-                    />
-                    <span>1M</span>
-                  </label>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => onTest(spec.key)}
-                    disabled={test.status === "testing" || !modelBase}
-                    title={t("settings.customModels.testWithModel")}
-                    className="h-7 w-7"
-                  >
-                    {testingThis ? (
-                      <IconLoader2 size={12} className="animate-spin" />
-                    ) : (
-                      <IconPlugConnected size={12} />
-                    )}
-                  </Button>
-                </div>
-                {isOpenAi && modelBase && spec.hasDisplayName && (
-                  <div className="flex flex-wrap items-center gap-1.5 pl-1 md:pl-[90px]">
-                    <span className="text-[0.6428em] text-content-subtle">
-                      {t("settings.customModels.thinkingLabel")}
-                    </span>
-                    <Select.Root
-                      value={row.thinkingMode}
-                      onValueChange={(v) =>
-                        updateRole(spec.key, { thinkingMode: v as CustomModelThinkingMode })
-                      }
-                    >
-                      <Select.Trigger className="min-w-0 flex-1 text-[0.7143em]">
-                        <Select.Value>
-                          {(val: string | null) => {
-                            const labelKey = THINKING_MODE_KEYS.find(
-                              ([value]) => value === (val ?? "none"),
-                            )?.[1];
-                            return <span>{labelKey ? t(labelKey) : (val ?? "none")}</span>;
-                          }}
-                        </Select.Value>
-                      </Select.Trigger>
-                      <Select.Portal><Select.Positioner><Select.Popup><Select.List>
-                        {THINKING_MODE_KEYS.map(([value, labelKey]) => (
-                          <Select.Item key={value} value={value}>
-                            <Select.ItemText>{t(labelKey)}</Select.ItemText>
-                          </Select.Item>
-                        ))}
-                      </Select.List></Select.Popup></Select.Positioner></Select.Portal>
-                    </Select.Root>
-                    {row.thinkingMode === "reasoning_effort" && (
-                      <Select.Root
-                        value={row.thinkingDefault}
-                        onValueChange={(v) => updateRole(spec.key, { thinkingDefault: v as string })}
-                      >
-                        <Select.Trigger
-                          className="w-[7.5em] text-[0.7143em]"
-                          title={t("settings.customModels.thinkingDefaultTitle")}
-                        >
-                          <Select.Value />
-                        </Select.Trigger>
-                        <Select.Portal><Select.Positioner><Select.Popup><Select.List>
-                          {REASONING_EFFORT_LEVELS.map((lv) => (
-                            <Select.Item key={lv} value={lv}>
-                              <Select.ItemText>{lv}</Select.ItemText>
-                            </Select.Item>
-                          ))}
-                        </Select.List></Select.Popup></Select.Positioner></Select.Portal>
-                      </Select.Root>
-                    )}
-                  </div>
+            <div className="grid grid-cols-[1fr_112px_156px] gap-3">
+              <Field label="Token / API Key">
+                <SecretInput
+                  value={form.authToken}
+                  onChange={(v) => update("authToken", v)}
+                  placeholder={isEdit ? t("settings.customModels.tokenKeepPlaceholder") : "sk-..."}
+                  onReveal={revealToken}
+                />
+              </Field>
+              <Field label={t("settings.customModels.authLabel")}>
+                <Select.Root value={form.authMode} onValueChange={(v) => update("authMode", v as AuthMode)}>
+                  <Select.Trigger className="w-full">
+                    <Select.Value>
+                      {(val: AuthMode) => {
+                        const o = AUTH_MODE_OPTIONS.find((x) => x.value === val) ?? AUTH_MODE_OPTIONS[0];
+                        return <span className="flex items-center gap-1.5">{o.icon}{o.label}</span>;
+                      }}
+                    </Select.Value>
+                  </Select.Trigger>
+                  <Select.Portal><Select.Positioner><Select.Popup><Select.List>
+                    {AUTH_MODE_OPTIONS.map((o) => (
+                      <Select.Item key={o.value} value={o.value}>
+                        {o.icon}
+                        <Select.ItemText>{o.label}</Select.ItemText>
+                      </Select.Item>
+                    ))}
+                  </Select.List></Select.Popup></Select.Positioner></Select.Portal>
+                </Select.Root>
+              </Field>
+              <Field label={t("settings.customModels.protocolLabel")}>
+                <Select.Root value={form.protocol} onValueChange={(v) => update("protocol", v as Protocol)}>
+                  <Select.Trigger className="w-full">
+                    <Select.Value>
+                      {(val: Protocol) => {
+                        const o = PROTOCOL_OPTIONS.find((x) => x.value === val) ?? PROTOCOL_OPTIONS[0];
+                        return (
+                          <span className="flex items-center gap-1.5 truncate">
+                            {o.icon}
+                            <span className="truncate">{val === "openai" ? "OpenAI" : "Anthropic"}</span>
+                          </span>
+                        );
+                      }}
+                    </Select.Value>
+                  </Select.Trigger>
+                  <Select.Portal><Select.Positioner><Select.Popup><Select.List>
+                    {PROTOCOL_OPTIONS.map((o) => (
+                      <Select.Item key={o.value} value={o.value}>
+                        {o.icon}
+                        <Select.ItemText>{t(o.labelKey)}</Select.ItemText>
+                      </Select.Item>
+                    ))}
+                  </Select.List></Select.Popup></Select.Positioner></Select.Portal>
+                </Select.Root>
+              </Field>
+            </div>
+
+            {isOpenAi && (
+              <div className="space-y-1 rounded-md border border-edge bg-surface-card/60 px-3 py-2 text-[0.7143em] leading-relaxed text-content-subtle">
+                <p>{t("settings.customModels.openaiNote")}</p>
+                {(syncTarget === "claude" || syncTarget === "both") && (
+                  <p className="text-warning">{t("settings.customModels.openaiSyncHint")}</p>
                 )}
               </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Advanced + env preview */}
-      <div className="flex flex-wrap items-center gap-3 pt-0.5">
-        <button type="button" onClick={() => setAdvancedOpen((v) => !v)} className="flex items-center gap-1 text-[0.7857em] text-content-subtle hover:text-content-muted">
-          <IconChevronRight size={12} className={cn("transition-transform", advancedOpen && "rotate-90")} />
-          {t("settings.customModels.advancedToggle")}
-        </button>
-        <button type="button" onClick={() => setEnvPreviewOpen((v) => !v)} className="flex items-center gap-1 text-[0.7857em] text-content-subtle hover:text-content-muted">
-          <IconCode size={12} />
-          {t("settings.customModels.envPreviewToggle")}
-        </button>
-      </div>
-      {advancedOpen && (
-        <div className="space-y-2 rounded border border-edge bg-surface/50 p-2">
-          <div className="grid grid-cols-[1fr_140px] gap-2">
-            <Field label={t("settings.customModels.timeoutLabel")}>
-              <Input value={form.timeoutMs} onChange={(e) => update("timeoutMs", e.target.value)} placeholder="3000000" />
-            </Field>
-            <label className="flex items-end gap-1.5 pb-1 text-[0.7857em] text-content-muted">
-              <input type="checkbox" checked={form.disableNonEssentialTraffic} onChange={(e) => update("disableNonEssentialTraffic", e.target.checked)} className="accent-accent" />
-              {t("settings.customModels.disableTelemetry")}
-            </label>
+            )}
           </div>
+        </FormSection>
 
-          <div className="space-y-1.5 border-t border-edge pt-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[0.7857em] text-content-muted">
-                {t("settings.customModels.customHeadersLabel")}
-              </span>
-              <Button variant="ghost" size="sm" onClick={addHeader}>
-                <IconPlus size={12} />
-                {t("settings.customModels.customHeadersAdd")}
+        {/* Section 2: Model Mapping */}
+        <FormSection
+          title={t("settings.customModels.modelMappingTitle")}
+          desc={t("settings.customModels.modelMappingHint")}
+          action={
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={quickFillAllRoles}
+                title={t("settings.customModels.quickSetTitle")}
+                className="h-7 gap-1 px-2 text-[0.7143em]"
+              >
+                <IconSparkles size={12} />
+                {t("settings.customModels.quickSetBtn")}
               </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void fetchUpstreamModels()}
+                disabled={fetchingModels}
+                className="h-7 gap-1 px-2 text-[0.7143em]"
+              >
+                {fetchingModels ? (
+                  <IconLoader2 size={12} className="animate-spin" />
+                ) : fetchedModels.length > 0 ? (
+                  <IconRefresh size={12} />
+                ) : (
+                  <IconDownload size={12} />
+                )}
+                {fetchedModels.length > 0
+                  ? t("settings.customModels.refreshModelsBtn", { n: fetchedModels.length })
+                  : t("settings.customModels.fetchModelsBtn")}
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-2">
+            {quickSetNote && (
+              <p className="text-[0.7143em] text-accent">{quickSetNote}</p>
+            )}
+            {fetchError && (
+              <p className="rounded-md border border-danger/30 bg-danger/5 px-2.5 py-1.5 text-[0.7143em] text-danger">
+                {fetchError}
+              </p>
+            )}
+
+            <div className="hidden grid-cols-[84px_0.85fr_1fr_66px_28px] gap-2 px-0.5 text-[0.7143em] font-medium text-content-subtle md:grid">
+              <span>{t("settings.customModels.modelRoleCol")}</span>
+              <span>{t("settings.customModels.modelDisplayCol")}</span>
+              <span>{t("settings.customModels.modelRequestCol")}</span>
+              <span className="text-center">{t("settings.customModels.model1mCol")}</span>
+              <span />
             </div>
-            {form.customHeaders.map((h, idx) => (
-              <div key={idx} className="grid grid-cols-[1fr_1fr_auto] items-center gap-1.5">
-                <Input
-                  value={h.name}
-                  onChange={(e) => updateHeader(idx, { name: e.target.value })}
-                  placeholder={t("settings.customModels.customHeadersNamePlaceholder")}
-                />
-                <Input
-                  value={h.value}
-                  onChange={(e) => updateHeader(idx, { value: e.target.value })}
-                  placeholder={t("settings.customModels.customHeadersValuePlaceholder")}
-                />
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => removeHeader(idx)}
-                  title={t("settings.customModels.customHeadersRemove")}
-                >
-                  <IconTrash size={13} />
-                </Button>
+
+            <div className="space-y-2">
+              {CLAUDE_ROLE_ROWS.map((spec) => {
+                const row = form.roles[spec.key];
+                const testingThis = test.status === "testing" && test.role === spec.key;
+                const modelBase = strip1mTag(row.model);
+                return (
+                  <div key={spec.key} className="space-y-1.5">
+                    <div className="grid grid-cols-1 items-center gap-2 md:grid-cols-[84px_0.85fr_1fr_66px_28px]">
+                      <div
+                        title={spec.envKey}
+                        className="flex h-7 items-center rounded-md bg-surface-muted px-2.5 text-[0.75em] font-medium text-content-muted"
+                      >
+                        {t(spec.labelKey)}
+                      </div>
+                      {spec.hasDisplayName ? (
+                        <Input
+                          value={row.displayName}
+                          onChange={(e) => updateRole(spec.key, { displayName: e.target.value })}
+                          placeholder={modelBase || t("settings.customModels.modelDisplayNameOpt")}
+                        />
+                      ) : (
+                        <div className="flex h-7 items-center rounded-md bg-surface-muted/50 px-2.5 text-[0.7143em] text-content-subtle">
+                          {t("settings.customModels.subagentNoMenu")}
+                        </div>
+                      )}
+                      <TierModelInput
+                        value={row.model}
+                        onChange={(next) => updateRole(spec.key, { model: next })}
+                        placeholder={t("settings.customModels.modelIdPlaceholder")}
+                        optionIds={dropdownOptions}
+                        pickTitle={t("settings.customModels.tierPickFromList")}
+                      />
+                      <div
+                        className="flex items-center justify-center"
+                        title={t("settings.customModels.supports1mLabel")}
+                      >
+                        <Switch
+                          checked={row.supports1m}
+                          onCheckedChange={(v) => updateRole(spec.key, { supports1m: v })}
+                          label={t("settings.customModels.supports1mLabel")}
+                        />
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => onTest(spec.key)}
+                        disabled={test.status === "testing" || !modelBase}
+                        title={t("settings.customModels.testWithModel")}
+                        className="h-7 w-7"
+                      >
+                        {testingThis ? (
+                          <IconLoader2 size={13} className="animate-spin" />
+                        ) : (
+                          <IconPlugConnected size={13} />
+                        )}
+                      </Button>
+                    </div>
+                    {isOpenAi && modelBase && spec.hasDisplayName && (
+                      <div className="flex flex-wrap items-center gap-2 pl-1 md:pl-[92px]">
+                        <span className="text-[0.7143em] text-content-subtle">
+                          {t("settings.customModels.thinkingLabel")}
+                        </span>
+                        <Select.Root
+                          value={row.thinkingMode}
+                          onValueChange={(v) =>
+                            updateRole(spec.key, { thinkingMode: v as CustomModelThinkingMode })
+                          }
+                        >
+                          <Select.Trigger className="min-w-0 flex-1 text-[0.7143em]">
+                            <Select.Value>
+                              {(val: string | null) => {
+                                const labelKey = THINKING_MODE_KEYS.find(
+                                  ([value]) => value === (val ?? "none"),
+                                )?.[1];
+                                return <span>{labelKey ? t(labelKey) : (val ?? "none")}</span>;
+                              }}
+                            </Select.Value>
+                          </Select.Trigger>
+                          <Select.Portal><Select.Positioner><Select.Popup><Select.List>
+                            {THINKING_MODE_KEYS.map(([value, labelKey]) => (
+                              <Select.Item key={value} value={value}>
+                                <Select.ItemText>{t(labelKey)}</Select.ItemText>
+                              </Select.Item>
+                            ))}
+                          </Select.List></Select.Popup></Select.Positioner></Select.Portal>
+                        </Select.Root>
+                        {row.thinkingMode === "reasoning_effort" && (
+                          <Select.Root
+                            value={row.thinkingDefault}
+                            onValueChange={(v) => updateRole(spec.key, { thinkingDefault: v as string })}
+                          >
+                            <Select.Trigger
+                              className="w-[7.5em] text-[0.7143em]"
+                              title={t("settings.customModels.thinkingDefaultTitle")}
+                            >
+                              <Select.Value />
+                            </Select.Trigger>
+                            <Select.Portal><Select.Positioner><Select.Popup><Select.List>
+                              {REASONING_EFFORT_LEVELS.map((lv) => (
+                                <Select.Item key={lv} value={lv}>
+                                  <Select.ItemText>{lv}</Select.ItemText>
+                                </Select.Item>
+                              ))}
+                            </Select.List></Select.Popup></Select.Positioner></Select.Portal>
+                          </Select.Root>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </FormSection>
+
+        {/* Env preview (toggled from header) */}
+        {envPreviewOpen && (
+          <FormSection
+            title={t("settings.customModels.envPreviewToggle")}
+            desc={t("settings.customModels.envPreviewHint")}
+            action={
+              <Button variant="ghost" size="sm" onClick={() => void copyEnvPreview()} className="gap-1">
+                {copiedEnv ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                {copiedEnv ? t("settings.customModels.copiedEnv") : t("settings.customModels.copyEnv")}
+              </Button>
+            }
+          >
+            <pre className="max-h-48 overflow-auto rounded-md bg-surface-muted p-3 font-mono text-[0.75em] leading-relaxed text-content">
+              {envPreviewJson}
+            </pre>
+          </FormSection>
+        )}
+
+        {/* Collapsible Advanced */}
+        <div>
+          <button
+            type="button"
+            onClick={() => setAdvancedOpen((v) => !v)}
+            className="flex items-center gap-1.5 px-0.5 text-[0.7857em] font-medium text-content-subtle transition-colors hover:text-content"
+          >
+            <IconChevronRight size={13} className={cn("transition-transform", advancedOpen && "rotate-90")} />
+            {t("settings.customModels.advancedToggle")}
+          </button>
+          {advancedOpen && (
+            <div className="mt-2 space-y-3 rounded-lg border border-edge bg-surface p-3.5">
+              <div className="grid grid-cols-[1fr_auto] items-center gap-4">
+                <Field label={t("settings.customModels.timeoutLabel")}>
+                  <Input value={form.timeoutMs} onChange={(e) => update("timeoutMs", e.target.value)} placeholder="3000000" />
+                </Field>
+                <div className="flex items-center gap-2 pt-4">
+                  <Switch
+                    checked={form.disableNonEssentialTraffic}
+                    onCheckedChange={(v) => update("disableNonEssentialTraffic", v)}
+                    label={t("settings.customModels.disableTelemetry")}
+                  />
+                  <span className="text-[0.7857em] text-content-muted">
+                    {t("settings.customModels.disableTelemetry")}
+                  </span>
+                </div>
               </div>
-            ))}
-            <p className="text-[0.6428em] leading-relaxed text-content-subtle">
-              {t("settings.customModels.customHeadersHint")}
-            </p>
-          </div>
-        </div>
-      )}
 
-      {envPreviewOpen && (
-        <div className="space-y-1.5 rounded border border-edge bg-surface/50 p-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[0.6428em] text-content-subtle">{t("settings.customModels.envPreviewHint")}</span>
-            <Button variant="ghost" size="sm" onClick={() => void copyEnvPreview()} className="h-6 gap-1 px-2 text-[0.7143em]">
-              {copiedEnv ? <IconCheck size={11} /> : <IconCopy size={11} />}
-              {copiedEnv ? t("settings.customModels.copiedEnv") : t("settings.customModels.copyEnv")}
-            </Button>
-          </div>
-          <pre className="max-h-48 overflow-auto rounded bg-surface p-2 font-mono text-[0.7143em] leading-relaxed text-content">
-            {envPreviewJson}
-          </pre>
+              <div className="space-y-2 border-t border-edge pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[0.7857em] font-medium text-content-muted">
+                    {t("settings.customModels.customHeadersLabel")}
+                  </span>
+                  <Button variant="outline" size="sm" onClick={addHeader} className="gap-1">
+                    <IconPlus size={12} />
+                    {t("settings.customModels.customHeadersAdd")}
+                  </Button>
+                </div>
+                {form.customHeaders.map((h, idx) => (
+                  <div key={idx} className="grid grid-cols-[1fr_1fr_auto] items-center gap-2">
+                    <Input
+                      value={h.name}
+                      onChange={(e) => updateHeader(idx, { name: e.target.value })}
+                      placeholder={t("settings.customModels.customHeadersNamePlaceholder")}
+                    />
+                    <Input
+                      value={h.value}
+                      onChange={(e) => updateHeader(idx, { value: e.target.value })}
+                      placeholder={t("settings.customModels.customHeadersValuePlaceholder")}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => removeHeader(idx)}
+                      title={t("settings.customModels.customHeadersRemove")}
+                    >
+                      <IconTrash size={13} />
+                    </Button>
+                  </div>
+                ))}
+                <p className="text-[0.7143em] leading-relaxed text-content-subtle">
+                  {t("settings.customModels.customHeadersHint")}
+                </p>
+              </div>
+            </div>
+          )}
         </div>
-      )}
 
-      {error && <div className="text-[0.7857em] text-danger">{error}</div>}
+        {error && (
+          <div className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-[0.7857em] text-danger">
+            {error}
+          </div>
+        )}
+      </div>
 
       <FormActions
         testStatus={test}
@@ -2354,141 +2529,163 @@ function PiProviderForm({
   const removeModel = (idx: number) => setForm({ ...form, models: form.models.filter((_, i) => i !== idx) });
 
   return (
-    <div className="space-y-2.5">
-      <div className="grid grid-cols-2 gap-2">
-        <Field label={t("settings.customModels.providerNameLabel")}>
-          <Input value={form.name} onChange={(e) => update("name", e.target.value)} placeholder="deepseek" />
-        </Field>
-        <Field label={t("settings.customModels.apiTypeLabel")}>
-          <Select.Root value={form.api} onValueChange={(v) => update("api", String(v))}>
-            <Select.Trigger className="w-full">
-              <Select.Value>
-                {(val: string) => (
-                  <span className="flex items-center gap-1.5">
-                    {PI_API_ICONS[val]}
-                    {val}
-                  </span>
-                )}
-              </Select.Value>
-            </Select.Trigger>
-            <Select.Portal><Select.Positioner><Select.Popup><Select.List>
-              {PI_KNOWN_APIS.map((a) => (
-                <Select.Item key={a} value={a}>
-                  {PI_API_ICONS[a]}
-                  <Select.ItemText>{a}</Select.ItemText>
-                </Select.Item>
-              ))}
-            </Select.List></Select.Popup></Select.Positioner></Select.Portal>
-          </Select.Root>
-        </Field>
-      </div>
-
-      <Field label="Base URL">
-        <Input value={form.baseUrl} onChange={(e) => update("baseUrl", e.target.value)} placeholder="https://api.deepseek.com" />
-      </Field>
-
-      <Field label="API Key" hint={t("settings.customModels.apiKeyHint")}>
-        <SecretInput
-          value={form.apiKey}
-          onChange={(v) => update("apiKey", v)}
-          placeholder={isEdit ? t("settings.customModels.apiKeyKeepPlaceholder") : "sk-..."}
-          onReveal={revealToken}
-        />
-      </Field>
-
-      <div className="flex items-center gap-2">
-        <Switch checked={form.authHeader} onCheckedChange={(v) => update("authHeader", v)} label={t("settings.customModels.authHeaderLabel")} />
-        <span className="text-[0.7857em] text-content-muted">{t("settings.customModels.authHeaderSpan")}</span>
-      </div>
-
-      {/* Models sub-table */}
-      <div>
-        <div className="mb-1 flex items-center justify-between">
-          <span className="text-[0.7857em] font-medium text-content-muted">
-            {t("settings.customModels.modelListTitle", { n: form.models.filter((m) => m.id.trim()).length })}
-          </span>
-          <button type="button" onClick={addModel} className="flex items-center gap-1 text-[0.7857em] text-accent hover:text-accent/80">
-            <IconPlus size={11} /> {t("settings.customModels.addModel")}
-          </button>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-edge bg-surface-card-header px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <IconKey size={15} className="shrink-0 text-accent" />
+          <h3 className="truncate text-[0.9286em] font-semibold text-content">
+            {isEdit ? (form.name || t("settings.customModels.newPi")) : t("settings.customModels.newPi")}
+          </h3>
         </div>
-        {form.models.length === 0 && (
-          <p className="rounded border border-dashed border-edge px-2 py-3 text-center text-[0.7143em] text-content-subtle">
-            {t("settings.customModels.modelsEmpty")}
-          </p>
-        )}
-        <div className="space-y-1.5">
-          {form.models.map((m, idx) => (
-            <div key={idx} className="rounded border border-edge bg-surface/40 p-2">
-              <div className="grid grid-cols-[1fr_90px_70px_auto] items-center gap-1.5">
-                <Input value={m.id} onChange={(e) => updateModel(idx, { id: e.target.value })} placeholder={t("settings.customModels.modelIdPlaceholder")} />
-                <Input value={m.maxTokens} onChange={(e) => updateModel(idx, { maxTokens: e.target.value })} placeholder={t("settings.customModels.maxTokensPlaceholder")} title={t("settings.customModels.maxTokensTitle")} />
-                <label className="flex items-center gap-1 justify-self-center" title={t("settings.customModels.enable1m")}>
-                  <Switch checked={m.enable1m} onCheckedChange={(v) => updateModel(idx, { enable1m: v })} label={t("settings.customModels.enable1m")} />
-                  <span className="text-[0.6428em] text-content-muted">1M</span>
-                </label>
-                <span className="flex items-center gap-0.5">
-                  <button type="button" onClick={() => setExpandedModel(expandedModel === idx ? null : idx)} className="rounded p-0.5 text-content-muted hover:bg-surface-hover" title={expandedModel === idx ? t("settings.customModels.collapse") : t("settings.customModels.expandModel")}>
-                    {expandedModel === idx ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
-                  </button>
-                  <Button variant="ghost" size="icon" onClick={() => removeModel(idx)} title={t("settings.customModels.deleteModel")}>
-                    <IconTrash size={12} />
-                  </Button>
-                </span>
-              </div>
-              {expandedModel === idx && (
-                <div className="mt-2 space-y-2 border-t border-edge/60 pt-1.5">
-                  <div className="flex items-center gap-3">
-                    <label className="flex items-center gap-1.5">
-                      <Switch checked={m.reasoning} onCheckedChange={(v) => updateModel(idx, { reasoning: v })} label={t("settings.customModels.reasoningLabel")} />
-                      <span className="text-[0.7143em] text-content-muted">{t("settings.customModels.reasoningSpan")}</span>
-                    </label>
-                    <label className="flex items-center gap-1.5" title={t("settings.customModels.visionLabel")}>
-                      <Switch checked={m.vision} onCheckedChange={(v) => updateModel(idx, { vision: v })} label={t("settings.customModels.visionLabel")} />
-                      <span className="text-[0.7143em] text-content-muted">{t("settings.customModels.visionSpan")}</span>
-                    </label>
-                    <Field label={t("settings.customModels.displayNameLabel")}>
-                      <Input value={m.name} onChange={(e) => updateModel(idx, { name: e.target.value })} placeholder={t("settings.customModels.displayNamePlaceholder")} />
-                    </Field>
-                  </div>
-                  <div>
-                    <span className="mb-1 block text-[0.7143em] text-content-muted">{t("settings.customModels.thinkingMapHint")}</span>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {PI_THINKING_KEYS.map((k) => (
-                        <label key={k} className="flex items-center gap-1.5">
-                          <span className="w-14 shrink-0 text-[0.7143em] text-content-muted">{k}</span>
-                          <Select.Root value={m.thinking[k]} onValueChange={(v) => updateModel(idx, { thinking: { ...m.thinking, [k]: v as PiModelFormState["thinking"][PiThinkingKey] } })}>
-                            <Select.Trigger className="flex-1">
-                              <Select.Value>
-                                {(val: string) => {
-                                  const o = THINKING_MODE_OPTIONS.find((x) => x.value === val) ?? THINKING_MODE_OPTIONS[0];
-                                  return <span className="flex items-center gap-1.5">{o.icon}{t(o.labelKey)}</span>;
-                                }}
-                              </Select.Value>
-                            </Select.Trigger>
-                            <Select.Portal><Select.Positioner><Select.Popup><Select.List>
-                              {THINKING_MODE_OPTIONS.map((o) => (
-                                <Select.Item key={o.value} value={o.value}>
-                                  {o.icon}
-                                  <Select.ItemText>{t(o.labelKey)}</Select.ItemText>
-                                </Select.Item>
-                              ))}
-                            </Select.List></Select.Popup></Select.Positioner></Select.Portal>
-                          </Select.Root>
-                          {m.thinking[k] === "value" && (
-                            <Input value={m.thinkingValue[k]} onChange={(e) => updateModel(idx, { thinkingValue: { ...m.thinkingValue, [k]: e.target.value } })} placeholder={t("settings.customModels.thinkingValuePlaceholder")} className="flex-1" />
-                          )}
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              )}
+      </div>
+
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+        <FormSection title={t("settings.customModels.sectionConnection")}>
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={t("settings.customModels.providerNameLabel")}>
+                <Input value={form.name} onChange={(e) => update("name", e.target.value)} placeholder="deepseek" />
+              </Field>
+              <Field label={t("settings.customModels.apiTypeLabel")}>
+                <Select.Root value={form.api} onValueChange={(v) => update("api", String(v))}>
+                  <Select.Trigger className="w-full">
+                    <Select.Value>
+                      {(val: string) => (
+                        <span className="flex items-center gap-1.5">
+                          {PI_API_ICONS[val]}
+                          {val}
+                        </span>
+                      )}
+                    </Select.Value>
+                  </Select.Trigger>
+                  <Select.Portal><Select.Positioner><Select.Popup><Select.List>
+                    {PI_KNOWN_APIS.map((a) => (
+                      <Select.Item key={a} value={a}>
+                        {PI_API_ICONS[a]}
+                        <Select.ItemText>{a}</Select.ItemText>
+                      </Select.Item>
+                    ))}
+                  </Select.List></Select.Popup></Select.Positioner></Select.Portal>
+                </Select.Root>
+              </Field>
             </div>
-          ))}
-        </div>
-      </div>
 
-      {error && <div className="rounded border border-danger/30 bg-danger/5 px-2 py-1.5 text-[0.7857em] text-danger">{error}</div>}
+            <Field label="Base URL">
+              <Input value={form.baseUrl} onChange={(e) => update("baseUrl", e.target.value)} placeholder="https://api.deepseek.com" />
+            </Field>
+
+            <Field label="API Key" hint={t("settings.customModels.apiKeyHint")}>
+              <SecretInput
+                value={form.apiKey}
+                onChange={(v) => update("apiKey", v)}
+                placeholder={isEdit ? t("settings.customModels.apiKeyKeepPlaceholder") : "sk-..."}
+                onReveal={revealToken}
+              />
+            </Field>
+
+            <div className="flex items-center justify-between gap-4 border-t border-edge pt-3">
+              <span className="text-[0.8571em] font-medium text-content">
+                {t("settings.customModels.authHeaderSpan")}
+              </span>
+              <Switch checked={form.authHeader} onCheckedChange={(v) => update("authHeader", v)} label={t("settings.customModels.authHeaderLabel")} />
+            </div>
+          </div>
+        </FormSection>
+
+        <FormSection
+          title={t("settings.customModels.modelListTitle", { n: form.models.filter((m) => m.id.trim()).length })}
+          action={
+            <Button type="button" variant="outline" size="sm" onClick={addModel} className="gap-1">
+              <IconPlus size={12} /> {t("settings.customModels.addModel")}
+            </Button>
+          }
+        >
+          {form.models.length === 0 ? (
+            <p className="rounded-md border border-dashed border-edge px-3 py-4 text-center text-[0.7857em] text-content-subtle">
+              {t("settings.customModels.modelsEmpty")}
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {form.models.map((m, idx) => (
+                <div key={idx} className="rounded-md border border-edge bg-surface-card/60 p-2.5">
+                  <div className="grid grid-cols-[1fr_96px_74px_auto] items-center gap-2">
+                    <Input value={m.id} onChange={(e) => updateModel(idx, { id: e.target.value })} placeholder={t("settings.customModels.modelIdPlaceholder")} />
+                    <Input value={m.maxTokens} onChange={(e) => updateModel(idx, { maxTokens: e.target.value })} placeholder={t("settings.customModels.maxTokensPlaceholder")} title={t("settings.customModels.maxTokensTitle")} />
+                    <label className="flex items-center gap-1.5 justify-self-center" title={t("settings.customModels.enable1m")}>
+                      <Switch checked={m.enable1m} onCheckedChange={(v) => updateModel(idx, { enable1m: v })} label={t("settings.customModels.enable1m")} />
+                      <span className="text-[0.7143em] text-content-muted">1M</span>
+                    </label>
+                    <span className="flex items-center gap-0.5">
+                      <button type="button" onClick={() => setExpandedModel(expandedModel === idx ? null : idx)} className="rounded p-1 text-content-muted hover:bg-surface-hover" title={expandedModel === idx ? t("settings.customModels.collapse") : t("settings.customModels.expandModel")}>
+                        {expandedModel === idx ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+                      </button>
+                      <Button variant="ghost" size="icon" onClick={() => removeModel(idx)} title={t("settings.customModels.deleteModel")}>
+                        <IconTrash size={13} />
+                      </Button>
+                    </span>
+                  </div>
+                  {expandedModel === idx && (
+                    <div className="mt-2.5 space-y-2.5 border-t border-edge/60 pt-2.5">
+                      <div className="flex flex-wrap items-center gap-4">
+                        <label className="flex items-center gap-1.5">
+                          <Switch checked={m.reasoning} onCheckedChange={(v) => updateModel(idx, { reasoning: v })} label={t("settings.customModels.reasoningLabel")} />
+                          <span className="text-[0.7857em] text-content-muted">{t("settings.customModels.reasoningSpan")}</span>
+                        </label>
+                        <label className="flex items-center gap-1.5" title={t("settings.customModels.visionLabel")}>
+                          <Switch checked={m.vision} onCheckedChange={(v) => updateModel(idx, { vision: v })} label={t("settings.customModels.visionLabel")} />
+                          <span className="text-[0.7857em] text-content-muted">{t("settings.customModels.visionSpan")}</span>
+                        </label>
+                        <div className="min-w-[180px] flex-1">
+                          <Field label={t("settings.customModels.displayNameLabel")}>
+                            <Input value={m.name} onChange={(e) => updateModel(idx, { name: e.target.value })} placeholder={t("settings.customModels.displayNamePlaceholder")} />
+                          </Field>
+                        </div>
+                      </div>
+                      <div>
+                        <span className="mb-1.5 block text-[0.7143em] text-content-subtle">{t("settings.customModels.thinkingMapHint")}</span>
+                        <div className="grid grid-cols-2 gap-2">
+                          {PI_THINKING_KEYS.map((k) => (
+                            <label key={k} className="flex items-center gap-1.5">
+                              <span className="w-14 shrink-0 text-[0.7143em] text-content-muted">{k}</span>
+                              <Select.Root value={m.thinking[k]} onValueChange={(v) => updateModel(idx, { thinking: { ...m.thinking, [k]: v as PiModelFormState["thinking"][PiThinkingKey] } })}>
+                                <Select.Trigger className="flex-1">
+                                  <Select.Value>
+                                    {(val: string) => {
+                                      const o = THINKING_MODE_OPTIONS.find((x) => x.value === val) ?? THINKING_MODE_OPTIONS[0];
+                                      return <span className="flex items-center gap-1.5">{o.icon}{t(o.labelKey)}</span>;
+                                    }}
+                                  </Select.Value>
+                                </Select.Trigger>
+                                <Select.Portal><Select.Positioner><Select.Popup><Select.List>
+                                  {THINKING_MODE_OPTIONS.map((o) => (
+                                    <Select.Item key={o.value} value={o.value}>
+                                      {o.icon}
+                                      <Select.ItemText>{t(o.labelKey)}</Select.ItemText>
+                                    </Select.Item>
+                                  ))}
+                                </Select.List></Select.Popup></Select.Positioner></Select.Portal>
+                              </Select.Root>
+                              {m.thinking[k] === "value" && (
+                                <Input value={m.thinkingValue[k]} onChange={(e) => updateModel(idx, { thinkingValue: { ...m.thinkingValue, [k]: e.target.value } })} placeholder={t("settings.customModels.thinkingValuePlaceholder")} className="flex-1" />
+                              )}
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </FormSection>
+
+        {error && (
+          <div className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-[0.7857em] text-danger">
+            {error}
+          </div>
+        )}
+      </div>
 
       <FormActions
         onDelete={onDelete}
@@ -2520,17 +2717,23 @@ function FormActions({
 }) {
   const { t } = useI18n();
   return (
-    <div className="flex flex-wrap items-center gap-2 pt-1">
-      {testStatus?.status === "ok" && <span className="flex items-center gap-0.5 text-[0.7857em] text-accent"><IconCheck size={12} /> {testStatus.detail}</span>}
-      {testStatus?.status === "fail" && <span className="truncate text-[0.7857em] text-danger">✗ {testStatus.error}</span>}
-      <div className="flex-1" />
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-edge bg-surface-card-header px-4 py-2.5">
       {isEdit && onDelete && (
-        <Button variant="danger" size="sm" onClick={onDelete} title={t("common.delete")}>
+        <Button variant="danger" size="sm" onClick={onDelete} title={t("common.delete")} className="gap-1">
           <IconTrash size={12} /> {t("common.delete")}
         </Button>
       )}
-      <Button variant="ghost" size="sm" onClick={onCancel}>{t("common.cancel")}</Button>
-      <Button variant="primary" size="sm" onClick={onSave} disabled={saving}>
+      {testStatus?.status === "ok" && (
+        <span className="flex items-center gap-1 text-[0.7857em] font-medium text-success">
+          <IconCheck size={13} /> {testStatus.detail}
+        </span>
+      )}
+      {testStatus?.status === "fail" && (
+        <span className="truncate text-[0.7857em] text-danger">✗ {testStatus.error}</span>
+      )}
+      <div className="flex-1" />
+      <Button variant="ghost" size="md" onClick={onCancel}>{t("common.cancel")}</Button>
+      <Button variant="primary" size="md" onClick={onSave} disabled={saving}>
         {saving ? t("settings.saving") : isEdit ? t("settings.customModels.update") : t("common.save")}
       </Button>
     </div>

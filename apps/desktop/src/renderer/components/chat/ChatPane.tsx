@@ -3839,16 +3839,27 @@ function ChatPaneForSession({
   // item-index estimate saturated after ~two screens in tall sessions and
   // pinned the highlight to the last user dash regardless of the viewport.
   const virtualScrollRafRef = useRef<number | null>(null);
+  const resumeFollowTimerRef = useRef<number | null>(null);
   const activeUserIdRef = useRef<string | null>(null);
   const showJumpBottomRef = useRef(false);
+  const clearResumeFollowTimer = useCallback(() => {
+    if (resumeFollowTimerRef.current != null) {
+      window.clearTimeout(resumeFollowTimerRef.current);
+      resumeFollowTimerRef.current = null;
+    }
+  }, []);
   useEffect(() => {
     return () => {
       if (virtualScrollRafRef.current != null) {
         cancelAnimationFrame(virtualScrollRafRef.current);
         virtualScrollRafRef.current = null;
       }
+      clearResumeFollowTimer();
     };
-  }, []);
+  }, [clearResumeFollowTimer]);
+  useEffect(() => {
+    clearResumeFollowTimer();
+  }, [sessionId, clearResumeFollowTimer]);
 
   const handleVirtualScroll = useCallback(() => {
     if (virtualScrollRafRef.current != null) return;
@@ -3869,12 +3880,32 @@ function ChatPaneForSession({
       const distanceFromEnd = state.contentLength - state.scroll - state.scrollLength;
       const nextShowJump = distanceFromEnd >= NEAR_BOTTOM_THRESHOLD;
       if (nextShowJump) {
+        clearResumeFollowTimer();
         setUserPausedFollowSync(true);
-      } else if (
-        userPausedFollowRef.current &&
-        performance.now() - lastUserScrollUpAtRef.current > 240
-      ) {
-        setUserPausedFollowSync(false);
+      } else if (userPausedFollowRef.current) {
+        const elapsed = performance.now() - lastUserScrollUpAtRef.current;
+        if (elapsed > 240) {
+          clearResumeFollowTimer();
+          setUserPausedFollowSync(false);
+          if (sessionBusyRef.current && distanceFromEnd > 4) {
+            void virtualListRef.current?.scrollToEnd({ animated: false });
+          }
+        } else if (resumeFollowTimerRef.current == null) {
+          resumeFollowTimerRef.current = window.setTimeout(() => {
+            resumeFollowTimerRef.current = null;
+            if (!userPausedFollowRef.current) return;
+            if (performance.now() - lastUserScrollUpAtRef.current <= 240) return;
+            if (!recomputeNearBottom()) return;
+            setUserPausedFollowSync(false);
+            const curState = virtualListRef.current?.getState();
+            const curDist = curState
+              ? curState.contentLength - curState.scroll - curState.scrollLength
+              : 0;
+            if (sessionBusyRef.current && curDist > 4) {
+              void virtualListRef.current?.scrollToEnd({ animated: false });
+            }
+          }, Math.ceil(240 - elapsed) + 16);
+        }
       }
       if (showJumpBottomRef.current !== nextShowJump) {
         showJumpBottomRef.current = nextShowJump;
@@ -3886,7 +3917,14 @@ function ChatPaneForSession({
         void loadOlderMessages(sessionId);
       }
     });
-  }, [loadOlderMessages, sessionId, userMsgToRenderIndex, setUserPausedFollowSync]);
+  }, [
+    loadOlderMessages,
+    sessionId,
+    userMsgToRenderIndex,
+    setUserPausedFollowSync,
+    clearResumeFollowTimer,
+    recomputeNearBottom,
+  ]);
 
   // First-page history fetch in flight for this session (bucket still
   // undefined). Drives a skeleton in place of the empty-thread welcome so
@@ -3915,6 +3953,7 @@ function ChatPaneForSession({
       const state = virtualListRef.current?.getState();
       if (!state || state.contentLength <= state.scrollLength + 4) return;
       if (hasInnerUpwardScroller(target, root)) return;
+      clearResumeFollowTimer();
       lastUserScrollUpAtRef.current = performance.now();
       setUserPausedFollowSync(true);
     };
@@ -3982,6 +4021,7 @@ function ChatPaneForSession({
   }, [isActive, empty, renderItems.length, isRunning, userPausedFollow, recomputeNearBottom]);
 
   const jumpToBottom = () => {
+    clearResumeFollowTimer();
     lastUserScrollUpAtRef.current = 0;
     setUserPausedFollowSync(false);
     void virtualListRef.current?.scrollToEnd({ animated: true });

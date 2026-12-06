@@ -474,6 +474,8 @@ export const en = {
   "settings.customModels.thinkingNull": "Unsupported",
   "settings.customModels.thinkingValue": "Mapped value",
   "settings.customModels.activeBadge": "Active",
+  "settings.customModels.activateBtn": "Set as active",
+  "settings.customModels.sectionConnection": "Connection",
   "settings.customModels.activateTitle": "Set as active provider and sync to settings.json",
   "settings.customModels.syncTargetLabel": "Sync target",
   "settings.customModels.syncTargetMcode": "~/.mcode only",

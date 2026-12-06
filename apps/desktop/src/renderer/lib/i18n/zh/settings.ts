@@ -477,6 +477,8 @@ export const zh = {
   "settings.customModels.thinkingNull": "不支持",
   "settings.customModels.thinkingValue": "映射值",
   "settings.customModels.activeBadge": "已启用",
+  "settings.customModels.activateBtn": "设为当前生效",
+  "settings.customModels.sectionConnection": "基础连接",
   "settings.customModels.activateTitle": "设为当前激活供应商并同步到 settings.json",
   "settings.customModels.syncTargetLabel": "同步写入",
   "settings.customModels.syncTargetMcode": "仅 ~/.mcode",

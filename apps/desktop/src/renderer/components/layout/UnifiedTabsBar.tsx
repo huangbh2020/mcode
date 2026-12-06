@@ -473,10 +473,10 @@ function AllSessionTabsPopover({
         <IconChevronDown size={11} className="shrink-0 opacity-75" />
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Positioner side="bottom" align="end" sideOffset={6}>
+        <Popover.Positioner side="bottom" align="end" sideOffset={6} className="z-[60]">
           <Popover.Popup
             ref={popupRef}
-            className="z-50 flex w-[300px] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl outline-none"
+            className="flex w-[300px] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl outline-none"
           >
             <div className="flex items-center gap-1.5 border-b border-edge px-2.5 py-2">
               <IconSearch size={13} className="shrink-0 text-content-subtle" />
@@ -965,7 +965,7 @@ export function SessionTabContextMenu({
   return (
     <Menu.Root open={!!ctxMenu} onOpenChange={(open) => { if (!open) onClose(); }}>
       <Menu.Portal>
-        <Menu.Positioner anchor={anchor} side="bottom" align="start" sideOffset={4}>
+        <Menu.Positioner anchor={anchor} side="bottom" align="start" sideOffset={4} className="z-[60]">
           <Menu.Popup className={MENU_POPUP_CLASS}>
             <Menu.Item
               onClick={() => { if (id) actions.close(id); }}

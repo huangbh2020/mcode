@@ -392,10 +392,10 @@ function ActiveProjectChip() {
           />
         </Menu.Trigger>
         <Menu.Portal>
-          <Menu.Positioner side="bottom" align="start" sideOffset={6}>
+          <Menu.Positioner side="bottom" align="start" sideOffset={6} className="z-[60]">
             <Menu.Popup
               ref={popupRef}
-              className="z-50 flex w-[276px] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl outline-none"
+              className="flex w-[276px] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl outline-none"
             >
               <div className="flex items-center justify-between border-b border-edge/70 px-3 py-2 text-[10.5px] font-medium text-content-subtle">
                 <span>{t("layout.switchProject")}</span>

@@ -1435,6 +1435,26 @@ export const ProcessViewport = memo(function ProcessViewport({
     });
   }, [active, applyIndicatorsNow]);
 
+  const scheduleFollowBottom = useCallback(() => {
+    if (!active || !bounded || !autoFollow || !autoFollowRef.current) return;
+    if (followRafRef.current !== null) return;
+    followRafRef.current = requestAnimationFrame(() => {
+      followRafRef.current = null;
+      const cur = viewportRef.current;
+      if (cur && autoFollowRef.current) {
+        const targetTop = Math.max(0, cur.scrollHeight - cur.clientHeight);
+        if (targetTop > cur.scrollTop + 1) {
+          programmaticScrollUntilRef.current = performance.now() + 80;
+          cur.scrollTop = targetTop;
+          // Record the actual clamped scrollTop so subpixel/layout differences
+          // never look like an upward user scroll on the next scroll event.
+          lastScrollTopRef.current = cur.scrollTop;
+        }
+        applyIndicatorsNow();
+      }
+    });
+  }, [active, bounded, autoFollow, applyIndicatorsNow]);
+
   const handleWheel = useCallback(
     (e: React.WheelEvent<HTMLDivElement>) => {
       const el = viewportRef.current;
@@ -1463,6 +1483,10 @@ export const ProcessViewport = memo(function ProcessViewport({
     if (st < prevSt - 2) {
       autoFollowRef.current = false;
       programmaticScrollUntilRef.current = 0;
+      if (followRafRef.current !== null) {
+        cancelAnimationFrame(followRafRef.current);
+        followRafRef.current = null;
+      }
       scheduleSyncIndicators();
       return;
     }
@@ -1470,9 +1494,14 @@ export const ProcessViewport = memo(function ProcessViewport({
       return;
     }
     const nearBottom = el.scrollHeight - st - el.clientHeight <= 28;
+    const resumed = nearBottom && !autoFollowRef.current;
     autoFollowRef.current = nearBottom;
-    scheduleSyncIndicators();
-  }, [bounded, scheduleSyncIndicators]);
+    if (resumed) {
+      scheduleFollowBottom();
+    } else {
+      scheduleSyncIndicators();
+    }
+  }, [bounded, scheduleFollowBottom, scheduleSyncIndicators]);
 
   useEffect(() => {
     if (!active) return;
@@ -1483,37 +1512,19 @@ export const ProcessViewport = memo(function ProcessViewport({
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
       scheduleSyncIndicators();
+      if (bounded && autoFollow && autoFollowRef.current) {
+        scheduleFollowBottom();
+      }
     });
     ro.observe(contentEl);
     ro.observe(vpEl);
     return () => ro.disconnect();
-  }, [active, scheduleSyncIndicators, bounded]);
+  }, [active, scheduleSyncIndicators, scheduleFollowBottom, bounded, autoFollow]);
 
   useEffect(() => {
     if (!active || !bounded || !autoFollow || !autoFollowRef.current) return;
-    const el = viewportRef.current;
-    if (!el) return;
-    if (followRafRef.current !== null) cancelAnimationFrame(followRafRef.current);
-    followRafRef.current = requestAnimationFrame(() => {
-      followRafRef.current = null;
-      const cur = viewportRef.current;
-      if (cur && autoFollowRef.current) {
-        const targetTop = Math.max(0, cur.scrollHeight - cur.clientHeight);
-        if (targetTop > cur.scrollTop + 1) {
-          programmaticScrollUntilRef.current = performance.now() + 80;
-          lastScrollTopRef.current = targetTop;
-          cur.scrollTop = targetTop;
-        }
-        applyIndicatorsNow();
-      }
-    });
-    return () => {
-      if (followRafRef.current !== null) {
-        cancelAnimationFrame(followRafRef.current);
-        followRafRef.current = null;
-      }
-    };
-  }, [active, bounded, autoFollow, followKey, applyIndicatorsNow]);
+    scheduleFollowBottom();
+  }, [active, bounded, autoFollow, followKey, scheduleFollowBottom]);
 
   useEffect(() => {
     return () => {

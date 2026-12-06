@@ -90,10 +90,10 @@ export function NewSessionMenu({
         {children}
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Positioner align={align} sideOffset={4}>
+        <Menu.Positioner align={align} sideOffset={4} className="z-[60]">
           <Menu.Popup
             className={cn(
-              "z-50 min-w-44 origin-top-left rounded-md border border-edge bg-surface py-1 shadow-2xl",
+              "min-w-44 origin-top-left rounded-md border border-edge bg-surface py-1 shadow-2xl",
               "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
               "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
               "transition-[transform,opacity] duration-100",
