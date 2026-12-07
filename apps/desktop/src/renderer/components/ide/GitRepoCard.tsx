@@ -40,6 +40,7 @@ import {
 } from "@renderer/lib/icons.js";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
+import { MiddleEllipsis } from "@renderer/components/ui/middle-ellipsis.js";
 
 /** A single git operation log entry - one per pull/push/commit/sync/etc. */
 type GitOpLogEntry = {
@@ -1950,14 +1951,13 @@ function FileRow({
         >
           <StatusCodeIcon code={code} />
           <FileTypeIcon path={file.path} size={14} />
-          <span
+          <MiddleEllipsis
+            text={basename(file.path)}
             className={cn(
-              "truncate font-mono [font-size:var(--right-panel-font-size)]",
+              "font-mono [font-size:var(--right-panel-font-size)]",
               isSelected ? "text-accent font-medium" : "text-content-muted",
             )}
-          >
-            {basename(file.path)}
-          </span>
+          />
         </button>
         {/* +/- tally badge — hidden on hover so the action buttons have room. */}
         {diffTally && (diffTally.adds > 0 || diffTally.dels > 0) && (

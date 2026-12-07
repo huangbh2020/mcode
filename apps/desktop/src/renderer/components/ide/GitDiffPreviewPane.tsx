@@ -7,7 +7,7 @@ import { joinPath, extname, basename } from "@renderer/lib/path.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useMonacoTheme, languageForExt } from "@renderer/lib/monacoHelpers.js";
 import { lineDiff, diffSummary } from "@renderer/lib/lineDiff.js";
-import { Button, Dialog } from "@renderer/components/ui/index.js";
+import { Button, Dialog, MiddleEllipsis } from "@renderer/components/ui/index.js";
 import {
   IconGitBranch,
   IconGitCommit,
@@ -223,12 +223,11 @@ export function GitDiffPreviewPane() {
           >
             {selected.repoName}
           </span>
-          <span
-            className="truncate font-mono text-[11px] font-medium text-content"
+          <MiddleEllipsis
+            text={selected.filePath}
             title={selected.filePath}
-          >
-            {selected.filePath}
-          </span>
+            className="flex-initial font-mono text-[11px] font-medium text-content"
+          />
           {selected.staged ? (
             <span className="shrink-0 rounded border border-success/30 bg-success/15 px-1 py-0.2 text-[9px] font-medium text-success">
               {t("ide.git.staged")}

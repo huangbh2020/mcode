@@ -15,7 +15,7 @@
 import { useState } from "react";
 import { api } from "@renderer/lib/api.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { Button, Dialog } from "@renderer/components/ui/index.js";
+import { Button, Dialog, MiddleEllipsis } from "@renderer/components/ui/index.js";
 import { IconAlertTriangle, IconLoader2, IconSparkles, IconX } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 
@@ -202,8 +202,12 @@ export function MergeConflictResolveDialog({
                 <div className="mt-2 max-h-28 overflow-y-auto rounded-md border border-edge bg-surface-muted px-2 py-1.5">
                   <ul className="space-y-0.5">
                     {conflictedFiles.slice(0, 20).map((f) => (
-                      <li key={f} className="truncate font-mono text-[11px] text-content-muted" title={f}>
-                        {f}
+                      <li key={f} className="min-w-0">
+                        <MiddleEllipsis
+                          text={f}
+                          title={f}
+                          className="font-mono text-[11px] text-content-muted"
+                        />
                       </li>
                     ))}
                     {conflictedFiles.length > 20 && (

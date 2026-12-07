@@ -14,6 +14,7 @@ import { FolderTypeIcon } from "@renderer/lib/fileIcon.js";
 import { Divider } from "@renderer/components/layout/Divider.js";
 import { OpenTabsBar } from "./OpenTabsBar.js";
 import { basename } from "@renderer/lib/path.js";
+import { MiddleEllipsis } from "@renderer/components/ui/middle-ellipsis.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 
 const EMPTY_OPEN_FILES: string[] = [];
@@ -197,7 +198,7 @@ export function FilesPanel() {
           title={projectPath}
         >
           <FolderTypeIcon path={projectPath} open size={15} />
-          <span className="truncate">{projectName}</span>
+          {projectName && <MiddleEllipsis text={projectName} />}
         </span>
         <button
           type="button"

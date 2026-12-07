@@ -3,7 +3,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { api } from "@renderer/lib/api.js";
 import { basename, joinPath } from "@renderer/lib/path.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { Dialog } from "@renderer/components/ui/index.js";
+import { Dialog, MiddleEllipsis } from "@renderer/components/ui/index.js";
 import {
   IconX,
   IconColumns3,
@@ -275,12 +275,10 @@ export function GitDiffDialog() {
                         )}
                         title={tab.filePath}
                       >
-                        <span className="truncate font-mono">
-                          {tab.title}
-                          {tab.source === "working" && tab.staged ? (
-                            <span className="ml-1 text-content-subtle">{t("ide.diff.stagedBadge")}</span>
-                          ) : null}
-                        </span>
+                        <MiddleEllipsis text={tab.title} className="flex-initial font-mono" />
+                        {tab.source === "working" && tab.staged ? (
+                          <span className="shrink-0 font-mono text-content-subtle">{t("ide.diff.stagedBadge")}</span>
+                        ) : null}
                         <button
                           type="button"
                           aria-label={t("ide.diff.closeTabAria")}
@@ -415,7 +413,7 @@ function SidebarFileItem({
       )}
       <StatusCodeIcon code={code} />
       <FileTypeIcon path={file.path} size={15} />
-      <span className="min-w-0 flex-1 truncate font-mono">{basename(file.path)}</span>
+      <MiddleEllipsis text={basename(file.path)} className="font-mono" />
     </div>
   );
 }

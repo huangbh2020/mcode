@@ -32,6 +32,7 @@ import {
 import { FileTypeIcon, FolderTypeIcon } from "@renderer/lib/fileIcon.js";
 import { localPathToFileUrl } from "@renderer/lib/browserUrl.js";
 import { ConfirmDialog } from "@renderer/components/ui/confirm-dialog.js";
+import { MiddleEllipsis } from "@renderer/components/ui/middle-ellipsis.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 
 /** Stable empty array for the expanded-dirs selector (Zustand Object.is). */
@@ -1102,6 +1103,7 @@ function DirNode({
                   "flex w-full items-center gap-1.5 py-[3px] pr-2 text-left transition-colors hover:bg-surface-hover/50",
                 )}
                 style={{ paddingLeft: depth * 12 + 6 }}
+                title={endPath}
               />
             }
           >
@@ -1109,8 +1111,8 @@ function DirNode({
               {isOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
             </span>
             <FolderTypeIcon path={endPath} open={isOpen} size={16} />
-            <span className="truncate text-content-muted">{label}</span>
-            {loading && <IconLoader2 size={10} className="ml-auto animate-spin text-content-subtle" />}
+            <MiddleEllipsis text={label} className="text-content-muted" />
+            {loading && <IconLoader2 size={10} className="ml-auto shrink-0 animate-spin text-content-subtle" />}
           </ContextMenu.Trigger>
           <ContextMenu.Portal>
             <ContextMenu.Positioner>
@@ -1342,7 +1344,7 @@ function FileNodeRow({
           {/* Spacer to align with directory chevrons. */}
           <span className="w-3 shrink-0" />
           <FileTypeIcon path={path} size={16} />
-          <span className="truncate">{name}</span>
+          <MiddleEllipsis text={name} />
           {/* Agent-touched dot: accent for created, danger-ish for modified. */}
           {turnFile && (
             <span

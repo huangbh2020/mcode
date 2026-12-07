@@ -64,3 +64,6 @@ export type { ImageWithPreviewProps } from "./image-preview.js";
 
 export { MediaLightbox } from "./media-lightbox.js";
 export type { MediaLightboxProps, MediaItem } from "./media-lightbox.js";
+
+export { MiddleEllipsis, truncateMiddleToWidth } from "./middle-ellipsis.js";
+export type { MiddleEllipsisProps } from "./middle-ellipsis.js";
