@@ -329,7 +329,7 @@ export function QuickReplyBar({
               onClick={(e) => handlePillClick(item, e)}
               title={buildTooltip(item, shortcutIdx)}
               className={cn(
-                "group inline-flex h-7 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-full border px-2.5 text-[12px] leading-none transition-all duration-150",
+                "sk-quick-pill group inline-flex h-7 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-full border px-2.5 text-[12px] leading-none transition-all duration-150",
                 "border-edge/70 bg-surface-card/70 text-content-muted",
                 "hover:border-accent/45 hover:bg-accent/8 hover:text-content active:scale-[0.97]",
                 "disabled:cursor-wait disabled:opacity-60",

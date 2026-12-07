@@ -22,6 +22,15 @@ export type EffectiveTheme = "dark" | "light";
  */
 export type ThemeStyle = "classic" | "sketch";
 
+/**
+ * Color palette preset for the `"sketch"` UI theme style (orthogonal to
+ * light/dark — each preset provides paired paper/chalk palettes):
+ *  - `"cotton"` (default): 极净棉白纸 / 炭笔石板 + 钢笔蓝黑墨水
+ *  - `"washi"` : 清透和纸 / 青石黑板 + 松石墨绿
+ *  - `"stone"` : 暖石燕麦 / 可可炭灰 + 赤陶朱砂墨
+ */
+export type SketchPalette = "cotton" | "washi" | "stone";
+
 /** Payload of the theme.changed push event (main → renderer). */
 export interface ThemeChangedMessage {
   /** Push channel discriminator — distinguishes this from claude/terminal events. */

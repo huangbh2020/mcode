@@ -1,0 +1,1272 @@
+<!doctype html>
+<html lang="zh-CN" data-scheme="scheme-a" data-mode="light" data-paper="dots" data-craft="on" data-wobble="on">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mcode 手绘风全面优化设计稿 v2 · 配色 × 质感 × 手绘语言</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/style.css">
+<style>
+/* ═══════════════════════════════════════════════════════════════════════════
+   Mcode 手绘风（Sketch）全面优化设计稿 v2
+   除了配色方案 A / B / C 的精调外，重点引入 5 项手绘质感升级（可通过顶部
+   「手绘进阶细节」开关实时对比 Before/After）：
+     1. 交替笔触圆角（不再所有卡片一模一样畸变）
+     2. 素描本点阵纸面（中栏极淡点阵 + 轻噪点，可选关闭）
+     3. 手绘波浪下划线 & 标题荧光笔（替代生硬直线与纯灰引用块）
+     4. 贴纸印章式项目徽章 & 便签风用户气泡 / 虚线快捷胶囊
+     5. 更清晰的「夹板底衬（左右栏）vs 素描纸面（中栏）」明暗层级
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* ── 0. 现行线上配色（Baseline）── */
+html[data-scheme="current"][data-mode="light"] {
+  color-scheme: light;
+  --surface: 252 250 243;
+  --surface-muted: 246 242 231;
+  --surface-hover: 238 233 219;
+  --surface-card: 254 252 247;
+  --surface-card-header: 249 246 237;
+  --surface-card-well: 248 244 234;
+  --surface-card-item: 255 254 250;
+  --content: 58 52 44;
+  --content-muted: 109 100 86;
+  --content-subtle: 141 131 113;
+  --edge: 199 189 168;
+  --panel-edge: 214 205 186;
+  --input-edge: 178 167 144;
+  --accent: 14 116 144;
+  --accent-strong: 21 94 117;
+  --danger: 199 62 52;
+  --warning: 173 108 16;
+  --info: 112 78 196;
+  --success: 22 132 100;
+  --user-bubble: 130 120 100;
+  --user-bubble-alpha: 0.14;
+  --dot-alpha: 0.08;
+}
+html[data-scheme="current"][data-mode="dark"] {
+  color-scheme: dark;
+  --surface: 59 49 38;
+  --surface-muted: 51 42 32;
+  --surface-hover: 70 59 46;
+  --surface-card: 66 55 43;
+  --surface-card-header: 73 61 48;
+  --surface-card-well: 55 46 35;
+  --surface-card-item: 75 63 50;
+  --content: 240 231 213;
+  --content-muted: 205 194 172;
+  --content-subtle: 172 160 137;
+  --edge: 105 90 70;
+  --panel-edge: 95 81 63;
+  --input-edge: 128 112 88;
+  --accent: 56 189 248;
+  --accent-strong: 56 189 248;
+  --danger: 240 116 100;
+  --warning: 235 178 80;
+  --info: 168 142 245;
+  --success: 90 200 150;
+  --user-bubble: 205 194 172;
+  --user-bubble-alpha: 0.18;
+  --dot-alpha: 0.09;
+}
+
+/* ── 1. 方案 A · 棉纸靛墨（v2 微调：拉清夹板底衬与素描纸层次）── */
+html[data-scheme="scheme-a"][data-mode="light"] {
+  color-scheme: light;
+  --surface: 253 252 250;          /* #fdfcfa 极净棉白纸（中栏工作区） */
+  --surface-muted: 241 239 233;    /* #f1efe9 浅亚麻底衬（左右轨，与中栏层次更清楚） */
+  --surface-hover: 231 228 220;    /* #e7e4dc 柔铅灰悬停 */
+  --surface-card: 255 255 254;     /* #fffffe 卡片 */
+  --surface-card-header: 246 244 239;
+  --surface-card-well: 244 242 236;
+  --surface-card-item: 255 255 255;
+  --content: 30 34 40;             /* #1e2228 浓松烟墨 */
+  --content-muted: 80 85 94;       /* #50555e */
+  --content-subtle: 101 106 114;   /* #656a72 AA 达标 */
+  --edge: 209 205 196;             /* #d1cdc4 铅笔线 */
+  --panel-edge: 223 220 212;       /* #dfdcd4 */
+  --input-edge: 180 175 165;       /* #b4afa5 */
+  --accent: 41 94 160;             /* #295ea0 钢笔蓝黑墨水 */
+  --accent-strong: 31 74 128;      /* #1f4a80 */
+  --danger: 194 54 48;
+  --warning: 158 92 12;
+  --info: 106 74 186;
+  --success: 24 124 88;
+  --user-bubble: 41 94 160;        /* 极淡蓝黑墨水晕染气泡 */
+  --user-bubble-alpha: 0.065;
+  --dot-alpha: 0.14;
+}
+html[data-scheme="scheme-a"][data-mode="dark"] {
+  color-scheme: dark;
+  --surface: 40 39 36;             /* #282724 通透暖炭板 */
+  --surface-muted: 29 28 26;       /* #1d1c1a 深炭轨道 */
+  --surface-hover: 59 57 52;       /* #3b3934 */
+  --surface-card: 49 47 43;        /* #312f2b */
+  --surface-card-header: 56 54 49;
+  --surface-card-well: 33 32 29;
+  --surface-card-item: 58 56 51;
+  --content: 241 239 233;          /* #f1efe9 象牙粉笔白 */
+  --content-muted: 199 195 187;
+  --content-subtle: 157 152 144;
+  --edge: 79 76 69;                /* #4f4c45 */
+  --panel-edge: 66 63 58;
+  --input-edge: 100 96 88;
+  --accent: 122 178 240;           /* #7ab2f0 柔和粉笔群青 */
+  --accent-strong: 122 178 240;
+  --danger: 244 122 116;
+  --warning: 236 184 84;
+  --info: 176 152 244;
+  --success: 96 204 158;
+  --user-bubble: 122 178 240;
+  --user-bubble-alpha: 0.11;
+  --dot-alpha: 0.14;
+}
+
+/* ── 2. 方案 B · 和纸松绿（护眼清透）── */
+html[data-scheme="scheme-b"][data-mode="light"] {
+  color-scheme: light;
+  --surface: 251 252 249;          /* #fbfcf9 清透和纸白 */
+  --surface-muted: 239 243 237;    /* #eff3ed 淡竹青砂底衬 */
+  --surface-hover: 227 233 224;
+  --surface-card: 255 255 253;
+  --surface-card-header: 244 247 242;
+  --surface-card-well: 238 242 235;
+  --surface-card-item: 255 255 255;
+  --content: 29 36 32;             /* #1d2420 松烟墨 */
+  --content-muted: 76 87 80;
+  --content-subtle: 100 111 104;
+  --edge: 202 210 200;
+  --panel-edge: 218 224 216;
+  --input-edge: 173 183 171;
+  --accent: 28 110 90;             /* #1c6e5a 松石墨绿 */
+  --accent-strong: 20 88 72;       /* #145848 */
+  --danger: 192 58 52;
+  --warning: 156 95 14;
+  --info: 104 78 184;
+  --success: 26 126 86;
+  --user-bubble: 28 110 90;
+  --user-bubble-alpha: 0.065;
+  --dot-alpha: 0.14;
+}
+html[data-scheme="scheme-b"][data-mode="dark"] {
+  color-scheme: dark;
+  --surface: 36 41 39;             /* #242927 青石黑板 */
+  --surface-muted: 26 30 29;       /* #1a1e1d 深石板轨 */
+  --surface-hover: 55 62 59;
+  --surface-card: 45 51 48;
+  --surface-card-header: 51 58 55;
+  --surface-card-well: 29 34 32;
+  --surface-card-item: 53 60 57;
+  --content: 238 242 239;          /* #eef2ef 柔玉粉笔白 */
+  --content-muted: 192 200 195;
+  --content-subtle: 150 160 154;
+  --edge: 72 82 77;
+  --panel-edge: 60 69 65;
+  --input-edge: 93 105 99;
+  --accent: 98 202 172;            /* #62caac 粉笔青绿 */
+  --accent-strong: 98 202 172;
+  --danger: 244 122 116;
+  --warning: 236 184 84;
+  --info: 174 152 242;
+  --success: 98 202 158;
+  --user-bubble: 98 202 172;
+  --user-bubble-alpha: 0.11;
+  --dot-alpha: 0.14;
+}
+
+/* ── 3. 方案 C · 暖石赤陶（文创手账）── */
+html[data-scheme="scheme-c"][data-mode="light"] {
+  color-scheme: light;
+  --surface: 251 249 246;          /* #fbf9f6 净白石膏纸 */
+  --surface-muted: 240 237 231;    /* #f0ede7 浅暖石燕麦 */
+  --surface-hover: 229 224 216;
+  --surface-card: 255 254 252;
+  --surface-card-header: 245 242 237;
+  --surface-card-well: 238 234 227;
+  --surface-card-item: 255 255 255;
+  --content: 36 33 30;             /* #24211e 浓焦墨 */
+  --content-muted: 88 82 76;
+  --content-subtle: 112 105 97;
+  --edge: 212 206 196;
+  --panel-edge: 225 220 212;
+  --input-edge: 184 177 166;
+  --accent: 168 74 48;             /* #a84a30 赤陶朱砂墨 */
+  --accent-strong: 140 58 36;
+  --danger: 196 52 48;
+  --warning: 154 90 12;
+  --info: 112 76 182;
+  --success: 32 124 84;
+  --user-bubble: 168 74 48;
+  --user-bubble-alpha: 0.065;
+  --dot-alpha: 0.14;
+}
+html[data-scheme="scheme-c"][data-mode="dark"] {
+  color-scheme: dark;
+  --surface: 43 39 36;             /* #2b2724 浓缩可可炭 */
+  --surface-muted: 32 29 26;       /* #201d1a 深可可轨 */
+  --surface-hover: 64 58 54;
+  --surface-card: 52 47 44;
+  --surface-card-header: 58 53 49;
+  --surface-card-well: 36 32 29;
+  --surface-card-item: 61 55 51;
+  --content: 242 237 231;          /* #f2ede7 暖象牙粉笔 */
+  --content-muted: 202 193 184;
+  --content-subtle: 160 151 142;
+  --edge: 82 75 69;
+  --panel-edge: 69 63 58;
+  --input-edge: 103 95 88;
+  --accent: 232 144 112;           /* #e89070 粉笔赤陶 */
+  --accent-strong: 232 144 112;
+  --danger: 244 124 118;
+  --warning: 236 184 86;
+  --info: 180 152 242;
+  --success: 100 202 154;
+  --user-bubble: 232 144 112;
+  --user-bubble-alpha: 0.11;
+  --dot-alpha: 0.14;
+}
+
+/* ── 手绘基础几何与交替笔触变量 ── */
+:root {
+  --sk-r-lg: 255px 18px 225px 18px / 18px 225px 18px 255px;
+  --sk-r-md: 95px 9px 85px 10px / 10px 80px 9px 95px;
+  --sk-r-md-alt1: 11px 88px 9px 92px / 85px 10px 95px 9px;
+  --sk-r-md-alt2: 88px 11px 96px 8px / 9px 90px 11px 84px;
+  --sk-r-sm: 30px 7px 26px 8px / 8px 24px 7px 30px;
+  --sk-r-sm-alt: 8px 28px 7px 26px / 24px 8px 30px 7px;
+  --sk-r-blob: 46% 54% 52% 48% / 54% 46% 54% 46%;
+  --sk-sh: 2.5px 3.5px 0 rgb(var(--content) / 0.055);
+  --sk-sh-btn: 2px 2px 0 rgb(var(--content) / 0.13);
+  --sk-sh-pop: 5px 6px 0 rgb(var(--content) / 0.09);
+  --sk-font: "LXGW WenKai", "LXGW WenKai Lite", "Kaiti SC", "STKaiti", "KaiTi", "DFKai-SB",
+    -apple-system, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --sys-font: -apple-system, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --mono-font: "JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+}
+
+html[data-mode="dark"] {
+  --sk-sh: 2.5px 3.5px 0 rgb(0 0 0 / 0.24);
+  --sk-sh-btn: 2px 2px 0 rgb(0 0 0 / 0.30);
+  --sk-sh-pop: 5px 6px 0 rgb(0 0 0 / 0.34);
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  background: rgb(var(--surface-muted));
+  color: rgb(var(--content));
+  font-family: var(--sk-font);
+  font-size: 15px;
+  line-height: 1.62;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+html[data-font="sys"] body { font-family: var(--sys-font); font-size: 14px; }
+button, input, textarea { font-family: inherit; color: inherit; }
+.mono { font-family: var(--mono-font); }
+::selection { background: rgb(var(--accent) / 0.22); }
+
+/* 整页轻纸纹（平铺微纤维噪点，比现行减少近半以免显脏） */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+  opacity: 0.62;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='280' height='280'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.42 0 0 0 0 0.38 0 0 0 0 0.33 0 0 0 0.04 0'/%3E%3C/filter%3E%3Crect width='280' height='280' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+html[data-scheme="current"][data-mode="light"] body::after { opacity: 1; }
+html[data-mode="dark"] body::after { opacity: 0.38; }
+html[data-paper="flat"] body::after { display: none; }
+
+/* 图标手抖滤镜 */
+html[data-wobble="on"] .ic-wobble { filter: url(#sk-wobble); }
+
+.wrap { max-width: 1380px; margin: 0 auto; padding: 18px 24px 72px; }
+
+/* ── 顶部优化清单 ── */
+.header-card {
+  background: rgb(var(--surface));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-lg);
+  box-shadow: var(--sk-sh);
+  padding: 18px 22px;
+  margin-bottom: 14px;
+}
+.header-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+.header-top h1 { margin: 0 0 6px; font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.badge-pill {
+  font-size: 11.5px; font-weight: 600; padding: 2px 10px;
+  border-radius: var(--sk-r-sm);
+  background: rgb(var(--accent) / 0.12);
+  color: rgb(var(--accent-strong));
+  border: 1px solid rgb(var(--accent) / 0.35);
+}
+.header-desc { margin: 0; font-size: 13.5px; color: rgb(var(--content-muted)); max-width: 900px; }
+
+.upgrade-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+  gap: 10px; margin-top: 14px; padding-top: 14px;
+  border-top: 1.5px dashed rgb(var(--edge));
+}
+.up-item {
+  background: rgb(var(--surface-card-well));
+  border: 1px solid rgb(var(--panel-edge));
+  border-radius: var(--sk-r-md);
+  padding: 9px 12px;
+  font-size: 12.5px;
+}
+.up-item:nth-child(2n) { border-radius: var(--sk-r-md-alt1); }
+.up-item b { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; font-size: 13px; color: rgb(var(--content)); }
+.up-item b .num {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; font-size: 11px; border-radius: var(--sk-r-blob);
+  background: rgb(var(--accent) / 0.15); color: rgb(var(--accent-strong));
+}
+.up-item span { color: rgb(var(--content-muted)); line-height: 1.52; display: block; }
+
+/* ── 吸顶控制台 ── */
+.ctrl-bar {
+  position: sticky; top: 10px; z-index: 500;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; margin-bottom: 14px;
+  background: rgb(var(--surface));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-md);
+  box-shadow: var(--sk-sh-pop);
+}
+.seg {
+  display: inline-flex; align-items: stretch; flex-wrap: wrap;
+  background: rgb(var(--surface-muted));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-sm);
+  overflow: hidden;
+}
+.seg button {
+  border: 0; background: transparent; cursor: pointer;
+  padding: 5px 11px; font-size: 12.5px; color: rgb(var(--content-muted));
+  border-right: 1px solid rgb(var(--panel-edge));
+  display: inline-flex; align-items: center; gap: 6px;
+  white-space: nowrap;
+  transition: background-color 0.14s, color 0.14s;
+}
+.seg button:last-child { border-right: 0; }
+.seg button:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+.seg button.on { background: rgb(var(--accent)); color: #fff; font-weight: 600; }
+html[data-mode="dark"] .seg button.on { color: #16181a; }
+
+.sw-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; border: 1px solid rgb(0 0 0 / 0.15); }
+.ctrl-tgl {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px;
+  padding: 4px 10px; cursor: pointer; user-select: none; white-space: nowrap;
+  background: rgb(var(--surface-card-well));
+  border: 1px solid rgb(var(--edge));
+  border-radius: var(--sk-r-sm);
+  color: rgb(var(--content-muted));
+}
+.ctrl-tgl.highlight { border-color: rgb(var(--accent) / 0.45); background: rgb(var(--accent) / 0.08); color: rgb(var(--content)); font-weight: 600; }
+.ctrl-tgl input { accent-color: rgb(var(--accent)); cursor: pointer; }
+.ctrl-btn {
+  margin-left: auto;
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  padding: 5px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  background: rgb(var(--surface-card));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-sm);
+  box-shadow: var(--sk-sh-btn);
+}
+.ctrl-btn:hover { background: rgb(var(--surface-hover)); }
+
+.scheme-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  padding: 9px 16px; margin-bottom: 14px;
+  background: rgb(var(--surface-card));
+  border: 1.5px dashed rgb(var(--edge));
+  border-radius: var(--sk-r-md);
+  font-size: 13px;
+}
+.scheme-banner .title { font-weight: 700; color: rgb(var(--accent-strong)); margin-right: 8px; }
+.scheme-banner .desc { color: rgb(var(--content-muted)); }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   1. 全真三栏界面预览
+   ═══════════════════════════════════════════════════════════════════════════ */
+.ide-shell {
+  background: rgb(var(--surface-muted));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-lg);
+  box-shadow: var(--sk-sh-pop);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.ide-shell > .ide-topbar,
+.ide-shell > .ide-cols { min-width: 980px; }
+
+/* 顶栏 + Tab */
+.ide-topbar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 7px 10px 0;
+  background: rgb(var(--surface-muted));
+  border-bottom: 1px solid rgb(var(--panel-edge));
+}
+.tb-icon-btn {
+  width: 26px; height: 26px; border: 0; background: transparent; border-radius: var(--sk-r-sm);
+  display: inline-flex; align-items: center; justify-content: center; color: rgb(var(--content-muted));
+  cursor: pointer; margin-bottom: 5px;
+}
+.tb-icon-btn:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+.tb-brand {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600;
+  padding: 3px 10px; margin-bottom: 5px; border-radius: var(--sk-r-sm);
+  border: 1px solid rgb(var(--edge)); background: rgb(var(--surface));
+}
+
+/* 项目徽章：进阶手绘模式下做成带墨边+轻度倾角+硬阴影的小贴纸/印章 */
+.proj-badge {
+  width: 17px; height: 17px; border-radius: 4px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10.5px; font-weight: 700; color: #fff; font-family: var(--sys-font);
+}
+html[data-craft="on"] .proj-badge {
+  border-radius: var(--sk-r-sm);
+  border: 1.2px solid rgb(var(--content) / 0.35);
+  box-shadow: 1.5px 1.5px 0 rgb(var(--content) / 0.16);
+  transform: rotate(-3deg);
+}
+html[data-craft="on"] .sess-card:nth-child(even) .proj-badge,
+html[data-craft="on"] .ide-tab:nth-child(even) .proj-badge {
+  transform: rotate(2.5deg);
+}
+.pb-orange { background: #d97706; }
+.pb-red { background: #c24138; }
+.pb-teal { background: #1e7a6d; }
+
+.ide-tabs {
+  display: flex; align-items: flex-end; gap: 4px; flex: 1; min-width: 0; overflow: hidden; margin-left: 4px;
+}
+.ide-tab {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 11px 7px; font-size: 12.5px; color: rgb(var(--content-muted));
+  border: 1px solid transparent; border-bottom: 0;
+  border-radius: var(--sk-r-sm) var(--sk-r-sm) 0 0;
+  max-width: 170px; white-space: nowrap; overflow: hidden; cursor: pointer;
+}
+.ide-tab span.lbl { overflow: hidden; text-overflow: ellipsis; }
+.ide-tab:hover { background: rgb(var(--surface-hover) / 0.6); color: rgb(var(--content)); }
+.ide-tab.active {
+  background: rgb(var(--surface));
+  border-color: rgb(var(--edge));
+  color: rgb(var(--content));
+  font-weight: 600;
+  position: relative;
+}
+.ide-tab.active::after {
+  content: ""; position: absolute; left: 10px; right: 10px; bottom: 2px; height: 4px;
+  background: rgb(var(--accent) / 0.8);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 10' preserveAspectRatio='none'%3E%3Cpath d='M3 6C30 2 60 9 95 5S160 2 197 6' fill='none' stroke='black' stroke-width='3.4' stroke-linecap='round'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 10' preserveAspectRatio='none'%3E%3Cpath d='M3 6C30 2 60 9 95 5S160 2 197 6' fill='none' stroke='black' stroke-width='3.4' stroke-linecap='round'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+.tb-right { display: flex; align-items: center; gap: 4px; margin-left: auto; margin-bottom: 5px; }
+
+/* 主体三栏 */
+.ide-cols {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr) 268px;
+  min-height: 740px;
+}
+
+/* 左栏：夹板底衬 */
+.left-pane {
+  background: rgb(var(--surface-muted));
+  border-right: 1px solid rgb(var(--panel-edge));
+  padding: 8px;
+  display: flex; flex-direction: column;
+}
+html[data-craft="on"] .left-pane {
+  border-right: 1.5px dashed rgb(var(--edge) / 0.75);
+}
+.left-switch { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
+.left-seg {
+  flex: 1; display: flex; padding: 2px;
+  background: rgb(var(--surface-card-well));
+  border: 1px solid rgb(var(--edge));
+  border-radius: var(--sk-r-sm);
+}
+.left-seg button {
+  flex: 1; border: 0; background: transparent; padding: 3px 6px; font-size: 12px;
+  color: rgb(var(--content-muted)); border-radius: var(--sk-r-sm); cursor: pointer;
+}
+.left-seg button.on {
+  background: rgb(var(--surface)); color: rgb(var(--content)); font-weight: 600;
+  box-shadow: 0 1px 2px rgb(var(--content) / 0.08);
+}
+.scope-row {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 12px; color: rgb(var(--content-subtle));
+  padding: 2px 4px 8px;
+}
+.session-list { display: flex; flex-direction: column; gap: 7px; flex: 1; }
+.sess-card {
+  padding: 8px 10px;
+  background: rgb(var(--surface-card));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-md);
+  box-shadow: var(--sk-sh);
+  cursor: pointer;
+  position: relative;
+  transition: background-color 0.14s, border-color 0.14s, transform 0.12s;
+}
+/* 交替手抖圆角：打破千篇一律的机械复制感 */
+html[data-craft="on"] .sess-card:nth-child(3n+2) { border-radius: var(--sk-r-md-alt1); }
+html[data-craft="on"] .sess-card:nth-child(3n) { border-radius: var(--sk-r-md-alt2); }
+.sess-card:hover { background: rgb(var(--surface-hover)); }
+html[data-craft="on"] .sess-card:hover { transform: translate(-1px, -1px); }
+
+/* 选中卡片：进阶模式下加荧光笔左侧标记线 + 更清晰的边界 */
+.sess-card.selected {
+  background: rgb(var(--accent) / 0.10);
+  border-color: rgb(var(--accent) / 0.58);
+}
+html[data-craft="on"] .sess-card.selected::before {
+  content: ""; position: absolute; left: 3px; top: 8px; bottom: 8px; width: 3.5px;
+  border-radius: 99px; background: rgb(var(--accent));
+}
+html[data-craft="on"] .sess-card.selected { padding-left: 13px; }
+
+.sess-r1 { display: flex; align-items: center; gap: 6px; font-size: 12px; color: rgb(var(--content-muted)); }
+.sess-r1 .time { margin-left: auto; font-size: 11px; color: rgb(var(--content-subtle)); }
+.sess-title {
+  margin-top: 3px; font-size: 13px; color: rgb(var(--content));
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sess-card.selected .sess-title { font-weight: 600; }
+.sess-r3 {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-top: 4px; font-size: 11px; color: rgb(var(--content-subtle));
+}
+.left-footer {
+  margin-top: 10px; padding-top: 8px; border-top: 1px dashed rgb(var(--panel-edge));
+  display: flex; align-items: center; gap: 8px; color: rgb(var(--content-muted)); font-size: 12.5px;
+}
+.left-footer .icons { margin-left: auto; display: flex; gap: 8px; }
+
+/* 中栏：素描本点阵纸面 */
+.center-pane {
+  background: rgb(var(--surface));
+  display: flex; flex-direction: column; min-width: 0; position: relative;
+}
+html[data-craft="on"][data-paper="dots"] .center-pane {
+  background-image: radial-gradient(rgb(var(--content-subtle) / var(--dot-alpha)) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.center-subbar {
+  display: flex; align-items: center; gap: 8px; padding: 6px 12px;
+  background: rgb(var(--surface-muted) / 0.65);
+  border-bottom: 1px solid rgb(var(--panel-edge));
+  font-size: 12px; color: rgb(var(--content-muted));
+}
+html[data-craft="on"] .center-subbar { border-bottom-style: dashed; }
+.subbar-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 10px; border-radius: var(--sk-r-sm);
+  border: 1.5px solid rgb(var(--edge)); background: rgb(var(--surface));
+  color: rgb(var(--content)); font-size: 12px;
+  box-shadow: 1px 1.5px 0 rgb(var(--content) / 0.08);
+}
+.subbar-tab {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px; border-radius: var(--sk-r-sm);
+  color: rgb(var(--content-muted)); font-size: 12px;
+}
+.subbar-tab.on { background: rgb(var(--surface)); border: 1px solid rgb(var(--panel-edge)); color: rgb(var(--content)); }
+.subbar-right { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: rgb(var(--content-subtle)); }
+
+.chat-stream {
+  flex: 1; padding: 20px 34px 12px; display: flex; flex-direction: column; gap: 13px;
+  max-width: 780px; width: 100%; margin: 0 auto;
+}
+
+/* 用户气泡：淡墨水洗便签感 */
+.msg-user {
+  align-self: flex-end; max-width: 78%;
+  padding: 8px 14px; font-size: 14px;
+  background: rgb(var(--user-bubble) / var(--user-bubble-alpha));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-md);
+  box-shadow: var(--sk-sh);
+  color: rgb(var(--content));
+}
+html[data-craft="on"] .msg-user {
+  border-color: rgb(var(--accent) / 0.42);
+  border-radius: var(--sk-r-md-alt1);
+}
+
+/* Markdown 标题：进阶模式下加淡淡的手绘荧光笔底扫 / 波浪底线 */
+.msg-ai h3 {
+  margin: 4px 0 8px; font-size: 16px; font-weight: 700; color: rgb(var(--content));
+  display: inline-block; position: relative;
+}
+html[data-craft="on"] .msg-ai h3::after {
+  content: ""; position: absolute; left: -2px; right: -4px; bottom: 1px; height: 7px;
+  background: rgb(var(--accent) / 0.16);
+  border-radius: 30px 6px 24px 8px / 8px 20px 6px 26px;
+  z-index: 0;
+}
+html[data-craft="on"] .msg-ai h3 > span { position: relative; z-index: 1; }
+
+.msg-ai p { margin: 0 0 8px; color: rgb(var(--content)); line-height: 1.72; }
+.msg-ai ul { margin: 4px 0 10px; padding-left: 20px; }
+.msg-ai li { margin: 5px 0; color: rgb(var(--content)); line-height: 1.68; }
+.msg-ai li.sub { color: rgb(var(--content-muted)); }
+
+/* 行内代码 vs 文件链接：清晰区分 + 波浪下划线 */
+.inline-chip {
+  font-family: var(--mono-font); font-size: 12px;
+  background: rgb(var(--surface-card-well));
+  border: 1px solid rgb(var(--edge));
+  border-radius: var(--sk-r-sm);
+  padding: 0 6px; color: rgb(var(--content));
+}
+.file-link {
+  font-family: var(--mono-font); font-size: 12px;
+  color: rgb(var(--accent-strong));
+  background: rgb(var(--accent) / 0.08);
+  border: 1px solid rgb(var(--accent) / 0.25);
+  border-radius: var(--sk-r-sm);
+  padding: 0 6px; text-decoration: none;
+  position: relative;
+}
+html[data-craft="on"] .file-link {
+  background: rgb(var(--accent) / 0.07);
+  border: 0;
+  border-bottom: 1.5px wavy rgb(var(--accent) / 0.55);
+  border-radius: 2px;
+  padding: 0 3px 1px;
+}
+
+/* 引用块：便签纸 + 手绘双笔竖线 */
+.quote-block {
+  margin: 6px 0; padding: 7px 13px;
+  border-left: 3px solid rgb(var(--accent) / 0.55);
+  background: rgb(var(--surface-card-well) / 0.72);
+  color: rgb(var(--content-muted));
+  border-radius: 0 var(--sk-r-sm) var(--sk-r-sm) 0;
+}
+html[data-craft="on"] .quote-block {
+  background: rgb(var(--surface-card));
+  border: 1px dashed rgb(var(--edge));
+  border-left: 3.5px solid rgb(var(--accent) / 0.65);
+  border-radius: var(--sk-r-md-alt2);
+  box-shadow: 2px 2.5px 0 rgb(var(--content) / 0.04);
+}
+
+.msg-meta-row {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding-top: 7px; border-top: 1px dashed rgb(var(--panel-edge));
+  font-size: 12px; color: rgb(var(--content-subtle));
+}
+.msg-meta-row .acts { display: flex; gap: 10px; color: rgb(var(--content-muted)); }
+.msg-meta-row .model-stat { margin-left: auto; font-size: 11.5px; }
+
+/* 快捷回复胶囊：交替斜角 + 铅笔虚线 + 轻按交互 */
+.quick-pills { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
+.qpill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 11px; font-size: 12px;
+  background: rgb(var(--surface-card-well));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-sm);
+  color: rgb(var(--content-muted));
+  box-shadow: 1.5px 1.5px 0 rgb(var(--content) / 0.08);
+  cursor: pointer;
+  transition: transform 0.12s, box-shadow 0.12s, background-color 0.12s;
+}
+html[data-craft="on"] .qpill {
+  background: rgb(var(--surface));
+  border-style: dashed;
+}
+html[data-craft="on"] .qpill:nth-child(even) { border-radius: var(--sk-r-sm-alt); }
+.qpill:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); border-style: solid; border-color: rgb(var(--accent) / 0.48); }
+html[data-craft="on"] .qpill:hover { transform: translate(-1px, -1px); box-shadow: 2.5px 2.5px 0 rgb(var(--accent) / 0.18); }
+
+/* Composer Card（双笔重描） */
+.composer-wrap { padding: 0 34px 10px; max-width: 780px; width: 100%; margin: 0 auto; }
+.composer-card {
+  background: rgb(var(--surface-card));
+  border: 1.5px solid rgb(var(--input-edge));
+  border-radius: var(--sk-r-lg);
+  box-shadow: var(--sk-sh);
+  outline: 1px solid rgb(var(--edge) / 0.45);
+  outline-offset: 3px;
+  padding: 11px 14px 9px;
+}
+.composer-ph { font-size: 14px; color: rgb(var(--content-subtle)); min-height: 36px; }
+.composer-bar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 8px; }
+.comp-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px; font-size: 12px;
+  border: 1px solid rgb(var(--edge));
+  border-radius: var(--sk-r-sm);
+  background: rgb(var(--surface));
+  color: rgb(var(--content-muted));
+}
+.comp-chip.warn { color: rgb(var(--warning)); border-color: rgb(var(--warning) / 0.35); background: rgb(var(--warning) / 0.08); }
+.comp-ring {
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid rgb(var(--edge));
+  border-top-color: rgb(var(--accent));
+}
+.send-btn {
+  width: 28px; height: 28px; border: 1.5px solid rgb(var(--accent-strong));
+  background: rgb(var(--accent)); color: #fff;
+  border-radius: var(--sk-r-blob); box-shadow: var(--sk-sh-btn);
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+html[data-mode="dark"] .send-btn { color: #16181a; }
+
+.quota-foot {
+  display: flex; align-items: center; gap: 10px; padding: 6px 34px 10px;
+  max-width: 780px; width: 100%; margin: 0 auto;
+  font-size: 11.5px; color: rgb(var(--content-subtle));
+}
+.qbar { width: 46px; height: 5px; border-radius: 99px; background: rgb(var(--surface-hover)); overflow: hidden; display: inline-block; vertical-align: middle; }
+.qbar > i { display: block; height: 100%; background: rgb(var(--accent)); }
+
+/* 右栏 */
+.right-pane {
+  background: rgb(var(--surface-muted) / 0.55);
+  border-left: 1px solid rgb(var(--panel-edge));
+  display: flex; flex-direction: column;
+}
+html[data-craft="on"] .right-pane {
+  border-left: 1.5px dashed rgb(var(--edge) / 0.75);
+}
+.right-top {
+  display: flex; align-items: center; gap: 10px; padding: 7px 10px;
+  border-bottom: 1px solid rgb(var(--panel-edge));
+  color: rgb(var(--content-muted));
+}
+.right-proj {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 7px 10px; font-size: 12.5px; color: rgb(var(--content-muted));
+  border-bottom: 1px dashed rgb(var(--panel-edge));
+}
+.tree { padding: 8px 6px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
+.tree-item {
+  display: flex; align-items: center; gap: 6px; padding: 3px 8px;
+  border-radius: var(--sk-r-sm); color: rgb(var(--content-muted)); cursor: pointer;
+}
+.tree-item:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+.tree-item.indent { padding-left: 24px; }
+.tree-item.active {
+  background: rgb(var(--accent) / 0.12);
+  color: rgb(var(--accent-strong));
+  font-weight: 600;
+  border: 1px dashed rgb(var(--accent) / 0.45);
+}
+.t-badge-md { font-family: var(--mono-font); font-size: 10px; font-weight: 700; color: rgb(var(--accent-strong)); }
+.t-badge-html { font-family: var(--mono-font); font-size: 10px; font-weight: 700; color: rgb(var(--warning)); }
+.t-badge-img { font-family: var(--mono-font); font-size: 10px; font-weight: 700; color: rgb(var(--success)); }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   2. 进阶手绘细节组件展板（卡片 / Diff / 审批 / 终端）
+   ═══════════════════════════════════════════════════════════════════════════ */
+.sec-title {
+  margin: 28px 0 10px; font-size: 16px; font-weight: 700;
+  display: flex; align-items: center; gap: 10px;
+}
+.sec-title small { font-size: 12px; font-weight: 400; color: rgb(var(--content-subtle)); }
+
+.stress-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.sk-card {
+  background: rgb(var(--surface-card));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-lg);
+  box-shadow: var(--sk-sh);
+  overflow: hidden;
+  position: relative;
+}
+.sk-card:nth-child(2) { border-radius: var(--sk-r-md-alt1); }
+.sk-card-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 13px;
+  background: rgb(var(--surface-card-header));
+  border-bottom: 1px dashed rgb(var(--edge));
+  font-size: 12.5px; font-weight: 600;
+}
+.sk-card-body { padding: 12px 13px; font-size: 13px; }
+.sk-well {
+  background: rgb(var(--surface-card-well));
+  border: 1.5px dashed rgb(var(--edge));
+  border-radius: var(--sk-r-md);
+  padding: 9px 11px;
+  font-family: var(--mono-font); font-size: 12px; line-height: 1.55;
+}
+.diff-add { color: rgb(var(--success)); background: rgb(var(--success) / 0.10); display: block; padding: 1px 6px; border-radius: 4px; }
+.diff-del { color: rgb(var(--danger)); background: rgb(var(--danger) / 0.10); display: block; padding: 1px 6px; border-radius: 4px; }
+.btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.sk-btn {
+  padding: 4px 12px; font-size: 12.5px; cursor: pointer;
+  border: 1.5px solid rgb(var(--edge)); border-radius: var(--sk-r-md);
+  background: rgb(var(--surface)); box-shadow: var(--sk-sh-btn);
+  transition: transform 0.12s, box-shadow 0.12s;
+}
+.sk-btn:hover { transform: translate(1px, 1px); box-shadow: 1px 1px 0 rgb(var(--content) / 0.14); }
+.sk-btn.primary { background: rgb(var(--accent)); border-color: rgb(var(--accent-strong)); color: #fff; font-weight: 600; }
+html[data-mode="dark"] .sk-btn.primary { color: #16181a; }
+.sk-btn.danger { color: rgb(var(--danger)); border-color: rgb(var(--danger) / 0.45); }
+.pill-row { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
+.spill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px; font-size: 11.5px; font-weight: 600;
+  border-radius: var(--sk-r-sm);
+}
+.spill.accent { color: rgb(var(--accent-strong)); background: rgb(var(--accent) / 0.12); }
+.spill.success { color: rgb(var(--success)); background: rgb(var(--success) / 0.12); }
+.spill.warning { color: rgb(var(--warning)); background: rgb(var(--warning) / 0.13); }
+.spill.danger { color: rgb(var(--danger)); background: rgb(var(--danger) / 0.12); }
+.spill.info { color: rgb(var(--info)); background: rgb(var(--info) / 0.12); }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   3. Token 色卡与 WCAG 实时对比度面板
+   ═══════════════════════════════════════════════════════════════════════════ */
+.token-board {
+  background: rgb(var(--surface-card));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-lg);
+  box-shadow: var(--sk-sh);
+  padding: 16px 18px;
+}
+.token-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; margin-top: 12px; }
+.tok-item {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+  background: rgb(var(--surface)); border: 1px solid rgb(var(--panel-edge));
+  border-radius: var(--sk-r-sm);
+}
+.tok-swatch { width: 32px; height: 32px; flex: none; border-radius: var(--sk-r-sm); border: 1.5px solid rgb(var(--edge)); }
+.tok-info { min-width: 0; flex: 1; font-size: 12px; }
+.tok-name { font-family: var(--mono-font); font-weight: 700; font-size: 11.5px; color: rgb(var(--content)); }
+.tok-val { font-family: var(--mono-font); font-size: 11px; color: rgb(var(--content-subtle)); }
+.tok-cr { font-family: var(--mono-font); font-size: 10.5px; font-weight: 700; padding: 1px 5px; border-radius: 4px; }
+.tok-cr.pass { color: rgb(var(--success)); background: rgb(var(--success) / 0.12); }
+.tok-cr.fail { color: rgb(var(--danger)); background: rgb(var(--danger) / 0.12); }
+.css-preview {
+  margin-top: 14px; padding: 12px;
+  background: rgb(var(--surface-card-well));
+  border: 1px dashed rgb(var(--edge));
+  border-radius: var(--sk-r-md);
+  font-family: var(--mono-font); font-size: 11.5px; line-height: 1.55;
+  white-space: pre-wrap; color: rgb(var(--content-muted));
+  max-height: 240px; overflow: auto;
+}
+</style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <filter id="sk-wobble" x="-8%" y="-8%" width="116%" height="116%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.019 0.032" numOctaves="2" seed="7" result="n" />
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="2.0" xChannelSelector="R" yChannelSelector="G" />
+    </filter>
+  </svg>
+
+  <div class="wrap">
+    <!-- 顶部设计思考 -->
+    <header class="header-card">
+      <div class="header-top">
+        <div>
+          <h1>
+            Mcode 手绘风全面优化设计稿 v2
+            <span class="badge-pill">配色 + 质感 + 手绘语言全面升级</span>
+          </h1>
+          <p class="header-desc">
+            除了解决原浅色泛黄/深色泥棕的配色痛点，手绘风要真正「像一本高质感素描手账」，还需要从<strong>笔触变化、纸张肌理、标注语法、微件质感</strong>四个维度一起优化。可用下方开关实时对照「只改配色」与「配色 + 手绘细节全开」的差别。
+          </p>
+        </div>
+      </div>
+
+      <div class="upgrade-grid">
+        <div class="up-item">
+          <b><span class="num">1</span> 交替笔触（拒绝机械克隆）</b>
+          <span>原版所有卡片用同一组畸变圆角，排成一排像复制粘贴。新版按 <code>nth-child</code> 交替 3 组弧度，让会话卡、快捷胶囊像真的逐张手画。</span>
+        </div>
+        <div class="up-item">
+          <b><span class="num">2</span> 素描本点阵纸面 + 夹板分层</b>
+          <span>左右两栏用略沉的夹板底衬（<code>--surface-muted</code>）配合虚线分隔，中栏工作区用极淡 20px 手账点阵（可选关闭），大面积留白不再空洞单调。</span>
+        </div>
+        <div class="up-item">
+          <b><span class="num">3</span> 荧光笔标题 &amp; 波浪链接线</b>
+          <span>Markdown 标题下方扫一道 16% 透明度的手绘荧光笔触；文件链接改用波浪下划线（<code>wavy</code>），引用块改便签虚线框 + 双倍左墨线。</span>
+        </div>
+        <div class="up-item">
+          <b><span class="num">4</span> 贴纸印章徽章 &amp; 淡墨水洗气泡</b>
+          <span>项目字母徽章加墨线边框与轻微 ±2.5° 贴纸倾角；用户消息改为极淡强调色水洗便签；选中态左侧加竖向荧光书签条。</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- 吸顶实时控制条 -->
+    <div class="ctrl-bar">
+      <div class="seg" role="group" aria-label="配色方案">
+        <button data-scheme-btn="current">现行配色</button>
+        <button data-scheme-btn="scheme-a" class="on"><i class="sw-dot" style="background:#295ea0"></i> 方案 A · 棉纸靛墨</button>
+        <button data-scheme-btn="scheme-b"><i class="sw-dot" style="background:#1c6e5a"></i> 方案 B · 和纸松绿</button>
+        <button data-scheme-btn="scheme-c"><i class="sw-dot" style="background:#a84a30"></i> 方案 C · 暖石赤陶</button>
+      </div>
+
+      <div class="seg" role="group" aria-label="明暗模式">
+        <button data-mode-btn="light" class="on">☀️ 浅色</button>
+        <button data-mode-btn="dark">🌙 深色</button>
+      </div>
+
+      <div class="seg" role="group" aria-label="纸面纹理">
+        <button data-paper-btn="dots" class="on">点阵纸</button>
+        <button data-paper-btn="grain">仅纸纹</button>
+        <button data-paper-btn="flat">纯平</button>
+      </div>
+
+      <label class="ctrl-tgl highlight"><input type="checkbox" id="tgl-craft" checked> 进阶手绘细节</label>
+      <label class="ctrl-tgl"><input type="checkbox" id="tgl-wobble" checked> 图标抖动</label>
+      <label class="ctrl-tgl"><input type="checkbox" id="tgl-sysfont"> 系统字体对照</label>
+
+      <button class="ctrl-btn" id="btn-copy-css">复制 CSS</button>
+    </div>
+
+    <div class="scheme-banner">
+      <div>
+        <span class="title" id="banner-title">方案 A · 棉纸靛墨（推荐）</span>
+        <span class="desc" id="banner-desc">棉白纸（#fdfcfa）+ 亚麻夹板轨（#f1efe9）+ 蓝黑钢笔墨（#295ea0）；深色为通透炭笔板（#282724）+ 粉笔群青（#7ab2f0）。</span>
+      </div>
+      <span class="mono" style="font-size:11.5px; color:rgb(var(--content-subtle))">快捷键：D 切换深浅 / 1-4 切换方案 / C 对比手绘进阶细节</span>
+    </div>
+
+    <!-- 1. 全真三栏界面预览 -->
+    <section class="ide-shell" aria-label="Mcode 三栏界面预览">
+      <div class="ide-topbar">
+        <button class="tb-icon-btn"><svg class="ic-wobble" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
+        <span class="tb-brand"><span class="proj-badge pb-orange">x</span> x运营官 ▾</span>
+
+        <div class="ide-tabs">
+          <div class="ide-tab"><span class="proj-badge pb-red">k</span><span class="lbl">@下周主题发布内...</span></div>
+          <div class="ide-tab"><span class="proj-badge pb-orange">x</span><span class="lbl">指定 mcod 项目...</span></div>
+          <div class="ide-tab"><span class="proj-badge pb-red">k</span><span class="lbl">服务器部署技术选型</span></div>
+          <div class="ide-tab"><span class="proj-badge pb-teal">M</span><span class="lbl">右侧面板浏览器按...</span></div>
+          <div class="ide-tab"><span class="proj-badge pb-orange">x</span><span class="lbl">规划Claude CLI...</span></div>
+          <div class="ide-tab active"><span class="proj-badge pb-orange">x</span><span class="lbl">将 Markdown 文...</span><span style="opacity:.55">×</span></div>
+          <button class="tb-icon-btn" style="margin-bottom:4px">+</button>
+        </div>
+
+        <div class="tb-right">
+          <button class="tb-icon-btn"><svg class="ic-wobble" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
+          <button class="tb-icon-btn"><svg class="ic-wobble" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="m8 10 3 2-3 2m5 0h3"/></svg></button>
+          <button class="tb-icon-btn"><svg class="ic-wobble" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
+        </div>
+      </div>
+
+      <div class="ide-cols">
+        <aside class="left-pane">
+          <div class="left-switch">
+            <div class="left-seg"><button>项目</button><button class="on">动态 6</button></div>
+            <button class="tb-icon-btn" style="margin:0">+</button>
+          </div>
+          <div class="scope-row"><span>范围：全部项目 ▾</span><span>⟲</span></div>
+          <div class="session-list">
+            <div class="sess-card">
+              <div class="sess-r1"><span class="proj-badge pb-red">k</span><span>knowledge-local</span><span class="time">3 小时前</span></div>
+              <div class="sess-title">@下周主题发布内容规划_2026-12-07....</div>
+              <div class="sess-r3"><span class="mono">⑂ master</span><span>^</span></div>
+            </div>
+            <div class="sess-card">
+              <div class="sess-r1"><span class="proj-badge pb-orange">x</span><span>x运营官</span><span class="time">4 小时前</span></div>
+              <div class="sess-title">指定 mcod 项目目录路径</div>
+              <div class="sess-r3"><span class="mono">⑂ master</span><span>^</span></div>
+            </div>
+            <div class="sess-card">
+              <div class="sess-r1"><span class="proj-badge pb-red">k</span><span>knowledge-local</span><span class="time">4 小时前</span></div>
+              <div class="sess-title">服务器部署技术选型</div>
+              <div class="sess-r3"><span class="mono">⑂ master</span><span>^</span></div>
+            </div>
+            <div class="sess-card">
+              <div class="sess-r1"><span class="proj-badge pb-teal">M</span><span>my-claude-gui</span><span class="time">3 小时前</span></div>
+              <div class="sess-title">右侧面板浏览器按项目隔离</div>
+              <div class="sess-r3"><span class="mono">⑂ master</span><span>^</span></div>
+            </div>
+            <div class="sess-card">
+              <div class="sess-r1"><span class="proj-badge pb-orange">x</span><span>x运营官</span><span class="time">2 小时前</span></div>
+              <div class="sess-title">规划Claude CLI封装GUI技术长文</div>
+              <div class="sess-r3"><span class="mono">⑂ master</span><span>^</span></div>
+            </div>
+            <div class="sess-card selected">
+              <div class="sess-r1"><span class="proj-badge pb-orange">x</span><span>x运营官</span><span class="time">26 分钟前</span></div>
+              <div class="sess-title">将 Markdown 文章转换为 X 格式</div>
+              <div class="sess-r3"><span class="mono">⑂ master</span><span>^</span></div>
+            </div>
+          </div>
+          <div class="left-footer">
+            <span>⚙ 设置</span>
+            <div class="icons"><span>🗑</span><span>◐</span><span>↻</span></div>
+          </div>
+        </aside>
+
+        <main class="center-pane">
+          <div class="center-subbar">
+            <span class="subbar-pill">↩ 返回当前对话</span>
+            <span class="subbar-tab on"><span class="t-badge-md">ⓘ</span> README.md ×</span>
+            <span class="subbar-tab"><span class="t-badge-md">M↓</span> weekly-review-tem... ×</span>
+            <span class="subbar-right">▢ 中栏独占</span>
+          </div>
+
+          <div class="chat-stream">
+            <div class="msg-user">帮我看看这个标题怎么改更有传播力，同时对照 README.md 的人设定位</div>
+
+            <div class="msg-ai">
+              <h3><span>2. 建议怎么改？（3 个不同侧重的备选）</span></h3>
+              <p>结合你 <span class="file-link">README.md</span> 里的“硬核工程思考 + 一线开发者内行视角”人设，推荐替换成下面几种（按推荐程度排序）：</p>
+
+              <ul>
+                <li><strong>方案一：反常识决策流（最抓眼球，推荐首选）</strong>
+                  <div class="quote-block">我把官方 Claude Agent SDK 删了：用底层双工协议手搓桌面 GUI（附完整源码）</div>
+                </li>
+                <li class="sub"><strong>好在哪：</strong>上来就是“删掉官方 SDK”的强动作，能精准戳中所有用过或准备用 Agent SDK 的开发者；后半句用“底层双工协议 + 完整源码”兜住干货预期。</li>
+
+                <li><strong>方案二：拆解与避坑流（最容易拿高书签率 Bookmark）</strong>
+                  <div class="quote-block">放弃官方 SDK 后，我如何把 Claude CLI 封装成桌面 GUI？拆解底层协议与 4 个生产深坑</div>
+                </li>
+                <li class="sub"><strong>好在哪：</strong>把你 <span class="file-link">article-01-claude-cli-gui.plan.md</span> 里的备选升级了一下，“底层协议 + 4 个生产深坑”会直接触发工程师的“先收藏再看”心理。</li>
+              </ul>
+
+              <h3><span>3. 搭配建议</span></h3>
+              <p>你在 <span class="file-link">article-01-claude-cli-gui.plan.md</span> 里写的引流主帖钩子其实已经很强了（尤其是那三个痛点反问：y/n 审批弹框怎么接、dev server 不退一直转圈、为什么不能每轮重新 <span class="inline-chip">--resume</span>）。</p>
+              <p>你更喜欢上面哪个方向？选好我可以帮你直接改掉 <span class="file-link">article-01-claude-cli-gui.md</span> 的标题，并重新生成一版 <span class="file-link">.x-preview.html</span>。</p>
+            </div>
+
+            <div class="msg-meta-row">
+              <div class="acts"><span>⧉ 复制</span><span>⑂ 分叉</span><span>↑ 回到开头</span></div>
+              <span class="model-stat mono">gemini-4-hydrogen · 20.6s · 125.5k tokens</span>
+            </div>
+
+            <div class="quick-pills">
+              <span class="qpill">▷ 同意，开始吧</span>
+              <span class="qpill">▷ 继续</span>
+              <span class="qpill">✎ 先别改代码，再讨论下</span>
+              <span class="qpill">✎ 基本同意，不过：</span>
+              <span class="qpill">✎ 不对，我的意思是：</span>
+            </div>
+          </div>
+
+          <div class="composer-wrap">
+            <div class="composer-card">
+              <div class="composer-ph">发送消息…（@ 引用文件 · / 命令 · 粘贴图片）</div>
+              <div class="composer-bar">
+                <span class="comp-chip">+</span>
+                <span class="comp-chip"><b style="color:rgb(var(--success))">G</b> Gemini 4 Hydro... ▾</span>
+                <span class="comp-chip">Medium ▾</span>
+                <span class="comp-chip warn">🛡 Bypass</span>
+                <span class="comp-chip">⑂ 自动编排</span>
+                <span class="comp-chip"><span class="comp-ring"></span> 6.1%</span>
+                <span style="margin-left:auto; display:inline-flex; align-items:center; gap:8px; font-size:12px; color:rgb(var(--content-subtle))">
+                  <span>🎙</span><span>▲ Antigravity 🔒</span>
+                  <button class="send-btn" title="发送">➤</button>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="quota-foot">
+            <span>Gemini Models</span>
+            <span>5h <span class="qbar"><i style="width:18%"></i></span> 6%</span>
+            <span>周 <span class="qbar"><i style="width:77%"></i></span> 77%</span>
+          </div>
+        </main>
+
+        <aside class="right-pane">
+          <div class="right-top">
+            <span>📄</span><span>⑂</span><span>⚡</span>
+            <span style="margin-left:auto">⛶ &nbsp; +</span>
+          </div>
+          <div class="right-proj"><span>📁 x运营官</span><span>↻ &nbsp; 🔍</span></div>
+          <div class="tree">
+            <div class="tree-item">▸ 📁 01-profile</div>
+            <div class="tree-item">▸ 📁 02-radar</div>
+            <div class="tree-item">▾ 📁 03-content</div>
+            <div class="tree-item indent">▾ 📁 images</div>
+            <div class="tree-item indent" style="padding-left:38px"><span class="t-badge-img">IMG</span> article-01-cover-5x2.jpg</div>
+            <div class="tree-item indent" style="padding-left:38px"><span class="t-badge-img">IMG</span> claude-cli-duplex.jpg</div>
+            <div class="tree-item indent"><span class="t-badge-md">M↓</span> article-01-claude-cli-gui.md</div>
+            <div class="tree-item indent"><span class="t-badge-md">M+</span> article-01-claude-cli-gui.plan.md</div>
+            <div class="tree-item indent"><span class="t-badge-html">5</span> article-01-preview.html</div>
+            <div class="tree-item indent"><span class="t-badge-md">M↓</span> topics-backlog.md</div>
+            <div class="tree-item">▾ 📁 04-review</div>
+            <div class="tree-item indent active"><span class="t-badge-md">M↓</span> weekly-review-template.md</div>
+            <div class="tree-item">▸ 📁 scripts</div>
+            <div class="tree-item"><span class="t-badge-md">ⓘ</span> README.md</div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 2. 语义色与组件压力测试 -->
+    <h2 class="sec-title">组件质感与语义色对比 <small>验证工具审批 / Diff 代码井 / 终端 / 状态胶囊</small></h2>
+    <div class="stress-grid">
+      <div class="sk-card">
+        <div class="sk-card-head"><span>工具审批请求 · Edit</span><span class="spill warning">● 等待确认</span></div>
+        <div class="sk-card-body">
+          <div class="sk-well">
+<span class="diff-del">- --surface-muted: 246 242 231; /* #f6f2e7 */</span>
+<span class="diff-del">- --accent: 14 116 144;         /* #0e7490 */</span>
+<span class="diff-add">+ --surface-muted: 241 239 233; /* #f1efe9 */</span>
+<span class="diff-add">+ --accent: 41 94 160;          /* #295ea0 */</span>
+          </div>
+          <div class="btn-row">
+            <button class="sk-btn primary">允许本次</button>
+            <button class="sk-btn">总是允许</button>
+            <button class="sk-btn danger" style="margin-left:auto">拒绝</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sk-card">
+        <div class="sk-card-head"><span>状态语义与终端框</span><span class="spill accent">● 进行中</span></div>
+        <div class="sk-card-body">
+          <div class="pill-row">
+            <span class="spill accent">Accent 强调</span>
+            <span class="spill success">Success +128</span>
+            <span class="spill warning">Warning 警告</span>
+            <span class="spill danger">Danger -42</span>
+            <span class="spill info">Info 提示</span>
+          </div>
+          <div class="sk-well" style="color:rgb(var(--content-muted))">
+            $ pnpm typecheck<br>
+            <span style="color:rgb(var(--success))">✓</span> 0 errors in apps/desktop (1.84s)
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. Token 色卡与对比度 -->
+    <h2 class="sec-title">Token 色值表 &amp; WCAG AA 实时校验</h2>
+    <div class="token-board">
+      <div class="token-grid" id="token-grid"></div>
+      <pre class="css-preview" id="css-preview"></pre>
+    </div>
+  </div>
+
+<script>
+const SCHEME_META = {
+  "current": {
+    title: "现行配色（线上基准）",
+    desc: "浅色为偏黄暖纸配冷青 #0e7490（次级字对比度仅 3.34:1）；深色为牛皮纸泥棕（#3b3126）配高饱和天蓝 #38bdf8。"
+  },
+  "scheme-a": {
+    title: "方案 A · 棉纸靛墨（推荐）",
+    desc: "棉白纸（#fdfcfa）+ 亚麻夹板轨（#f1efe9）+ 蓝黑钢笔墨（#295ea0）；深色为通透炭笔板（#282724）+ 粉笔群青（#7ab2f0）。"
+  },
+  "scheme-b": {
+    title: "方案 B · 和纸松绿（护眼清透）",
+    desc: "清透和纸（#fbfcf9）+ 竹青砂底衬（#eff3ed）+ 松石墨绿（#1c6e5a）；深色为青石黑板（#242927）+ 粉笔青绿（#62caac）。"
+  },
+  "scheme-c": {
+    title: "方案 C · 暖石赤陶（文创手账）",
+    desc: "石膏白（#fbf9f6）+ 浅暖石燕麦（#f0ede7）+ 赤陶朱砂墨（#a84a30）；深色为浓缩可可炭（#2b2724）+ 粉笔赤陶（#e89070）。"
+  }
+};
+
+const TOKEN_LIST = [
+  { key: "--surface", label: "主画布 Surface" },
+  { key: "--surface-muted", label: "夹板轨 Muted" },
+  { key: "--surface-hover", label: "悬停 Hover" },
+  { key: "--surface-card", label: "卡片 Card" },
+  { key: "--surface-card-well", label: "内凹井 Well" },
+  { key: "--content", label: "主文字 Content", against: "--surface" },
+  { key: "--content-muted", label: "次文字 Muted", against: "--surface-muted" },
+  { key: "--content-subtle", label: "辅助字 Subtle", against: "--surface-muted" },
+  { key: "--edge", label: "描边 Edge" },
+  { key: "--panel-edge", label: "分隔线 Panel Edge" },
+  { key: "--input-edge", label: "输入框 Input Edge" },
+  { key: "--accent", label: "强调色 Accent", against: "--surface" },
+  { key: "--accent-strong", label: "文字强调 Strong", against: "--surface" },
+  { key: "--danger", label: "危险/删 Danger", against: "--surface-card" },
+  { key: "--warning", label: "警告 Warning", against: "--surface-card" },
+  { key: "--success", label: "成功/增 Success", against: "--surface-card" },
+  { key: "--info", label: "信息 Info", against: "--surface-card" },
+];
+
+const root = document.documentElement;
+const parseRgb = v => v.trim().split(/\s+/).map(Number);
+const toHex = ([r, g, b]) => "#" + [r, g, b].map(n => n.toString(16).padStart(2, "0")).join("");
+const lum = ([r, g, b]) => [r, g, b].map(v => (v /= 255) <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)).reduce((a, c, i) => a + c * [0.2126, 0.7152, 0.0722][i], 0);
+const contrast = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+
+function renderTokens() {
+  const cs = getComputedStyle(root);
+  const grid = document.getElementById("token-grid");
+  grid.innerHTML = "";
+  const lines = [];
+  const scheme = root.dataset.scheme;
+  const mode = root.dataset.mode;
+  lines.push(`/* ${SCHEME_META[scheme].title} · ${mode === "light" ? "浅色" : "深色"} */`);
+  lines.push(mode === "light" ? "html.sketch:not(.dark) {" : "html.sketch.dark {");
+
+  for (const t of TOKEN_LIST) {
+    const raw = cs.getPropertyValue(t.key).trim();
+    const rgb = parseRgb(raw);
+    const hex = toHex(rgb);
+    lines.push(`  ${t.key}: ${raw}; /* ${hex} */`);
+    let crHtml = "";
+    if (t.against) {
+      const cr = contrast(rgb, parseRgb(cs.getPropertyValue(t.against)));
+      const ok = cr >= 4.5;
+      crHtml = `<span class="tok-cr ${ok ? "pass" : "fail"}">${cr.toFixed(2)}:1 ${ok ? "AA" : "<4.5"}</span>`;
+    }
+    const el = document.createElement("div");
+    el.className = "tok-item";
+    el.innerHTML = `<span class="tok-swatch" style="background:rgb(${raw})"></span><div class="tok-info"><div class="tok-name">${t.key}</div><div class="tok-val">${hex} (${raw})</div></div>${crHtml}`;
+    grid.appendChild(el);
+  }
+  lines.push(`  --user-bubble: ${cs.getPropertyValue("--user-bubble").trim()};`);
+  lines.push(`  --user-bubble-alpha: ${cs.getPropertyValue("--user-bubble-alpha").trim()};`);
+  lines.push("}");
+
+  document.getElementById("css-preview").textContent = lines.join("\n");
+  document.getElementById("banner-title").textContent = SCHEME_META[scheme].title;
+  document.getElementById("banner-desc").textContent = SCHEME_META[scheme].desc;
+}
+
+const setScheme = s => { root.dataset.scheme = s; document.querySelectorAll("[data-scheme-btn]").forEach(b => b.classList.toggle("on", b.dataset.schemeBtn === s)); renderTokens(); };
+const setMode = m => { root.dataset.mode = m; document.querySelectorAll("[data-mode-btn]").forEach(b => b.classList.toggle("on", b.dataset.modeBtn === m)); renderTokens(); };
+const setPaper = p => { root.dataset.paper = p; document.querySelectorAll("[data-paper-btn]").forEach(b => b.classList.toggle("on", b.dataset.paperBtn === p)); };
+
+document.querySelectorAll("[data-scheme-btn]").forEach(b => b.addEventListener("click", () => setScheme(b.dataset.schemeBtn)));
+document.querySelectorAll("[data-mode-btn]").forEach(b => b.addEventListener("click", () => setMode(b.dataset.modeBtn)));
+document.querySelectorAll("[data-paper-btn]").forEach(b => b.addEventListener("click", () => setPaper(b.dataset.paperBtn)));
+document.getElementById("tgl-craft").addEventListener("change", e => root.dataset.craft = e.target.checked ? "on" : "off");
+document.getElementById("tgl-wobble").addEventListener("change", e => root.dataset.wobble = e.target.checked ? "on" : "off");
+document.getElementById("tgl-sysfont").addEventListener("change", e => root.dataset.font = e.target.checked ? "sys" : "sketch");
+
+document.getElementById("btn-copy-css").addEventListener("click", async e => {
+  try {
+    await navigator.clipboard.writeText(document.getElementById("css-preview").textContent);
+    const btn = e.currentTarget;
+    btn.textContent = "已复制 ✓";
+    setTimeout(() => btn.textContent = "复制 CSS", 1500);
+  } catch {}
+});
+
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+  if (e.key === "d" || e.key === "D") setMode(root.dataset.mode === "light" ? "dark" : "light");
+  if (e.key === "c" || e.key === "C") {
+    const chk = document.getElementById("tgl-craft");
+    chk.checked = !chk.checked;
+    root.dataset.craft = chk.checked ? "on" : "off";
+  }
+  if (e.key === "1") setScheme("current");
+  if (e.key === "2") setScheme("scheme-a");
+  if (e.key === "3") setScheme("scheme-b");
+  if (e.key === "4") setScheme("scheme-c");
+});
+
+renderTokens();
+</script>
+</body>
+</html>

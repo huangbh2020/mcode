@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { HostMcpServerSpec } from "@main/providers/claude-sdk/hostMcpHttp.js";
+import { resolveSessionProjectRoot } from "@main/lib/sessionProject.js";
 import {
   browserList,
   browserNavigate,
@@ -42,6 +43,7 @@ export function buildBrowserMcpTools(
   sessionId: string,
   getTurnNumber: () => number | undefined,
 ): HostMcpServerSpec {
+  const ownerProjectPath = resolveSessionProjectRoot(sessionId, projectPath);
   return {
     version: "1.0.0",
     instructions: "Mcode 应用内浏览器控制工具。" + BROWSER_TOOLS_FLOW,
@@ -51,7 +53,7 @@ export function buildBrowserMcpTools(
         name: "browser_list",
         description: BROWSER_TOOL_SPECS.browser_list.description,
         inputSchema: {},
-        handler: async () => browserList(),
+        handler: async () => browserList(ownerProjectPath),
       },
       {
         name: "browser_navigate",
@@ -78,7 +80,7 @@ export function buildBrowserMcpTools(
               device: args.device as "desktop" | "iphone" | "android" | undefined,
               newTab: args.newTab === true,
             },
-            projectPath,
+            ownerProjectPath,
             { sessionId },
           ),
       },
@@ -90,10 +92,13 @@ export function buildBrowserMcpTools(
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
         },
         handler: async (args: Record<string, unknown>) =>
-          browserSnapshot({
-            browserId: args.browserId as string | undefined,
-            backend: args.backend === "chrome" ? "chrome" : undefined,
-          }),
+          browserSnapshot(
+            {
+              browserId: args.browserId as string | undefined,
+              backend: args.backend === "chrome" ? "chrome" : undefined,
+            },
+            ownerProjectPath,
+          ),
       },
       {
         name: "browser_click",
@@ -106,13 +111,16 @@ export function buildBrowserMcpTools(
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
         },
         handler: async (args: Record<string, unknown>) =>
-          browserClick({
-            index: typeof args.index === "number" ? args.index : undefined,
-            selector: typeof args.selector === "string" ? args.selector : undefined,
-            coordinateX: typeof args.coordinateX === "number" ? args.coordinateX : undefined,
-            coordinateY: typeof args.coordinateY === "number" ? args.coordinateY : undefined,
-            browserId: args.browserId as string | undefined,
-          }),
+          browserClick(
+            {
+              index: typeof args.index === "number" ? args.index : undefined,
+              selector: typeof args.selector === "string" ? args.selector : undefined,
+              coordinateX: typeof args.coordinateX === "number" ? args.coordinateX : undefined,
+              coordinateY: typeof args.coordinateY === "number" ? args.coordinateY : undefined,
+              browserId: args.browserId as string | undefined,
+            },
+            ownerProjectPath,
+          ),
       },
       {
         name: "browser_type",
@@ -125,13 +133,16 @@ export function buildBrowserMcpTools(
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
         },
         handler: async (args: Record<string, unknown>) =>
-          browserType({
-            index: typeof args.index === "number" ? args.index : undefined,
-            selector: typeof args.selector === "string" ? args.selector : undefined,
-            text: typeof args.text === "string" ? args.text : "",
-            clear: args.clear !== false,
-            browserId: args.browserId as string | undefined,
-          }),
+          browserType(
+            {
+              index: typeof args.index === "number" ? args.index : undefined,
+              selector: typeof args.selector === "string" ? args.selector : undefined,
+              text: typeof args.text === "string" ? args.text : "",
+              clear: args.clear !== false,
+              browserId: args.browserId as string | undefined,
+            },
+            ownerProjectPath,
+          ),
       },
       {
         name: "browser_keys",
@@ -141,10 +152,13 @@ export function buildBrowserMcpTools(
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
         },
         handler: async (args: Record<string, unknown>) =>
-          browserKeys({
-            keys: typeof args.keys === "string" ? args.keys : "",
-            browserId: args.browserId as string | undefined,
-          }),
+          browserKeys(
+            {
+              keys: typeof args.keys === "string" ? args.keys : "",
+              browserId: args.browserId as string | undefined,
+            },
+            ownerProjectPath,
+          ),
       },
       {
         name: "browser_scroll",
@@ -156,12 +170,15 @@ export function buildBrowserMcpTools(
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
         },
         handler: async (args: Record<string, unknown>) =>
-          browserScroll({
-            direction: args.direction === "up" ? "up" : "down",
-            pages: typeof args.pages === "number" ? args.pages : undefined,
-            selector: typeof args.selector === "string" ? args.selector : undefined,
-            browserId: args.browserId as string | undefined,
-          }),
+          browserScroll(
+            {
+              direction: args.direction === "up" ? "up" : "down",
+              pages: typeof args.pages === "number" ? args.pages : undefined,
+              selector: typeof args.selector === "string" ? args.selector : undefined,
+              browserId: args.browserId as string | undefined,
+            },
+            ownerProjectPath,
+          ),
       },
       {
         name: "browser_wait",
@@ -174,13 +191,16 @@ export function buildBrowserMcpTools(
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
         },
         handler: async (args: Record<string, unknown>) =>
-          browserWait({
-            selector: typeof args.selector === "string" ? args.selector : undefined,
-            text: typeof args.text === "string" ? args.text : undefined,
-            seconds: typeof args.seconds === "number" ? args.seconds : undefined,
-            timeoutSeconds: typeof args.timeoutSeconds === "number" ? args.timeoutSeconds : undefined,
-            browserId: args.browserId as string | undefined,
-          }),
+          browserWait(
+            {
+              selector: typeof args.selector === "string" ? args.selector : undefined,
+              text: typeof args.text === "string" ? args.text : undefined,
+              seconds: typeof args.seconds === "number" ? args.seconds : undefined,
+              timeoutSeconds: typeof args.timeoutSeconds === "number" ? args.timeoutSeconds : undefined,
+              browserId: args.browserId as string | undefined,
+            },
+            ownerProjectPath,
+          ),
       },
       {
         name: "browser_history",
@@ -190,10 +210,13 @@ export function buildBrowserMcpTools(
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
         },
         handler: async (args: Record<string, unknown>) =>
-          browserHistory({
-            action: args.action as "back" | "forward" | "reload",
-            browserId: args.browserId as string | undefined,
-          }),
+          browserHistory(
+            {
+              action: args.action as "back" | "forward" | "reload",
+              browserId: args.browserId as string | undefined,
+            },
+            ownerProjectPath,
+          ),
       },
       {
         name: "browser_select",
@@ -205,12 +228,15 @@ export function buildBrowserMcpTools(
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
         },
         handler: async (args: Record<string, unknown>) =>
-          browserSelect({
-            index: typeof args.index === "number" ? args.index : undefined,
-            selector: typeof args.selector === "string" ? args.selector : undefined,
-            value: typeof args.value === "string" ? args.value : "",
-            browserId: args.browserId as string | undefined,
-          }),
+          browserSelect(
+            {
+              index: typeof args.index === "number" ? args.index : undefined,
+              selector: typeof args.selector === "string" ? args.selector : undefined,
+              value: typeof args.value === "string" ? args.value : "",
+              browserId: args.browserId as string | undefined,
+            },
+            ownerProjectPath,
+          ),
       },
       {
         name: "browser_find",
@@ -227,19 +253,22 @@ export function buildBrowserMcpTools(
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
         },
         handler: async (args: Record<string, unknown>) =>
-          browserFind({
-            selector: typeof args.selector === "string" ? args.selector : undefined,
-            text: typeof args.text === "string" ? args.text : undefined,
-            regex: args.regex === true,
-            caseSensitive: args.caseSensitive === true,
-            contextChars: typeof args.contextChars === "number" ? args.contextChars : undefined,
-            maxResults: typeof args.maxResults === "number" ? args.maxResults : undefined,
-            attributes: Array.isArray(args.attributes)
-              ? (args.attributes as unknown[]).filter((a): a is string => typeof a === "string")
-              : undefined,
-            cssScope: typeof args.cssScope === "string" ? args.cssScope : undefined,
-            browserId: args.browserId as string | undefined,
-          }),
+          browserFind(
+            {
+              selector: typeof args.selector === "string" ? args.selector : undefined,
+              text: typeof args.text === "string" ? args.text : undefined,
+              regex: args.regex === true,
+              caseSensitive: args.caseSensitive === true,
+              contextChars: typeof args.contextChars === "number" ? args.contextChars : undefined,
+              maxResults: typeof args.maxResults === "number" ? args.maxResults : undefined,
+              attributes: Array.isArray(args.attributes)
+                ? (args.attributes as unknown[]).filter((a): a is string => typeof a === "string")
+                : undefined,
+              cssScope: typeof args.cssScope === "string" ? args.cssScope : undefined,
+              browserId: args.browserId as string | undefined,
+            },
+            ownerProjectPath,
+          ),
       },
       {
         name: "browser_switch_tab",
@@ -248,7 +277,7 @@ export function buildBrowserMcpTools(
           browserId: z.string().describe("要切换到的浏览器视图 id(browser_list 查询)"),
         },
         handler: async (args: Record<string, unknown>) =>
-          browserSwitchTab({ browserId: args.browserId as string }),
+          browserSwitchTab({ browserId: args.browserId as string }, ownerProjectPath),
       },
       {
         name: "browser_close_tab",
@@ -257,7 +286,7 @@ export function buildBrowserMcpTools(
           browserId: z.string().describe("要关闭的浏览器视图 id"),
         },
         handler: async (args: Record<string, unknown>) =>
-          browserCloseTab({ browserId: args.browserId as string }),
+          browserCloseTab({ browserId: args.browserId as string }, ownerProjectPath),
       },
       {
         name: "browser_upload_file",
@@ -277,6 +306,7 @@ export function buildBrowserMcpTools(
               browserId: args.browserId as string | undefined,
             },
             projectPath,
+            ownerProjectPath,
           ),
       },
       {
@@ -307,6 +337,7 @@ export function buildBrowserMcpTools(
               sessionId,
               turnNumber: getTurnNumber(),
             },
+            ownerProjectPath,
           ),
       },
       {
@@ -323,10 +354,13 @@ export function buildBrowserMcpTools(
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
         },
         handler: async (args: Record<string, unknown>) =>
-          browserEvaluate({
-            script: args.script as string,
-            browserId: args.browserId as string | undefined,
-          }),
+          browserEvaluate(
+            {
+              script: args.script as string,
+              browserId: args.browserId as string | undefined,
+            },
+            ownerProjectPath,
+          ),
       },
       {
         name: "browser_script",
@@ -349,7 +383,7 @@ export function buildBrowserMcpTools(
               browserId: args.browserId as string | undefined,
               finalScreenshot: args.finalScreenshot === true,
             },
-            projectPath,
+            ownerProjectPath,
             { toolCallId: randomUUID(), sessionId, turnNumber: getTurnNumber() },
           ),
       },
@@ -373,6 +407,7 @@ export function buildBrowserMcpTools(
               sessionId,
               turnNumber: getTurnNumber(),
             },
+            ownerProjectPath,
           ),
       },
     ],

@@ -2573,61 +2573,167 @@ body:has(.lightbox-root[data-chrome="hidden"]) .lightbox-scrim {
  */
 
 /* ── 纸面配色(sketch × light)──────────────────────────────────────────
- * 暖纸底 + 墨线:色相整体偏暖,铅笔灰描边,品牌绿微降饱和保墨感。
- * token 名与 :root/.dark 完全同集,rgb(var()) 消费端零改动。 */
-html.sketch:not(.dark) {
-  --surface: 252 250 243; /* #fcfaf3 暖纸 — 主面 */
-  --surface-muted: 246 242 231; /* #f6f2e7 内衬/侧栏轨道/代码井 */
-  --surface-hover: 238 233 219; /* #eee9db hover 填充 */
-  --surface-card: 254 252 247; /* #fefcf7 卡片底 */
-  --surface-card-header: 249 246 237; /* #f9f6ed 卡片顶栏 */
-  --surface-card-well: 248 244 234; /* #f8f4ea 卡片内凹槽 */
-  --surface-card-item: 255 254 250; /* #fffefa 卡片内行 */
-  --content: 58 52 44; /* #3a342c 墨色 */
-  --content-muted: 109 100 86; /* #6d6456 */
-  --content-subtle: 141 131 113; /* #8d8371 */
-  --edge: 199 189 168; /* #c7bda8 铅笔灰 */
-  --panel-edge: 214 205 186; /* #d6cdba 结构分隔线(比 edge 浅一档) */
-  --input-edge: 178 167 144; /* #b2a790 输入框描边(比 edge 深一档) */
-  --accent: 14 116 144; /* #0e7490 cyan-700 冷青墨 */
-  --accent-strong: 21 94 117; /* #155e75 cyan-800 */
-  --danger: 199 62 52;
-  --warning: 173 108 16;
-  --info: 112 78 196;
-  --success: 22 132 100;
-  --user-bubble: 130 120 100; /* 暖灰气泡,纸面上的墨水感 */
-  --user-bubble-alpha: 0.14;
+ * 三套手绘纸墨配色(经 ui.sketchPalette / <html data-sketch-palette> 切换):
+ *   · cotton(默认,方案 A 棉纸靛墨): 极净微暖棉白纸 + 钢笔蓝黑墨水
+ *   · washi (方案 B 和纸松绿):       清透和纸 + 松石墨绿
+ *   · stone (方案 C 暖石赤陶):       净白石膏 + 浅暖石燕麦 + 赤陶朱砂墨
+ * 全量文本与语义色对比度 ≥ 4.5:1(WCAG AA),去黄降浊。 */
+html.sketch:not(.dark),
+html.sketch[data-sketch-palette="cotton"]:not(.dark) {
+  --surface: 253 252 250; /* #fdfcfa 极净微暖棉白纸 */
+  --surface-muted: 241 239 233; /* #f1efe9 浅亚麻夹板轨道 */
+  --surface-hover: 231 228 220; /* #e7e4dc 柔和铅灰悬停 */
+  --surface-card: 255 255 254; /* #fffffe 卡片底 */
+  --surface-card-header: 246 244 239; /* #f6f4ef 卡片顶栏 */
+  --surface-card-well: 244 242 236; /* #f4f2ec 代码/内衬井 */
+  --surface-card-item: 255 255 255; /* #ffffff 卡片内行 */
+  --content: 30 34 40; /* #1e2228 浓松烟墨 */
+  --content-muted: 80 85 94; /* #50555e 淡墨灰 */
+  --content-subtle: 101 106 114; /* #656a72 铅灰次级字 */
+  --edge: 209 205 196; /* #d1cdc4 干净石膏铅笔线 */
+  --panel-edge: 223 220 212; /* #dfdcd4 轻盈结构分隔线 */
+  --input-edge: 180 175 165; /* #b4afa5 输入框清晰描边 */
+  --accent: 41 94 160; /* #295ea0 钢笔蓝黑墨水 */
+  --accent-strong: 31 74 128; /* #1f4a80 深蓝黑文字强调 */
+  --danger: 194 54 48; /* #c23630 */
+  --warning: 158 92 12; /* #9e5c0c */
+  --info: 106 74 186; /* #6a4aba */
+  --success: 24 124 88; /* #187c58 */
+  --user-bubble: 41 94 160; /* 淡墨水洗便签气泡 */
+  --user-bubble-alpha: 0.085;
   color-scheme: light;
 }
 
-/* ── 牛皮纸配色(sketch × dark,2026-09-11 二期)────────────────────────
- * 手绘形状语言的深色版:暖深底 + 粉笔线。token 取自原型 kraft 表;硬阴影
- * 配方不变(content 在深色下是粉笔白 → 偏移阴影读作粉笔灰,原型同款)。
- * --git-lane-* 刻意不重定义(沿用 .dark 的经典车道色):lane 是身份色,
- * 与主题风格无关。编辑器配色(Monaco/shiki)也继续走用户按明暗自选的
- * 方案——手绘只接管 chrome,数据流保持自己的可读性调优。 */
-html.sketch.dark {
-  --surface: 59 49 38; /* #3b3126 暖深底 — 主面 */
-  --surface-muted: 51 42 32; /* #332a20 内衬/侧栏轨道/代码井 */
-  --surface-hover: 70 59 46; /* #463b2e hover 填充 */
-  --surface-card: 66 55 43; /* #42372b 卡片底 */
-  --surface-card-header: 73 61 48; /* #493d30 卡片顶栏 */
-  --surface-card-well: 55 46 35; /* #372e23 卡片内凹槽 */
-  --surface-card-item: 75 63 50; /* #4b3f32 卡片内行 */
-  --content: 240 231 213; /* #f0e7d5 粉笔白 */
-  --content-muted: 205 194 172; /* #cdc2ac */
-  --content-subtle: 172 160 137; /* #aca089 */
-  --edge: 105 90 70; /* #695a46 粉笔线 */
-  --panel-edge: 95 81 63; /* #5f513f 结构分隔线 */
-  --input-edge: 128 112 88; /* #807058 输入框描边(比 edge 亮一档) */
-  --accent: 56 189 248; /* #38bdf8 粉笔蓝 */
-  --accent-strong: 56 189 248; /* 深色底上已够对比,镜像 accent(同 .dark 惯例) */
-  --danger: 240 116 100;
-  --warning: 235 178 80;
-  --info: 168 142 245;
-  --success: 90 200 150;
-  --user-bubble: 205 194 172; /* 粉笔灰气泡 */
-  --user-bubble-alpha: 0.18; /* 深底上略加重,否则气泡不可见(同 .dark 的教训) */
+html.sketch[data-sketch-palette="washi"]:not(.dark) {
+  --surface: 251 252 249; /* #fbfcf9 清透和纸白 */
+  --surface-muted: 239 243 237; /* #eff3ed 竹青砂夹板底衬 */
+  --surface-hover: 227 233 224; /* #e3e9e0 竹青灰悬停 */
+  --surface-card: 255 255 253; /* #fffffd */
+  --surface-card-header: 244 247 242;
+  --surface-card-well: 238 242 235;
+  --surface-card-item: 255 255 255;
+  --content: 29 36 32; /* #1d2420 松烟墨黑 */
+  --content-muted: 76 87 80; /* #4c5750 */
+  --content-subtle: 100 111 104; /* #646f68 */
+  --edge: 202 210 200; /* #cad2c8 */
+  --panel-edge: 218 224 216; /* #dae0d8 */
+  --input-edge: 173 183 171; /* #adb7ab */
+  --accent: 28 110 90; /* #1c6e5a 松石墨绿 */
+  --accent-strong: 20 88 72; /* #145848 */
+  --danger: 192 58 52;
+  --warning: 156 95 14;
+  --info: 104 78 184;
+  --success: 26 126 86;
+  --user-bubble: 28 110 90;
+  --user-bubble-alpha: 0.085;
+  color-scheme: light;
+}
+
+html.sketch[data-sketch-palette="stone"]:not(.dark) {
+  --surface: 251 249 246; /* #fbf9f6 净白石膏纸 */
+  --surface-muted: 240 237 231; /* #f0ede7 浅暖石燕麦 */
+  --surface-hover: 229 224 216; /* #e5e0d8 */
+  --surface-card: 255 254 252;
+  --surface-card-header: 245 242 237;
+  --surface-card-well: 238 234 227;
+  --surface-card-item: 255 255 255;
+  --content: 36 33 30; /* #24211e 浓焦墨 */
+  --content-muted: 88 82 76; /* #58524c */
+  --content-subtle: 112 105 97; /* #706961 */
+  --edge: 212 206 196; /* #d4cec4 */
+  --panel-edge: 225 220 212; /* #e1dcd4 */
+  --input-edge: 184 177 166; /* #b8b1a6 */
+  --accent: 168 74 48; /* #a84a30 赤陶朱砂墨 */
+  --accent-strong: 140 58 36; /* #8c3a24 */
+  --danger: 196 52 48;
+  --warning: 154 90 12;
+  --info: 112 76 182;
+  --success: 32 124 84;
+  --user-bubble: 168 74 48;
+  --user-bubble-alpha: 0.085;
+  color-scheme: light;
+}
+
+/* ── 深色黑板配色(sketch × dark)────────────────────────────────────────
+ * 告别高饱和泥棕,改用低饱和炭灰/青石/可可炭 + 四级明度阶梯 + 粉笔色系:
+ *   · cotton(默认): 炭笔黑板 + 象牙粉笔白 + 柔和群青
+ *   · washi:        青石黑板 + 柔玉粉笔白 + 粉笔青绿
+ *   · stone:        可可炭灰 + 暖象牙粉笔 + 粉笔赤陶
+ * 同步压实暗部硬阴影(深底用纯黑偏移而非淡色泛白雾)。 */
+html.sketch.dark,
+html.sketch.dark[data-sketch-palette="cotton"] {
+  --surface: 40 39 36; /* #282724 通透暖炭板 */
+  --surface-muted: 29 28 26; /* #1d1c1a 深炭轨道/外框 */
+  --surface-hover: 59 57 52; /* #3b3934 炭灰悬停 */
+  --surface-card: 49 47 43; /* #312f2b 素描卡片 */
+  --surface-card-header: 56 54 49; /* #383631 卡片顶栏 */
+  --surface-card-well: 33 32 29; /* #21201d 内凹井 */
+  --surface-card-item: 58 56 51; /* #3a3833 卡片行 */
+  --content: 241 239 233; /* #f1efe9 象牙粉笔白 */
+  --content-muted: 199 195 187; /* #c7c3bb 柔粉笔灰 */
+  --content-subtle: 157 152 144; /* #9d9890 浅炭灰 */
+  --edge: 79 76 69; /* #4f4c45 炭笔描边 */
+  --panel-edge: 66 63 58; /* #423f3a 分舱细线 */
+  --input-edge: 100 96 88; /* #646058 输入框描边 */
+  --accent: 122 178 240; /* #7ab2f0 柔和粉笔群青 */
+  --accent-strong: 122 178 240;
+  --danger: 244 122 116;
+  --warning: 236 184 84;
+  --info: 176 152 244;
+  --success: 96 204 158;
+  --user-bubble: 122 178 240;
+  --user-bubble-alpha: 0.13;
+  color-scheme: dark;
+}
+
+html.sketch.dark[data-sketch-palette="washi"] {
+  --surface: 36 41 39; /* #242927 青石黑板 */
+  --surface-muted: 26 30 29; /* #1a1e1d 深石板轨 */
+  --surface-hover: 55 62 59; /* #373e3b */
+  --surface-card: 45 51 48; /* #2d3330 */
+  --surface-card-header: 51 58 55;
+  --surface-card-well: 29 34 32;
+  --surface-card-item: 53 60 57;
+  --content: 238 242 239; /* #eef2ef 柔玉粉笔白 */
+  --content-muted: 192 200 195;
+  --content-subtle: 150 160 154;
+  --edge: 72 82 77; /* #48524d 青石笔线 */
+  --panel-edge: 60 69 65;
+  --input-edge: 93 105 99;
+  --accent: 98 202 172; /* #62caac 粉笔青绿 */
+  --accent-strong: 98 202 172;
+  --danger: 244 122 116;
+  --warning: 236 184 84;
+  --info: 174 152 242;
+  --success: 98 202 158;
+  --user-bubble: 98 202 172;
+  --user-bubble-alpha: 0.13;
+  color-scheme: dark;
+}
+
+html.sketch.dark[data-sketch-palette="stone"] {
+  --surface: 43 39 36; /* #2b2724 浓缩可可炭 */
+  --surface-muted: 32 29 26; /* #201d1a 深可可轨 */
+  --surface-hover: 64 58 54; /* #403a36 */
+  --surface-card: 52 47 44; /* #342f2c */
+  --surface-card-header: 58 53 49;
+  --surface-card-well: 36 32 29;
+  --surface-card-item: 61 55 51;
+  --content: 242 237 231; /* #f2ede7 暖象牙粉笔 */
+  --content-muted: 202 193 184;
+  --content-subtle: 160 151 142;
+  --edge: 82 75 69; /* #524b45 暖炭笔线 */
+  --panel-edge: 69 63 58;
+  --input-edge: 103 95 88;
+  --accent: 232 144 112; /* #e89070 粉笔赤陶 */
+  --accent-strong: 232 144 112;
+  --danger: 244 124 118;
+  --warning: 236 184 86;
+  --info: 180 152 242;
+  --success: 100 202 154;
+  --user-bubble: 232 144 112;
+  --user-bubble-alpha: 0.13;
+  color-scheme: dark;
 }
 
 /* ── 形状配方(明暗无关:纸面/牛皮纸共用)─────────────────────────────── */
@@ -2637,11 +2743,15 @@ html.sketch {
    * 收缩出歪扭的有机边缘。 */
   --sk-r-lg: 255px 18px 225px 18px / 18px 225px 18px 255px;
   --sk-r-md: 95px 9px 85px 10px / 10px 80px 9px 95px;
+  --sk-r-md-alt1: 11px 88px 9px 92px / 85px 10px 95px 9px;
+  --sk-r-md-alt2: 88px 11px 96px 8px / 9px 90px 11px 84px;
   --sk-r-sm: 30px 7px 26px 8px / 8px 24px 7px 30px;
+  --sk-r-sm-alt: 8px 28px 7px 26px / 24px 8px 30px 7px;
+  --sk-r-blob: 46% 54% 52% 48% / 54% 46% 54% 46%;
   /* 硬阴影:实色偏移(贴纸/木刻感),替代柔光。 */
-  --sk-sh: 3px 4px 0 rgb(var(--content) / 0.06);
-  --sk-sh-btn: 2px 2px 0 rgb(var(--content) / 0.16);
-  --sk-sh-pop: 5px 6px 0 rgb(var(--content) / 0.12);
+  --sk-sh: 3px 4px 0 rgb(var(--content) / 0.055);
+  --sk-sh-btn: 2px 2px 0 rgb(var(--content) / 0.14);
+  --sk-sh-pop: 5px 6px 0 rgb(var(--content) / 0.10);
   /* 手写字体基准上调一档(14→15px):楷体小字号发虚,纸面/牛皮纸同样适用
    * (放形状基座而非纸面配色块,让深色形态也拿到)。用户在设置里显式改过
    * 字号时 appearance.ts 的 inline 写入优先(默认值改为 removeProperty 正是
@@ -2657,6 +2767,12 @@ html.sketch {
     "LXGW WenKai", "LXGW WenKai Lite", "Kaiti SC", "STKaiti", "KaiTi", "DFKai-SB",
     -apple-system, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei UI",
     "Microsoft YaHei", sans-serif;
+}
+
+html.sketch.dark {
+  --sk-sh: 3px 4px 0 rgb(0 0 0 / 0.24);
+  --sk-sh-btn: 2px 2px 0 rgb(0 0 0 / 0.30);
+  --sk-sh-pop: 5px 6px 0 rgb(0 0 0 / 0.34);
 }
 
 /* 注意必须连 #root 一起覆盖:基础规则是 `html, body, #root { font-family }`
@@ -2756,6 +2872,107 @@ html.sketch [data-chat-root] .composer-card {
   box-shadow: var(--sk-sh);
 }
 
+/* ── 进阶手绘语言(v2):点阵纸面 / 交替笔触 / 荧光笔 / 波浪线 / 贴纸印章 ─── */
+
+/* 素描本点阵纸面:铺在静态宿主 [data-chat-root] 上,零滚动重栅格化开销 */
+html.sketch [data-chat-root] {
+  background-image: radial-gradient(rgb(var(--content-subtle) / 0.13) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+/* 贴纸印章化项目角标:墨线轮廓 + 微小倾角 + 印章硬阴影 */
+html.sketch .sk-proj-avatar {
+  border-radius: var(--sk-r-sm);
+  border: 1px solid rgb(var(--content) / 0.34);
+  box-shadow: 1.5px 1.5px 0 rgb(var(--content) / 0.16);
+  transform: rotate(-3deg);
+}
+html.sketch *:nth-child(even) > .sk-proj-avatar,
+html.sketch *:nth-child(even) > * > .sk-proj-avatar {
+  transform: rotate(2.5deg);
+}
+
+/* 左栏动态会话卡:交替三组手抖圆角 + 悬停微抬 + 加粗手绘书签竖标 */
+html.sketch .sk-session-card {
+  border-radius: var(--sk-r-md);
+  transition: background-color 0.14s ease, transform 0.12s ease;
+}
+html.sketch .sk-session-card:nth-child(3n+2) {
+  border-radius: var(--sk-r-md-alt1);
+}
+html.sketch .sk-session-card:nth-child(3n) {
+  border-radius: var(--sk-r-md-alt2);
+}
+html.sketch .sk-session-card:hover {
+  transform: translate(-1px, -0.5px);
+}
+html.sketch .sk-session-active-bar {
+  width: 3px;
+  border-radius: var(--sk-r-blob);
+}
+
+/* 顶部激活标签页下划线:换成手绘波浪笔触 */
+html.sketch .sk-tab-underline {
+  height: 4px;
+  bottom: 1px;
+  background: rgb(var(--accent) / 0.85);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 10' preserveAspectRatio='none'%3E%3Cpath d='M3 6C30 2 60 9 95 5S160 2 197 6' fill='none' stroke='black' stroke-width='3.4' stroke-linecap='round'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 10' preserveAspectRatio='none'%3E%3Cpath d='M3 6C30 2 60 9 95 5S160 2 197 6' fill='none' stroke='black' stroke-width='3.4' stroke-linecap='round'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+
+/* 用户消息气泡:淡墨水洗便签感 + 独立交替圆角 + 硬阴影 */
+html.sketch .user-bubble-fill {
+  border: 1.5px solid rgb(var(--accent) / 0.36);
+  border-radius: var(--sk-r-md-alt1);
+  box-shadow: var(--sk-sh);
+}
+
+/* Markdown 标题荧光笔扫过(h1-h3),引用块变便签虚线框,链接变手绘波浪线 */
+html.sketch .chat-md h1,
+html.sketch .chat-md h2,
+html.sketch .chat-md h3 {
+  width: fit-content;
+  max-width: 100%;
+  background: linear-gradient(transparent 62%, rgb(var(--accent) / 0.14) 62%, rgb(var(--accent) / 0.14) 94%, transparent 94%);
+  padding-inline: 2px 4px;
+  border-radius: 3px;
+}
+html.sketch .chat-md blockquote {
+  background: rgb(var(--surface-card));
+  border: 1px dashed rgb(var(--edge));
+  border-left: 3.5px solid rgb(var(--accent) / 0.65);
+  border-radius: var(--sk-r-md-alt2);
+  padding: 0.45rem 0.85rem;
+  box-shadow: 2px 2.5px 0 rgb(var(--content) / 0.04);
+}
+html.sketch .sk-file-link,
+html.sketch .chat-md a {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: rgb(var(--accent) / 0.58);
+  text-underline-offset: 3px;
+}
+
+/* 快捷回复胶囊:铅笔虚线框 + 交替弧度 + 悬停微弹与盖章按压 */
+html.sketch .sk-quick-pill {
+  border-style: dashed;
+  border-width: 1.5px;
+  border-radius: var(--sk-r-sm);
+  box-shadow: 1.5px 1.5px 0 rgb(var(--content) / 0.08);
+}
+html.sketch .sk-quick-pill:nth-child(even) {
+  border-radius: var(--sk-r-sm-alt);
+}
+html.sketch .sk-quick-pill:hover {
+  border-style: solid;
+  transform: translate(-1px, -1px);
+  box-shadow: 2.5px 2.5px 0 rgb(var(--accent) / 0.18);
+}
+html.sketch .sk-quick-pill:active {
+  transform: translate(1px, 1px);
+  box-shadow: none;
+}
+
 /* ── 图标抖动:一枚全局 feTurbulence 位移滤镜 ─────────────────────────────
  * 滤镜本体挂在 index.html(首帧前静态存在——Chrome 对引用不存在滤镜的元素
  * 会直接不渲染,绝不能等 React 挂载)。只挂 svg.tabler-icon(Tabler 的稳定
@@ -2766,19 +2983,20 @@ html.sketch svg.tabler-icon {
 }
 
 /* ── 纸纹:整页一层 feTurbulence 噪声(fixed 伪元素,pointer-events 穿透)──
- * 280px 平铺、5% 透明度的暖色噪声;z-index 与菜单弹层同顶但 pointer-events
- * 为 none,视觉上「整张纸都有纹理」包括弹层之上,交互零影响。深色(牛皮纸)
- * 下减淡到 55%:深底上同一噪声会读成污渍而非纸纹(原型 kraft 同款)。 */
+ * 280px 平铺、轻盈中性纸纤维(3% 透明度,降低 65% opacity 避免发黄发脏);
+ * z-index 与菜单弹层同顶但 pointer-events 为 none,交互零影响。深色下
+ * 进一步减淡至 42%,保持干净炭板质感。 */
 html.sketch body::after {
   content: "";
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 9999;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='280' height='280'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.42 0 0 0 0 0.38 0 0 0 0 0.30 0 0 0 0.05 0'/%3E%3C/filter%3E%3Crect width='280' height='280' filter='url(%23n)'/%3E%3C/svg%3E");
+  opacity: 0.65;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='280' height='280'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.42 0 0 0 0 0.38 0 0 0 0 0.33 0 0 0 0.04 0'/%3E%3C/filter%3E%3Crect width='280' height='280' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 html.sketch.dark body::after {
-  opacity: 0.55;
+  opacity: 0.42;
 }
 
 

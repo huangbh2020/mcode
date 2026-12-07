@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { applyThemeStyle, applyUiFontFamily } from "@renderer/lib/theme.js";
+import { applyThemeStyle, applySketchPalette, applyUiFontFamily } from "@renderer/lib/theme.js";
 import type { ChatDensity } from "@contracts/ipc";
 
 /**
@@ -158,8 +158,13 @@ export function useRightPanelAppearance(): void {
  */
 export function useThemeStyle(): void {
   const themeStyle = useSessionStore((s) => s.themeStyle);
+  const sketchPalette = useSessionStore((s) => s.sketchPalette);
 
   useEffect(() => {
     applyThemeStyle(themeStyle);
   }, [themeStyle]);
+
+  useEffect(() => {
+    applySketchPalette(sketchPalette);
+  }, [sketchPalette]);
 }

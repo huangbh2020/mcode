@@ -703,7 +703,11 @@ class BrowserManagerImpl {
           channel: IPC.BROWSER_EVENT,
           browserId: child.id,
           type: "tabOpened",
-          payload: { url: rawUrl, background: disposition === "background-tab" },
+          payload: {
+            url: rawUrl,
+            background: disposition === "background-tab",
+            projectPath: child.projectPath,
+          },
         });
         log.info(`browser window-open → new tab: ${child.id} url=${rawUrl} (from ${parent.id})`);
         return;
@@ -1982,6 +1986,7 @@ class BrowserManagerImpl {
         url,
         title: live.view.webContents.getTitle(),
         device: opts?.device ?? live.device,
+        projectPath: live.projectPath,
         ...(typeof opts?.loading === "boolean" ? { loading: opts.loading } : {}),
       },
     });

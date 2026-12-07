@@ -179,7 +179,7 @@ export function SortableSessionTab({
       {isFloating && isActive && (
         <span
           aria-hidden
-          className="pointer-events-none absolute inset-x-2.5 -bottom-px h-[2px] rounded-full bg-accent/90"
+          className="sk-tab-underline pointer-events-none absolute inset-x-2.5 -bottom-px h-[2px] rounded-full bg-accent/90"
         />
       )}
       {isFloating && !isActive && showDivider && (

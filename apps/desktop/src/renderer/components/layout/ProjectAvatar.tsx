@@ -22,7 +22,7 @@ export function ProjectAvatar({
   return (
     <span
       className={cn(
-        "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-[8px] font-bold text-white",
+        "sk-proj-avatar flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-[8px] font-bold text-white",
         className,
       )}
       style={{ backgroundColor: color }}

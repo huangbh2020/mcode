@@ -55,7 +55,7 @@ import { useClaudeEvents } from "./hooks/useClaudeEvents.js";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts.js";
 import { useMouseGestures } from "./hooks/useMouseGestures.js";
 import { useSuppressBrowserView } from "./hooks/useSuppressBrowserView.js";
-import { useSessionStore, selectSessionKind, browserContainerActive, splitColumnsForWidth } from "./stores/sessionStore.js";
+import { useSessionStore, selectSessionKind, browserContainerActive, splitColumnsForWidth, resolveProjectIdByPath } from "./stores/sessionStore.js";
 import type {
   BrowserConsoleErrorPayload,
   BrowserDevicePreset,
@@ -166,23 +166,25 @@ export function App() {
             title?: string;
             loading?: boolean;
             device?: BrowserDevicePreset;
+            projectPath?: string;
           }) ?? {};
-        st.markAgentBrowsing(msg.browserId);
+        st.markAgentBrowsing(msg.browserId, p.projectPath);
         const createdNew = st.adoptAgentBrowserTab(msg.browserId, p);
-        // Only auto-open the device toolbar for a brand-new agent tab, so the
-        // requested emulation is visible. For an existing tab, preserve the
-        // user's toolbar state — reopening it over their collapsed choice would
-        // be surprising, and the user's device/size selection is preserved by
-        // adoptAgentBrowserTab regardless.
-        if (createdNew && p.device && p.device !== "desktop") {
+        const targetPid =
+          (p.projectPath ? resolveProjectIdByPath(st.projects, p.projectPath) : null) ??
+          st.activeProjectId;
+        // Only auto-open the device toolbar for a brand-new agent tab in the
+        // currently active project, so background project browsing never mutates
+        // the user's current view toolbar state.
+        if (createdNew && targetPid === st.activeProjectId && p.device && p.device !== "desktop") {
           st.setBrowserDeviceToolbarOpen(true);
         }
         return;
       }
       if (msg.type === "tabOpened") {
         if (browserContainerActive(st)) return; // active container consumes it
-        const p = (msg.payload as { url?: string; title?: string }) ?? {};
-        st.markAgentBrowsing(msg.browserId);
+        const p = (msg.payload as { url?: string; title?: string; projectPath?: string }) ?? {};
+        st.markAgentBrowsing(msg.browserId, p.projectPath);
         st.adoptAgentBrowserTab(msg.browserId, { ...p, loading: true });
         return;
       }

@@ -189,6 +189,16 @@ export const THEME_STYLE_SETTING_KEY = "ui.themeStyle";
 export const ThemeStyleSchema = z.enum(["classic", "sketch"]);
 
 /**
+ * Setting key under which the color-palette preset for the `"sketch"` theme
+ * style is persisted (`"cotton" | "washi" | "stone"`). Applied as
+ * `data-sketch-palette` on <html> alongside `.sketch` and `.dark`.
+ */
+export const SKETCH_PALETTE_SETTING_KEY = "ui.sketchPalette";
+
+/** zod schema for the sketch palette preference (type lives in theme.ts). */
+export const SketchPaletteSchema = z.enum(["cotton", "washi", "stone"]);
+
+/**
  * Setting key under which the custom UI font family is persisted (empty
  * string = follow the stylesheet default stack). Only meaningful under the
  * "classic" theme style — sketch always renders the bundled handwriting face

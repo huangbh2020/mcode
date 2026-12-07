@@ -20,7 +20,7 @@ import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import type { MessageId } from "@renderer/lib/i18n/core.js";
 import type { Locale } from "@contracts/ipc";
-import type { ThemeName, ThemeStyle } from "@contracts/theme";
+import type { ThemeName, ThemeStyle, SketchPalette } from "@contracts/theme";
 import {
   IconX,
   IconSun,
@@ -50,6 +50,12 @@ const STYLE_OPTIONS: Array<{ value: ThemeStyle; labelKey: MessageId }> = [
   { value: "sketch", labelKey: "layout.mobile.styleSketch" },
 ];
 
+const SKETCH_PALETTE_OPTIONS: Array<{ value: SketchPalette; labelKey: MessageId; dot: string }> = [
+  { value: "cotton", labelKey: "layout.mobile.sketchPaletteCotton", dot: "#2b5f9e" },
+  { value: "washi", labelKey: "layout.mobile.sketchPaletteWashi", dot: "#1e6f5c" },
+  { value: "stone", labelKey: "layout.mobile.sketchPaletteStone", dot: "#a84a30" },
+];
+
 const LOCALE_OPTIONS: Array<{ value: Locale; label: string }> = [
   { value: "zh", label: "中文" },
   { value: "en", label: "English" },
@@ -61,6 +67,8 @@ export function MobileSettingsSheet({ open, onClose }: { open: boolean; onClose:
   const setLocale = useSessionStore((s) => s.setLocale);
   const themeStyle = useSessionStore((s) => s.themeStyle);
   const setThemeStyle = useSessionStore((s) => s.setThemeStyle);
+  const sketchPalette = useSessionStore((s) => s.sketchPalette);
+  const setSketchPalette = useSessionStore((s) => s.setSketchPalette);
   const chatFontSize = useSessionStore((s) => s.chatFontSize);
   const setChatFontSize = useSessionStore((s) => s.setChatFontSize);
 
@@ -233,6 +241,36 @@ export function MobileSettingsSheet({ open, onClose }: { open: boolean; onClose:
             </div>
           </div>
         </div>
+
+        {/* Sketch palette picker (only shown when Sketch style is active) */}
+        {themeStyle === "sketch" && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-content-muted">
+              {t("settings.appearance.sketchPalette")}
+            </span>
+            <div className="flex rounded-xl border border-edge bg-surface/60 p-0.5">
+              {SKETCH_PALETTE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setSketchPalette(opt.value)}
+                  className={cn(
+                    "flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg text-xs font-medium",
+                    sketchPalette === opt.value
+                      ? "bg-surface-hover text-accent shadow-sm"
+                      : "text-content-muted",
+                  )}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: opt.dot }}
+                  />
+                  {t(opt.labelKey)}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-col gap-1.5">
           <span className="text-xs font-medium text-content-muted">

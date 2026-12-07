@@ -5,6 +5,7 @@ import {
   useState,
   useMemo,
   useEffect,
+  useLayoutEffect,
   useRef,
   useCallback,
   useDeferredValue,
@@ -1364,6 +1365,9 @@ export const ProcessViewport = memo(function ProcessViewport({
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const autoFollowRef = useRef(true);
+  const userInteractingRef = useRef(false);
+  const dragStartScrollTopRef = useRef(0);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const lastOverflowRef = useRef(false);
   const lastFadeRef = useRef({ top: "false", bottom: "false" });
   const lastMetricsRef = useRef({ sh: -1, ch: -1, st: -1 });
@@ -1373,7 +1377,9 @@ export const ProcessViewport = memo(function ProcessViewport({
   // programmatic `scrollTop = target` write. Unlike a sticky boolean flag, a
   // deadline never leaks when the write was a no-op (no scroll event fired).
   const programmaticScrollUntilRef = useRef(0);
+  const programmaticTargetTopRef = useRef(0);
   const lastScrollTopRef = useRef(0);
+  const lastScrollHeightRef = useRef(0);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
 
   useEffect(() => {
@@ -1385,6 +1391,7 @@ export const ProcessViewport = memo(function ProcessViewport({
     const shell = shellRef.current;
     if (!el || !shell) return;
     if (!bounded) {
+      lastMetricsRef.current = { sh: -1, ch: -1, st: -1 };
       if (lastFadeRef.current.top !== "false") {
         lastFadeRef.current.top = "false";
         shell.dataset.fadeTop = "false";
@@ -1398,9 +1405,15 @@ export const ProcessViewport = memo(function ProcessViewport({
     }
     const sh = el.scrollHeight;
     const ch = el.clientHeight;
+    if (ch === 0 || sh === 0) return;
     const st = el.scrollTop;
     const prevM = lastMetricsRef.current;
-    if (prevM.sh === sh && prevM.ch === ch && prevM.st === st) return;
+    const dist = sh - st - ch;
+    const nextJump = Boolean(autoFollow && sh > ch + 4 && !autoFollowRef.current && dist > 12);
+    if (prevM.sh === sh && prevM.ch === ch && prevM.st === st) {
+      setShowJumpLatest((prev) => (prev === nextJump ? prev : nextJump));
+      return;
+    }
     prevM.sh = sh;
     prevM.ch = ch;
     prevM.st = st;
@@ -1411,7 +1424,7 @@ export const ProcessViewport = memo(function ProcessViewport({
       onOverflowChange?.(canScroll);
     }
     const nearTop = st <= 6;
-    const nearBottom = sh - st - ch <= 28;
+    const nearBottom = dist <= 28;
     const nextTop = canScroll && !nearTop ? "true" : "false";
     const nextBottom = canScroll && !nearBottom ? "true" : "false";
     if (lastFadeRef.current.top !== nextTop) {
@@ -1422,7 +1435,6 @@ export const ProcessViewport = memo(function ProcessViewport({
       lastFadeRef.current.bottom = nextBottom;
       shell.dataset.fadeBottom = nextBottom;
     }
-    const nextJump = Boolean(autoFollow && canScroll && !nearBottom);
     setShowJumpLatest((prev) => (prev === nextJump ? prev : nextJump));
   }, [autoFollow, bounded, onOverflowChange]);
 
@@ -1436,72 +1448,245 @@ export const ProcessViewport = memo(function ProcessViewport({
   }, [active, applyIndicatorsNow]);
 
   const scheduleFollowBottom = useCallback(() => {
-    if (!active || !bounded || !autoFollow || !autoFollowRef.current) return;
+    if (!active || !bounded || !autoFollow || !autoFollowRef.current || userInteractingRef.current) return;
     if (followRafRef.current !== null) return;
     followRafRef.current = requestAnimationFrame(() => {
       followRafRef.current = null;
       const cur = viewportRef.current;
-      if (cur && autoFollowRef.current) {
+      if (cur && autoFollowRef.current && !userInteractingRef.current && cur.clientHeight > 0) {
         const targetTop = Math.max(0, cur.scrollHeight - cur.clientHeight);
         if (targetTop > cur.scrollTop + 1) {
-          programmaticScrollUntilRef.current = performance.now() + 80;
+          programmaticScrollUntilRef.current = performance.now() + 120;
           cur.scrollTop = targetTop;
           // Record the actual clamped scrollTop so subpixel/layout differences
           // never look like an upward user scroll on the next scroll event.
-          lastScrollTopRef.current = cur.scrollTop;
+          programmaticTargetTopRef.current = cur.scrollTop;
         }
+        lastScrollTopRef.current = cur.scrollTop;
+        lastScrollHeightRef.current = cur.scrollHeight;
         applyIndicatorsNow();
       }
     });
   }, [active, bounded, autoFollow, applyIndicatorsNow]);
 
+  const disengageAutoFollow = useCallback(() => {
+    autoFollowRef.current = false;
+    programmaticScrollUntilRef.current = 0;
+    if (followRafRef.current !== null) {
+      cancelAnimationFrame(followRafRef.current);
+      followRafRef.current = null;
+    }
+    scheduleSyncIndicators();
+  }, [scheduleSyncIndicators]);
+
   const handleWheel = useCallback(
     (e: React.WheelEvent<HTMLDivElement>) => {
       const el = viewportRef.current;
-      if (!el || !bounded) return;
+      if (!el || !bounded || !active) return;
       if (e.deltaY < 0 && el.scrollTop > 0) {
         // User scrolled upward inside the bounded process box: disengage
         // auto-follow synchronously and cancel any pending snap-to-bottom rAF.
-        autoFollowRef.current = false;
-        programmaticScrollUntilRef.current = 0;
-        if (followRafRef.current !== null) {
-          cancelAnimationFrame(followRafRef.current);
-          followRafRef.current = null;
-        }
+        disengageAutoFollow();
+      } else if (
+        e.deltaY > 0 &&
+        autoFollow &&
+        !autoFollowRef.current &&
+        el.scrollHeight - el.scrollTop - el.clientHeight <= 16
+      ) {
+        autoFollowRef.current = true;
+        scheduleFollowBottom();
       }
     },
-    [bounded],
+    [active, autoFollow, bounded, disengageAutoFollow, scheduleFollowBottom],
   );
 
-  const handleScroll = useCallback(() => {
-    const el = viewportRef.current;
-    if (!el || !bounded) return;
-    const st = el.scrollTop;
-    const prevSt = lastScrollTopRef.current;
-    lastScrollTopRef.current = st;
-    // Any upward movement immediately overrides programmatic follow.
-    if (st < prevSt - 2) {
-      autoFollowRef.current = false;
+  const beginUserScrollInteraction = useCallback(
+    (el: HTMLDivElement, clientX: number, target: EventTarget | null, isTouch: boolean) => {
+      if (userInteractingRef.current) return;
+      const rect = el.getBoundingClientRect();
+      const isScrollbarPress =
+        target === el &&
+        el.scrollHeight > el.clientHeight + 2 &&
+        (clientX >= rect.left + el.clientLeft + el.clientWidth ||
+          clientX < rect.left + el.clientLeft);
+      if (!isTouch && !isScrollbarPress) return;
+
+      dragCleanupRef.current?.();
+      userInteractingRef.current = true;
+      dragStartScrollTopRef.current = el.scrollTop;
       programmaticScrollUntilRef.current = 0;
       if (followRafRef.current !== null) {
         cancelAnimationFrame(followRafRef.current);
         followRafRef.current = null;
       }
+
+      const finishInteraction = () => {
+        dragCleanupRef.current?.();
+        dragCleanupRef.current = null;
+        if (!userInteractingRef.current) return;
+        userInteractingRef.current = false;
+        const cur = viewportRef.current;
+        if (!cur || cur.clientHeight === 0) return;
+        const dist = cur.scrollHeight - cur.scrollTop - cur.clientHeight;
+        const draggedUp = cur.scrollTop < dragStartScrollTopRef.current - 1;
+        if (autoFollow && dist <= (draggedUp ? 4 : 12)) {
+          autoFollowRef.current = true;
+          scheduleFollowBottom();
+        } else if (dist > 4) {
+          autoFollowRef.current = false;
+          scheduleSyncIndicators();
+        }
+      };
+
+      const onPointerMove = (ev: PointerEvent) => {
+        if (ev.pointerType !== "touch" && (ev.buttons & 1) === 0) {
+          finishInteraction();
+        }
+      };
+
+      window.addEventListener("pointerup", finishInteraction, { capture: true, passive: true });
+      window.addEventListener("pointercancel", finishInteraction, { capture: true, passive: true });
+      window.addEventListener("mouseup", finishInteraction, { capture: true, passive: true });
+      window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
+      window.addEventListener("blur", finishInteraction, { passive: true });
+
+      dragCleanupRef.current = () => {
+        window.removeEventListener("pointerup", finishInteraction, true);
+        window.removeEventListener("pointercancel", finishInteraction, true);
+        window.removeEventListener("mouseup", finishInteraction, true);
+        window.removeEventListener("pointermove", onPointerMove, true);
+        window.removeEventListener("blur", finishInteraction);
+      };
+    },
+    [autoFollow, scheduleFollowBottom, scheduleSyncIndicators],
+  );
+
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const el = viewportRef.current;
+      if (!el || !bounded || !active) return;
+      if (e.pointerType !== "touch" && e.button !== 0) return;
+      beginUserScrollInteraction(el, e.clientX, e.target, e.pointerType === "touch");
+    },
+    [active, beginUserScrollInteraction, bounded],
+  );
+
+  const handleMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const el = viewportRef.current;
+      if (!el || !bounded || !active || e.button !== 0) return;
+      beginUserScrollInteraction(el, e.clientX, e.target, false);
+    },
+    [active, beginUserScrollInteraction, bounded],
+  );
+
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const el = viewportRef.current;
+      if (!el || !bounded || !active) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        (e.key === "ArrowUp" ||
+          e.key === "PageUp" ||
+          e.key === "Home" ||
+          (e.key === " " && e.shiftKey)) &&
+        el.scrollTop > 0
+      ) {
+        disengageAutoFollow();
+      }
+    },
+    [active, bounded, disengageAutoFollow],
+  );
+
+  const handleScroll = useCallback(() => {
+    const el = viewportRef.current;
+    if (!el || !bounded || !active) return;
+    const sh = el.scrollHeight;
+    const ch = el.clientHeight;
+    if (ch === 0 || sh === 0) return;
+    const st = el.scrollTop;
+    const dist = sh - st - ch;
+    const prevSt = lastScrollTopRef.current;
+    const prevSh = lastScrollHeightRef.current;
+    lastScrollTopRef.current = st;
+    lastScrollHeightRef.current = sh;
+
+    // Ignore the browser's own async scroll event from our programmatic
+    // `scrollTop = targetTop` write unless the user moved upward away from it.
+    if (
+      performance.now() <= programmaticScrollUntilRef.current &&
+      !userInteractingRef.current &&
+      Math.abs(st - programmaticTargetTopRef.current) <= 2
+    ) {
       scheduleSyncIndicators();
       return;
     }
-    if (performance.now() <= programmaticScrollUntilRef.current) {
+
+    // Content shrank (e.g. thinking card collapsed, rows regrouped, or
+    // trailing reply split out of the viewport): browser clamping scrollTop
+    // down to the new bottom is NOT an upward user scroll.
+    if (!userInteractingRef.current && prevSh > 0 && sh < prevSh && dist <= 4) {
+      scheduleSyncIndicators();
       return;
     }
-    const nearBottom = el.scrollHeight - st - el.clientHeight <= 28;
-    const resumed = nearBottom && !autoFollowRef.current;
-    autoFollowRef.current = nearBottom;
-    if (resumed) {
+
+    // Any genuine upward movement immediately overrides auto-follow.
+    const movedUp = userInteractingRef.current
+      ? st < prevSt - 1 && dist > 1
+      : st < prevSt - 2 && dist > 4;
+    if (movedUp) {
+      disengageAutoFollow();
+      return;
+    }
+
+    // While the user is actively holding/dragging the scrollbar or touch,
+    // never snap or auto-resume until they release.
+    if (userInteractingRef.current) {
+      if (dist > 12) autoFollowRef.current = false;
+      scheduleSyncIndicators();
+      return;
+    }
+
+    // Keep auto-follow latched when true so a transient scrollHeight growth
+    // before the next rAF never disengages follow without a user gesture.
+    if (autoFollowRef.current) {
+      if (autoFollow && dist > 2) {
+        scheduleFollowBottom();
+      } else {
+        scheduleSyncIndicators();
+      }
+      return;
+    }
+
+    // Paused: only resume when the user manually scrolls down to the bottom.
+    if (autoFollow && st > prevSt + 0.5 && dist <= 12) {
+      autoFollowRef.current = true;
       scheduleFollowBottom();
     } else {
       scheduleSyncIndicators();
     }
-  }, [bounded, scheduleFollowBottom, scheduleSyncIndicators]);
+  }, [active, autoFollow, bounded, disengageAutoFollow, scheduleFollowBottom, scheduleSyncIndicators]);
+
+  useLayoutEffect(() => {
+    if (!active || !bounded) {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+      userInteractingRef.current = false;
+      return;
+    }
+    const el = viewportRef.current;
+    if (!el || el.clientHeight === 0) return;
+    lastScrollTopRef.current = el.scrollTop;
+    lastScrollHeightRef.current = el.scrollHeight;
+  }, [active, bounded]);
 
   useEffect(() => {
     if (!active) return;
@@ -1512,7 +1697,7 @@ export const ProcessViewport = memo(function ProcessViewport({
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
       scheduleSyncIndicators();
-      if (bounded && autoFollow && autoFollowRef.current) {
+      if (bounded && autoFollow && autoFollowRef.current && !userInteractingRef.current) {
         scheduleFollowBottom();
       }
     });
@@ -1522,12 +1707,14 @@ export const ProcessViewport = memo(function ProcessViewport({
   }, [active, scheduleSyncIndicators, scheduleFollowBottom, bounded, autoFollow]);
 
   useEffect(() => {
-    if (!active || !bounded || !autoFollow || !autoFollowRef.current) return;
+    if (!active || !bounded || !autoFollow || !autoFollowRef.current || userInteractingRef.current) return;
     scheduleFollowBottom();
   }, [active, bounded, autoFollow, followKey, scheduleFollowBottom]);
 
   useEffect(() => {
     return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
       if (syncRafRef.current !== null) cancelAnimationFrame(syncRafRef.current);
       if (followRafRef.current !== null) cancelAnimationFrame(followRafRef.current);
     };
@@ -1536,9 +1723,13 @@ export const ProcessViewport = memo(function ProcessViewport({
   const jumpToLatest = useCallback(() => {
     const el = viewportRef.current;
     if (!el) return;
+    userInteractingRef.current = false;
     autoFollowRef.current = true;
     setShowJumpLatest(false);
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    programmaticTargetTopRef.current = targetTop;
+    programmaticScrollUntilRef.current = performance.now() + 400;
+    el.scrollTo({ top: targetTop, behavior: "smooth" });
   }, []);
 
   return (
@@ -1554,6 +1745,9 @@ export const ProcessViewport = memo(function ProcessViewport({
         ref={viewportRef}
         onScroll={handleScroll}
         onWheel={handleWheel}
+        onPointerDown={handlePointerDown}
+        onMouseDown={handleMouseDown}
+        onKeyDown={handleKeyDown}
         className={cn("chat-process-viewport", bounded && "is-bounded")}
       >
         <div ref={contentRef}>{children}</div>

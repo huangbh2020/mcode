@@ -3842,6 +3842,8 @@ function ChatPaneForSession({
   const resumeFollowTimerRef = useRef<number | null>(null);
   const activeUserIdRef = useRef<string | null>(null);
   const showJumpBottomRef = useRef(false);
+  const outerScrollbarDraggingRef = useRef(false);
+  const lastVirtualMetricsRef = useRef({ scroll: 0, contentLength: 0 });
   const clearResumeFollowTimer = useCallback(() => {
     if (resumeFollowTimerRef.current != null) {
       window.clearTimeout(resumeFollowTimerRef.current);
@@ -3859,6 +3861,8 @@ function ChatPaneForSession({
   }, [clearResumeFollowTimer]);
   useEffect(() => {
     clearResumeFollowTimer();
+    outerScrollbarDraggingRef.current = false;
+    lastVirtualMetricsRef.current = { scroll: 0, contentLength: 0 };
   }, [sessionId, clearResumeFollowTimer]);
 
   const handleVirtualScroll = useCallback(() => {
@@ -3877,12 +3881,23 @@ function ChatPaneForSession({
         activeUserIdRef.current = active;
         setActiveUserId(active);
       }
+      const prevM = lastVirtualMetricsRef.current;
+      const scrolledUp = state.scroll < prevM.scroll - 2;
+      const contentGrew = state.contentLength > prevM.contentLength;
+      prevM.scroll = state.scroll;
+      prevM.contentLength = state.contentLength;
       const distanceFromEnd = state.contentLength - state.scroll - state.scrollLength;
       const nextShowJump = distanceFromEnd >= NEAR_BOTTOM_THRESHOLD;
       if (nextShowJump) {
-        clearResumeFollowTimer();
-        setUserPausedFollowSync(true);
-      } else if (userPausedFollowRef.current) {
+        const recentUserGesture =
+          outerScrollbarDraggingRef.current ||
+          scrolledUp ||
+          performance.now() - lastUserScrollUpAtRef.current <= 500;
+        if (userPausedFollowRef.current || recentUserGesture || !contentGrew) {
+          clearResumeFollowTimer();
+          setUserPausedFollowSync(true);
+        }
+      } else if (userPausedFollowRef.current && !outerScrollbarDraggingRef.current) {
         const elapsed = performance.now() - lastUserScrollUpAtRef.current;
         if (elapsed > 240) {
           clearResumeFollowTimer();
@@ -3975,17 +3990,81 @@ function ChatPaneForSession({
     const onTouchEnd = () => {
       touchStartY = null;
     };
+    let cleanupDrag: (() => void) | null = null;
+    const onScrollbarDown = (clientX: number, target: EventTarget | null) => {
+      if (outerScrollbarDraggingRef.current) return;
+      if (!(target instanceof HTMLElement)) return;
+      if (target.closest(".chat-process-viewport")) return;
+      const oy = getComputedStyle(target).overflowY;
+      if (oy !== "auto" && oy !== "scroll") return;
+      if (target.scrollHeight <= target.clientHeight + 4) return;
+      const rect = target.getBoundingClientRect();
+      const onScrollbar =
+        clientX >= rect.left + target.clientLeft + target.clientWidth ||
+        clientX < rect.left + target.clientLeft;
+      if (!onScrollbar) return;
+      outerScrollbarDraggingRef.current = true;
+      clearResumeFollowTimer();
+      lastUserScrollUpAtRef.current = performance.now();
+      setUserPausedFollowSync(true);
+      const finishDrag = () => {
+        cleanupDrag?.();
+        cleanupDrag = null;
+        if (!outerScrollbarDraggingRef.current) return;
+        outerScrollbarDraggingRef.current = false;
+        const curState = virtualListRef.current?.getState();
+        const curDist = curState
+          ? curState.contentLength - curState.scroll - curState.scrollLength
+          : 0;
+        if (curDist <= 16) {
+          lastUserScrollUpAtRef.current = 0;
+          setUserPausedFollowSync(false);
+          if (sessionBusyRef.current && curDist > 4) {
+            void virtualListRef.current?.scrollToEnd({ animated: false });
+          }
+        }
+      };
+      const onPointerMove = (ev: PointerEvent) => {
+        if (ev.pointerType !== "touch" && (ev.buttons & 1) === 0) finishDrag();
+      };
+      window.addEventListener("pointerup", finishDrag, { capture: true, passive: true });
+      window.addEventListener("pointercancel", finishDrag, { capture: true, passive: true });
+      window.addEventListener("mouseup", finishDrag, { capture: true, passive: true });
+      window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
+      window.addEventListener("blur", finishDrag, { passive: true });
+      cleanupDrag = () => {
+        window.removeEventListener("pointerup", finishDrag, true);
+        window.removeEventListener("pointercancel", finishDrag, true);
+        window.removeEventListener("mouseup", finishDrag, true);
+        window.removeEventListener("pointermove", onPointerMove, true);
+        window.removeEventListener("blur", finishDrag);
+      };
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType !== "touch" && e.button !== 0) return;
+      onScrollbarDown(e.clientX, e.target);
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      onScrollbarDown(e.clientX, e.target);
+    };
     root.addEventListener("wheel", onWheel, { passive: true });
     root.addEventListener("touchstart", onTouchStart, { passive: true });
     root.addEventListener("touchmove", onTouchMove, { passive: true });
     root.addEventListener("touchend", onTouchEnd, { passive: true });
+    root.addEventListener("pointerdown", onPointerDown, { passive: true });
+    root.addEventListener("mousedown", onMouseDown, { passive: true });
     return () => {
+      cleanupDrag?.();
+      outerScrollbarDraggingRef.current = false;
       root.removeEventListener("wheel", onWheel);
       root.removeEventListener("touchstart", onTouchStart);
       root.removeEventListener("touchmove", onTouchMove);
       root.removeEventListener("touchend", onTouchEnd);
+      root.removeEventListener("pointerdown", onPointerDown);
+      root.removeEventListener("mousedown", onMouseDown);
     };
-  }, [isActive, empty, setUserPausedFollowSync]);
+  }, [isActive, empty, setUserPausedFollowSync, clearResumeFollowTimer]);
 
   // Keep the jump-to-bottom button in sync when structural item count changes
   // or when the user paused bottom-following while a turn is streaming (avoids

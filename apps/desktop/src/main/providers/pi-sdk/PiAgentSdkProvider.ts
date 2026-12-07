@@ -50,6 +50,7 @@ import { getMcpManagement } from "@main/lib/mcpConfig.js";
 import { DESKTOP_MCP_SERVER } from "@main/desktop/desktopMcpNames.js";
 import { prepareDesktopMcpForSession } from "@main/desktop/desktopService.js";
 import { getCustomPromptSetting } from "@main/lib/customPrompt.js";
+import { resolveSessionProjectRoot } from "@main/lib/sessionProject.js";
 import {
   alignPiPrompts,
   positionalPiPrompt,
@@ -385,7 +386,7 @@ export class PiAgentSdkProvider implements AgentProvider {
       strict,
       isolated,
       sessionId: req.sessionId,
-      projectPath: req.cwd,
+      projectPath: resolveSessionProjectRoot(req.sessionId, req.cwd),
       turnNumber: req.turnNumber,
       browserToolsEnabled: !mcpManagement.browserDisabled,
       customPrompt,

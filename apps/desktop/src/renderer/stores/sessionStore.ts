@@ -63,6 +63,7 @@ import {
   LEFTBAR_PINNED_SESSIONS_OPEN_SETTING_KEY,
   LEFTBAR_PINNED_PROJECTS_OPEN_SETTING_KEY,
   THEME_STYLE_SETTING_KEY,
+  SKETCH_PALETTE_SETTING_KEY,
   UI_FONT_FAMILY_SETTING_KEY,
   UI_LOCALE_SETTING_KEY,
   UI_QUICK_REPLIES_SETTING_KEY,
@@ -160,7 +161,7 @@ import {
   type AntigravityModelOption,
   type AntigravityAccountPublic,
 } from "@contracts/ipc";
-import type { ThemeStyle } from "@contracts/theme";
+import type { ThemeStyle, SketchPalette } from "@contracts/theme";
 
 /** Session-scoped right-panel tabs. Unlike the global rail tabs (files/git/
  *  orch — one active value for the whole app, persisted), these are opened
@@ -341,6 +342,73 @@ export function browserContainerActive(s: {
   const sess = s.activeSessionId ? s.sessionRightTabsBySession[s.activeSessionId] : undefined;
   const effTab = sess?.active ?? s.rightPanelTab;
   return (s.rightOpen || Boolean(s.rightPeekOpen)) && effTab === "browser";
+}
+
+function normProjectPathKey(p: string): string {
+  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+export function resolveProjectIdByPath(
+  projects: ReadonlyArray<{ id: string; path: string }>,
+  projectPath?: string,
+): string | null {
+  if (!projectPath || !projectPath.trim()) return null;
+  const target = normProjectPathKey(projectPath);
+  return projects.find((p) => normProjectPathKey(p.path) === target)?.id ?? null;
+}
+
+function isOnlyBlankStartTabs(tabs: ReadonlyArray<BrowserTab> | undefined): boolean {
+  return !tabs || tabs.length === 0 || tabs.every((t) => !t.browserId && !t.url);
+}
+
+/** Pure state patch that swaps the active browser tab strip (`browserTabs` /
+ *  `browserActiveTabId` / `browserTabCount`) when `activeProjectId` transitions
+ *  to `nextProjectId`. Must be applied on EVERY project-switching path so
+ *  different projects always see only their own opened browser pages. */
+function projectBrowserSwitchPatch(
+  s: Pick<
+    SessionState,
+    | "activeProjectId"
+    | "browserTabs"
+    | "browserActiveTabId"
+    | "browserTabsByProject"
+    | "browserActiveTabIdByProject"
+  >,
+  nextProjectId: string | null,
+): Partial<SessionState> {
+  if (s.activeProjectId === nextProjectId) return {};
+  let nextTabsByProject = s.browserTabsByProject;
+  const outgoingTab = s.browserActiveTabId
+    ? s.browserTabs.find((t) => t.id === s.browserActiveTabId)
+    : undefined;
+  if (s.activeProjectId) {
+    if (outgoingTab?.pickMode) {
+      nextTabsByProject = {
+        ...s.browserTabsByProject,
+        [s.activeProjectId]: s.browserTabs.map((t) =>
+          t.id === outgoingTab.id ? { ...t, pickMode: false } : t,
+        ),
+      };
+    } else if (!(s.activeProjectId in s.browserTabsByProject) && s.browserTabs.length > 0) {
+      nextTabsByProject = {
+        ...s.browserTabsByProject,
+        [s.activeProjectId]: s.browserTabs,
+      };
+    }
+  }
+  const nextTabs = nextProjectId ? (nextTabsByProject[nextProjectId] ?? []) : [];
+  const storedActiveId = nextProjectId ? s.browserActiveTabIdByProject[nextProjectId] : undefined;
+  const nextActiveId =
+    storedActiveId && nextTabs.some((t) => t.id === storedActiveId)
+      ? storedActiveId
+      : (nextTabs[0]?.id ?? null);
+  return {
+    ...(nextTabsByProject !== s.browserTabsByProject ? { browserTabsByProject: nextTabsByProject } : {}),
+    browserTabs: nextTabs,
+    browserActiveTabId: nextActiveId,
+    browserTabCount: nextTabs.length,
+    pendingBrowserUrl: null,
+  };
 }
 
 /** Snapshot the ACTIVE project's current location (active file + its
@@ -1061,6 +1129,9 @@ export interface SessionState {
    *  `ui.themeStyle`; applied to <html> as a `.sketch` class next to `.dark`
    *  (lib/theme.ts applyThemeStyle via useThemeStyle in lib/appearance.ts). */
   themeStyle: ThemeStyle;
+  /** Active color palette preset under `"sketch"` theme style (`"cotton"` |
+   *  `"washi"` | `"stone"`). Persisted under `ui.sketchPalette`. */
+  sketchPalette: SketchPalette;
   /** Custom UI font family ("" = stylesheet default system stack). Persisted
    *  under `ui.uiFontFamily`; applied to <html> as the `--app-font` CSS var
    *  (lib/theme.ts applyUiFontFamily via useChatAppearance). Only affects
@@ -1362,12 +1433,11 @@ export interface SessionState {
    *  the Titlebar toggle button can show a count badge). Updated by the panel
    *  via setBrowserTabCount. NOT persisted. */
   browserTabCount: number;
-  /** Browser views the agent opened/reused while the user wasn't watching
-   *  (browserIds). Drives the pulsing attention dot on the rail's browser
-   *  icon — an agent browsing in the background must not yank the right panel
-   *  away from what the user is reading; the dot invites them over instead.
-   *  Cleared wholesale when the browser becomes visible. NOT persisted. */
-  agentBrowsingIds: string[];
+  /** Browser views the agent opened/reused while the user wasn't watching,
+   *  keyed by projectId so background browsing in Project A never lights up
+   *  Project B's rail icon. Cleared per project when that project's browser
+   *  becomes visible. NOT persisted. */
+  agentBrowsingByProject: Record<string, string[]>;
   /** Device-toolbar visibility in the browser panel (the DevTools-style bar
    *  under the address bar with the device dropdown + custom dims + rotate).
    *  Toggled by the 📱 button in BrowserToolbar; a per-session in-memory flag
@@ -2269,29 +2339,28 @@ export interface SessionState {
   /** Update the open-browser-tab count (drives the Titlebar badge). */
   setBrowserTabCount: (count: number) => void;
   /** Record an agent browser use for the rail's attention dot: appends the
-   *  browserId to agentBrowsingIds unless the browser is currently visible
-   *  (browserContainerActive) — no dot for something the user can already
-   *  see. No-ops when the id is already listed. */
-  markAgentBrowsing: (browserId: string) => void;
-  /** Clear the agent-browsing attention list (the user opened the browser). */
-  clearAgentBrowsing: () => void;
+   *  browserId to agentBrowsingByProject[projectId] unless that project's
+   *  browser is currently visible. No-ops when the id is already listed. */
+  markAgentBrowsing: (browserId: string, projectPath?: string) => void;
+  /** Clear the agent-browsing attention list for a project (default active). */
+  clearAgentBrowsing: (projectId?: string) => void;
   /** Replace the whole browser-tabs list (shared sidebar/overlay state). */
   setBrowserTabs: (tabs: BrowserTab[]) => void;
-  /** Set the active browser tab id. */
-  setBrowserActiveTabId: (id: string | null) => void;
+  /** Set the active browser tab id (optionally targeting a specific project). */
+  setBrowserActiveTabId: (id: string | null, projectId?: string | null) => void;
   /** Increment/decrement the browser-view suppression counter. While > 0 the
    *  active WebContentsView is hidden so renderer-DOM overlays (image lightbox,
    *  etc.) can cover it. Call `suppressBrowserView(false)` in a cleanup to
    *  restore. NOT persisted. */
   suppressBrowserView: (suppressed: boolean) => void;
-  /** Append a new browser tab. */
-  addBrowserTab: (tab: BrowserTab) => void;
+  /** Append a new browser tab (optionally targeting a specific project). */
+  addBrowserTab: (tab: BrowserTab, projectId?: string | null) => void;
   /** Remove a browser tab by its renderer-local id; returns nothing. */
   removeBrowserTab: (id: string) => void;
   /** Patch one browser tab by its main-process browserId. */
   patchBrowserTab: (browserId: string, patch: Partial<BrowserTab>) => void;
   /** Patch one browser tab by its renderer-local id (works for lazy tabs without a browserId). */
-  patchBrowserTabById: (id: string, patch: Partial<BrowserTab>) => void;
+  patchBrowserTabById: (id: string, patch: Partial<BrowserTab>, projectId?: string | null) => void;
   /** Append a captured page console error/warning to the owning tab (capped at 100). */
   appendBrowserConsoleError: (browserId: string, entry: BrowserConsoleErrorPayload) => void;
   /** Clear captured console errors for the given browserId. */
@@ -2329,6 +2398,8 @@ export interface SessionState {
       loading?: boolean;
       device?: BrowserDevicePreset;
       orientation?: BrowserOrientation;
+      projectPath?: string;
+      projectId?: string;
     },
   ) => boolean;
   /** Apply an incremental delta (in percentage points of the window width) to
@@ -2379,6 +2450,8 @@ export interface SessionState {
    *  fire-and-forget persistence; the `.sketch` class application reacts
    *  via useThemeStyle (lib/appearance.ts). */
   setThemeStyle: (style: ThemeStyle) => void;
+  /** Switch the sketch color palette preset (`cotton` / `washi` / `stone`). */
+  setSketchPalette: (palette: SketchPalette) => void;
   setUiFontFamily: (family: string) => void;
   /** Set the stream sidebar's project scope filter. Persists under
    *  `ui.streamScope` so the selection survives remounts and relaunches. */
@@ -3640,6 +3713,15 @@ export function clampWidePanelPct(pct: number, windowWidth?: number): number {
  *  (which feeds the --user-bubble CSS var). */
 const RGB_TRIPLET_RE = /^\s*(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\s*$/;
 
+/** Normalize a filesystem path for cross-platform IDE tree lookup/comparison:
+ *  collapse backslashes to forward slashes, strip trailing slashes, and
+ *  lowercase Windows drive-letter paths so `d:/proj/A` matches `D:\proj\a`.
+ *  Shared with FileTree so membership checks and toggles agree. */
+export function normalizeIdePathKey(p: string): string {
+  const norm = p.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^[A-Za-z]:(\/|$)/.test(norm) ? norm.toLowerCase() : norm;
+}
+
 /** True if `abs` is inside `root` (prefix match on path segments, not a raw
  *  string prefix — so "/foo/bar" doesn't match root "/foo/ba"). Renderer-side
  *  mirror of main's `safeResolveOk`: used to filter persisted IDE paths at
@@ -4582,6 +4664,7 @@ function applySessionDeletedState(s: SessionState, id: string): Partial<SessionS
       ? {
           activeProjectId: sess.projectId,
           sessions: sessionsByProject[sess.projectId] ?? EMPTY_SESSIONS,
+          ...projectBrowserSwitchPatch(s, sess.projectId),
         }
       : {
           sessions: isActiveProject && !inStream && !inPinned ? nextList : s.sessions,
@@ -4725,6 +4808,7 @@ function syncConfigFromSession(
   // Refresh the alias whenever the owning project changes.
   if (prevPid !== sess.projectId) {
     patch.sessions = get().sessionsByProject[sess.projectId] ?? EMPTY_SESSIONS;
+    Object.assign(patch, projectBrowserSwitchPatch(s, sess.projectId));
   }
   // Auto-expand the session's owning project whenever a session is activated.
   // selectSession (tab click) and openTab (left-bar click) both route through
@@ -6960,6 +7044,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   // UI theme style (orthogonal to light/dark). Default "classic"; init()
   // overwrites from the persisted ui.themeStyle preference.
   themeStyle: "classic",
+  sketchPalette: "cotton",
   // Custom UI font family ("" = stylesheet default). Persisted under
   // ui.uiFontFamily; init() overwrites from the DB.
   uiFontFamily: "",
@@ -7069,7 +7154,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   // Mobile-shell fullscreen viewer (file/diff/plan) - closed by default.
   mobileViewer: null,
   browserTabCount: 0,
-  agentBrowsingIds: [],
+  agentBrowsingByProject: {},
   browserDeviceToolbarOpen: false,
   browserTabs: [],
   browserActiveTabId: null,
@@ -7255,6 +7340,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           PASTE_PLAIN_TEXT_SETTING_KEY,
           LEFTBAR_MODE_SETTING_KEY,
           THEME_STYLE_SETTING_KEY,
+          SKETCH_PALETTE_SETTING_KEY,
+  SKETCH_PALETTE_SETTING_KEY,
           UI_FONT_FAMILY_SETTING_KEY,
           UI_LOCALE_SETTING_KEY,
           UI_CHAT_DENSITY_SETTING_KEY,
@@ -7415,6 +7502,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (value === "classic" || value === "sketch") set({ themeStyle: value });
     } catch (err) {
       console.error("apply(themeStyle) failed:", err);
+    }
+
+    try {
+      const value = fp[SKETCH_PALETTE_SETTING_KEY];
+      if (value === "cotton" || value === "washi" || value === "stone") set({ sketchPalette: value });
+    } catch (err) {
+      console.error("apply(sketchPalette) failed:", err);
     }
 
     // Custom UI font. Anything non-string (corrupt row) is ignored → the
@@ -8081,22 +8175,30 @@ export const useSessionStore = create<SessionState>((set, get) => ({
                 }
               }
               if (Object.keys(restoredByProject).length > 0) {
-                const curPid = get().activeProjectId;
-                const activeTabs = curPid ? (restoredByProject[curPid] ?? []) : [];
-                set((s) => ({
-                  browserTabsByProject: { ...restoredByProject, ...s.browserTabsByProject },
-                  browserActiveTabIdByProject: {
-                    ...restoredActiveByProject,
-                    ...s.browserActiveTabIdByProject,
-                  },
-                  ...(s.browserTabs.length === 0 && activeTabs.length > 0
-                    ? {
-                        browserTabs: activeTabs,
-                        browserActiveTabId: activeTabs[0].id,
-                        browserTabCount: activeTabs.length,
-                      }
-                    : {}),
-                }));
+                set((s) => {
+                  const curPid = s.activeProjectId;
+                  const mergedByProject = { ...s.browserTabsByProject };
+                  const mergedActiveByProject = { ...s.browserActiveTabIdByProject };
+                  for (const [pid, tabs] of Object.entries(restoredByProject)) {
+                    if (isOnlyBlankStartTabs(mergedByProject[pid])) {
+                      mergedByProject[pid] = tabs;
+                      mergedActiveByProject[pid] = restoredActiveByProject[pid] ?? tabs[0].id;
+                    }
+                  }
+                  const activeTabs = curPid ? (restoredByProject[curPid] ?? []) : [];
+                  const replaceCurrent = isOnlyBlankStartTabs(s.browserTabs) && activeTabs.length > 0;
+                  return {
+                    browserTabsByProject: mergedByProject,
+                    browserActiveTabIdByProject: mergedActiveByProject,
+                    ...(replaceCurrent
+                      ? {
+                          browserTabs: activeTabs,
+                          browserActiveTabId: activeTabs[0].id,
+                          browserTabCount: activeTabs.length,
+                        }
+                      : {}),
+                  };
+                });
               }
             }
           } catch {
@@ -8272,6 +8374,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       activeSessionId: null,
       // Expand the newly added project.
       expandedProjects: { ...s.expandedProjects, [project.id]: true },
+      ...projectBrowserSwitchPatch(s, project.id),
     }));
     // Load skills for the freshly activated project's `/` menu.
     void get().reloadSkills();
@@ -8292,15 +8395,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       sessions.find((s) => !s.archived) ??
       get().pinnedSessions.find((s) => s.projectId === projectId && !s.archived);
 
-    // Hide active browser view from previous project to prevent view leakage
-    const currentTab = get().browserTabs.find((t) => t.id === get().browserActiveTabId);
-    if (currentTab?.browserId) {
-      void api.browser.hide({ browserId: currentTab.browserId });
-    }
-    const nextBrowserTabs = get().browserTabsByProject[projectId] ?? [];
-    const nextBrowserActiveTabId =
-      get().browserActiveTabIdByProject[projectId] ?? (nextBrowserTabs[0]?.id ?? null);
-
     set((s) => ({
       activeProjectId: projectId,
       sessions,
@@ -8310,9 +8404,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // a project, so we don't carry them across. The new project lands on
       // its own first session.
       openTabs: next ? [next.id] : [],
-      browserTabs: nextBrowserTabs,
-      browserActiveTabId: nextBrowserActiveTabId,
-      browserTabCount: nextBrowserTabs.length,
+      ...projectBrowserSwitchPatch(s, projectId),
     }));
     // Catch up the worktree section for the newly selected project (see
     // toggleProjectExpanded — incremental echoes in between, refetch here).
@@ -8686,6 +8778,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           historyLoadedBySession: { ...s.historyLoadedBySession, [session.id]: true },
           openTabs: s.openTabs.includes(session.id) ? s.openTabs : [...s.openTabs, session.id],
           centerTabFocus: "chat" as const,
+          ...projectBrowserSwitchPatch(s, projectId),
         };
       }
       const prevList = s.sessionsByProject[projectId] ?? [];
@@ -8762,6 +8855,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         openTabs: s.openTabs.includes(session.id) ? s.openTabs : [...s.openTabs, session.id],
         // A brand-new session is a chat view by definition.
         centerTabFocus: "chat" as const,
+        ...projectBrowserSwitchPatch(s, projectId),
       };
     });
     // Always sync composer slots from the returned session row — covers
@@ -8813,6 +8907,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         historyLoadedBySession: { ...s.historyLoadedBySession, [session.id]: true },
         openTabs: s.openTabs.includes(session.id) ? s.openTabs : [...s.openTabs, session.id],
         centerTabFocus: "chat" as const,
+        ...projectBrowserSwitchPatch(s, projectId),
       };
     });
   },
@@ -8891,7 +8986,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // The active thread moved: follow it into the new project and make sure
     // its first page is loaded (the echo SKIPS unloaded buckets).
     if (get().activeSessionId === sessionId) {
-      set({ activeProjectId: toProjectId });
+      set((s) => ({
+        activeProjectId: toProjectId,
+        ...projectBrowserSwitchPatch(s, toProjectId),
+      }));
       // The directory chip's project pick is an explicit "I work here now" —
       // record it as the next launch's landing spot. The UI_LAST_* pair is
       // otherwise only written by syncConfigFromSession (session ACTIVATION),
@@ -9355,6 +9453,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             ? {
                 activeProjectId: sess.projectId,
                 sessions: s.sessionsByProject[sess.projectId] ?? EMPTY_SESSIONS,
+                ...projectBrowserSwitchPatch(s, sess.projectId),
               }
             : {};
         return {
@@ -9534,6 +9633,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       delete gitDiffByProject[id];
       delete navBackByProject[id];
       delete navForwardByProject[id];
+      const browserTabsByProject = { ...s.browserTabsByProject };
+      const browserActiveTabIdByProject = { ...s.browserActiveTabIdByProject };
+      const closedBrowserTabsByProject = { ...s.closedBrowserTabsByProject };
+      const agentBrowsingByProject = { ...s.agentBrowsingByProject };
+      const doomedTabs = s.activeProjectId === id ? s.browserTabs : (browserTabsByProject[id] ?? []);
+      for (const t of doomedTabs) {
+        if (t.browserId) void api.browser.close({ browserId: t.browserId });
+      }
+      delete browserTabsByProject[id];
+      delete browserActiveTabIdByProject[id];
+      delete closedBrowserTabsByProject[id];
+      delete agentBrowsingByProject[id];
       const wasActive = s.activeProjectId === id;
       if (!wasActive) {
         // Still need to scrub any open tabs that belonged to the deleted
@@ -9559,6 +9670,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           sessionsTotalByProject: totalByProject, sessionsHasMoreByProject: hasMoreByProject,
           ideOpenFilesByProject, ideActiveFileByProject, ideFileViewModeByProject, ideExpandedDirsByProject, mdAnnotationsByProject, gitDiffByProject,
           navBackByProject, navForwardByProject,
+          browserTabsByProject, browserActiveTabIdByProject, closedBrowserTabsByProject, agentBrowsingByProject,
           openTabs, activeSessionId,
           ...(switchedSess ? buildSessionConfigPatch(s, switchedSess) : {}),
         };
@@ -9578,14 +9690,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         sessionsHasMoreByProject: hasMoreByProject,
         ideOpenFilesByProject, ideActiveFileByProject, ideFileViewModeByProject, ideExpandedDirsByProject, mdAnnotationsByProject, gitDiffByProject,
         navBackByProject, navForwardByProject,
+        browserTabsByProject, browserActiveTabIdByProject, closedBrowserTabsByProject, agentBrowsingByProject,
         activeProjectId: next?.id ?? null,
         sessions: nextSessions,
         activeSessionId: nextSession?.id ?? null,
         openTabs: nextSession ? [nextSession.id] : openTabs,
+        ...projectBrowserSwitchPatch(
+          { ...s, browserTabsByProject, browserActiveTabIdByProject },
+          next?.id ?? null,
+        ),
         ...(nextSession ? buildSessionConfigPatch(s, nextSession) : {}),
       };
     });
     persistMdAnnotations(get);
+    scheduleBrowserTabsPersist(get);
   },
 
   /** Set a project's archived flag (soft-delete; restorable from the archived view). */
@@ -9611,6 +9729,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         sessions: nextSessions,
         activeSessionId: nextSession?.id ?? null,
         openTabs: nextSession ? [nextSession.id] : openTabs,
+        ...projectBrowserSwitchPatch(s, next?.id ?? null),
         ...(nextSession ? buildSessionConfigPatch(s, nextSession) : {}),
       };
     });
@@ -9757,6 +9876,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ? {
               activeProjectId: sess.projectId,
               sessions: sessionsByProject[sess.projectId] ?? EMPTY_SESSIONS,
+              ...projectBrowserSwitchPatch(s, sess.projectId),
             }
           : { sessions: nextActive }),
         openTabs,
@@ -9779,6 +9899,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         sessionsByProject: { ...s.sessionsByProject, [projectId]: nextList },
         sessions: nextList,
         activeProjectId: projectId,
+        ...projectBrowserSwitchPatch(s, projectId),
       };
     });
     await get().openTab(session.id);
@@ -12519,17 +12640,33 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     get().setRightPanelMaximized(!get().rightPanelMaximized);
   },
   setBrowserTabCount: (count) => set({ browserTabCount: Math.max(0, count) }),
-  markAgentBrowsing: (browserId) => {
-    // The user is already watching a browser container — the view the agent
-    // just drove is on screen (adoptions make it the active tab). No dot.
-    if (browserContainerActive(get())) return;
-    const ids = get().agentBrowsingIds;
+  markAgentBrowsing: (browserId, projectPath) => {
+    const s = get();
+    const targetPid =
+      (projectPath ? resolveProjectIdByPath(s.projects, projectPath) : null) ??
+      s.activeProjectId;
+    if (!targetPid) return;
+    // Only suppress the attention dot when the user is already looking at THIS
+    // project's browser container — a background project's browsing still earns
+    // its dot for when the user switches back.
+    if (targetPid === s.activeProjectId && browserContainerActive(s)) return;
+    const ids = s.agentBrowsingByProject[targetPid] ?? [];
     if (ids.includes(browserId)) return;
-    set({ agentBrowsingIds: [...ids, browserId] });
+    set({
+      agentBrowsingByProject: {
+        ...s.agentBrowsingByProject,
+        [targetPid]: [...ids, browserId],
+      },
+    });
   },
-  clearAgentBrowsing: () => {
-    if (get().agentBrowsingIds.length === 0) return;
-    set({ agentBrowsingIds: [] });
+  clearAgentBrowsing: (projectIdArg) => {
+    const pid = projectIdArg ?? get().activeProjectId;
+    if (!pid) return;
+    const cur = get().agentBrowsingByProject[pid];
+    if (!cur || cur.length === 0) return;
+    const next = { ...get().agentBrowsingByProject };
+    delete next[pid];
+    set({ agentBrowsingByProject: next });
   },
   setBrowserDeviceToolbarOpen: (open) => set({ browserDeviceToolbarOpen: open }),
   suppressBrowserView: (suppressed) =>
@@ -12545,22 +12682,24 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
     scheduleBrowserTabsPersist(get);
   },
-  setBrowserActiveTabId: (id) =>
+  setBrowserActiveTabId: (id, projectIdArg) =>
     set((s) => {
-      const pid = s.activeProjectId;
+      const pid = projectIdArg === undefined ? s.activeProjectId : projectIdArg;
+      const isCurrent = pid === s.activeProjectId;
       return {
-        browserActiveTabId: id,
-        browserActiveTabIdByProject: pid ? { ...s.browserActiveTabIdByProject, [pid]: id } : s.browserActiveTabIdByProject,
+        ...(isCurrent ? { browserActiveTabId: id } : {}),
+        ...(pid ? { browserActiveTabIdByProject: { ...s.browserActiveTabIdByProject, [pid]: id } } : {}),
       };
     }),
-  addBrowserTab: (tab) => {
+  addBrowserTab: (tab, projectIdArg) => {
     set((s) => {
-      const pid = s.activeProjectId;
-      const next = [...s.browserTabs, tab];
+      const pid = projectIdArg === undefined ? s.activeProjectId : projectIdArg;
+      const isCurrent = pid === s.activeProjectId;
+      const base = isCurrent ? s.browserTabs : (pid ? (s.browserTabsByProject[pid] ?? []) : []);
+      const next = [...base, tab];
       return {
-        browserTabs: next,
-        browserTabCount: next.length,
-        browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
+        ...(isCurrent ? { browserTabs: next, browserTabCount: next.length } : {}),
+        ...(pid ? { browserTabsByProject: { ...s.browserTabsByProject, [pid]: next } } : {}),
       };
     });
     scheduleBrowserTabsPersist(get);
@@ -12606,14 +12745,24 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       scheduleBrowserTabsPersist(get);
     }
   },
-  patchBrowserTabById: (id, patch) => {
+  patchBrowserTabById: (id, patch, projectIdArg) => {
     set((s) => {
-      const pid = s.activeProjectId;
-      const next = s.browserTabs.map((t) => (t.id === id ? { ...t, ...patch } : t));
-      return {
-        browserTabs: next,
-        browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
-      };
+      const pid = projectIdArg === undefined ? s.activeProjectId : projectIdArg;
+      const isCurrent = pid === s.activeProjectId;
+      if (isCurrent && s.browserTabs.some((t) => t.id === id)) {
+        const next = s.browserTabs.map((t) => (t.id === id ? { ...t, ...patch } : t));
+        return {
+          browserTabs: next,
+          browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
+        };
+      }
+      if (pid && s.browserTabsByProject[pid]?.some((t) => t.id === id)) {
+        const nextList = s.browserTabsByProject[pid].map((t) => (t.id === id ? { ...t, ...patch } : t));
+        return {
+          browserTabsByProject: { ...s.browserTabsByProject, [pid]: nextList },
+        };
+      }
+      return s;
     });
     if (patch.url !== undefined || patch.title !== undefined || patch.favicon !== undefined) {
       scheduleBrowserTabsPersist(get);
@@ -12723,35 +12872,55 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
   adoptAgentBrowserTab: (browserId, info) => {
     const s = get();
-    const pid = s.activeProjectId;
-    const existing = s.browserTabs.find((t) => t.browserId === browserId);
+    const targetPid =
+      info.projectId ??
+      (info.projectPath ? resolveProjectIdByPath(s.projects, info.projectPath) : null) ??
+      s.activeProjectId;
+    const isCurrentProject = targetPid === s.activeProjectId;
+    const currentList = isCurrentProject
+      ? s.browserTabs
+      : targetPid
+        ? (s.browserTabsByProject[targetPid] ?? [])
+        : [];
+    const existing = currentList.find((t) => t.browserId === browserId);
     if (existing) {
       const hasMeta =
         Boolean(info.url) || Boolean(info.title) || typeof info.loading === "boolean";
-      if (hasMeta) {
-        const next = s.browserTabs.map((t) =>
-          t.browserId === browserId
+      const nextList = hasMeta
+        ? currentList.map((t) =>
+            t.browserId === browserId
+              ? {
+                  ...t,
+                  ...(info.url ? { url: info.url, loadError: null, crashed: false } : {}),
+                  ...(info.title ? { title: info.title } : {}),
+                  ...(typeof info.loading === "boolean"
+                    ? { loading: info.loading, ...(info.loading ? { loadError: null, crashed: false } : {}) }
+                    : {}),
+                }
+              : t,
+          )
+        : currentList;
+      const prevActiveId = isCurrentProject
+        ? s.browserActiveTabId
+        : targetPid
+          ? (s.browserActiveTabIdByProject[targetPid] ?? null)
+          : null;
+      if (hasMeta || prevActiveId !== existing.id) {
+        set((prev) => ({
+          ...(targetPid && hasMeta
+            ? { browserTabsByProject: { ...prev.browserTabsByProject, [targetPid]: nextList } }
+            : {}),
+          ...(targetPid && prevActiveId !== existing.id
+            ? { browserActiveTabIdByProject: { ...prev.browserActiveTabIdByProject, [targetPid]: existing.id } }
+            : {}),
+          ...(isCurrentProject
             ? {
-                ...t,
-                ...(info.url ? { url: info.url, loadError: null, crashed: false } : {}),
-                ...(info.title ? { title: info.title } : {}),
-                ...(typeof info.loading === "boolean"
-                  ? { loading: info.loading, ...(info.loading ? { loadError: null, crashed: false } : {}) }
-                  : {}),
+                ...(hasMeta ? { browserTabs: nextList } : {}),
+                ...(prevActiveId !== existing.id ? { browserActiveTabId: existing.id } : {}),
               }
-            : t,
-        );
-        set({
-          browserTabs: next,
-          browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
-        });
-        if (info.url || info.title) scheduleBrowserTabsPersist(get);
-      }
-      if (s.browserActiveTabId !== existing.id) {
-        set({
-          browserActiveTabId: existing.id,
-          browserActiveTabIdByProject: pid ? { ...s.browserActiveTabIdByProject, [pid]: existing.id } : s.browserActiveTabIdByProject,
-        });
+            : {}),
+        }));
+        if (hasMeta && (info.url || info.title)) scheduleBrowserTabsPersist(get);
       }
       return false;
     }
@@ -12770,14 +12939,22 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       orientation: info.orientation,
       zoomFactor: 1,
     };
-    const next = [...s.browserTabs, tab];
-    set({
-      browserTabs: next,
-      browserTabCount: next.length,
-      browserActiveTabId: tab.id,
-      browserTabsByProject: pid ? { ...s.browserTabsByProject, [pid]: next } : s.browserTabsByProject,
-      browserActiveTabIdByProject: pid ? { ...s.browserActiveTabIdByProject, [pid]: tab.id } : s.browserActiveTabIdByProject,
-    });
+    const nextList = [...currentList, tab];
+    set((prev) => ({
+      ...(targetPid
+        ? {
+            browserTabsByProject: { ...prev.browserTabsByProject, [targetPid]: nextList },
+            browserActiveTabIdByProject: { ...prev.browserActiveTabIdByProject, [targetPid]: tab.id },
+          }
+        : {}),
+      ...(isCurrentProject
+        ? {
+            browserTabs: nextList,
+            browserTabCount: nextList.length,
+            browserActiveTabId: tab.id,
+          }
+        : {}),
+    }));
     if (tab.url) scheduleBrowserTabsPersist(get);
     return true;
   },
@@ -13023,6 +13200,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // localStorage cache the boot FOUC guard reads.
     api.setting.set({ key: THEME_STYLE_SETTING_KEY, value: style })
       .catch((err) => console.error("setting.set(themeStyle) failed:", err));
+  },
+
+  setSketchPalette: (palette) => {
+    set({ sketchPalette: palette });
+    api.setting.set({ key: SKETCH_PALETTE_SETTING_KEY, value: palette })
+      .catch((err) => console.error("setting.set(sketchPalette) failed:", err));
   },
 
   setUiFontFamily: (family) => {
@@ -16269,9 +16452,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     for (const [k, v] of Object.entries(prevDiffBefore)) {
       if (!removed.has(k)) diffBefore[k] = v;
     }
-    // Drop expanded-dir records under the removed dir too.
+    // Drop expanded-dir records under the removed dir too (normalized so
+    // drive-letter case / slash differences never leave orphan expanded keys).
+    const dirKey = normalizeIdePathKey(dirPath);
     const prevExpanded = get().ideExpandedDirsByProject[pid] ?? [];
-    const expanded = prevExpanded.filter((d) => d !== dirPath && !d.startsWith(prefix));
+    const expanded = prevExpanded.filter((d) => {
+      const dk = normalizeIdePathKey(d);
+      return dk !== dirKey && !dk.startsWith(dirKey + "/");
+    });
     set((s) => {
       // Same unified-bar fallback as closeFileInIde (see there).
       const sid = s.activeSessionId;
@@ -16296,8 +16484,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const prefix = oldPath.endsWith("/") ? oldPath : oldPath + "/";
       const prevOpen = get().ideOpenFilesByProject[pid] ?? [];
       const hadDescendant = prevOpen.some((p) => p === oldPath || p.startsWith(prefix));
+      const oldKey = normalizeIdePathKey(oldPath);
       const prevExpanded = get().ideExpandedDirsByProject[pid] ?? [];
-      const hadExpanded = prevExpanded.some((d) => d === oldPath || d.startsWith(prefix));
+      const hadExpanded = prevExpanded.some((d) => {
+        const dk = normalizeIdePathKey(d);
+        return dk === oldKey || dk.startsWith(oldKey + "/");
+      });
       if (!hadDescendant && !hadExpanded) return; // nothing under it
       // Model cache: models are keyed by the OLD paths — dispose every one
       // except the DISPLAYED file's (its live editor swaps away first, then
@@ -16322,7 +16514,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       };
       const viewMode = reKey(get().ideFileViewModeByProject[pid] ?? {}) as Record<string, FileViewMode>;
       const diffBefore = reKey(get().ideDiffBeforeByProject[pid] ?? {});
-      const expanded = prevExpanded.map((d) => (d === oldPath ? newPath : d.startsWith(prefix) ? newPath + d.slice(oldPath.length) : d));
+      const expanded = prevExpanded.map((d) => {
+        const dk = normalizeIdePathKey(d);
+        if (dk === oldKey) return newPath;
+        if (dk.startsWith(oldKey + "/")) return newPath + d.slice(oldPath.length);
+        return d;
+      });
       set((s) => ({
         ideOpenFilesByProject: { ...s.ideOpenFilesByProject, [pid]: open },
         ideActiveFileByProject: { ...s.ideActiveFileByProject, [pid]: active },
@@ -16586,8 +16783,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   toggleDirExpanded: (dirPath) => {
     const pid = get().activeProjectId;
     if (!pid) return;
+    const targetKey = normalizeIdePathKey(dirPath);
     const prev = get().ideExpandedDirsByProject[pid] ?? [];
-    const open = prev.includes(dirPath) ? prev.filter((p) => p !== dirPath) : [...prev, dirPath];
+    const exists = prev.some((p) => normalizeIdePathKey(p) === targetKey);
+    const open = exists
+      ? prev.filter((p) => normalizeIdePathKey(p) !== targetKey)
+      : [...prev, dirPath];
     set((s) => ({
       ideExpandedDirsByProject: { ...s.ideExpandedDirsByProject, [pid]: open },
     }));
@@ -16597,11 +16798,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setDirExpanded: (dirPath, open) => {
     const pid = get().activeProjectId;
     if (!pid) return;
+    const targetKey = normalizeIdePathKey(dirPath);
     const prev = get().ideExpandedDirsByProject[pid] ?? [];
-    const has = prev.includes(dirPath);
+    const has = prev.some((p) => normalizeIdePathKey(p) === targetKey);
     let next: string[];
     if (open && !has) next = [...prev, dirPath];
-    else if (!open && has) next = prev.filter((p) => p !== dirPath);
+    else if (!open && has) next = prev.filter((p) => normalizeIdePathKey(p) !== targetKey);
     else return; // already in the desired state
     set((s) => ({
       ideExpandedDirsByProject: { ...s.ideExpandedDirsByProject, [pid]: next },
@@ -16719,6 +16921,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 }));
+
+// Whenever activeProjectId changes (via any path — selectProject, selectSession,
+// openTab, closeTab, deleteProject, archiveProject, startSession, etc.), hide
+// the outgoing project's native WebContentsView and exit pick mode so it can
+// never bleed onto the newly active project's right panel.
+useSessionStore.subscribe((state, prevState) => {
+  if (state.activeProjectId === prevState.activeProjectId) return;
+  const prevTab = prevState.browserActiveTabId
+    ? prevState.browserTabs.find((t) => t.id === prevState.browserActiveTabId)
+    : undefined;
+  if (prevTab?.browserId) {
+    if (prevTab.pickMode) {
+      void api.browser.setPickMode({ browserId: prevTab.browserId, enabled: false });
+    }
+    void api.browser.hide({ browserId: prevTab.browserId });
+  }
+});
 
 // Stable empty arrays (e.g. EMPTY_MESSAGES, EMPTY_TODOS) are exported
 // directly at their declaration site (see the "Stable empty arrays" block

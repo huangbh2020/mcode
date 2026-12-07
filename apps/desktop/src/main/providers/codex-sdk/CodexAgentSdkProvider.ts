@@ -99,6 +99,7 @@ import {
   browserScript,
 } from "@main/browser/agentBrowserTools.js";
 import { gateBrowserNavigation } from "@main/browser/domainGate.js";
+import { resolveSessionProjectRoot } from "@main/lib/sessionProject.js";
 
 /* ── Codex-native capability descriptors ── */
 
@@ -1298,8 +1299,9 @@ async function invokeDynamicTool(p: Record<string, unknown>, deps: RequestDeps):
         }
       }
       case "browser_list":
-        return toContent(browserList());
+        return toContent(browserList(resolveSessionProjectRoot(req.sessionId, req.cwd)));
       case "browser_navigate": {
+        const ownerProjectPath = resolveSessionProjectRoot(req.sessionId, req.cwd);
         // Domain gate: Codex dynamic tools bypass the server's approval flow,
         // so the per-domain navigation gate runs inline here (see
         // domainGate.ts — localhost/trusted hosts pass, a new host raises a
@@ -1327,103 +1329,140 @@ async function invokeDynamicTool(p: Record<string, unknown>, deps: RequestDeps):
               device: optDevice(args.device),
               newTab: args.newTab === true,
             },
-            req.cwd,
+            ownerProjectPath,
             { sessionId: req.sessionId },
           ),
         );
       }
       case "browser_snapshot":
         return toContent(
-          await browserSnapshot({
-            browserId: optStr(args.browserId),
-            backend: args.backend === "chrome" ? "chrome" : undefined,
-          }),
+          await browserSnapshot(
+            {
+              browserId: optStr(args.browserId),
+              backend: args.backend === "chrome" ? "chrome" : undefined,
+            },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
+          ),
         );
       case "browser_click":
         return toContent(
-          await browserClick({
-            index: typeof args.index === "number" ? args.index : undefined,
-            selector: optStr(args.selector),
-            coordinateX: typeof args.coordinateX === "number" ? args.coordinateX : undefined,
-            coordinateY: typeof args.coordinateY === "number" ? args.coordinateY : undefined,
-            browserId: optStr(args.browserId),
-          }),
+          await browserClick(
+            {
+              index: typeof args.index === "number" ? args.index : undefined,
+              selector: optStr(args.selector),
+              coordinateX: typeof args.coordinateX === "number" ? args.coordinateX : undefined,
+              coordinateY: typeof args.coordinateY === "number" ? args.coordinateY : undefined,
+              browserId: optStr(args.browserId),
+            },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
+          ),
         );
       case "browser_type":
         return toContent(
-          await browserType({
-            index: typeof args.index === "number" ? args.index : undefined,
-            selector: optStr(args.selector),
-            text: typeof args.text === "string" ? args.text : "",
-            clear: args.clear !== false,
-            browserId: optStr(args.browserId),
-          }),
+          await browserType(
+            {
+              index: typeof args.index === "number" ? args.index : undefined,
+              selector: optStr(args.selector),
+              text: typeof args.text === "string" ? args.text : "",
+              clear: args.clear !== false,
+              browserId: optStr(args.browserId),
+            },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
+          ),
         );
       case "browser_keys":
         return toContent(
-          await browserKeys({ keys: String(args.keys ?? ""), browserId: optStr(args.browserId) }),
+          await browserKeys(
+            { keys: String(args.keys ?? ""), browserId: optStr(args.browserId) },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
+          ),
         );
       case "browser_scroll":
         return toContent(
-          await browserScroll({
-            direction: args.direction === "up" ? "up" : "down",
-            pages: typeof args.pages === "number" ? args.pages : undefined,
-            selector: optStr(args.selector),
-            browserId: optStr(args.browserId),
-          }),
+          await browserScroll(
+            {
+              direction: args.direction === "up" ? "up" : "down",
+              pages: typeof args.pages === "number" ? args.pages : undefined,
+              selector: optStr(args.selector),
+              browserId: optStr(args.browserId),
+            },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
+          ),
         );
       case "browser_wait":
         return toContent(
-          await browserWait({
-            selector: optStr(args.selector),
-            text: optStr(args.text),
-            seconds: typeof args.seconds === "number" ? args.seconds : undefined,
-            timeoutSeconds: typeof args.timeoutSeconds === "number" ? args.timeoutSeconds : undefined,
-            browserId: optStr(args.browserId),
-          }),
+          await browserWait(
+            {
+              selector: optStr(args.selector),
+              text: optStr(args.text),
+              seconds: typeof args.seconds === "number" ? args.seconds : undefined,
+              timeoutSeconds: typeof args.timeoutSeconds === "number" ? args.timeoutSeconds : undefined,
+              browserId: optStr(args.browserId),
+            },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
+          ),
         );
       case "browser_history":
         return toContent(
-          await browserHistory({
-            action: args.action as "back" | "forward" | "reload",
-            browserId: optStr(args.browserId),
-          }),
+          await browserHistory(
+            {
+              action: args.action as "back" | "forward" | "reload",
+              browserId: optStr(args.browserId),
+            },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
+          ),
         );
       case "browser_select":
         return toContent(
-          await browserSelect({
-            index: typeof args.index === "number" ? args.index : undefined,
-            selector: optStr(args.selector),
-            value: String(args.value ?? ""),
-            browserId: optStr(args.browserId),
-          }),
+          await browserSelect(
+            {
+              index: typeof args.index === "number" ? args.index : undefined,
+              selector: optStr(args.selector),
+              value: String(args.value ?? ""),
+              browserId: optStr(args.browserId),
+            },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
+          ),
         );
       case "browser_find":
         return toContent(
-          await browserFind({
-            selector: optStr(args.selector),
-            text: optStr(args.text),
-            regex: args.regex === true,
-            caseSensitive: args.caseSensitive === true,
-            contextChars: typeof args.contextChars === "number" ? args.contextChars : undefined,
-            maxResults: typeof args.maxResults === "number" ? args.maxResults : undefined,
-            attributes: Array.isArray(args.attributes)
-              ? (args.attributes as unknown[]).filter((a): a is string => typeof a === "string")
-              : undefined,
-            cssScope: optStr(args.cssScope),
-            browserId: optStr(args.browserId),
-          }),
+          await browserFind(
+            {
+              selector: optStr(args.selector),
+              text: optStr(args.text),
+              regex: args.regex === true,
+              caseSensitive: args.caseSensitive === true,
+              contextChars: typeof args.contextChars === "number" ? args.contextChars : undefined,
+              maxResults: typeof args.maxResults === "number" ? args.maxResults : undefined,
+              attributes: Array.isArray(args.attributes)
+                ? (args.attributes as unknown[]).filter((a): a is string => typeof a === "string")
+                : undefined,
+              cssScope: optStr(args.cssScope),
+              browserId: optStr(args.browserId),
+            },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
+          ),
         );
       case "browser_switch_tab":
-        return toContent(await browserSwitchTab({ browserId: String(args.browserId ?? "") }));
+        return toContent(
+          await browserSwitchTab(
+            { browserId: String(args.browserId ?? "") },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
+          ),
+        );
       case "browser_close_tab":
-        return toContent(await browserCloseTab({ browserId: String(args.browserId ?? "") }));
+        return toContent(
+          await browserCloseTab(
+            { browserId: String(args.browserId ?? "") },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
+          ),
+        );
       case "browser_script": {
         const steps = Array.isArray(args.steps) ? args.steps : [];
         return toContent(
           await browserScript(
             { steps, browserId: optStr(args.browserId), finalScreenshot: args.finalScreenshot === true },
-            req.cwd,
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
             {
               toolCallId: typeof p.callId === "string" ? p.callId : randomUUID(),
               sessionId: req.sessionId,
@@ -1451,6 +1490,7 @@ async function invokeDynamicTool(p: Record<string, unknown>, deps: RequestDeps):
               browserId: optStr(args.browserId),
             },
             req.cwd,
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
           ),
         );
       case "browser_save_pdf":
@@ -1470,13 +1510,17 @@ async function invokeDynamicTool(p: Record<string, unknown>, deps: RequestDeps):
               sessionId: req.sessionId,
               turnNumber: req.turnNumber,
             },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
           ),
         );
       case "browser_downloads":
         return toContent(browserDownloads());
       case "browser_evaluate":
         return toContent(
-          await browserEvaluate({ script: String(args.script ?? ""), browserId: optStr(args.browserId) }),
+          await browserEvaluate(
+            { script: String(args.script ?? ""), browserId: optStr(args.browserId) },
+            resolveSessionProjectRoot(req.sessionId, req.cwd),
+          ),
         );
       case "browser_screenshot": {
         const r = await browserScreenshot(
@@ -1486,19 +1530,21 @@ async function invokeDynamicTool(p: Record<string, unknown>, deps: RequestDeps):
             backend: args.backend === "chrome" ? "chrome" : undefined,
           },
           {
-          toolCallId: typeof p.callId === "string" ? p.callId : randomUUID(),
-          sessionId: req.sessionId,
-          turnNumber: req.turnNumber,
-          onImage: (info) => {
-            ctx.emit({
-              type: "browser.image",
-              sessionId: req.sessionId,
-              toolCallId: info.toolCallId,
-              data: info.data,
-              mimeType: info.mimeType,
-            });
+            toolCallId: typeof p.callId === "string" ? p.callId : randomUUID(),
+            sessionId: req.sessionId,
+            turnNumber: req.turnNumber,
+            onImage: (info) => {
+              ctx.emit({
+                type: "browser.image",
+                sessionId: req.sessionId,
+                toolCallId: info.toolCallId,
+                data: info.data,
+                mimeType: info.mimeType,
+              });
+            },
           },
-        });
+          resolveSessionProjectRoot(req.sessionId, req.cwd),
+        );
         return toContent(r);
       }
       default:

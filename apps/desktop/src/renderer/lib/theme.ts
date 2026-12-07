@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api } from "@renderer/lib/api.js";
-import type { ThemeName, EffectiveTheme, ThemeStyle } from "@contracts/theme";
+import type { ThemeName, EffectiveTheme, ThemeStyle, SketchPalette } from "@contracts/theme";
 
 const themeListeners = new Set<() => void>();
 
@@ -46,6 +46,9 @@ const THEME_TRANSITION_MS = 260;
  *  synchronously by initFoucGuard() before React mounts (SQLite/IPC aren't
  *  up yet), written by applyThemeStyle() on every change. */
 const THEME_STYLE_CACHE_KEY = "mcode-theme-style";
+
+/** localStorage key mirroring the last applied sketch color palette. */
+const SKETCH_PALETTE_CACHE_KEY = "mcode-sketch-palette";
 
 /** localStorage key mirroring the last applied custom UI font. Same FOUC
  *  pattern as THEME_STYLE_CACHE_KEY: initFoucGuard() reads it synchronously,
@@ -144,6 +147,14 @@ export function initFoucGuard(): void {
   } catch {
     // localStorage unavailable (or disabled) - stay classic; hydration fixes.
   }
+  try {
+    const cachedPalette = localStorage.getItem(SKETCH_PALETTE_CACHE_KEY);
+    if (cachedPalette === "cotton" || cachedPalette === "washi" || cachedPalette === "stone") {
+      applySketchPalette(cachedPalette);
+    }
+  } catch {
+    // localStorage unavailable - cotton default stands; hydration fixes.
+  }
   // Custom UI font: same localStorage-mirror pattern (no OS media query to
   // guess from). applyUiFontFamily sanitizes, so a stale/corrupt cache value
   // degrades to the default stack; first-paint hydration reconciles.
@@ -182,6 +193,20 @@ export function applyThemeStyle(style: ThemeStyle): void {
   } catch {
     // Cache is best-effort only - a failed write just means one classic
     // first frame after restart before hydration re-applies the class.
+  }
+}
+
+/**
+ * Mirror the active sketch palette preset onto `<html>` as
+ * `data-sketch-palette="cotton|washi|stone"` so styles.css switches the
+ * sketch token block immediately, and refresh the boot FOUC cache.
+ */
+export function applySketchPalette(palette: SketchPalette): void {
+  document.documentElement.setAttribute("data-sketch-palette", palette);
+  try {
+    localStorage.setItem(SKETCH_PALETTE_CACHE_KEY, palette);
+  } catch {
+    // Cache is best-effort only.
   }
 }
 

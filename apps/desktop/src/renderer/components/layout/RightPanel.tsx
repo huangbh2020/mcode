@@ -69,6 +69,7 @@ const SideChatPanel = lazy(() =>
 /** Module-level stable empty set — per-session selector fallback must not
  *  return a fresh [] each render (Zustand infinite-loop guard). */
 const EMPTY_SESSION_TABS: SessionRightPanelTabId[] = [];
+const EMPTY_AGENT_BROWSING_IDS: string[] = [];
 
 const SESSION_TAB_META: ReadonlyArray<{
   id: SessionRightPanelTabId;
@@ -88,6 +89,7 @@ const SESSION_TAB_META: ReadonlyArray<{
 export function RightPanel() {
   const { t } = useI18n();
   const sessionId = useSessionStore((s) => s.activeSessionId);
+  const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const rightOpen = useSessionStore((s) => s.rightOpen);
   const rightPeekOpen = useSessionStore((s) => s.rightPeekOpen);
   const rightPanelMaximized = useSessionStore((s) => s.rightPanelMaximized);
@@ -101,8 +103,13 @@ export function RightPanel() {
   const browserTabCount = useSessionStore((s) => s.browserTabCount);
   // Agent-browsing attention dot: the agent drives the embedded browser
   // without switching the panel anymore; the dot on the browser rail icon
-  // invites the user over. Cleared below once the browser is actually shown.
-  const agentBrowsingIds = useSessionStore((s) => s.agentBrowsingIds);
+  // invites the user over. Scoped per project so background browsing in
+  // another project only dots that project's icon.
+  const agentBrowsingIds = useSessionStore((s) =>
+    s.activeProjectId
+      ? (s.agentBrowsingByProject[s.activeProjectId] ?? EMPTY_AGENT_BROWSING_IDS)
+      : EMPTY_AGENT_BROWSING_IDS,
+  );
   const clearAgentBrowsing = useSessionStore((s) => s.clearAgentBrowsing);
   const browserPanelOpen = useSessionStore((s) => s.browserPanelOpen);
   const terminalPosition = useSessionStore((s) => s.terminalPosition);
@@ -137,8 +144,8 @@ export function RightPanel() {
   // purpose, drop it.
   const browserVisible = (tab === "browser" && (rightOpen || rightPeekOpen)) || browserPanelOpen;
   useEffect(() => {
-    if (browserVisible) clearAgentBrowsing();
-  }, [browserVisible, clearAgentBrowsing]);
+    if (browserVisible && activeProjectId) clearAgentBrowsing(activeProjectId);
+  }, [browserVisible, activeProjectId, clearAgentBrowsing]);
 
   // 保证当前会话的编排运行记录已拉取
   useEffect(() => {

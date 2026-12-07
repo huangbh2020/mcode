@@ -8,7 +8,7 @@ import { Button, Select } from "@renderer/components/ui/index.js";
 import { IconRefresh, IconSun, IconMoon, IconDeviceDesktop, IconSquare, IconBrush, IconChevronDown, IconTypography } from "@renderer/lib/icons.js";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
 import { editorThemePresetsForMode } from "@renderer/lib/editorThemes.js";
-import type { ThemeName, ThemeStyle } from "@contracts/theme";
+import type { ThemeName, ThemeStyle, SketchPalette } from "@contracts/theme";
 import type { ReactNode } from "react";
 import { PanelHeader } from "./PanelHeader.js";
 import { SettingsSection } from "./SettingsSection.js";
@@ -67,6 +67,38 @@ const THEME_STYLE_OPTIONS: { value: ThemeStyle; labelKey: MessageId; icon: React
   { value: "classic", labelKey: "settings.appearance.styleClassic", icon: <IconSquare size={14} className="text-content-muted" /> },
   { value: "sketch", labelKey: "settings.appearance.styleSketch", icon: <IconBrush size={14} className="text-content-muted" /> },
 ];
+
+const SKETCH_PALETTE_OPTIONS: {
+  value: SketchPalette;
+  labelKey: MessageId;
+  swatches: { light: [string, string, string]; dark: [string, string, string] };
+}[] = [
+  {
+    value: "cotton",
+    labelKey: "settings.appearance.sketchPaletteCotton",
+    swatches: { light: ["#fdfcfa", "#f1efe9", "#295ea0"], dark: ["#282724", "#1d1c1a", "#7ab2f0"] },
+  },
+  {
+    value: "washi",
+    labelKey: "settings.appearance.sketchPaletteWashi",
+    swatches: { light: ["#fbfcf9", "#eff3ed", "#1c6e5a"], dark: ["#242927", "#1a1e1d", "#62caac"] },
+  },
+  {
+    value: "stone",
+    labelKey: "settings.appearance.sketchPaletteStone",
+    swatches: { light: ["#fbf9f6", "#f0ede7", "#a84a30"], dark: ["#2b2724", "#201d1a", "#e89070"] },
+  },
+];
+
+function SketchPaletteSwatch({ colors }: { colors: [string, string, string] }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1" aria-hidden>
+      <span className="h-3 w-3 rounded-[3px] border border-edge" style={{ backgroundColor: colors[0] }} />
+      <span className="h-3 w-3 rounded-[3px] border border-edge" style={{ backgroundColor: colors[1] }} />
+      <span className="h-2.5 w-2.5 rounded-full border border-black/15" style={{ backgroundColor: colors[2] }} />
+    </span>
+  );
+}
 
 /** Mini preview strip for an editor scheme: the scheme's editor-background
  *  square followed by its four headline token colors (keyword / string /
@@ -213,6 +245,8 @@ export function AppearancePanel() {
   // ── Theme style (classic ↔ sketch, orthogonal to light/dark) ──
   const themeStyle = useSessionStore((s) => s.themeStyle);
   const setThemeStyle = useSessionStore((s) => s.setThemeStyle);
+  const sketchPalette = useSessionStore((s) => s.sketchPalette);
+  const setSketchPalette = useSessionStore((s) => s.setSketchPalette);
 
   // ── Chat font size ──
   const chatFontSize = useSessionStore((s) => s.chatFontSize);
@@ -341,6 +375,50 @@ export function AppearancePanel() {
             </Select.Portal>
           </Select.Root>
         </SettingRow>
+
+        {/* ── Sketch color palette (shown when themeStyle === "sketch") ── */}
+        {themeStyle === "sketch" && (
+          <SettingRow
+            title={t("settings.appearance.sketchPalette")}
+            desc={t("settings.appearance.sketchPaletteDesc")}
+            htmlFor="setting-sketch-palette"
+          >
+            <Select.Root
+              value={sketchPalette}
+              onValueChange={(v) => setSketchPalette(v as SketchPalette)}
+            >
+              <Select.Trigger id="setting-sketch-palette" className="w-full">
+                <Select.Value>
+                  {(val: SketchPalette) => {
+                    const o =
+                      SKETCH_PALETTE_OPTIONS.find((x) => x.value === val) ??
+                      SKETCH_PALETTE_OPTIONS[0];
+                    return (
+                      <span className="flex items-center gap-2">
+                        <SketchPaletteSwatch colors={o.swatches[effective]} />
+                        {t(o.labelKey)}
+                      </span>
+                    );
+                  }}
+                </Select.Value>
+              </Select.Trigger>
+              <Select.Portal>
+                <Select.Positioner>
+                  <Select.Popup>
+                    <Select.List>
+                      {SKETCH_PALETTE_OPTIONS.map((o) => (
+                        <Select.Item key={o.value} value={o.value}>
+                          <SketchPaletteSwatch colors={o.swatches[effective]} />
+                          <Select.ItemText>{t(o.labelKey)}</Select.ItemText>
+                        </Select.Item>
+                      ))}
+                    </Select.List>
+                  </Select.Popup>
+                </Select.Positioner>
+              </Select.Portal>
+            </Select.Root>
+          </SettingRow>
+        )}
 
         {/* ── Editor color scheme (one pick per app theme) ── */}
         <SettingRow

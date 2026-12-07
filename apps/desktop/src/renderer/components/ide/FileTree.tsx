@@ -4,7 +4,10 @@ import { api } from "@renderer/lib/api.js";
 import { cn } from "@renderer/lib/cn.js";
 import { basename, dirname, joinPath, relativePath } from "@renderer/lib/path.js";
 import type { FileTreeEntry } from "@contracts/ipc";
-import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import {
+  useSessionStore,
+  normalizeIdePathKey as normalizePathKey,
+} from "@renderer/stores/sessionStore.js";
 import type { TurnFileEntry } from "@renderer/lib/turnFiles.js";
 import { FILE_DRAG_MIME } from "@renderer/lib/contentTag.js";
 import {
@@ -33,14 +36,6 @@ import { useI18n } from "@renderer/lib/i18n/index.js";
 
 /** Stable empty array for the expanded-dirs selector (Zustand Object.is). */
 const EMPTY_EXPANDED: string[] = [];
-
-/** Normalize a path for cross-platform tree lookup/comparison: collapse
- *  backslashes to forward slashes, strip trailing slashes, and lowercase
- *  Windows drive-letter paths so `d:/proj/a.ts` matches `D:\proj\a.ts`. */
-function normalizePathKey(p: string): string {
-  const norm = p.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-  return /^[A-Za-z]:(\/|$)/.test(norm) ? norm.toLowerCase() : norm;
-}
 
 /** Whether `targetPath` is equal to or nested inside `dirPath`. */
 function isPathUnderDir(targetPath: string, dirPath: string): boolean {
@@ -669,10 +664,19 @@ export function FileTree({ projectPath }: { projectPath: string }) {
 
   // Reveal the currently-active editor file (classic "follow the editor").
   // Wait until the root listing finishes loading so rAF frames aren't spent
-  // while the tree is still rendering the loading spinner.
+  // while the tree is still rendering the loading spinner. Track the last
+  // revealed target so a tree reload (create/delete/refresh) does not
+  // re-expand folders the user deliberately collapsed.
+  const lastRevealedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (loading || !activeFile || !isPathUnderDir(activeFile, projectPath)) return;
+    if (loading || !activeFile || !isPathUnderDir(activeFile, projectPath)) {
+      if (!activeFile) lastRevealedRef.current = null;
+      return;
+    }
     if (activeFileIsDiff) return;
+    const target = `${normalizePathKey(projectPath)}\0${normalizePathKey(activeFile)}`;
+    if (lastRevealedRef.current === target) return;
+    lastRevealedRef.current = target;
     return revealPath(activeFile, "nearest");
   }, [loading, activeFile, activeFileIsDiff, projectPath, revealPath]);
 
@@ -805,10 +809,11 @@ async function loadAndCompact(
   const extraSegments: string[] = [];
   let currentPath = startPath;
   let entries: FileTreeEntry[] = [];
+  const rootTrimmed = projectPath.replace(/[\\/]+$/, "");
   for (let i = 0; i < MAX_COMPACT_DEPTH; i++) {
     // dirPath is relative to projectPath; compute it from the absolute path
     // (same trick the old lazy-load used).
-    const dirPath = currentPath.slice(projectPath.length).replace(/^[\\/]/, "");
+    const dirPath = currentPath.slice(rootTrimmed.length).replace(/^[\\/]/, "");
     const result = await api.file.listDir({ projectPath, dirPath });
     entries = result.entries;
     // Compact only when there's exactly one entry and it's a directory.
@@ -980,11 +985,11 @@ function DirNode({
     return pid ? s.ideActiveFileByProject[pid] ?? null : null;
   });
   useEffect(() => {
-    if (!activeFile) return;
+    if (!isOpen || !activeFile) return;
     if (endPath !== entry.path && isPathUnderDir(activeFile, endPath)) {
       setDirExpanded(endPath, true);
     }
-  }, [activeFile, endPath, entry.path, setDirExpanded]);
+  }, [isOpen, activeFile, endPath, entry.path, setDirExpanded]);
 
   // Build the display label: entry.name + absorbed segments, joined by "/".
   // e.g. entry.name="apps", extraSegments=["desktop","src"] -> "apps/desktop/src".

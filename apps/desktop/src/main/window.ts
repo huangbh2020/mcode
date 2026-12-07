@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, shell, session, type WebContents } from "el
 import { join } from "node:path";
 import { freemem, totalmem } from "node:os";
 import { is } from "@main/utils.js";
-import { getEffectiveTheme, getThemeStylePreference } from "@main/lib/theme.js";
+import { getEffectiveTheme, getThemeStylePreference, getSketchPalettePreference } from "@main/lib/theme.js";
 import { log } from "@main/lib/logger.js";
 import { logStartup } from "@main/lib/startupTimer.js";
 import { IPC } from "@contracts/ipc";
@@ -43,39 +43,55 @@ export function requestQuit(): void {
   app.quit();
 }
 
+/** Background / title-bar-overlay colors per sketch palette (light & dark).
+ *  Mirrors `--surface`, `--surface-muted`, and `--content-subtle` in
+ *  styles.css (`html.sketch` section) so the initial window frame and native
+ *  Win/Linux window controls match seamlessly with zero color seam. */
+const SKETCH_CHROME_COLORS = {
+  cotton: {
+    light: { bg: "#fdfcfa", muted: "#f1efe9", symbol: "#656a72" },
+    dark: { bg: "#282724", muted: "#1d1c1a", symbol: "#9d9890" },
+  },
+  washi: {
+    light: { bg: "#fbfcf9", muted: "#eff3ed", symbol: "#646f68" },
+    dark: { bg: "#242927", muted: "#1a1e1d", symbol: "#96a09a" },
+  },
+  stone: {
+    light: { bg: "#fbf9f6", muted: "#f0ede7", symbol: "#706961" },
+    dark: { bg: "#2b2724", muted: "#201d1a", symbol: "#a0978e" },
+  },
+} as const;
+
 /** Background color matching the effective theme, so the first frame (before
  *  React mounts) doesn't flash the wrong color. Mirrors --surface in CSS
- *  (styles.css): light = #ffffff (sketch paper #fcfaf3), dark = #1a1d24
- *  (sketch kraft #3b3126) — the pre-DB fallback below is an imperceptible
- *  delta. */
+ *  (styles.css): light = #ffffff, dark = #1a1d24; sketch uses the active
+ *  sketch palette's surface color. */
 function bgColor(): string {
-  const sketch = getThemeStylePreference() === "sketch";
-  if (getEffectiveTheme() === "dark") return sketch ? "#3b3126" : "#1a1d24";
-  return sketch ? "#fcfaf3" : "#ffffff";
+  const mode = getEffectiveTheme();
+  if (getThemeStylePreference() === "sketch") {
+    return SKETCH_CHROME_COLORS[getSketchPalettePreference()][mode].bg;
+  }
+  return mode === "dark" ? "#1a1d24" : "#ffffff";
 }
 
 /** Title-bar overlay colour scheme that matches the app theme. The overlay sits
  *  behind the native min/max/close buttons when `titleBarStyle: 'hidden'` is
  *  active, so it must visually blend with the custom titlebar in the renderer.
  *
- *  `color` mirrors --surface-muted (the toolbar's background — it matches the
- *  full-height sidebar so they read as one frame); `symbolColor` mirrors
- *  --content-subtle so the button glyphs match the dim UI text tone. Values
- *  must stay in sync with styles.css (.dark block + the sketch section's
- *  paper palette: #f6f2e7 / #8d8371, and kraft palette: #332a20 / #aca089).
+ *  `color` mirrors --surface-muted; `symbolColor` mirrors --content-subtle.
+ *  Values must stay in sync with styles.css.
  *
  *  `height` must match the renderer titlebar's height (h-10 = 40px): Electron
  *  draws the overlay aligned to the top of the window, and the buttons are
  *  centered within `height`. If this is smaller than the bar (e.g. 32), the
  *  buttons sit too high instead of being vertically centered. */
 function overlayColors() {
-  const dark = getEffectiveTheme() === "dark";
+  const mode = getEffectiveTheme();
   const sketch = getThemeStylePreference() === "sketch";
+  const sketchChrome = sketch ? SKETCH_CHROME_COLORS[getSketchPalettePreference()][mode] : null;
   return {
-    // 同步方案 A 通栏顶栏的 --surface-muted 底色（亮 #f0f2f6 / 暗 #20232a / 手绘浅 #f6f2e7 / 手绘深 #332a20），
-    // 让 Windows 原生最小化/最大化/关闭按钮区域与雾灰顶栏融为一体，无色差。
-    color: dark ? (sketch ? "#332a20" : "#20232a") : sketch ? "#f6f2e7" : "#f0f2f6",
-    symbolColor: dark ? (sketch ? "#aca089" : "#9ca3b2") : sketch ? "#8d8371" : "#71717a",
+    color: sketchChrome ? sketchChrome.muted : mode === "dark" ? "#20232a" : "#f0f2f6",
+    symbolColor: sketchChrome ? sketchChrome.symbol : mode === "dark" ? "#9ca3b2" : "#71717a",
     // 与顶栏 h-10 (40px) 完全等高；方案 A 顶栏无底部 1px 分割线，可直接铺满 40px。
     height: 40,
   };

@@ -47,7 +47,7 @@ const MENU_ITEM_CLASS = cn(
  * a second color.
  */
 export const FILE_LINK_FACE_CLASS = cn(
-  "rounded-[2px] underline decoration-dotted decoration-accent/60 underline-offset-2 text-accent-strong hover:bg-accent/10",
+  "sk-file-link rounded-[2px] underline decoration-dotted decoration-accent/60 underline-offset-2 text-accent-strong hover:bg-accent/10",
 );
 
 /** Chip face — pure text hyperlink style without background or border.

@@ -14,8 +14,8 @@
  * sync. No polling required.
  */
 import { nativeTheme } from "electron";
-import type { ThemeName, EffectiveTheme, ThemeStyle } from "@contracts/theme";
-import { THEME_SETTING_KEY, THEME_STYLE_SETTING_KEY } from "@contracts/ipc";
+import type { ThemeName, EffectiveTheme, ThemeStyle, SketchPalette } from "@contracts/theme";
+import { THEME_SETTING_KEY, THEME_STYLE_SETTING_KEY, SKETCH_PALETTE_SETTING_KEY } from "@contracts/ipc";
 import { SettingRepo } from "@main/store/repositories.js";
 import { awaitDb } from "@main/store/db.js";
 import { sendToRenderer, updateTitleBarOverlay } from "@main/window.js";
@@ -76,6 +76,18 @@ export function getThemeStylePreference(): ThemeStyle {
     // DB row/table not ready yet — classic stands until initTheme syncs.
   }
   return "classic";
+}
+
+/** Read the persisted sketch-palette preset ("cotton" | "washi" | "stone",
+ *  default "cotton"). Same pre-DB safety as getThemeStylePreference(). */
+export function getSketchPalettePreference(): SketchPalette {
+  try {
+    const raw = SettingRepo.get(SKETCH_PALETTE_SETTING_KEY);
+    if (raw === "washi" || raw === "stone" || raw === "cotton") return raw;
+  } catch {
+    // DB row/table not ready yet — cotton default stands until initTheme syncs.
+  }
+  return "cotton";
 }
 
 /** Current resolved theme (what's actually rendering). */

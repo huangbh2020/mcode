@@ -17,6 +17,7 @@ import {
   SetSettingSchema,
   GetManySettingsSchema,
   THEME_STYLE_SETTING_KEY,
+  SKETCH_PALETTE_SETTING_KEY,
 } from "@contracts/ipc";
 import type {
   SaveMessagesInput,
@@ -213,7 +214,7 @@ export function registerClaudeHandlers(ipcMain: IpcMain): void {
     // nothing for them. Refresh on flip; every other key has no main-side
     // visual. Best-effort: before the window exists (or on macOS, where
     // updateTitleBarOverlay no-ops) this is a harmless no-op.
-    if (input.key === THEME_STYLE_SETTING_KEY) {
+    if (input.key === THEME_STYLE_SETTING_KEY || input.key === SKETCH_PALETTE_SETTING_KEY) {
       try {
         updateTitleBarOverlay();
       } catch {

@@ -9,6 +9,7 @@ import {
 } from "@renderer/lib/browserOcclusion.js";
 import {
   useSessionStore,
+  resolveProjectIdByPath,
   type BrowserTab,
   type BrowserConsoleLogEntry,
 } from "@renderer/stores/sessionStore.js";
@@ -93,6 +94,7 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
   const setTabs = useSessionStore((s) => s.setBrowserTabs);
   const setActiveTabId = useSessionStore((s) => s.setBrowserActiveTabId);
   const addTab = useSessionStore((s) => s.addBrowserTab);
+  const adoptAgentBrowserTab = useSessionStore((s) => s.adoptAgentBrowserTab);
   const patchTabInStore = useSessionStore((s) => s.patchBrowserTab);
   const patchTabById = useSessionStore((s) => s.patchBrowserTabById);
   const clearConsoleErrors = useSessionStore((s) => s.clearBrowserConsoleErrors);
@@ -343,6 +345,14 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
     setFindTotalMatches(0);
   }, [activeTabId]);
 
+  useEffect(() => {
+    setError(null);
+    setFlashPreview(null);
+    setPickedItems([]);
+    setConsoleOpen(false);
+    lastBoundsRef.current = null;
+  }, [activeProjectId]);
+
   /** Spawn a WebContentsView for a tab (used for lazy restored tabs or first
    *  navigation from a zero-cost Start Page tab). Returns the live browserId. */
   const ensureTabView = useCallback(
@@ -353,6 +363,7 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
         return null;
       }
       if (materializingIdsRef.current.has(tab.id)) return null;
+      const targetPid = useSessionStore.getState().activeProjectId;
       materializingIdsRef.current.add(tab.id);
       try {
         const res = await api.browser.create({ projectPath });
@@ -362,25 +373,31 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
         }
         const browserId = res.browserId;
         const navUrl = targetUrl ?? tab.url;
-        patchTabById(tab.id, {
-          browserId,
-          lazy: false,
-          loadError: null,
-          crashed: false,
-          ...(targetUrl ? { url: targetUrl } : {}),
-        });
-        tabsRef.current = tabsRef.current.map((item) =>
-          item.id === tab.id
-            ? {
-                ...item,
-                browserId,
-                lazy: false,
-                loadError: null,
-                crashed: false,
-                ...(targetUrl ? { url: targetUrl } : {}),
-              }
-            : item,
+        patchTabById(
+          tab.id,
+          {
+            browserId,
+            lazy: false,
+            loadError: null,
+            crashed: false,
+            ...(targetUrl ? { url: targetUrl } : {}),
+          },
+          targetPid,
         );
+        if (useSessionStore.getState().activeProjectId === targetPid) {
+          tabsRef.current = tabsRef.current.map((item) =>
+            item.id === tab.id
+              ? {
+                  ...item,
+                  browserId,
+                  lazy: false,
+                  loadError: null,
+                  crashed: false,
+                  ...(targetUrl ? { url: targetUrl } : {}),
+                }
+              : item,
+          );
+        }
         if (navUrl && !isBlankBrowserUrl(navUrl)) {
           void api.browser.loadUrl({ browserId, url: navUrl });
         }
@@ -399,6 +416,7 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
    *  immediately. */
   const createTab = useCallback(
     async (initialUrl?: string): Promise<BrowserTab | null> => {
+      const targetPid = useSessionStore.getState().activeProjectId;
       const prevId = activeTabIdRef.current;
       const prevTab = prevId ? tabsRef.current.find((item) => item.id === prevId) : null;
       if (prevTab?.browserId) {
@@ -422,10 +440,12 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
           device: "desktop",
           zoomFactor: 1,
         };
-        addTab(tab);
-        setActiveTabId(tab.id);
-        tabsRef.current = [...tabsRef.current, tab];
-        activeTabIdRef.current = tab.id;
+        addTab(tab, targetPid);
+        setActiveTabId(tab.id, targetPid);
+        if (useSessionStore.getState().activeProjectId === targetPid) {
+          tabsRef.current = [...tabsRef.current, tab];
+          activeTabIdRef.current = tab.id;
+        }
         setError(null);
         return tab;
       }
@@ -453,20 +473,38 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
         zoomFactor: 1,
       };
       void api.browser.loadUrl({ browserId, url: initialUrl });
-      addTab(tab);
-      setActiveTabId(tab.id);
-      tabsRef.current = [...tabsRef.current, tab];
-      activeTabIdRef.current = tab.id;
-      setError(null);
-      shouldShowNativeViewRef.current = isActive;
-      if (isActive) showActiveView();
+      addTab(tab, targetPid);
+      setActiveTabId(tab.id, targetPid);
+      if (useSessionStore.getState().activeProjectId === targetPid) {
+        tabsRef.current = [...tabsRef.current, tab];
+        activeTabIdRef.current = tab.id;
+        setError(null);
+        shouldShowNativeViewRef.current = isActive;
+        if (isActive) showActiveView();
+      }
       return tab;
     },
     [projectPath, addTab, setActiveTabId, patchTabInStore, showActiveView, isActive, t],
   );
 
   const adoptWindowOpenTab = useCallback(
-    (browserId: string, info: { url?: string; title?: string; background?: boolean }) => {
+    (
+      browserId: string,
+      info: { url?: string; title?: string; background?: boolean; projectPath?: string },
+    ) => {
+      const st = useSessionStore.getState();
+      const targetPid = info.projectPath
+        ? resolveProjectIdByPath(st.projects, info.projectPath)
+        : null;
+      if (targetPid && targetPid !== st.activeProjectId) {
+        adoptAgentBrowserTab(browserId, {
+          url: info.url,
+          title: info.title,
+          loading: true,
+          projectId: targetPid,
+        });
+        return;
+      }
       if (tabsRef.current.some((item) => item.browserId === browserId)) return;
       const tab: BrowserTab = {
         id: newTabId(),
@@ -497,13 +535,13 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
       shouldShowNativeViewRef.current = isActive;
       if (isActive) showActiveView();
     },
-    [addTab, setActiveTabId, patchTabInStore, showActiveView, isActive],
+    [addTab, adoptAgentBrowserTab, setActiveTabId, patchTabInStore, showActiveView, isActive],
   );
 
   // First open with no tabs: create an instant Start Page tab (or load pending URL).
   useEffect(() => {
     if (!isActive) return;
-    if (tabsRef.current.length > 0) return;
+    if (tabs.length > 0) return;
     if (creatingTabRef.current) return;
     creatingTabRef.current = true;
     const pending = useSessionStore.getState().pendingBrowserUrl;
@@ -515,28 +553,33 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
       .finally(() => {
         creatingTabRef.current = false;
       });
-  }, [isActive, createTab]);
+  }, [isActive, tabs.length, createTab]);
 
   // External "open URL in browser" staged URL
   useEffect(() => {
     if (!isActive || !pendingBrowserUrl) return;
-    if (tabsRef.current.length === 0) return;
+    if (tabs.length === 0) return;
     const url = pendingBrowserUrl;
     if (useSessionStore.getState().pendingBrowserUrl !== url) return;
     useSessionStore.setState({ pendingBrowserUrl: null });
     void createTab(url);
-  }, [isActive, pendingBrowserUrl, createTab]);
+  }, [isActive, tabs.length, pendingBrowserUrl, createTab]);
 
   // Lazy-materialize a restored tab when it becomes active & visible.
   useEffect(() => {
     if (!isActive || !activeTab || !activeTab.lazy || !activeTab.url) return;
+    const targetPid = activeProjectId;
     void ensureTabView(activeTab).then((bid) => {
-      if (bid && activeTabIdRef.current === activeTab.id) {
+      if (
+        bid &&
+        activeTabIdRef.current === activeTab.id &&
+        useSessionStore.getState().activeProjectId === targetPid
+      ) {
         shouldShowNativeViewRef.current = true;
         showActiveView();
       }
     });
-  }, [isActive, activeTab, ensureTabView, showActiveView]);
+  }, [isActive, activeProjectId, activeTab, ensureTabView, showActiveView]);
 
   // Show/hide the active tab's native view based on shouldShowNativeView.
   const prevShownBrowserIdRef = useRef<string | null>(null);
@@ -784,9 +827,14 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
         return;
       }
       if (!tab.browserId) {
-        patchTabById(tab.id, { url: u, loading: true, loadError: null, crashed: false });
+        const targetPid = useSessionStore.getState().activeProjectId;
+        patchTabById(tab.id, { url: u, loading: true, loadError: null, crashed: false }, targetPid);
         void ensureTabView(tab, u).then((bid) => {
-          if (bid && activeTabIdRef.current === tab.id) {
+          if (
+            bid &&
+            activeTabIdRef.current === tab.id &&
+            useSessionStore.getState().activeProjectId === targetPid
+          ) {
             shouldShowNativeViewRef.current = true;
             showActiveView();
           }
@@ -1298,7 +1346,13 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
         return;
       }
       if (msg.type === "tabOpened") {
-        const p = (msg.payload as { url?: string; title?: string; background?: boolean }) ?? {};
+        const p =
+          (msg.payload as {
+            url?: string;
+            title?: string;
+            background?: boolean;
+            projectPath?: string;
+          }) ?? {};
         adoptWindowOpenTab(msg.browserId, p);
         return;
       }

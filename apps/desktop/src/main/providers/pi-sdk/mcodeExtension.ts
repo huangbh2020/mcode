@@ -300,7 +300,7 @@ export function createMcodeExtension(opts: CreateMcodeExtensionOptions): InlineE
         // built-in server is disabled in the MCP panel, the model must neither
         // see the tools nor the prompt section advertising them.
         if (browserToolsEnabled) {
-          registerBrowserTools(pi, { ctx, sessionId, projectPath, turnNumber });
+          registerBrowserTools(pi, { ctx, cwd, sessionId, projectPath, turnNumber });
         }
         registerPlanModeTools(pi, { ctx, sessionId, planMode });
         if (opts.orchestrationPlanning) {
@@ -576,9 +576,9 @@ function registerAskUserQuestionTool(pi: ExtensionAPI, ctx: ProviderContext): vo
  */
 function registerBrowserTools(
   pi: ExtensionAPI,
-  deps: { ctx: ProviderContext; sessionId: string; projectPath: string; turnNumber?: number },
+  deps: { ctx: ProviderContext; cwd: string; sessionId: string; projectPath: string; turnNumber?: number },
 ): void {
-  const { ctx, sessionId, projectPath, turnNumber } = deps;
+  const { ctx, cwd, sessionId, projectPath, turnNumber } = deps;
 
   // Convert a shared ToolResult into Pi's execute() return shape. They're
   // structurally identical (content[] + details), so this is effectively an
@@ -596,7 +596,7 @@ function registerBrowserTools(
     promptSnippet: BROWSER_TOOL_SPECS.browser_list.promptSnippet,
     parameters: Type.Object({}),
     async execute() {
-      return toPiResult(browserList());
+      return toPiResult(browserList(projectPath));
     },
   });
 
@@ -645,7 +645,7 @@ function registerBrowserTools(
     }),
     async execute(_toolCallId, params) {
       const { browserId } = params as { browserId?: string };
-      return toPiResult(await browserSnapshot({ browserId, backend: (params as { backend?: string }).backend === "chrome" ? "chrome" : undefined }));
+      return toPiResult(await browserSnapshot({ browserId, backend: (params as { backend?: string }).backend === "chrome" ? "chrome" : undefined }, projectPath));
     },
   });
 
@@ -669,7 +669,7 @@ function registerBrowserTools(
         coordinateY?: number;
         browserId?: string;
       };
-      return toPiResult(await browserClick({ index, selector, coordinateX, coordinateY, browserId }));
+      return toPiResult(await browserClick({ index, selector, coordinateX, coordinateY, browserId }, projectPath));
     },
   });
 
@@ -693,7 +693,7 @@ function registerBrowserTools(
         clear?: boolean;
         browserId?: string;
       };
-      return toPiResult(await browserType({ index, selector, text, clear, browserId }));
+      return toPiResult(await browserType({ index, selector, text, clear, browserId }, projectPath));
     },
   });
 
@@ -708,7 +708,7 @@ function registerBrowserTools(
     }),
     async execute(_toolCallId, params) {
       const { keys, browserId } = params as { keys: string; browserId?: string };
-      return toPiResult(await browserKeys({ keys, browserId }));
+      return toPiResult(await browserKeys({ keys, browserId }, projectPath));
     },
   });
 
@@ -730,7 +730,7 @@ function registerBrowserTools(
         selector?: string;
         browserId?: string;
       };
-      return toPiResult(await browserScroll({ direction, pages, selector, browserId }));
+      return toPiResult(await browserScroll({ direction, pages, selector, browserId }, projectPath));
     },
   });
 
@@ -754,7 +754,7 @@ function registerBrowserTools(
         timeoutSeconds?: number;
         browserId?: string;
       };
-      return toPiResult(await browserWait({ selector, text, seconds, timeoutSeconds, browserId }));
+      return toPiResult(await browserWait({ selector, text, seconds, timeoutSeconds, browserId }, projectPath));
     },
   });
 
@@ -772,7 +772,7 @@ function registerBrowserTools(
     }),
     async execute(_toolCallId, params) {
       const { action, browserId } = params as { action: "back" | "forward" | "reload"; browserId?: string };
-      return toPiResult(await browserHistory({ action, browserId }));
+      return toPiResult(await browserHistory({ action, browserId }, projectPath));
     },
   });
 
@@ -794,7 +794,7 @@ function registerBrowserTools(
         value: string;
         browserId?: string;
       };
-      return toPiResult(await browserSelect({ index, selector, value, browserId }));
+      return toPiResult(await browserSelect({ index, selector, value, browserId }, projectPath));
     },
   });
 
@@ -828,7 +828,7 @@ function registerBrowserTools(
           browserId?: string;
         };
       return toPiResult(
-        await browserFind({ selector, text, regex, caseSensitive, contextChars, maxResults, attributes, cssScope, browserId }),
+        await browserFind({ selector, text, regex, caseSensitive, contextChars, maxResults, attributes, cssScope, browserId }, projectPath),
       );
     },
   });
@@ -843,7 +843,7 @@ function registerBrowserTools(
     }),
     async execute(_toolCallId, params) {
       const { browserId } = params as { browserId: string };
-      return toPiResult(await browserSwitchTab({ browserId }));
+      return toPiResult(await browserSwitchTab({ browserId }, projectPath));
     },
   });
 
@@ -857,7 +857,7 @@ function registerBrowserTools(
     }),
     async execute(_toolCallId, params) {
       const { browserId } = params as { browserId: string };
-      return toPiResult(await browserCloseTab({ browserId }));
+      return toPiResult(await browserCloseTab({ browserId }, projectPath));
     },
   });
 
@@ -879,7 +879,7 @@ function registerBrowserTools(
         paths: string[];
         browserId?: string;
       };
-      return toPiResult(await browserUploadFile({ index, selector, paths, browserId }, projectPath));
+      return toPiResult(await browserUploadFile({ index, selector, paths, browserId }, cwd, projectPath));
     },
   });
 
@@ -923,6 +923,7 @@ function registerBrowserTools(
         await browserSavePdf(
           { fileName, paperFormat, landscape, printBackground, scale, headerFooter, browserId },
           { toolCallId: _toolCallId, sessionId, turnNumber },
+          projectPath,
         ),
       );
     },
@@ -995,7 +996,7 @@ function registerBrowserTools(
     }),
     async execute(_toolCallId, params) {
       const { script, browserId } = params as { script: string; browserId?: string };
-      return toPiResult(await browserEvaluate({ script, browserId }));
+      return toPiResult(await browserEvaluate({ script, browserId }, projectPath));
     },
   });
 
@@ -1027,7 +1028,7 @@ function registerBrowserTools(
             mimeType: info.mimeType,
           });
         },
-      });
+      }, projectPath);
       return toPiResult(r);
     },
   });

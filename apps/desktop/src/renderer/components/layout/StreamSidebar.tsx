@@ -1214,9 +1214,9 @@ function StreamCard({
       }}
       title={`${session.title}\n${formatFullTime(session.updatedAt)}`}
       className={cn(
-        "group relative flex cursor-pointer flex-col gap-[3px] rounded-lg px-2.5 py-2",
+        "sk-session-card group relative flex cursor-pointer flex-col gap-[3px] rounded-lg px-2.5 py-2",
         active
-          ? "bg-surface-hover text-content"
+          ? "sk-session-card-active bg-surface-hover text-content"
           : "text-content-muted hover:bg-surface-hover/60",
         recede && "opacity-75 transition-opacity hover:opacity-100",
         // Lifted look while this card is the drag source.
@@ -1224,7 +1224,7 @@ function StreamCard({
       )}
     >
       {active && (
-        <span className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-full bg-accent" />
+        <span className="sk-session-active-bar absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-full bg-accent" />
       )}
 
       {/* L1 — project identity + status (status yields to hover actions). */}

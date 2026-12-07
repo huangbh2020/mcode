@@ -56,11 +56,35 @@ function coerceDevice(v: unknown): BrowserDevicePreset {
   return v === "iphone" || v === "android" ? v : "desktop";
 }
 
-/** The agent's active view — the implicit target for browserId-less calls.
- *  Set by browser_navigate (on the view it went to) and browser_switch_tab;
- *  cleared lazily when the view dies. Module state (main process, shared by
- *  all providers since they run in the same process). */
-let activeBrowserId: string | null = null;
+/** The agent's active view per project — the implicit target for
+ *  browserId-less calls. Keyed by normalized project path so agents in
+ *  different projects never hijack each other's tabs; cleared lazily when the
+ *  view dies. Module state (main process, shared by all providers). */
+const DEFAULT_PROJECT_KEY = "__global__";
+const activeBrowserIdsByProject = new Map<string, string>();
+
+function normalizeProjectPath(p: string): string {
+  const resolved = resolve(p);
+  return process.platform === "win32" || process.platform === "darwin"
+    ? resolved.toLowerCase()
+    : resolved;
+}
+
+function projectKey(projectPath?: string): string {
+  return projectPath && projectPath.trim() ? normalizeProjectPath(projectPath) : DEFAULT_PROJECT_KEY;
+}
+
+function sameProjectPath(a: string, b: string): boolean {
+  return normalizeProjectPath(a) === normalizeProjectPath(b);
+}
+
+function filterProjectInfos(
+  infos: ReturnType<typeof BrowserManager.list>,
+  projectPath?: string,
+) {
+  if (!projectPath || !projectPath.trim()) return infos;
+  return infos.filter((i) => !i.projectPath || sameProjectPath(i.projectPath, projectPath));
+}
 
 /** Last snapshot's index→selector map per browserId, so `index` handles on
  *  click/type/select resolve to stable selectors. Stale entries are pruned
@@ -219,32 +243,49 @@ function normalizeFileUrl(url: string): string {
     .replace(/^file:\/\/(?:localhost\/|(?=[A-Za-z]:))/i, "file:///");
 }
 
-/** Drop index maps (and the active pointer) for views that no longer exist. */
+/** Drop index maps (and active pointers) for views that no longer exist. */
 function pruneDeadBrowserState(liveIds: Set<string>): void {
   for (const id of snapshotIndexMaps.keys()) {
     if (!liveIds.has(id)) snapshotIndexMaps.delete(id);
   }
-  if (activeBrowserId && !liveIds.has(activeBrowserId)) activeBrowserId = null;
+  for (const [key, id] of activeBrowserIdsByProject.entries()) {
+    if (!liveIds.has(id)) activeBrowserIdsByProject.delete(key);
+  }
 }
 
-/** Find a browserId to operate on. When the caller passed one, validate it
- *  exists. Otherwise prefer the agent's active view, then the first live
- *  view. Returns `kind:"none"` when no usable view is found, so the caller
- *  can decide whether to auto-create (navigate does; the others surface an
- *  error). */
-function resolveBrowserId(browserId?: string):
-  | { ok: true; browserId: string }
-  | { ok: false; reason: string } {
+/** Find a browserId to operate on within `projectPath` (when given). When the
+ *  caller passed one, validate it exists and belongs to the project. Otherwise
+ *  prefer the project's active view, then its first live view. Returns
+ *  `reason:"no-live-browser"` when no usable view is found for this project,
+ *  so the caller can auto-create (navigate) or surface an error. */
+function resolveBrowserId(
+  browserId?: string,
+  projectPath?: string,
+): { ok: true; browserId: string } | { ok: false; reason: string } {
   const infos = BrowserManager.list();
   pruneDeadBrowserState(new Set(infos.map((i) => i.browserId)));
+  const scoped = filterProjectInfos(infos, projectPath);
   if (browserId) {
-    if (infos.some((i) => i.browserId === browserId)) return { ok: true, browserId };
-    return { ok: false, reason: `browserId "${browserId}" 不存在或已关闭` };
+    const match = infos.find((i) => i.browserId === browserId);
+    if (!match) return { ok: false, reason: `browserId "${browserId}" 不存在或已关闭` };
+    if (
+      projectPath &&
+      projectPath.trim() &&
+      match.projectPath &&
+      !sameProjectPath(match.projectPath, projectPath)
+    ) {
+      return {
+        ok: false,
+        reason: `browserId "${browserId}" 属于其他项目，当前项目不可操作。请调用 browser_list 查看当前项目视图或 browser_navigate 打开新页面`,
+      };
+    }
+    return { ok: true, browserId };
   }
-  if (activeBrowserId) {
-    if (infos.some((i) => i.browserId === activeBrowserId)) return { ok: true, browserId: activeBrowserId };
+  const activeId = activeBrowserIdsByProject.get(projectKey(projectPath));
+  if (activeId && scoped.some((i) => i.browserId === activeId)) {
+    return { ok: true, browserId: activeId };
   }
-  if (infos.length > 0) return { ok: true, browserId: infos[0].browserId };
+  if (scoped.length > 0) return { ok: true, browserId: scoped[0].browserId };
   return { ok: false, reason: "no-live-browser" };
 }
 
@@ -289,19 +330,21 @@ function noBrowserError(): ToolResult {
   return errorResult("当前没有打开的浏览器。请先调用 browser_navigate({ url })。");
 }
 
-/** `browser_list` — list all live browser views with their current url/title.
- *  Safe to call with no browser open (returns an empty list). */
-export function browserList(): ToolResult {
-  const infos = BrowserManager.list();
-  pruneDeadBrowserState(new Set(infos.map((i) => i.browserId)));
+/** `browser_list` — list all live browser views for the current project with
+ *  their current url/title. Safe to call with no browser open (returns empty). */
+export function browserList(projectPath?: string): ToolResult {
+  const allInfos = BrowserManager.list();
+  pruneDeadBrowserState(new Set(allInfos.map((i) => i.browserId)));
+  const infos = filterProjectInfos(allInfos, projectPath);
   if (infos.length === 0) {
-    return text("当前没有打开的浏览器视图。先调用 browser_navigate({ url }) 打开一个页面。");
+    return text("当前项目没有打开的浏览器视图。先调用 browser_navigate({ url }) 打开一个页面。");
   }
+  const activeId = activeBrowserIdsByProject.get(projectKey(projectPath));
   const lines = infos.map((i, idx) => {
-    const active = i.browserId === activeBrowserId ? "(agent 当前目标)" : "";
+    const active = i.browserId === activeId ? "(agent 当前目标)" : "";
     return `[${idx}] browserId=${i.browserId}${active}\n    url=${i.url || "(about:blank)"}\n    title=${i.title || "(无标题)"}`;
   });
-  return text(`当前浏览器视图(${infos.length} 个):\n\n${lines.join("\n\n")}`);
+  return text(`当前项目浏览器视图(${infos.length} 个):\n\n${lines.join("\n\n")}`);
 }
 
 /* ───────────────── real-Chrome backend (chrome relay) ────────────────── */
@@ -487,7 +530,7 @@ export async function browserNavigate(
     browserId = created.browserId;
     log.info(`agent browser created (newTab): ${browserId} project=${projectPath} device=${device}`);
   } else {
-    const resolved = resolveBrowserId(args.browserId);
+    const resolved = resolveBrowserId(args.browserId, projectPath);
     if (resolved.ok) {
       browserId = resolved.browserId;
     } else if (resolved.reason === "no-live-browser" && !args.browserId) {
@@ -505,8 +548,8 @@ export async function browserNavigate(
       return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
     }
   }
-  // The view the agent just navigated becomes its implicit target.
-  activeBrowserId = browserId;
+  // The view the agent just navigated becomes its implicit target for this project.
+  activeBrowserIdsByProject.set(projectKey(projectPath), browserId);
 
   // Adopt this view as a renderer tab + raise the rail's attention dot (when
   // the user isn't already watching a browser container). The renderer does
@@ -535,9 +578,10 @@ export async function browserNavigate(
  *  viewport, and the fallback CSS selector. */
 export async function browserSnapshot(
   args: { browserId?: string; backend?: "chrome" },
+  projectPath?: string,
 ): Promise<ToolResult> {
   if (args.backend === "chrome") return chromeSnapshotCore();
-  const resolved = resolveBrowserId(args.browserId);
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
@@ -611,14 +655,17 @@ function renderSnapshotText(
  *  at the element's center (scrolls it into view first), so hover-sensitive
  *  menus and focus behavior match a user click. Returns post-click url/title
  *  plus an 遮挡 warning when something covered the target. */
-export async function browserClick(args: {
-  index?: number;
-  selector?: string;
-  coordinateX?: number;
-  coordinateY?: number;
-  browserId?: string;
-}): Promise<ToolResult> {
-  const resolved = resolveBrowserId(args.browserId);
+export async function browserClick(
+  args: {
+    index?: number;
+    selector?: string;
+    coordinateX?: number;
+    coordinateY?: number;
+    browserId?: string;
+  },
+  projectPath?: string,
+): Promise<ToolResult> {
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
@@ -656,15 +703,18 @@ export async function browserClick(args: {
  *  text + clear=true wipes the field. The element ends up focused, so
  *  browser_keys({keys:"Enter"}) can submit afterwards. Returns post-action
  *  url/title. */
-export async function browserType(args: {
-  index?: number;
-  selector?: string;
-  text: string;
-  clear?: boolean;
-  browserId?: string;
-}): Promise<ToolResult> {
+export async function browserType(
+  args: {
+    index?: number;
+    selector?: string;
+    text: string;
+    clear?: boolean;
+    browserId?: string;
+  },
+  projectPath?: string,
+): Promise<ToolResult> {
   const value = (args.text ?? "").toString();
-  const resolved = resolveBrowserId(args.browserId);
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
@@ -684,10 +734,13 @@ export async function browserType(args: {
  *  "ArrowDown", "PageDown", "Control+a", "Shift+Enter"). Goes through the real
  *  input pipeline, so Enter submits forms and Tab moves focus. One combo per
  *  call. Side-effecting (Enter can submit) → approval flow. */
-export async function browserKeys(args: { keys: string; browserId?: string }): Promise<ToolResult> {
+export async function browserKeys(
+  args: { keys: string; browserId?: string },
+  projectPath?: string,
+): Promise<ToolResult> {
   const keys = (args.keys ?? "").trim();
   if (!keys) return errorResult("keys 不能为空,如 \"Enter\" / \"Escape\" / \"Control+a\"");
-  const resolved = resolveBrowserId(args.browserId);
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
@@ -703,15 +756,18 @@ export async function browserKeys(args: { keys: string; browserId?: string }): P
 /** `browser_scroll` — scroll the page (or an element's scrollable box) up/down
  *  by viewport fractions. Returns the resulting scroll position so the agent
  *  knows whether more content remains. Read-only. */
-export async function browserScroll(args: {
-  direction: "up" | "down";
-  pages?: number;
-  selector?: string;
-  browserId?: string;
-}): Promise<ToolResult> {
+export async function browserScroll(
+  args: {
+    direction: "up" | "down";
+    pages?: number;
+    selector?: string;
+    browserId?: string;
+  },
+  projectPath?: string,
+): Promise<ToolResult> {
   const direction = args.direction === "up" ? "up" : "down";
   const pages = typeof args.pages === "number" && Number.isFinite(args.pages) && args.pages > 0 ? Math.min(args.pages, 10) : 1;
-  const resolved = resolveBrowserId(args.browserId);
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
@@ -728,14 +784,17 @@ export async function browserScroll(args: {
 
 /** `browser_wait` — wait for an element to appear / text to show up / a fixed
  *  number of seconds, instead of blindly snapshotting too early. Read-only. */
-export async function browserWait(args: {
-  selector?: string;
-  text?: string;
-  seconds?: number;
-  timeoutSeconds?: number;
-  browserId?: string;
-}): Promise<ToolResult> {
-  const resolved = resolveBrowserId(args.browserId);
+export async function browserWait(
+  args: {
+    selector?: string;
+    text?: string;
+    seconds?: number;
+    timeoutSeconds?: number;
+    browserId?: string;
+  },
+  projectPath?: string,
+): Promise<ToolResult> {
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
@@ -775,15 +834,18 @@ export async function browserWait(args: {
 
 /** `browser_history` — back / forward / reload. Waits for the page to settle.
  *  Side-effecting (navigation) → approval flow. */
-export async function browserHistory(args: {
-  action: "back" | "forward" | "reload";
-  browserId?: string;
-}): Promise<ToolResult> {
+export async function browserHistory(
+  args: {
+    action: "back" | "forward" | "reload";
+    browserId?: string;
+  },
+  projectPath?: string,
+): Promise<ToolResult> {
   const action = args.action;
   if (action !== "back" && action !== "forward" && action !== "reload") {
     return errorResult('action 必须是 "back" | "forward" | "reload"');
   }
-  const resolved = resolveBrowserId(args.browserId);
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
@@ -800,15 +862,18 @@ export async function browserHistory(args: {
 /** `browser_select` — pick an option in a native <select> dropdown by value or
  *  exact visible text. On mismatch, returns the option list so the model can
  *  retry with exact spelling. Custom div-dropdowns → use browser_click. */
-export async function browserSelect(args: {
-  index?: number;
-  selector?: string;
-  value: string;
-  browserId?: string;
-}): Promise<ToolResult> {
+export async function browserSelect(
+  args: {
+    index?: number;
+    selector?: string;
+    value: string;
+    browserId?: string;
+  },
+  projectPath?: string,
+): Promise<ToolResult> {
   const value = (args.value ?? "").toString();
   if (!value.trim()) return errorResult("value 不能为空(选项的 value 或可见文本)");
-  const resolved = resolveBrowserId(args.browserId);
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
@@ -833,18 +898,21 @@ export async function browserSelect(args: {
  *  elements by CSS selector (with attribute extraction: href/src/class/…)
  *  and/or search the page text (literal or regex) with context snippets.
  *  Read-only. */
-export async function browserFind(args: {
-  selector?: string;
-  text?: string;
-  regex?: boolean;
-  caseSensitive?: boolean;
-  contextChars?: number;
-  maxResults?: number;
-  attributes?: string[];
-  cssScope?: string;
-  browserId?: string;
-}): Promise<ToolResult> {
-  const resolved = resolveBrowserId(args.browserId);
+export async function browserFind(
+  args: {
+    selector?: string;
+    text?: string;
+    regex?: boolean;
+    caseSensitive?: boolean;
+    contextChars?: number;
+    maxResults?: number;
+    attributes?: string[];
+    cssScope?: string;
+    browserId?: string;
+  },
+  projectPath?: string,
+): Promise<ToolResult> {
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
@@ -880,12 +948,15 @@ export async function browserFind(args: {
  *  calls) at another live view. Read-only targeting aid; the renderer adopts
  *  the view (if needed) and raises the rail's attention dot when the user
  *  isn't watching — no panel switch. */
-export async function browserSwitchTab(args: { browserId: string }): Promise<ToolResult> {
-  const resolved = resolveBrowserId(args.browserId);
+export async function browserSwitchTab(
+  args: { browserId: string },
+  projectPath?: string,
+): Promise<ToolResult> {
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
-  activeBrowserId = resolved.browserId;
+  activeBrowserIdsByProject.set(projectKey(projectPath), resolved.browserId);
   BrowserManager.notifyAgentOpened(resolved.browserId);
   const info = BrowserManager.list().find((i) => i.browserId === resolved.browserId);
   return text(
@@ -895,17 +966,22 @@ export async function browserSwitchTab(args: { browserId: string }): Promise<Too
 
 /** `browser_close_tab` — close a live view by browserId. Destructive (kills
  *  the page session) → approval flow. */
-export async function browserCloseTab(args: { browserId: string }): Promise<ToolResult> {
-  const resolved = resolveBrowserId(args.browserId);
+export async function browserCloseTab(
+  args: { browserId: string },
+  projectPath?: string,
+): Promise<ToolResult> {
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
   const res = BrowserManager.close(resolved.browserId);
   if (!res.ok) return errorResult(res.error ?? "关闭失败");
   snapshotIndexMaps.delete(resolved.browserId);
-  if (activeBrowserId === resolved.browserId) activeBrowserId = null;
-  const remaining = BrowserManager.list().length;
-  return text(`已关闭 browserId=${resolved.browserId}。剩余 ${remaining} 个浏览器视图。`);
+  for (const [key, id] of activeBrowserIdsByProject.entries()) {
+    if (id === resolved.browserId) activeBrowserIdsByProject.delete(key);
+  }
+  const remaining = filterProjectInfos(BrowserManager.list(), projectPath).length;
+  return text(`已关闭 browserId=${resolved.browserId}。当前项目剩余 ${remaining} 个浏览器视图。`);
 }
 
 /** `browser_evaluate` — run arbitrary JS in the page (modify DOM text, styles,
@@ -913,13 +989,16 @@ export async function browserCloseTab(args: { browserId: string }): Promise<Tool
  *  the page's own context (no Node/Electron access). Returns the script's
  *  return value serialized as text so the model can verify its changes.
  *  Side-effecting: goes through the normal approval flow. */
-export async function browserEvaluate(args: {
-  script: string;
-  browserId?: string;
-}): Promise<ToolResult> {
+export async function browserEvaluate(
+  args: {
+    script: string;
+    browserId?: string;
+  },
+  projectPath?: string,
+): Promise<ToolResult> {
   const script = (args.script ?? "").trim();
   if (!script) return errorResult("script 不能为空");
-  const resolved = resolveBrowserId(args.browserId);
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
@@ -940,11 +1019,12 @@ export async function browserEvaluate(args: {
 export async function browserScreenshot(
   args: { browserId?: string; fullPage?: boolean; backend?: "chrome" },
   ctx: BrowserToolContext & { toolCallId: string },
+  projectPath?: string,
 ): Promise<ToolResult> {
   if (args.backend === "chrome") return chromeScreenshotCore(ctx);
-  const live = BrowserManager.list();
+  const live = filterProjectInfos(BrowserManager.list(), projectPath);
   log.info(`browserScreenshot called: requestedId=${args.browserId ?? "(none)"} fullPage=${args.fullPage === true} liveCount=${live.length} liveIds=${JSON.stringify(live.map((l) => l.browserId))}`);
-  const resolved = resolveBrowserId(args.browserId);
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     log.warn(`browserScreenshot resolveBrowserId failed: ${resolved.reason}`);
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
@@ -998,8 +1078,9 @@ export async function browserSavePdf(
     browserId?: string;
   },
   ctx: { toolCallId: string; sessionId?: string; turnNumber?: number },
+  projectPath?: string,
 ): Promise<ToolResult> {
-  const resolved = resolveBrowserId(args.browserId);
+  const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
@@ -1031,13 +1112,14 @@ export async function browserSavePdf(
 export async function browserUploadFile(
   args: { index?: number; selector?: string; paths: unknown; browserId?: string },
   projectPath: string,
+  scopeProjectPath?: string,
 ): Promise<ToolResult> {
   const raw = Array.isArray(args.paths) ? args.paths : [args.paths];
   const paths = raw
     .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
     .map((p) => p.trim());
   if (!paths.length) return errorResult("paths 不能为空(本地文件绝对路径,或相对项目根的路径)");
-  const resolved = resolveBrowserId(args.browserId);
+  const resolved = resolveBrowserId(args.browserId, scopeProjectPath ?? projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
   }
@@ -1173,26 +1255,26 @@ export async function browserScript(
             `script 内 navigate 仅允许 localhost/本地文件/已信任域名(${url} 未信任)。请单独调用 browser_navigate 获取该域名的首次访问审批,再重跑 script。`,
           );
         }
-        return browserNavigate({ url, browserId }, projectPath);
+        return browserNavigate({ url, browserId }, projectPath, { sessionId: ctx?.sessionId });
       }
       case "click":
-        return browserClick({ ...step, browserId });
+        return browserClick({ ...step, browserId }, projectPath);
       case "type":
-        return browserType({ ...step, browserId });
+        return browserType({ ...step, browserId }, projectPath);
       case "keys":
-        return browserKeys({ keys: step.keys, browserId });
+        return browserKeys({ keys: step.keys, browserId }, projectPath);
       case "scroll":
-        return browserScroll({ ...step, browserId });
+        return browserScroll({ ...step, browserId }, projectPath);
       case "select":
-        return browserSelect({ ...step, browserId });
+        return browserSelect({ ...step, browserId }, projectPath);
       case "wait":
-        return browserWait({ ...step, browserId });
+        return browserWait({ ...step, browserId }, projectPath);
       case "find":
-        return browserFind({ ...step, browserId });
+        return browserFind({ ...step, browserId }, projectPath);
       case "evaluate":
-        return browserEvaluate({ script: step.script, browserId });
+        return browserEvaluate({ script: step.script, browserId }, projectPath);
       case "snapshot":
-        return browserSnapshot({ browserId });
+        return browserSnapshot({ browserId }, projectPath);
     }
   };
 
@@ -1235,6 +1317,7 @@ export async function browserScript(
     const shot = await browserScreenshot(
       { browserId },
       ctx ?? { toolCallId: randomUUID() },
+      projectPath,
     );
     image = shot.content.find((b): b is ImageBlock => b.type === "image");
     const shotText = shot.content.find((b): b is TextBlock => b.type === "text")?.text;
