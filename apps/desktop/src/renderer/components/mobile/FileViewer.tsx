@@ -89,25 +89,10 @@ export function FileViewerOverlay({
   onClose: () => void;
   onNavigate?: (entry: { name: string; path: string }) => void;
 }) {
-  const { t } = useI18n();
   useMobileBackHandler(true, onClose);
   return (
     <div className="pt-safe fixed inset-0 z-50 flex flex-col bg-surface">
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
-        <button
-          type="button"
-          onClick={onClose}
-          className="flex h-10 shrink-0 items-center gap-0.5 rounded-xl px-2 text-sm text-content-muted active:bg-surface-hover"
-        >
-          <IconChevronLeft size={19} />
-          <span>{t("layout.mobile.back")}</span>
-        </button>
-        <div className="min-w-0 flex-1 truncate px-1 text-center font-mono text-xs font-medium text-content">
-          {name}
-        </div>
-        <span className="w-14 shrink-0" />
-      </div>
-      <FileViewerContent name={name} path={path} onNavigate={onNavigate} />
+      <FileViewerContent name={name} path={path} onClose={onClose} onNavigate={onNavigate} />
     </div>
   );
 }
@@ -115,10 +100,12 @@ export function FileViewerOverlay({
 export function FileViewerContent({
   name,
   path,
+  onClose,
   onNavigate,
 }: {
   name: string;
   path: string;
+  onClose?: () => void;
   onNavigate?: (entry: { name: string; path: string }) => void;
 }) {
   const { t } = useI18n();
@@ -233,6 +220,52 @@ export function FileViewerContent({
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const lastTapRef = useRef<number>(0);
 
+  const renderUnifiedHeader = (showActions: boolean) =>
+    onClose ? (
+      <div className="flex h-[38px] shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={t("layout.mobile.back")}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
+        >
+          <IconChevronLeft size={17} />
+        </button>
+        <div className="min-w-0 flex-1 truncate font-mono text-[12px] font-semibold text-content">
+          {name}
+          {showActions && content !== null && (
+            <span className="ml-1.5 text-[10.5px] font-normal text-content-subtle">
+              · {rawLines.length} L
+            </span>
+          )}
+        </div>
+        {showActions && (
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setWrap((w) => !w)}
+              className={cn(
+                "h-6 rounded-md border px-2 text-[10.5px] font-medium active:bg-surface-hover",
+                wrap
+                  ? "border-accent/50 bg-accent/10 text-accent"
+                  : "border-edge bg-surface text-content-muted",
+              )}
+            >
+              {wrap ? t("layout.mobile.filesWrapOn") : t("layout.mobile.filesWrapOff")}
+            </button>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="flex h-6 items-center gap-1 rounded-md border border-edge bg-surface px-2 text-[10.5px] font-medium text-content-muted active:bg-surface-hover"
+            >
+              {copied ? <IconCheck size={11} className="text-success" /> : <IconCopy size={11} />}
+              {copied ? t("layout.mobile.filesCopied") : t("layout.mobile.filesCopyCode")}
+            </button>
+          </div>
+        )}
+      </div>
+    ) : null;
+
   if (imageUrl) {
     const gallery = siblings != null && siblings.length > 1 ? siblings : null;
     const idx = gallery
@@ -248,96 +281,105 @@ export function FileViewerContent({
     const prevLabel = t("ide.editor.imagePrev");
     const nextLabel = t("ide.editor.imageNext");
     return (
-      <div
-        className="pb-safe relative flex min-h-0 flex-1 items-center justify-center overflow-auto bg-black/35 p-4"
-        onTouchStart={
-          !zoomed && gallery && idx >= 0
-            ? (e) => {
-                if (e.touches.length !== 1) return;
-                const touch = e.touches[0];
-                touchStart.current = { x: touch.clientX, y: touch.clientY };
-              }
-            : undefined
-        }
-        onTouchEnd={
-          !zoomed && gallery && idx >= 0
-            ? (e) => {
-                const start = touchStart.current;
-                touchStart.current = null;
-                if (!start || e.changedTouches.length !== 1) return;
-                const touch = e.changedTouches[0];
-                const dx = touch.clientX - start.x;
-                const dy = touch.clientY - start.y;
-                if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 2) return;
-                step(dx < 0 ? 1 : -1);
-              }
-            : undefined
-        }
-        onClick={() => {
-          const now = Date.now();
-          if (now - lastTapRef.current < 300) {
-            setZoomed((z) => !z);
-            lastTapRef.current = 0;
-          } else {
-            lastTapRef.current = now;
+      <div className="flex min-h-0 flex-1 flex-col">
+        {renderUnifiedHeader(false)}
+        <div
+          className="pb-safe relative flex min-h-0 flex-1 items-center justify-center overflow-auto bg-black/35 p-4"
+          onTouchStart={
+            !zoomed && gallery && idx >= 0
+              ? (e) => {
+                  if (e.touches.length !== 1) return;
+                  const touch = e.touches[0];
+                  touchStart.current = { x: touch.clientX, y: touch.clientY };
+                }
+              : undefined
           }
-        }}
-      >
-        <img
-          src={imageUrl}
-          alt={name}
-          className={cn(
-            "transition-transform duration-150",
-            zoomed ? "max-w-none scale-[2] cursor-zoom-out" : "max-h-full max-w-full object-contain",
+          onTouchEnd={
+            !zoomed && gallery && idx >= 0
+              ? (e) => {
+                  const start = touchStart.current;
+                  touchStart.current = null;
+                  if (!start || e.changedTouches.length !== 1) return;
+                  const touch = e.changedTouches[0];
+                  const dx = touch.clientX - start.x;
+                  const dy = touch.clientY - start.y;
+                  if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 2) return;
+                  step(dx < 0 ? 1 : -1);
+                }
+              : undefined
+          }
+          onClick={() => {
+            const now = Date.now();
+            if (now - lastTapRef.current < 300) {
+              setZoomed((z) => !z);
+              lastTapRef.current = 0;
+            } else {
+              lastTapRef.current = now;
+            }
+          }}
+        >
+          <img
+            src={imageUrl}
+            alt={name}
+            className={cn(
+              "transition-transform duration-150",
+              zoomed ? "max-w-none scale-[2] cursor-zoom-out" : "max-h-full max-w-full object-contain",
+            )}
+          />
+          {gallery && idx >= 0 && !zoomed && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  step(-1);
+                }}
+                disabled={idx <= 0}
+                aria-label={prevLabel}
+                className="absolute left-2 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-surface-muted/90 text-content-muted shadow-lg backdrop-blur active:bg-surface-hover disabled:pointer-events-none disabled:opacity-30"
+              >
+                <IconChevronLeft size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  step(1);
+                }}
+                disabled={idx >= gallery.length - 1}
+                aria-label={nextLabel}
+                className="absolute right-2 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-surface-muted/90 text-content-muted shadow-lg backdrop-blur active:bg-surface-hover disabled:pointer-events-none disabled:opacity-30"
+              >
+                <IconChevronRight size={18} />
+              </button>
+              <span className="pointer-events-none absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full border border-edge bg-surface-muted/90 px-3 py-1 text-xs font-medium tabular-nums text-content-muted shadow-lg backdrop-blur">
+                {idx + 1} / {gallery.length}
+              </span>
+            </>
           )}
-        />
-        {gallery && idx >= 0 && !zoomed && (
-          <>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                step(-1);
-              }}
-              disabled={idx <= 0}
-              aria-label={prevLabel}
-              className="absolute left-2 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-surface-muted/90 text-content-muted shadow-lg backdrop-blur active:bg-surface-hover disabled:pointer-events-none disabled:opacity-30"
-            >
-              <IconChevronLeft size={18} />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                step(1);
-              }}
-              disabled={idx >= gallery.length - 1}
-              aria-label={nextLabel}
-              className="absolute right-2 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-surface-muted/90 text-content-muted shadow-lg backdrop-blur active:bg-surface-hover disabled:pointer-events-none disabled:opacity-30"
-            >
-              <IconChevronRight size={18} />
-            </button>
-            <span className="pointer-events-none absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full border border-edge bg-surface-muted/90 px-3 py-1 text-xs font-medium tabular-nums text-content-muted shadow-lg backdrop-blur">
-              {idx + 1} / {gallery.length}
-            </span>
-          </>
-        )}
+        </div>
       </div>
     );
   }
 
   if (failed) {
     return (
-      <div className="flex flex-1 items-center justify-center gap-1.5 text-sm text-content-subtle">
-        <IconPhoto size={16} /> {t("ide.viewer.cannotPreview")}
+      <div className="flex min-h-0 flex-1 flex-col">
+        {renderUnifiedHeader(false)}
+        <div className="flex flex-1 items-center justify-center gap-1.5 text-sm text-content-subtle">
+          <IconPhoto size={16} /> {t("ide.viewer.cannotPreview")}
+        </div>
       </div>
     );
   }
 
   if (content === null) {
     return (
-      <div className="flex flex-1 items-center justify-center text-content-subtle">
-        <IconLoader2 size={18} className="animate-spin" />
+      <div className="flex min-h-0 flex-1 flex-col">
+        {renderUnifiedHeader(false)}
+        <div className="flex flex-1 items-center justify-center text-content-subtle">
+          <IconLoader2 size={18} className="animate-spin" />
+        </div>
       </div>
     );
   }
@@ -350,16 +392,17 @@ export function FileViewerContent({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {/* Compact code toolbar (wrap + copy) when viewing source */}
-      {showSource && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge/60 bg-surface-muted/50 px-3 py-1 text-[11px] text-content-subtle">
+      {renderUnifiedHeader(showSource)}
+      {/* Compact fallback toolbar only when embedded without an integrated header */}
+      {!onClose && showSource && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge/60 bg-surface-muted/50 px-2.5 py-1 text-[11px] text-content-subtle">
           <span className="font-mono uppercase">{lang} · {rawLines.length} L</span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => setWrap((w) => !w)}
               className={cn(
-                "rounded-md border px-2 py-1 text-[11px] font-medium active:bg-surface-hover",
+                "rounded-md border px-2 py-0.5 text-[10.5px] font-medium active:bg-surface-hover",
                 wrap
                   ? "border-accent/50 bg-accent/10 text-accent"
                   : "border-edge bg-surface text-content-muted",
@@ -370,9 +413,9 @@ export function FileViewerContent({
             <button
               type="button"
               onClick={handleCopy}
-              className="flex items-center gap-1 rounded-md border border-edge bg-surface px-2 py-1 text-[11px] font-medium text-content-muted active:bg-surface-hover"
+              className="flex items-center gap-1 rounded-md border border-edge bg-surface px-2 py-0.5 text-[10.5px] font-medium text-content-muted active:bg-surface-hover"
             >
-              {copied ? <IconCheck size={12} className="text-success" /> : <IconCopy size={12} />}
+              {copied ? <IconCheck size={11} className="text-success" /> : <IconCopy size={11} />}
               {copied ? t("layout.mobile.filesCopied") : t("layout.mobile.filesCopyCode")}
             </button>
           </div>
@@ -381,13 +424,13 @@ export function FileViewerContent({
 
       <div className="relative min-h-0 flex-1">
         {isMd && !sourceView ? (
-          <div ref={scrollRef} className="pb-safe-6 absolute inset-0 overflow-auto px-3.5 py-3">
+          <div ref={scrollRef} className="pb-safe-6 absolute inset-0 overflow-auto px-3 py-2.5">
             <Markdown baseDir={dirname(path)}>{content}</Markdown>
           </div>
         ) : (
           <div
             ref={scrollRef}
-            className="pb-safe-6 absolute inset-0 overflow-auto bg-surface py-2 font-mono text-[12px] leading-[1.6]"
+            className="pb-safe-6 absolute inset-0 overflow-auto bg-surface py-1.5 font-mono text-[11.5px] leading-[1.52]"
           >
             {rawLines.map((lineText, idx) => {
               const lineTokens = tokens?.[idx];
@@ -399,10 +442,10 @@ export function FileViewerContent({
                     wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
                   )}
                 >
-                  <span className="sticky left-0 z-[1] w-11 shrink-0 select-none bg-surface pr-3 text-right tabular-nums text-content-subtle/60">
+                  <span className="sticky left-0 z-[1] w-7 shrink-0 select-none bg-surface pr-1.5 text-right text-[10px] tabular-nums text-content-subtle/60">
                     {idx + 1}
                   </span>
-                  <span className="min-w-0 flex-1 pr-3 text-content">
+                  <span className="min-w-0 flex-1 pr-2 text-content">
                     {lineTokens ? (
                       lineTokens.length > 0 ? (
                         lineTokens.map((tok, ti) => (

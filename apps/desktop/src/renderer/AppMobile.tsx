@@ -1,17 +1,15 @@
 /**
  * AppMobile — the touch-first phone/web shell sharing the desktop's store and
- * message pipeline, wrapped in a mobile-native single-column layout.
+ * message pipeline, wrapped in a space-maximized single-column layout.
  *
  * Key architectural pillars:
  *  - Pairing gate runs before store hydration / SSE open.
  *  - `useMobileViewport()` keeps the root locked to `window.visualViewport`
- *    across iOS Safari and Android Chrome, exposing `keyboardOpen` so the
- *    bottom navigation bar yields immediately while typing.
- *  - Single unified 48px top bar (no duplicate sub-headers in Files/Git) with
- *    two-line compact context, quick new-session button, pending-action badge,
- *    and live connection status indicator + reconnect banner.
- *  - Lightweight bottom tab bar (Chat / Files / Git) with safe-area padding;
- *    auto-hides when the software keyboard or a fullscreen viewer is active.
+ *    across iOS Safari and Android Chrome, exposing `keyboardOpen`.
+ *  - Single unified 40px top bar integrates the segmented view switcher
+ *    (Chat / Files / Git — active tab shows label+icon, inactive tabs collapse
+ *    to icon-only), eliminating the 48px+safe bottom tab bar to reclaim
+ *    56px–82px of vertical viewport height.
  *  - Left-edge swipe gesture to open the session drawer and browser History
  *    back-stack integration (`useMobileBackHandler`) so hardware/swipe Back
  *    dismisses overlays cleanly instead of leaving the app.
@@ -273,7 +271,7 @@ function MobileShell() {
 
   const showConnBanner =
     conn.state === "reconnecting" || conn.state === "offline" || conn.state === "connecting";
-  const showBottomNav = !keyboardOpen && !mobileViewer;
+  const contextLabel = worktree ? worktree.name : activeProject?.name ?? null;
 
   return (
     <div
@@ -281,62 +279,88 @@ function MobileShell() {
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
     >
-      {/* Unified 48px top bar — single header across Chat / Files / Git so
-          Files & Git screens no longer stack a duplicate 40px header below it. */}
-      <header className="flex h-12 shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
+      {/* Unified 40px top bar — hosts drawer trigger, single-line context pill,
+          segmented Chat/Files/Git pill (replacing the bottom tab bar), quick
+          new-session button, and settings/connection dot. */}
+      <header className="flex h-10 shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
         <button
           type="button"
           aria-label={t("layout.mobile.openDrawer")}
           onClick={() => setDrawerOpen(true)}
-          className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-content-muted active:bg-surface-hover"
+          className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
         >
-          <IconMenu2 size={20} />
+          <IconMenu2 size={18} />
           {(totalPendingCount > 0 || otherRunningCount > 0) && (
             <span
               className={cn(
-                "absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-surface-muted",
+                "absolute right-1 top-1 h-1.5 w-1.5 rounded-full ring-2 ring-surface-muted",
                 totalPendingCount > 0 ? "bg-warning" : "bg-accent",
               )}
             />
           )}
         </button>
 
-        {/* Center title + compact project/worktree subtitle. Tapping opens the drawer. */}
+        {/* Single-line compact context trigger (title + inline project/worktree badge). */}
         <button
           type="button"
           onClick={() => setDrawerOpen(true)}
-          className="flex min-w-0 flex-1 flex-col items-start justify-center rounded-lg px-1.5 py-0.5 text-left active:bg-surface-hover/60"
+          className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1 text-left active:bg-surface-hover/60"
         >
-          <div className="flex w-full min-w-0 items-center gap-1.5">
-            {running && (
-              <SpinnerIcon size={13} className="shrink-0 animate-spin text-accent" />
-            )}
-            <span className="min-w-0 truncate text-[14px] font-semibold leading-tight text-content">
-              {view === "files"
-                ? t("layout.nav.files")
-                : view === "git"
-                  ? t("layout.nav.git")
-                  : title}
-            </span>
-          </div>
-          {activeProject && (
-            <div className="mt-0.5 flex w-full min-w-0 items-center gap-1.5 text-[11px] leading-none text-content-subtle">
-              <span className="flex min-w-0 items-center gap-1 truncate">
-                <IconFolder size={11} className="shrink-0" />
-                <span className="truncate">{activeProject.name}</span>
-              </span>
-              {worktree && (
-                <span
-                  title={worktree.path}
-                  className="flex shrink-0 items-center gap-0.5 text-accent/85"
-                >
-                  <IconGitFork size={11} className="shrink-0" />
-                  <span className="max-w-[6.5rem] truncate">{worktree.name}</span>
-                </span>
+          {running && (
+            <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
+          )}
+          <span className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-none text-content">
+            {title}
+          </span>
+          {contextLabel && (
+            <span
+              title={worktree ? worktree.path : activeProject?.path}
+              className={cn(
+                "hidden max-w-[68px] shrink-0 items-center gap-0.5 truncate rounded px-1 py-0.5 text-[10px] font-medium leading-none min-[360px]:inline-flex",
+                worktree
+                  ? "bg-accent/12 text-accent"
+                  : "bg-surface-hover/80 text-content-subtle",
               )}
-            </div>
+            >
+              {worktree && <IconGitFork size={9} className="shrink-0" />}
+              <span className="truncate">{contextLabel}</span>
+            </span>
           )}
         </button>
+
+        {/* Segmented pill view switcher — active tab shows icon + short label;
+            inactive tabs collapse to icon-only to save horizontal space. */}
+        <nav
+          aria-label="Primary navigation"
+          className="flex shrink-0 items-center gap-0.5 rounded-lg border border-edge/80 bg-surface-card-well p-0.5"
+        >
+          {BOTTOM_TABS.map(({ id, labelKey, icon: NavIcon }) => {
+            const active = view === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-label={t(labelKey)}
+                aria-current={active ? "page" : undefined}
+                onClick={() => setView(id)}
+                className={cn(
+                  "relative flex h-6 items-center justify-center gap-1 rounded-md text-[11px] font-semibold transition-colors active:opacity-80",
+                  active
+                    ? "bg-surface px-2 text-accent-strong shadow-sm"
+                    : "px-1.5 text-content-subtle",
+                )}
+              >
+                <NavIcon size={14} stroke={active ? 2.1 : 1.75} className="shrink-0" />
+                {active && <span className="leading-none">{t(labelKey)}</span>}
+                {id === "chat" && totalPendingCount > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-warning px-1 text-[9px] font-bold leading-none text-surface">
+                    {totalPendingCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
 
         {/* Quick new-session action on the chat screen (one tap, no drawer detour). */}
         {view === "chat" && newSessionProjectId && (
@@ -344,9 +368,9 @@ function MobileShell() {
             type="button"
             aria-label={t("layout.newSession")}
             onClick={handleQuickNewSession}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-content-muted active:bg-surface-hover"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
           >
-            <IconPlus size={19} />
+            <IconPlus size={17} />
           </button>
         )}
 
@@ -354,13 +378,13 @@ function MobileShell() {
           type="button"
           aria-label={t("layout.settings")}
           onClick={() => setSettingsOpen(true)}
-          className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-content-muted active:bg-surface-hover"
+          className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
         >
-          <IconSettings size={18} />
+          <IconSettings size={16} />
           <span
             aria-hidden
             className={cn(
-              "absolute bottom-2 right-2 h-1.5 w-1.5 rounded-full",
+              "absolute bottom-1.5 right-1.5 h-1.5 w-1.5 rounded-full",
               conn.state === "connected"
                 ? "bg-success"
                 : conn.state === "offline"
@@ -375,7 +399,7 @@ function MobileShell() {
       {showConnBanner && (
         <div
           className={cn(
-            "flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-xs",
+            "flex shrink-0 items-center justify-between gap-2 border-b px-2.5 py-1 text-[11px]",
             conn.state === "offline"
               ? "border-danger/25 bg-danger/10 text-danger"
               : "border-warning/25 bg-warning/10 text-warning",
@@ -383,9 +407,9 @@ function MobileShell() {
         >
           <div className="flex min-w-0 items-center gap-1.5">
             {conn.state === "offline" ? (
-              <IconAlertCircle size={14} className="shrink-0" />
+              <IconAlertCircle size={13} className="shrink-0" />
             ) : (
-              <SpinnerIcon size={13} className="shrink-0 animate-spin" />
+              <SpinnerIcon size={12} className="shrink-0 animate-spin" />
             )}
             <span className="truncate font-medium">
               {conn.state === "offline"
@@ -398,9 +422,9 @@ function MobileShell() {
           <button
             type="button"
             onClick={reconnectMobileSse}
-            className="flex h-7 shrink-0 items-center gap-1 rounded-lg border border-current/25 bg-surface/60 px-2.5 text-[11px] font-medium active:opacity-80"
+            className="flex h-6 shrink-0 items-center gap-1 rounded-md border border-current/25 bg-surface/60 px-2 text-[10.5px] font-medium active:opacity-80"
           >
-            <IconRefresh size={12} />
+            <IconRefresh size={11} />
             {t("layout.mobile.reconnectNow")}
           </button>
         </div>
@@ -436,37 +460,10 @@ function MobileShell() {
         )}
       </div>
 
-      {/* Lightweight bottom tab bar — auto-hides while typing or inside a viewer. */}
-      {showBottomNav && (
-        <nav
-          aria-label="Primary navigation"
-          className="pb-safe flex shrink-0 items-stretch border-t border-edge bg-surface-muted/95 backdrop-blur-sm"
-        >
-          {BOTTOM_TABS.map(({ id, labelKey, icon: NavIcon }) => {
-            const active = view === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setView(id)}
-                className={cn(
-                  "relative flex h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] transition-colors active:bg-surface-hover/60",
-                  active ? "font-semibold text-accent" : "text-content-muted",
-                )}
-              >
-                <span className="relative">
-                  <NavIcon size={19} stroke={active ? 2.1 : 1.7} />
-                  {id === "chat" && totalPendingCount > 0 && (
-                    <span className="absolute -right-1.5 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-warning px-1 text-[9px] font-bold leading-none text-surface">
-                      {totalPendingCount}
-                    </span>
-                  )}
-                </span>
-                <span className="truncate leading-none">{t(labelKey)}</span>
-              </button>
-            );
-          })}
-        </nav>
+      {/* Note: bottom tab bar removed — navigation lives in the 40px top pill.
+          Reserve safe-area bottom padding on non-chat views when keyboard is closed. */}
+      {!keyboardOpen && !mobileViewer && view !== "chat" && (
+        <div className="pb-safe shrink-0 bg-surface" />
       )}
 
       <ModelConfigPrompt />

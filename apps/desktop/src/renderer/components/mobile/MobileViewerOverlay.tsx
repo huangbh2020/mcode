@@ -37,35 +37,42 @@ export function MobileViewerOverlay() {
 
   return (
     <div className="pt-safe fixed inset-0 z-50 flex flex-col bg-surface">
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
-        <button
-          type="button"
-          onClick={close}
-          className="flex h-10 shrink-0 items-center gap-0.5 rounded-xl px-2 text-sm text-content-muted active:bg-surface-hover"
-        >
-          <IconChevronLeft size={19} />
-          <span>{t("layout.mobile.back")}</span>
-        </button>
-        <div
-          className={
-            target.kind === "plan"
-              ? "min-w-0 flex-1 truncate px-1 text-center text-sm font-medium text-content"
-              : "min-w-0 flex-1 truncate px-1 text-center font-mono text-xs font-medium text-content"
-          }
-        >
-          {title}
-        </div>
-        <span className="w-14 shrink-0" />
-      </div>
-
-      {target.kind === "file" && (
-        <FileViewerContent name={target.name} path={target.path} onNavigate={navigateFile} />
-      )}
-      {target.kind === "diff" && <DiffContent path={target.path} before={target.before} />}
-      {target.kind === "plan" && (
-        <div className="pb-safe-6 min-h-0 flex-1 overflow-auto px-3.5 py-3">
-          <Markdown>{target.plan}</Markdown>
-        </div>
+      {target.kind === "file" ? (
+        <FileViewerContent
+          name={target.name}
+          path={target.path}
+          onClose={close}
+          onNavigate={navigateFile}
+        />
+      ) : (
+        <>
+          <div className="flex h-[38px] shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
+            <button
+              type="button"
+              onClick={close}
+              aria-label={t("layout.mobile.back")}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
+            >
+              <IconChevronLeft size={17} />
+            </button>
+            <div
+              className={
+                target.kind === "plan"
+                  ? "min-w-0 flex-1 truncate px-1 text-center text-[13px] font-semibold text-content"
+                  : "min-w-0 flex-1 truncate px-1 text-center font-mono text-[12px] font-semibold text-content"
+              }
+            >
+              {title}
+            </div>
+            <span className="w-7 shrink-0" />
+          </div>
+          {target.kind === "diff" && <DiffContent path={target.path} before={target.before} />}
+          {target.kind === "plan" && (
+            <div className="pb-safe-6 min-h-0 flex-1 overflow-auto px-3 py-2.5">
+              <Markdown>{target.plan}</Markdown>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

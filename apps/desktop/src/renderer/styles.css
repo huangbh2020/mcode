@@ -2420,10 +2420,26 @@ button.chat-ledger-head:hover {
   font-size: 16px;
 }
 
-/* ───────────── Mobile safe-area & dynamic viewport helpers ───────────── */
+/* ───────────── Mobile safe-area, dynamic viewport & space-first density ───────────── */
 .mobile-shell-root {
   height: var(--mobile-vh, 100dvh);
   padding-top: env(safe-area-inset-top, 0px);
+}
+html[data-shell="mobile"] {
+  /* Reclaim the 100px–120px inter-turn gap on phone viewports. */
+  --chat-row-gap-turn-lead: 24px;
+}
+html[data-shell="mobile"][data-chat-density="comfortable"] {
+  --chat-row-gap-assistant: 0.5rem;
+  --chat-row-gap-user: 0.75rem;
+  --chat-block-gap: 0.375rem;
+}
+html[data-shell="mobile"] [data-chat-root],
+html[data-shell="mobile"] [data-chat-root] * {
+  --chat-gutter: 0.625rem;
+}
+html[data-shell="mobile"] [data-chat-root] .composer-card {
+  border-radius: 16px;
 }
 .pt-safe {
   padding-top: env(safe-area-inset-top, 0px);

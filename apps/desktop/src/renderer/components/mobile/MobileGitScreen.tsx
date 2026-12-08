@@ -27,6 +27,7 @@ import type {
   GitCommitInfo,
   GitCommitDetail,
 } from "@contracts/ipc";
+import { basename, dirname } from "@renderer/lib/path.js";
 import {
   IconGitBranch,
   IconRefresh,
@@ -37,19 +38,20 @@ import {
   IconArrowsExchange,
   IconCheck,
   IconSparkles,
-  IconFile,
   IconCopy,
   IconChevronDown,
   IconChevronLeft,
   IconTag,
   IconPlus,
+  IconMinus,
+  IconArrowsMaximize,
 } from "@renderer/lib/icons.js";
 import { copyText } from "@renderer/lib/clipboard.js";
 import { browserUuid } from "@renderer/lib/uuid.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useMobileBackHandler } from "@renderer/hooks/useMobileBackStack.js";
 import { formatRelativeTime } from "@renderer/lib/time.js";
-import { parsePatch, PatchRows } from "./PatchView.js";
+import { parsePatch, PatchRows, type PatchRow } from "./PatchView.js";
 
 /** Compact per-status glyphs for the file-list badges. */
 const STATUS_LABEL: Record<GitStatusCode, string> = {
@@ -117,6 +119,8 @@ export function MobileGitScreen() {
   const genRequestIdRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [diffPath, setDiffPath] = useState<{ path: string; staged: boolean } | null>(null);
+  const [expandedDiffKey, setExpandedDiffKey] = useState<string | null>(null);
+  const [inlineDiffCache, setInlineDiffCache] = useState<Record<string, PatchRow[] | null>>({});
   // Branch-switcher bottom sheet (opened by tapping the branch in the status
   // bar). The heavy lifting (list / search / checkout / create) lives in
   // BranchSheet; the parent only refreshes after a successful switch.
@@ -153,6 +157,7 @@ export function MobileGitScreen() {
     try {
       const res = await api.git.status({ repoPath });
       setStatus(res.status);
+      setInlineDiffCache({});
     } catch (err) {
       setError((err as Error).message);
     }
@@ -367,110 +372,114 @@ export function MobileGitScreen() {
     setGenLoading(false);
   };
 
+  const toggleInlineDiff = (filePath: string, stagedFlag: boolean) => {
+    const key = `${stagedFlag ? "s" : "u"}:${filePath}`;
+    if (expandedDiffKey === key) {
+      setExpandedDiffKey(null);
+      return;
+    }
+    setExpandedDiffKey(key);
+    if (!repoPath || inlineDiffCache[key] !== undefined) return;
+    void api.git
+      .diff({ repoPath, filePath, staged: stagedFlag })
+      .then((res) => {
+        setInlineDiffCache((prev) => ({ ...prev, [key]: parsePatch(res.patch) }));
+      })
+      .catch(() => {
+        setInlineDiffCache((prev) => ({ ...prev, [key]: [] }));
+      });
+  };
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-surface">
       {!envPath ? (
-        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-content-subtle">
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-xs text-content-subtle">
           {t("layout.mobile.filesNoProject")}
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col px-3 py-2">
+        <div className="flex min-h-0 flex-1 flex-col">
           {/* Repo selector (only when multiple git repos live under this workspace) */}
           {repos.length > 1 && (
-            <select
-              value={repoPath ?? ""}
-              onChange={(e) => setRepoPath(e.target.value)}
-              className="mb-2 h-10 w-full rounded-xl border border-input-edge bg-surface px-3 text-sm text-content outline-none"
-            >
-              {repos.map((r) => (
-                <option key={r.path} value={r.path}>
-                  {r.name}
-                </option>
-              ))}
-            </select>
+            <div className="shrink-0 border-b border-edge/70 px-2 py-1">
+              <select
+                value={repoPath ?? ""}
+                onChange={(e) => setRepoPath(e.target.value)}
+                className="h-7 w-full rounded-lg border border-input-edge bg-surface-card px-2 text-xs text-content outline-none"
+              >
+                {repos.map((r) => (
+                  <option key={r.path} value={r.path}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
 
-          {/* Two-row branch header: Row 1 = branch chip + ahead/behind + refresh;
-              Row 2 = three equal-width remote action buttons so nothing cramps on 375px. */}
+          {/* Single-row 38px branch cockpit: [branch ▾ ↑↓] [Pull] [Push] [Sync] [Refresh] */}
           {status && (
-            <div className="mb-2.5 flex shrink-0 flex-col gap-1.5">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setBranchSheetOpen(true)}
-                  disabled={!!busy || !repoPath}
-                  title={t("ide.git.switchBranch")}
-                  className="flex h-9 min-w-0 flex-1 items-center gap-1.5 rounded-xl border border-edge bg-surface-muted/60 px-2.5 text-left active:bg-surface-hover disabled:opacity-50"
-                >
-                  <IconGitBranch size={15} className="shrink-0 text-accent" />
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs font-medium text-content">
-                    {status.branch || t("ide.git.noBranches")}
+            <div className="flex h-[38px] shrink-0 items-center gap-1 border-b border-edge/80 bg-surface px-2">
+              <button
+                type="button"
+                onClick={() => setBranchSheetOpen(true)}
+                disabled={!!busy || !repoPath}
+                title={t("ide.git.switchBranch")}
+                className="flex h-7 min-w-0 flex-1 items-center gap-1 rounded-lg border border-edge bg-surface-card px-2 text-left active:bg-surface-hover disabled:opacity-50"
+              >
+                <IconGitBranch size={13} className="shrink-0 text-accent" />
+                <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] font-semibold text-content">
+                  {status.branch || t("ide.git.noBranches")}
+                </span>
+                {status.ahead > 0 && (
+                  <span className="flex shrink-0 items-center text-[10px] font-semibold tabular-nums text-accent">
+                    ↑{status.ahead}
                   </span>
-                  {status.ahead > 0 && (
-                    <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-accent">
-                      <IconArrowUp size={11} />
-                      {status.ahead}
-                    </span>
-                  )}
-                  {status.behind > 0 && (
-                    <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-warning">
-                      <IconArrowDown size={11} />
-                      {status.behind}
-                    </span>
-                  )}
-                  <IconChevronDown size={14} className="shrink-0 text-content-subtle" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void refresh()}
-                  disabled={!!busy}
-                  aria-label={t("ide.git.refreshStatus")}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-edge bg-surface-muted/60 text-content-muted active:bg-surface-hover disabled:opacity-50"
-                >
-                  <IconRefresh size={16} />
-                </button>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void pull()}
-                  disabled={!!busy || !repoPath}
-                  className="flex h-9 items-center justify-center gap-1 rounded-xl border border-edge bg-surface px-2 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-50"
-                >
-                  {busy === "pull" ? (
-                    <IconLoader2 size={13} className="animate-spin" />
-                  ) : (
-                    <IconArrowDown size={13} />
-                  )}
-                  {t("layout.mobile.gitPull")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void push()}
-                  disabled={!!busy || !repoPath}
-                  className="flex h-9 items-center justify-center gap-1 rounded-xl border border-edge bg-surface px-2 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-50"
-                >
-                  {busy === "push" ? (
-                    <IconLoader2 size={13} className="animate-spin" />
-                  ) : (
-                    <IconArrowUp size={13} />
-                  )}
-                  {t("layout.mobile.gitPush")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void sync()}
-                  disabled={!!busy || !repoPath}
-                  className="flex h-9 items-center justify-center gap-1 rounded-xl border border-edge bg-surface px-2 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-50"
-                >
-                  {busy === "sync" ? (
-                    <IconLoader2 size={13} className="animate-spin" />
-                  ) : (
-                    <IconArrowsExchange size={13} />
-                  )}
-                  {t("layout.mobile.gitSync")}
-                </button>
-              </div>
+                )}
+                {status.behind > 0 && (
+                  <span className="flex shrink-0 items-center text-[10px] font-semibold tabular-nums text-warning">
+                    ↓{status.behind}
+                  </span>
+                )}
+                <IconChevronDown size={12} className="shrink-0 text-content-subtle" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void pull()}
+                disabled={!!busy || !repoPath}
+                title={t("layout.mobile.gitPull")}
+                aria-label={t("layout.mobile.gitPull")}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-edge bg-surface-card text-content-muted active:bg-surface-hover disabled:opacity-50"
+              >
+                {busy === "pull" ? <IconLoader2 size={12} className="animate-spin" /> : <IconArrowDown size={13} />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void push()}
+                disabled={!!busy || !repoPath}
+                title={t("layout.mobile.gitPush")}
+                aria-label={t("layout.mobile.gitPush")}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-edge bg-surface-card text-content-muted active:bg-surface-hover disabled:opacity-50"
+              >
+                {busy === "push" ? <IconLoader2 size={12} className="animate-spin" /> : <IconArrowUp size={13} />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void sync()}
+                disabled={!!busy || !repoPath}
+                className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent/14 px-2 text-[11px] font-semibold text-accent active:opacity-80 disabled:opacity-50"
+              >
+                {busy === "sync" ? <IconLoader2 size={12} className="animate-spin" /> : <IconArrowsExchange size={12} />}
+                <span>{t("layout.mobile.gitSync")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void refresh()}
+                disabled={!!busy}
+                aria-label={t("ide.git.refreshStatus")}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover disabled:opacity-50"
+              >
+                <IconRefresh size={13} />
+              </button>
             </div>
           )}
 
@@ -479,72 +488,71 @@ export function MobileGitScreen() {
               <IconLoader2 size={18} className="animate-spin" />
             </div>
           ) : repos.length === 0 ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-content-subtle">
+            <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs text-content-subtle">
               {t("layout.mobile.gitNoRepo")}
             </div>
           ) : (
             <>
-              {/* Segmented control: Unstaged / Staged / History */}
-              <div className="mb-2 flex shrink-0 gap-1 rounded-xl bg-surface-muted p-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setTab("changes")}
-                  className={cn(
-                    "h-9 flex-1 rounded-lg px-2 font-medium",
-                    tab === "changes" ? "bg-surface text-content shadow-sm" : "text-content-muted",
-                  )}
-                >
-                  {t("layout.mobile.gitUnstaged")} {unstaged.length > 0 ? `(${unstaged.length})` : ""}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab("staged")}
-                  className={cn(
-                    "h-9 flex-1 rounded-lg px-2 font-medium",
-                    tab === "staged" ? "bg-surface text-content shadow-sm" : "text-content-muted",
-                  )}
-                >
-                  {t("layout.mobile.gitStaged")} {staged.length > 0 ? `(${staged.length})` : ""}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab("history")}
-                  className={cn(
-                    "h-9 flex-1 rounded-lg px-2 font-medium",
-                    tab === "history" ? "bg-surface text-content shadow-sm" : "text-content-muted",
-                  )}
-                >
-                  {t("layout.mobile.gitTabHistory")}
-                </button>
-              </div>
+              {/* Merged 34px segmented tabs + inline bulk stage/unstage */}
+              <div className="flex h-[34px] shrink-0 items-center justify-between gap-2 border-b border-edge/70 bg-surface-muted/45 px-2">
+                <div className="flex items-center gap-1 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setTab("changes")}
+                    className={cn(
+                      "h-6 rounded-md px-2 font-semibold transition-colors",
+                      tab === "changes" ? "bg-surface text-content shadow-xs" : "text-content-subtle",
+                    )}
+                  >
+                    {t("layout.mobile.gitTabChanges")}{" "}
+                    {unstaged.length > 0 && <span className="tabular-nums">{unstaged.length}</span>}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab("staged")}
+                    className={cn(
+                      "h-6 rounded-md px-2 font-semibold transition-colors",
+                      tab === "staged" ? "bg-surface text-content shadow-xs" : "text-content-subtle",
+                    )}
+                  >
+                    {t("layout.mobile.gitStaged")}{" "}
+                    {staged.length > 0 && <span className="tabular-nums">{staged.length}</span>}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab("history")}
+                    className={cn(
+                      "h-6 rounded-md px-2 font-semibold transition-colors",
+                      tab === "history" ? "bg-surface text-content shadow-xs" : "text-content-subtle",
+                    )}
+                  >
+                    {t("layout.mobile.gitTabHistory")}
+                  </button>
+                </div>
 
-              {/* Bulk stage / unstage action bar */}
-              {tab === "changes" && unstaged.length > 0 && (
-                <div className="mb-1 flex shrink-0 items-center justify-end">
+                {tab === "changes" && unstaged.length > 0 && (
                   <button
                     type="button"
                     onClick={stageAll}
                     disabled={!!busy}
-                    className="rounded-lg px-2.5 py-1 text-xs font-medium text-accent active:bg-surface-hover disabled:opacity-40"
+                    className="h-6 shrink-0 rounded-md bg-accent/12 px-2 text-[10.5px] font-semibold text-accent active:opacity-80 disabled:opacity-40"
                   >
-                    {t("layout.mobile.gitStageAll")} ({unstaged.length})
+                    {t("layout.mobile.gitStageAll")}
                   </button>
-                </div>
-              )}
-              {tab === "staged" && staged.length > 0 && (
-                <div className="mb-1 flex shrink-0 items-center justify-end">
+                )}
+                {tab === "staged" && staged.length > 0 && (
                   <button
                     type="button"
                     onClick={unstageAll}
                     disabled={!!busy}
-                    className="rounded-lg px-2.5 py-1 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-40"
+                    className="h-6 shrink-0 rounded-md bg-surface-hover px-2 text-[10.5px] font-semibold text-content-muted active:opacity-80 disabled:opacity-40"
                   >
-                    {t("layout.mobile.gitUnstageAll")} ({staged.length})
+                    {t("layout.mobile.gitUnstageAll")}
                   </button>
-                </div>
-              )}
+                )}
+              </div>
 
-              {/* Body: file list or commit history */}
+              {/* Body: dense file list with inline diff preview, or commit history */}
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
                 {tab === "history" ? (
                   historyLoading ? (
@@ -552,7 +560,7 @@ export function MobileGitScreen() {
                       <IconLoader2 size={18} className="animate-spin" />
                     </div>
                   ) : commits.length === 0 ? (
-                    <div className="p-8 text-center text-sm text-content-subtle">
+                    <div className="p-6 text-center text-xs text-content-subtle">
                       {t("layout.mobile.gitNoHistory")}
                     </div>
                   ) : (
@@ -560,44 +568,44 @@ export function MobileGitScreen() {
                       const isOpen = expandedCommit === c.hash;
                       const detail = commitDetails[c.hash];
                       return (
-                        <div key={c.hash} className="border-b border-edge/60 py-2">
+                        <div key={c.hash} className="border-b border-edge/45 px-2 py-1.5">
                           <button
                             type="button"
                             onClick={() => toggleCommitDetail(c.hash)}
-                            className="flex w-full items-start gap-2 rounded-lg px-1 py-1 text-left active:bg-surface-hover"
+                            className="flex w-full items-center gap-1.5 rounded-lg py-0.5 text-left active:bg-surface-hover"
                           >
-                            <span className="mt-0.5 shrink-0 rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10.5px] text-accent">
+                            <span className="shrink-0 rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-accent">
                               {c.shortHash}
                             </span>
                             <span className="min-w-0 flex-1">
-                              <span className="block truncate text-[13px] font-medium text-content">
+                              <span className="block truncate text-[12.5px] font-medium leading-tight text-content">
                                 {c.subject}
                               </span>
-                              <span className="mt-0.5 block text-[11px] text-content-subtle">
+                              <span className="block text-[10px] leading-tight text-content-subtle">
                                 {c.author} · {formatRelativeTime(Date.parse(c.authoredAt) || Date.now())}
                               </span>
                             </span>
                             <IconChevronDown
-                              size={15}
+                              size={13}
                               className={cn(
-                                "mt-1 shrink-0 text-content-subtle transition-transform",
+                                "shrink-0 text-content-subtle transition-transform",
                                 isOpen && "rotate-180",
                               )}
                             />
                           </button>
                           {isOpen && (
-                            <div className="mt-1.5 rounded-xl bg-surface-muted/50 px-2.5 py-2 text-xs">
+                            <div className="mt-1 rounded-lg bg-surface-card-well px-2 py-1.5 text-[11px]">
                               {detail === undefined ? (
-                                <div className="flex items-center justify-center py-2 text-content-subtle">
-                                  <IconLoader2 size={14} className="animate-spin" />
+                                <div className="flex items-center justify-center py-1.5 text-content-subtle">
+                                  <IconLoader2 size={13} className="animate-spin" />
                                 </div>
                               ) : detail === null || detail.files.length === 0 ? (
-                                <div className="py-1 text-content-subtle">{t("layout.mobile.gitNoHistory")}</div>
+                                <div className="py-0.5 text-content-subtle">{t("layout.mobile.gitNoHistory")}</div>
                               ) : (
-                                <div className="flex flex-col gap-1">
+                                <div className="flex flex-col gap-0.5">
                                   {detail.files.map((df) => (
-                                    <div key={df.path} className="flex items-center gap-2 font-mono text-[11.5px]">
-                                      <span className="w-4 shrink-0 text-center font-bold text-accent">
+                                    <div key={df.path} className="flex items-center gap-1.5 font-mono text-[10.5px]">
+                                      <span className="w-3.5 shrink-0 text-center font-bold text-accent">
                                         {df.status}
                                       </span>
                                       <span className="min-w-0 flex-1 truncate text-content-muted">
@@ -614,95 +622,157 @@ export function MobileGitScreen() {
                     })
                   )
                 ) : list.length === 0 ? (
-                  <div className="p-8 text-center text-sm text-content-subtle">
+                  <div className="p-6 text-center text-xs text-content-subtle">
                     {t("layout.mobile.gitClean")}
                   </div>
                 ) : (
                   list.map((f) => {
-                    const code = tab === "changes" ? f.workingTree : f.index;
+                    const isStagedTab = tab === "staged";
+                    const code = isStagedTab ? f.index : f.workingTree;
+                    const diffKey = `${isStagedTab ? "s" : "u"}:${f.path}`;
+                    const isInlineOpen = expandedDiffKey === diffKey;
+                    const inlineRows = inlineDiffCache[diffKey];
+                    const name = basename(f.path);
+                    const dir = dirname(f.path);
+                    const dirLabel = dir && dir !== "." ? dir : "";
                     return (
-                      <div key={f.path} className="flex min-h-[46px] items-center gap-2 border-b border-edge/60 px-1 py-1.5">
-                        <span
-                          className={cn(
-                            "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold",
-                            STATUS_COLOR[code] ?? "bg-surface-hover text-content-muted",
-                          )}
-                        >
-                          {STATUS_LABEL[code] ?? "?"}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setDiffPath({ path: f.path, staged: tab === "staged" })}
-                          className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[13px] text-content active:opacity-70"
-                          title={f.path}
-                        >
-                          <IconFile size={14} className="shrink-0 text-content-subtle" />
-                          <span className="truncate">{f.path}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => (tab === "changes" ? void stage(f.path) : void unstage(f.path))}
-                          disabled={!!busy}
-                          className="h-9 shrink-0 rounded-xl border border-edge px-3 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-50"
-                        >
-                          {tab === "changes" ? t("layout.mobile.gitStage") : t("layout.mobile.gitUnstage")}
-                        </button>
+                      <div key={f.path} className="border-b border-edge/45">
+                        <div className="flex min-h-[38px] items-center gap-1.5 px-2 py-1">
+                          <span
+                            className={cn(
+                              "flex h-4 w-4 shrink-0 items-center justify-center rounded text-[9.5px] font-bold",
+                              STATUS_COLOR[code] ?? "bg-surface-hover text-content-muted",
+                            )}
+                          >
+                            {STATUS_LABEL[code] ?? "?"}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => toggleInlineDiff(f.path, isStagedTab)}
+                            className="min-w-0 flex-1 text-left active:opacity-70"
+                            title={f.path}
+                          >
+                            <span className="block truncate text-[12.5px] font-medium leading-tight text-content">
+                              {name}
+                            </span>
+                            {dirLabel && (
+                              <span className="block truncate font-mono text-[9.5px] leading-tight text-content-subtle">
+                                {dirLabel}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => (isStagedTab ? void unstage(f.path) : void stage(f.path))}
+                            disabled={!!busy}
+                            aria-label={isStagedTab ? t("layout.mobile.gitUnstage") : t("layout.mobile.gitStage")}
+                            title={isStagedTab ? t("layout.mobile.gitUnstage") : t("layout.mobile.gitStage")}
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-edge bg-surface-card text-content-muted active:bg-surface-hover disabled:opacity-50"
+                          >
+                            {isStagedTab ? <IconMinus size={14} /> : <IconPlus size={14} />}
+                          </button>
+                        </div>
+
+                        {isInlineOpen && (
+                          <div className="border-t border-dashed border-edge/70 bg-surface-card-well px-2 py-1.5">
+                            <div className="mb-1 flex items-center justify-between gap-2">
+                              <span className="truncate font-mono text-[10px] text-content-subtle">
+                                {f.path}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setDiffPath({ path: f.path, staged: isStagedTab })}
+                                className="flex shrink-0 items-center gap-1 rounded bg-surface-card px-1.5 py-0.5 text-[10px] font-semibold text-accent active:opacity-80"
+                              >
+                                <IconArrowsMaximize size={10} />
+                                {t("layout.gitCommit.viewDiff")}
+                              </button>
+                            </div>
+                            {inlineRows === undefined ? (
+                              <div className="flex items-center justify-center py-2 text-content-subtle">
+                                <IconLoader2 size={13} className="animate-spin" />
+                              </div>
+                            ) : inlineRows === null || inlineRows.length === 0 ? (
+                              <div className="py-1 text-[10.5px] text-content-subtle">
+                                {t("layout.mobile.gitClean")}
+                              </div>
+                            ) : (
+                              <div className="max-h-40 overflow-x-auto overflow-y-auto rounded border border-edge/50 bg-surface/60 py-0.5 font-mono text-[10.5px] leading-[1.45]">
+                                {inlineRows.slice(0, 24).map((r, i) =>
+                                  r.kind === "hunk" ? (
+                                    <div key={i} className="bg-surface-muted/70 px-1.5 text-[10px] text-content-subtle">
+                                      {r.label}
+                                    </div>
+                                  ) : (
+                                    <div
+                                      key={i}
+                                      className={cn(
+                                        "whitespace-pre px-1.5",
+                                        r.kind === "del"
+                                          ? "bg-red-500/15 text-red-600 dark:text-red-400"
+                                          : r.kind === "add"
+                                            ? "bg-green-500/15 text-green-600 dark:text-green-400"
+                                            : "text-content-muted",
+                                      )}
+                                    >
+                                      {r.kind === "del" ? "− " : r.kind === "add" ? "+ " : "  "}
+                                      {r.text || "\u00A0"}
+                                    </div>
+                                  ),
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })
                 )}
               </div>
 
-              {/* Commit box — hidden on History tab */}
+              {/* Compact single-row commit dock — hidden on History tab */}
               {tab !== "history" && (
-                <div className="shrink-0 border-t border-edge pt-2">
-                  <textarea
-                    ref={msgRef}
-                    value={message}
-                    onChange={(e) => setMessage(e.target.value)}
-                    placeholder={t("layout.mobile.gitCommitPlaceholder")}
-                    rows={1}
-                    className="mb-2 w-full resize-none overflow-hidden rounded-xl border border-input-edge bg-surface-muted px-3 py-2 text-sm leading-relaxed text-content outline-none focus:border-accent"
-                  />
-                  {commitGenModel && (
-                    <button
-                      type="button"
-                      onClick={() => (genLoading ? stopGenerate() : void generate())}
-                      disabled={!repoPath || staged.length === 0}
-                      className="mb-2 flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-edge px-2 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-40"
-                    >
-                      {genLoading ? (
-                        <>
-                          <IconLoader2 size={14} className="animate-spin" />
-                          {t("ide.git.stopGenerate")}
-                        </>
-                      ) : (
-                        <>
-                          <IconSparkles size={14} />
-                          {t("ide.git.generateHint")}
-                        </>
-                      )}
-                    </button>
-                  )}
+                <div className="shrink-0 border-t border-edge bg-surface px-2 py-1.5">
                   {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
-                  <div className="flex gap-2">
+                  <div className="flex items-end gap-1.5">
+                    {commitGenModel && (
+                      <button
+                        type="button"
+                        onClick={() => (genLoading ? stopGenerate() : void generate())}
+                        disabled={!repoPath || staged.length === 0}
+                        title={genLoading ? t("ide.git.stopGenerate") : t("ide.git.generateHint")}
+                        aria-label={genLoading ? t("ide.git.stopGenerate") : t("ide.git.generateHint")}
+                        className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg border border-edge bg-surface-card text-accent active:bg-surface-hover disabled:opacity-40"
+                      >
+                        {genLoading ? <IconLoader2 size={14} className="animate-spin" /> : <IconSparkles size={14} />}
+                      </button>
+                    )}
+                    <textarea
+                      ref={msgRef}
+                      value={message}
+                      onChange={(e) => setMessage(e.target.value)}
+                      placeholder={t("layout.mobile.gitCommitPlaceholder")}
+                      rows={1}
+                      className="min-h-[30px] min-w-0 flex-1 resize-none overflow-hidden rounded-lg border border-input-edge bg-surface-card px-2.5 py-1 text-sm leading-[20px] text-content outline-none focus:border-accent"
+                    />
                     <button
                       type="button"
                       onClick={() => void commit(false)}
                       disabled={!!busy || staged.length === 0 || !message.trim()}
-                      className="flex h-10 flex-1 items-center justify-center gap-1 rounded-xl border border-edge px-2 text-xs font-medium text-content-muted active:bg-surface-hover disabled:opacity-50"
+                      className="flex h-[30px] shrink-0 items-center justify-center gap-1 rounded-lg bg-accent px-2.5 text-[11.5px] font-semibold text-surface active:opacity-85 disabled:opacity-40"
                     >
-                      {busy === "commit" ? <IconLoader2 size={14} className="animate-spin" /> : <IconCheck size={14} />}
+                      {busy === "commit" ? <IconLoader2 size={13} className="animate-spin" /> : <IconCheck size={13} />}
                       {t("layout.mobile.gitCommit")}
                     </button>
                     <button
                       type="button"
                       onClick={() => void commit(true)}
                       disabled={!!busy || staged.length === 0 || !message.trim()}
-                      className="flex h-10 flex-[1.4] items-center justify-center gap-1 rounded-xl bg-accent px-2 text-xs font-semibold text-surface active:opacity-85 disabled:opacity-40"
+                      title={t("ide.git.commitAndPush")}
+                      aria-label={t("ide.git.commitAndPush")}
+                      className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg border border-edge bg-surface-card text-content-muted active:bg-surface-hover disabled:opacity-40"
                     >
-                      {busy === "commit+push" ? <IconLoader2 size={14} className="animate-spin" /> : <IconCheck size={14} />}
-                      {t("ide.git.commitAndPush")}
+                      {busy === "commit+push" ? <IconLoader2 size={13} className="animate-spin" /> : <IconArrowUp size={13} />}
                     </button>
                   </div>
                 </div>
@@ -1104,24 +1174,23 @@ function DiffOverlay({
   const rows = useMemo(() => parsePatch(patch), [patch]);
   return (
     <div className="pt-safe fixed inset-0 z-50 flex flex-col bg-surface">
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
+      <div className="flex h-[38px] shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
         <button
           type="button"
           onClick={onClose}
-          className="flex h-10 shrink-0 items-center gap-0.5 rounded-xl px-2 text-sm text-content-muted active:bg-surface-hover"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
           aria-label={t("layout.mobile.back")}
         >
-          <IconChevronLeft size={19} />
-          <span>{t("layout.mobile.back")}</span>
+          <IconChevronLeft size={17} />
         </button>
-        <div className="min-w-0 flex-1 truncate px-1 text-center font-mono text-xs font-medium text-content">
+        <div className="min-w-0 flex-1 truncate px-1 font-mono text-[12px] font-semibold text-content">
           {file.path}
         </div>
         <button
           type="button"
           onClick={() => setWrap((w) => !w)}
           className={cn(
-            "h-8 shrink-0 rounded-lg border px-2 text-[11px] font-medium active:bg-surface-hover",
+            "h-6 shrink-0 rounded-md border px-2 text-[10.5px] font-medium active:bg-surface-hover",
             wrap ? "border-accent/50 bg-accent/10 text-accent" : "border-edge bg-surface text-content-muted",
           )}
         >

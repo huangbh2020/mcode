@@ -5776,7 +5776,7 @@ function ChatPaneForSession({
             // Pending decision cards live in the pane above (never portaled),
             // so the column skips its top padding while one owns the input
             // area in single-pane mode — otherwise the card and the chips row would drift apart.
-            !empty && !(hasPendingPrompt && !composerPortalTarget) && "pt-5",
+            !empty && !(hasPendingPrompt && !composerPortalTarget) && (isElectron ? "pt-5" : "pt-1.5"),
           )}
         >
           {/* Composer-top chips row — directory switcher (fresh LOCAL
@@ -6189,15 +6189,19 @@ function ChatPaneForSession({
                   shouldPromotePaste={(text) => !pastePlainText && shouldPromoteToTag(text, pasteTagThresholdChars)}
                   onPasteFiles={handlePasteFiles}
                   className={cn(
-                    "px-5 pt-3.5 text-sm leading-relaxed text-content",
-                    (visibleTags.length > 0 || pendingImages.length > 0) && "pt-2",
+                    isElectron ? "px-5 pt-3.5" : "px-3 pt-2",
+                    "text-sm leading-relaxed text-content",
+                    (visibleTags.length > 0 || pendingImages.length > 0) && "pt-1.5",
                   )}
                 />
               </RenderErrorBoundary>
             )}
             <div
               ref={composerActionRowRef}
-              className="composer-action-row flex flex-wrap items-center justify-between gap-2 px-3.5 pb-2.5 pt-1"
+              className={cn(
+                "composer-action-row flex flex-wrap items-center justify-between",
+                isElectron ? "gap-2 px-3.5 pb-2.5 pt-1" : "gap-1 px-2.5 pb-1.5 pt-0.5",
+              )}
             >
               <div className="composer-chips flex min-w-0 max-w-full shrink-0 items-center gap-1">
                 {chipsMode === "collapsed" ? (

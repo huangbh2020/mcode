@@ -147,29 +147,29 @@ export function MobileSettingsSheet({ open, onClose }: { open: boolean; onClose:
       />
       <div
         className={cn(
-          "pb-safe-6 absolute inset-x-0 bottom-0 flex max-h-[85dvh] flex-col gap-4 overflow-y-auto rounded-t-3xl border-t border-edge bg-surface-muted p-4 text-content shadow-2xl",
+          "pb-safe-3 absolute inset-x-0 bottom-0 flex max-h-[84dvh] flex-col gap-3 overflow-y-auto rounded-t-2xl border-t border-edge bg-surface-muted p-3 text-content shadow-2xl",
           "transition-transform duration-200 ease-out",
           entered ? "translate-y-0" : "translate-y-full",
         )}
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold">{t("layout.settings")}</h2>
+          <h2 className="text-sm font-semibold">{t("layout.settings")}</h2>
           <button
             type="button"
             aria-label={t("layout.mobile.close")}
             onClick={onClose}
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-content-muted active:bg-surface-hover"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
           >
-            <IconX size={18} />
+            <IconX size={16} />
           </button>
         </div>
 
         {/* Theme */}
-        <div className="flex flex-col gap-2">
-          <span className="text-xs font-medium text-content-muted">
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[11px] font-medium text-content-muted">
             {t("layout.mobile.appearance")}
           </span>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-1.5">
             {THEME_OPTIONS.map((opt) => {
               const Icon = opt.icon;
               const active = theme === opt.value;
@@ -179,13 +179,13 @@ export function MobileSettingsSheet({ open, onClose }: { open: boolean; onClose:
                   type="button"
                   onClick={() => pickTheme(opt.value)}
                   className={cn(
-                    "flex h-16 flex-col items-center justify-center gap-1 rounded-xl border text-xs font-medium active:opacity-80",
+                    "flex h-11 items-center justify-center gap-1.5 rounded-xl border text-xs font-medium active:opacity-80",
                     active
                       ? "border-accent bg-accent/10 text-accent"
                       : "border-edge bg-surface/60 text-content-muted",
                   )}
                 >
-                  <Icon size={18} />
+                  <Icon size={15} />
                   {t(opt.labelKey)}
                 </button>
               );

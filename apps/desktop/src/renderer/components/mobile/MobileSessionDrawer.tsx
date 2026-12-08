@@ -27,7 +27,7 @@
  *    reorder, and the settings / locate / theme rail (settings already
  *    lives in the mobile top bar and MobileSettingsSheet).
  */
-import { useCallback, useEffect, useMemo, useState, type ComponentType } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 import { cn } from "@renderer/lib/cn.js";
@@ -36,7 +36,6 @@ import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { formatRelativeTime } from "@renderer/lib/time.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import type { MessageId } from "@renderer/lib/i18n/core.js";
 import { normWorktreeKey, worktreeDisplayName } from "@renderer/lib/worktree.js";
 import { Input } from "@renderer/components/ui/index.js";
 import type { Project, Session } from "@contracts/session";
@@ -47,8 +46,6 @@ import {
   IconDotsVertical,
   IconChevronRight,
   IconFolder,
-  IconMessage,
-  IconGitBranch,
   IconGitFork,
   IconArchive,
   IconPin,
@@ -56,23 +53,10 @@ import {
   IconPencil,
   IconTrash,
   IconLoader2,
-  type TablerIconProps,
 } from "@renderer/lib/icons.js";
 
-/** The phone shell's three destinations. Owned here (not AppMobile) because
- *  the drawer's header segmented control is the only switcher since the
- *  bottom tab bar was removed. */
+/** The phone shell's three destinations. */
 export type MobileView = "chat" | "files" | "git";
-
-const NAV_ITEMS: ReadonlyArray<{
-  id: MobileView;
-  labelKey: MessageId;
-  icon: ComponentType<TablerIconProps>;
-}> = [
-  { id: "chat", labelKey: "layout.nav.chat", icon: IconMessage },
-  { id: "files", labelKey: "layout.nav.files", icon: IconFolder },
-  { id: "git", labelKey: "layout.nav.git", icon: IconGitBranch },
-];
 
 /** Which row's action sheet is open. Archived rows are discriminated from
  *  active ones so the sheet offers restore instead of archive. */
@@ -85,18 +69,14 @@ export function MobileSessionDrawer({
   open,
   onClose,
   onPickSession,
-  view,
-  onPickView,
 }: {
   open: boolean;
   onClose: () => void;
   /** Fired when a session was picked or created — the caller flips the
    *  view back to "chat" so the user lands on the thread. */
   onPickSession: () => void;
-  /** Current shell view — highlights the matching header nav segment. */
-  view: MobileView;
-  /** Segment tap: the caller switches view and closes the drawer. */
-  onPickView: (view: MobileView) => void;
+  view?: MobileView;
+  onPickView?: (view: MobileView) => void;
 }) {
   const projects = useSessionStore((s) => s.projects);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
@@ -129,12 +109,8 @@ export function MobileSessionDrawer({
   const { mounted, entered } = useEnterExit(open, 200);
 
   const [sheet, setSheet] = useState<SheetTarget | null>(null);
-  // Expand state for the pinned section (in-memory, defaults open). The rest
-  // of this drawer's copy is still hardcoded zh (pre-i18n surface); the new
-  // section's label goes through the dictionary so it isn't MORE hardcoded.
-  const [pinnedOpen, setPinnedOpen] = useState(true);
   const { t } = useI18n();
-  // Project id → name lookup for the pinned section's owner hints.
+  // Project id → name lookup for pinned chip tooltips.
   const projectNameById = useMemo(
     () => new Map(projects.map((p) => [p.id, p.name])),
     [projects],
@@ -255,45 +231,15 @@ export function MobileSessionDrawer({
       />
       <aside
         className={cn(
-          "pt-safe absolute inset-y-0 left-0 flex w-[min(88vw,340px)] flex-col border-r border-edge bg-surface-muted shadow-2xl",
+          "pt-safe absolute inset-y-0 left-0 flex w-[min(86vw,320px)] flex-col border-r border-edge bg-surface-muted shadow-2xl",
           "transition-transform duration-200 ease-out",
           entered ? "translate-x-0" : "-translate-x-full",
         )}
       >
-        {/* Header — compact view switcher + close button */}
-        <div className="flex shrink-0 items-center gap-1 px-3 pb-1 pt-2.5">
-          <div className="flex min-w-0 flex-1 items-center gap-0.5 rounded-xl bg-surface/60 p-0.5">
-            {NAV_ITEMS.map(({ id, labelKey, icon: NavIcon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => onPickView(id)}
-                className={cn(
-                  "flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg text-sm active:bg-surface-hover/60",
-                  view === id
-                    ? "bg-surface-hover font-medium text-accent"
-                    : "text-content-muted",
-                )}
-              >
-                <NavIcon size={15} className="shrink-0" />
-                <span className="truncate">{t(labelKey)}</span>
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            aria-label={t("layout.mobile.close")}
-            onClick={onClose}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-content-muted active:bg-surface-hover"
-          >
-            <IconX size={19} />
-          </button>
-        </div>
-
-        {/* Search */}
-        <div className="shrink-0 px-3 pb-2 pt-1">
-          <div className="flex h-10 items-center gap-2 rounded-xl border border-edge bg-surface/60 px-3">
-            <IconSearch size={16} className="shrink-0 text-content-subtle" />
+        {/* Unified 40px drawer header: inline search + quick new session + close */}
+        <div className="flex h-10 shrink-0 items-center gap-1 border-b border-edge/80 px-2">
+          <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-edge bg-surface/80 px-2">
+            <IconSearch size={13} className="shrink-0 text-content-subtle" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -301,43 +247,88 @@ export function MobileSessionDrawer({
               className="min-w-0 flex-1 bg-transparent text-base text-content outline-none placeholder:text-content-subtle"
             />
             {searching ? (
-              <IconLoader2 size={14} className="shrink-0 animate-spin text-content-subtle" />
+              <IconLoader2 size={12} className="shrink-0 animate-spin text-content-subtle" />
             ) : query ? (
               <button
                 type="button"
                 aria-label={t("layout.mobile.clearSearch")}
                 onClick={() => setQuery("")}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-content-subtle active:bg-surface-hover"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-content-subtle active:bg-surface-hover"
               >
-                <IconX size={15} />
+                <IconX size={12} />
               </button>
             ) : null}
           </div>
-        </div>
-
-        {/* New session — primary action, one tap from anywhere. */}
-        {newSessionProjectId && (
-          <div className="shrink-0 px-3 pb-2">
+          {newSessionProjectId && (
             <button
               type="button"
+              aria-label={`${t("layout.newSession")} · ${projectNameById.get(newSessionProjectId) ?? ""}`}
+              title={`${t("layout.newSession")} · ${projectNameById.get(newSessionProjectId) ?? ""}`}
               onClick={() => startNewSession(newSessionProjectId)}
-              className="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-accent text-sm font-medium text-surface active:opacity-80"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent text-surface active:opacity-80"
             >
-              <IconPlus size={16} className="shrink-0" />
-              <span className="shrink-0">{t("layout.newSession")}</span>
-              <span className="min-w-0 max-w-[150px] truncate text-xs font-normal text-surface/75">
-                · {projectNameById.get(newSessionProjectId)}
-              </span>
+              <IconPlus size={15} />
             </button>
+          )}
+          <button
+            type="button"
+            aria-label={t("layout.mobile.close")}
+            onClick={onClose}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
+          >
+            <IconX size={16} />
+          </button>
+        </div>
+
+        {/* Horizontal pinned strip — saves vertical list height while keeping 1-tap access */}
+        {!results && pinnedSessions.length > 0 && (
+          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-edge/70 px-2 py-1.5 [scrollbar-width:none]">
+            {pinnedSessions.map((s) => {
+              const isCur = s.id === activeSessionId;
+              const isRun = !!runningBySession[s.id];
+              return (
+                <div
+                  key={s.id}
+                  className={cn(
+                    "flex h-7 max-w-[165px] shrink-0 items-center rounded-lg border text-[11px] font-medium",
+                    isCur
+                      ? "border-accent/50 bg-accent/12 text-accent"
+                      : "border-edge bg-surface/75 text-content",
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => pickSession(s)}
+                    title={`${projectNameById.get(s.projectId) ?? ""} · ${s.title}`}
+                    className="flex h-full min-w-0 flex-1 items-center gap-1 pl-2 pr-1 text-left active:opacity-75"
+                  >
+                    {isRun ? (
+                      <IconLoader2 size={11} className="shrink-0 animate-spin text-accent" />
+                    ) : (
+                      <IconPinnedFilled size={10} className="shrink-0 text-accent/80" />
+                    )}
+                    <span className="truncate">{s.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("layout.mobile.moreActions")}
+                    onClick={() => openSheet({ kind: "session", session: s })}
+                    className="flex h-full w-5 shrink-0 items-center justify-center rounded-r-lg text-content-subtle active:bg-surface-hover"
+                  >
+                    <IconDotsVertical size={11} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 
         {/* Body */}
-        <div className="pb-safe-6 min-h-0 flex-1 select-none overflow-y-auto overscroll-contain">
+        <div className="pb-safe-3 min-h-0 flex-1 select-none overflow-y-auto overscroll-contain pt-1">
           {results ? (
             <ul className="px-1">
               {results.length === 0 ? (
-                <li className="px-3 py-8 text-center text-sm text-content-subtle">
+                <li className="px-3 py-6 text-center text-xs text-content-subtle">
                   {t("layout.mobile.noMatchingThreads")}
                 </li>
               ) : (
@@ -345,37 +336,11 @@ export function MobileSessionDrawer({
               )}
             </ul>
           ) : activeProjects.length === 0 ? (
-            <div className="px-6 py-10 text-center text-sm leading-relaxed text-content-subtle">
+            <div className="px-5 py-8 text-center text-xs leading-relaxed text-content-subtle">
               {t("layout.mobile.noProjectsHint")}
             </div>
           ) : (
             <>
-              {/* Pinned — global section above the project list; pinned rows
-                  leave their project's list (same model as the desktop left
-                  bar), so without this they'd be invisible on mobile. */}
-              {pinnedSessions.length > 0 && (
-                <section className="mb-2">
-                  <button
-                    type="button"
-                    onClick={() => setPinnedOpen(!pinnedOpen)}
-                    className="flex min-h-[40px] w-full items-center gap-1.5 rounded-lg px-3 text-xs font-medium uppercase tracking-wide text-content-subtle active:bg-surface-hover"
-                  >
-                    <IconChevronRight
-                      size={14}
-                      className={cn("shrink-0 transition-transform", pinnedOpen && "rotate-90")}
-                    />
-                    <IconPin size={12} className="shrink-0 text-accent/70" />
-                    {t("layout.pinnedSection", { n: pinnedSessions.length })}
-                  </button>
-                  {pinnedOpen && (
-                    <ul>
-                      {pinnedSessions.map((s) =>
-                        renderSessionRow(s, projectNameById.get(s.projectId)),
-                      )}
-                    </ul>
-                  )}
-                </section>
-              )}
               {activeProjects.map((p) => {
                 // Terminal sessions are desktop-only (no PTY on the phone
                 // shell) — filter them from the drawer's list + counts.
@@ -882,27 +847,31 @@ function SessionRow({
         type="button"
         onClick={onPick}
         className={cn(
-          "flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1.5 pl-3 pr-1 text-left active:bg-surface-hover",
+          "flex min-h-[38px] min-w-0 flex-1 items-center gap-2 rounded-lg py-1 pl-2.5 pr-1 text-left active:bg-surface-hover",
           active && "bg-surface-hover",
         )}
       >
         <SessionRowIcon providerId={session.providerId} />
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-center gap-1.5">
-            {session.pinnedAt != null && (
-              <IconPinnedFilled size={11} className="shrink-0 text-accent/80" aria-label="已置顶" />
-            )}
-            <span className="truncate text-sm text-content">{session.title}</span>
-          </span>
-          <span className="text-xs leading-none text-content-subtle">
-            {projectLabel && <span className="text-content-subtle/80">{projectLabel} · </span>}
-            {formatRelativeTime(session.updatedAt)}
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          {session.pinnedAt != null && (
+            <IconPinnedFilled size={10} className="shrink-0 text-accent/80" aria-label="已置顶" />
+          )}
+          <span className="min-w-0 flex-1 truncate text-[13px] text-content">
+            {session.title}
           </span>
         </span>
+        {projectLabel && (
+          <span className="max-w-[64px] shrink-0 truncate text-[10px] text-content-subtle/80">
+            {projectLabel}
+          </span>
+        )}
+        <span className="shrink-0 font-mono text-[10px] tabular-nums text-content-subtle">
+          {formatRelativeTime(session.updatedAt)}
+        </span>
         {isRunning ? (
-          <IconLoader2 size={14} className="shrink-0 animate-spin text-accent" />
+          <IconLoader2 size={13} className="shrink-0 animate-spin text-accent" />
         ) : unreadCount > 0 ? (
-          <span className="shrink-0 min-w-[18px] rounded-full bg-accent/85 px-1 text-center text-[10px] font-medium leading-[18px] text-surface">
+          <span className="shrink-0 min-w-[16px] rounded-full bg-accent/85 px-1 text-center text-[9.5px] font-medium leading-[16px] text-surface">
             {unreadCount > 9 ? "9+" : unreadCount}
           </span>
         ) : null}
@@ -911,9 +880,9 @@ function SessionRow({
         type="button"
         aria-label="更多操作"
         onClick={onMore}
-        className="flex w-11 shrink-0 items-center justify-center self-stretch rounded-lg text-content-subtle active:bg-surface-hover"
+        className="flex w-9 shrink-0 items-center justify-center self-stretch rounded-lg text-content-subtle active:bg-surface-hover"
       >
-        <IconDotsVertical size={18} />
+        <IconDotsVertical size={16} />
       </button>
     </li>
   );
@@ -954,16 +923,16 @@ function WorktreeGroupHeader({
         type="button"
         onClick={onToggle}
         title={path}
-        className="flex min-h-[40px] min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left active:bg-surface-hover"
+        className="flex min-h-[34px] min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left active:bg-surface-hover"
       >
         <IconChevronRight
-          size={13}
+          size={12}
           className={cn("shrink-0 text-content-subtle transition-transform", expanded && "rotate-90")}
         />
-        <IconGitFork size={14} className="shrink-0 text-accent/80" />
-        <span className="min-w-0 flex-1 truncate text-sm text-content-muted">{displayName}</span>
+        <IconGitFork size={13} className="shrink-0 text-accent/80" />
+        <span className="min-w-0 flex-1 truncate text-[12.5px] text-content-muted">{displayName}</span>
         {count > 0 && (
-          <span className="shrink-0 rounded bg-surface-muted px-1 text-xs text-content-subtle">
+          <span className="shrink-0 rounded bg-surface-muted px-1 text-[11px] text-content-subtle">
             {count}
           </span>
         )}
@@ -972,9 +941,9 @@ function WorktreeGroupHeader({
         type="button"
         aria-label={t("layout.newSessionInWorktree")}
         onClick={onNewSession}
-        className="flex w-11 shrink-0 items-center justify-center self-stretch rounded-lg text-content-subtle active:bg-surface-hover"
+        className="flex w-9 shrink-0 items-center justify-center self-stretch rounded-lg text-content-subtle active:bg-surface-hover"
       >
-        <IconPlus size={16} />
+        <IconPlus size={15} />
       </button>
     </div>
   );
@@ -1001,15 +970,15 @@ function ProjectHeader({
       <button
         type="button"
         onClick={onToggle}
-        className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-lg px-3 text-left active:bg-surface-hover"
+        className="flex min-h-[36px] min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2.5 text-left active:bg-surface-hover"
       >
         <IconChevronRight
-          size={14}
+          size={13}
           className={cn("shrink-0 text-content-subtle transition-transform", expanded && "rotate-90")}
         />
-        <IconFolder size={16} className="shrink-0 text-content-muted" />
-        <span className="truncate text-sm font-medium text-content">{project.name}</span>
-        {count > 0 && <span className="shrink-0 text-xs text-content-subtle">{count}</span>}
+        <IconFolder size={14} className="shrink-0 text-content-muted" />
+        <span className="truncate text-[13px] font-medium text-content">{project.name}</span>
+        {count > 0 && <span className="shrink-0 text-[11px] text-content-subtle">{count}</span>}
       </button>
       {/* Always visible (no hover on touch) — mirrors the desktop project
           header's hover "+". It replaced the "…" sheet, whose only item was
@@ -1018,9 +987,9 @@ function ProjectHeader({
         type="button"
         aria-label={t("layout.newSessionHere")}
         onClick={onNewSession}
-        className="flex w-11 shrink-0 items-center justify-center self-stretch rounded-lg text-content-subtle active:bg-surface-hover"
+        className="flex w-9 shrink-0 items-center justify-center self-stretch rounded-lg text-content-subtle active:bg-surface-hover"
       >
-        <IconPlus size={18} />
+        <IconPlus size={16} />
       </button>
     </div>
   );
@@ -1039,17 +1008,17 @@ function ArchivedRow({
 }) {
   return (
     <li className="flex items-stretch">
-      <div className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 py-1.5 pl-3 pr-1">
+      <div className="flex min-h-[36px] min-w-0 flex-1 items-center gap-2 py-1 pl-2.5 pr-1">
         {icon}
-        <span className="truncate text-sm text-content-muted">{title}</span>
+        <span className="truncate text-[13px] text-content-muted">{title}</span>
       </div>
       <button
         type="button"
         aria-label="归档项操作"
         onClick={onMore}
-        className="flex w-11 shrink-0 items-center justify-center self-stretch rounded-lg text-content-subtle active:bg-surface-hover"
+        className="flex w-9 shrink-0 items-center justify-center self-stretch rounded-lg text-content-subtle active:bg-surface-hover"
       >
-        <IconDotsVertical size={18} />
+        <IconDotsVertical size={16} />
       </button>
     </li>
   );

@@ -40,10 +40,10 @@ export function parsePatch(patch: string): PatchRow[] {
 
 export function PatchRows({ rows, wrap = false }: { rows: PatchRow[]; wrap?: boolean }) {
   return (
-    <div className="pb-safe-3 min-h-0 flex-1 overflow-auto py-1 font-mono text-[12px] leading-[1.6]">
+    <div className="pb-safe-3 min-h-0 flex-1 overflow-auto py-1 font-mono text-[11px] leading-[1.5]">
       {rows.map((r, i) =>
         r.kind === "hunk" ? (
-          <div key={i} className="select-none bg-surface-muted/70 px-2.5 py-1 text-[11px] text-content-subtle">
+          <div key={i} className="select-none bg-surface-muted/70 px-2 py-0.5 text-[10.5px] text-content-subtle">
             {r.label}
           </div>
         ) : (
@@ -60,17 +60,17 @@ export function PatchRows({ rows, wrap = false }: { rows: PatchRow[]; wrap?: boo
             )}
           >
             <span className="sticky left-0 z-[1] flex shrink-0 select-none bg-surface/90 backdrop-blur-[1px]">
-              <span className="w-8 pr-1 text-right tabular-nums text-content-subtle/70">
+              <span className="w-6 pr-0.5 text-right text-[10px] tabular-nums text-content-subtle/70">
                 {r.kind !== "add" ? r.oldNo : ""}
               </span>
-              <span className="w-8 pr-1 text-right tabular-nums text-content-subtle/70">
+              <span className="w-6 pr-0.5 text-right text-[10px] tabular-nums text-content-subtle/70">
                 {r.kind !== "del" ? r.newNo : ""}
               </span>
-              <span className="w-3.5 text-center text-content-subtle">
+              <span className="w-3 text-center text-content-subtle">
                 {r.kind === "del" ? "−" : r.kind === "add" ? "+" : " "}
               </span>
             </span>
-            <span className="min-w-0 flex-1 pr-3">{r.text || "\u00A0"}</span>
+            <span className="min-w-0 flex-1 pr-2">{r.text || "\u00A0"}</span>
           </div>
         ),
       )}
