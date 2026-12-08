@@ -38,6 +38,11 @@ import {
   parseUpdateStepsTodos,
 } from "@main/providers/antigravity-acp/AntigravityMessageAdapter.js";
 import {
+  parseChildToolCallId,
+  parseSystemMessageHeader,
+  unwrapTranscriptArgValue,
+} from "@main/providers/antigravity-acp/antigravitySubagentTracker.js";
+import {
   AcpAuthRequiredError,
   AcpPromptResponseSchema,
   AcpRpcError,
@@ -764,6 +769,328 @@ async function run(): Promise<void> {
   assert.equal(emittedTodos[0]?.todos[0]?.status, "in_progress");
   assert.equal(emittedTodos[1]?.todos[0]?.status, "completed");
   assert.equal(emittedTodos[1]?.todos[1]?.status, "in_progress");
+
+  // ── Subagent lifecycle: invoke_subagent + child ACP tool calls + disk transcript.jsonl ──
+  const normTask = normalizeAgyToolCall({
+    name: "invoke_subagent",
+    title: "Run invoke_subagent",
+    rawInput: {
+      TypeName: "research",
+      Role: "Package Reader",
+      Prompt: "Read package.json and report name",
+    },
+  });
+  assert.equal(normTask.toolName, "Task");
+  assert.deepEqual(normTask.input, {
+    description: "Package Reader",
+    subagent_type: "research",
+    prompt: "Read package.json and report name",
+  });
+
+  const parentAcpId = "11111111-1111-4111-8111-111111111111";
+  const childConvId = "22222222-2222-4222-8222-222222222222";
+  const otherParentId = "33333333-3333-4333-8333-333333333333";
+  const otherChildId = "44444444-4444-4444-8444-444444444444";
+
+  assert.deepEqual(parseChildToolCallId(`${childConvId}:call_99`, parentAcpId), {
+    childConvId,
+    childToolCallId: "call_99",
+  });
+  assert.equal(parseChildToolCallId(`${parentAcpId}:call_1`, parentAcpId), null);
+  assert.equal(unwrapTranscriptArgValue('"D:/foo/package.json"'), "D:/foo/package.json");
+  assert.deepEqual(
+    parseSystemMessageHeader(
+      `[Message] timestamp=2026-12-08T12:00:00Z sender=${parentAcpId} priority=MESSAGE_PRIORITY_HIGH content=Read package.json and report name\n</SYSTEM_MESSAGE>`,
+    ),
+    { sender: parentAcpId, prompt: "Read package.json and report name" },
+  );
+
+  const subAppData = mkdtempSync(join(tmpdir(), "agy-subagent-smoke-"));
+  try {
+    const childLogDir = join(subAppData, "brain", childConvId, ".system_generated", "logs");
+    const otherLogDir = join(subAppData, "brain", otherChildId, ".system_generated", "logs");
+    mkdirSync(childLogDir, { recursive: true });
+    mkdirSync(otherLogDir, { recursive: true });
+    // Unrelated session's child conversation — must be ignored
+    writeFileSync(
+      join(otherLogDir, "transcript.jsonl"),
+      JSON.stringify({
+        step_index: 0,
+        type: "SYSTEM_MESSAGE",
+        content: `[Message] sender=${otherParentId} priority=MESSAGE_PRIORITY_HIGH content=Other prompt\n</SYSTEM_MESSAGE>`,
+      }) + "\n",
+    );
+
+    const subEvents: RuntimeEvent[] = [];
+    let subApprovalDesc = "";
+    const subAdapter = new AntigravityMessageAdapter({
+      sessionId: "s-sub",
+      acpSessionId: parentAcpId,
+      cwd: process.cwd(),
+      appDataRoot: subAppData,
+      sessionOpenedAt: Date.now() - 1000,
+      permissionMode: "default",
+      ctx: {
+        emit: (e) => subEvents.push(e),
+        requestApproval: async (r) => {
+          subApprovalDesc = r.description ?? "";
+          return { allow: true };
+        },
+        log: { info: () => {}, warn: () => {}, error: () => {} },
+      },
+      snapshot: new FileSnapshot(),
+      abortSignal: new AbortController().signal,
+    });
+
+    // 1) Parent launches invoke_subagent (async launch completes immediately in ACP)
+    subAdapter.handleSessionNotification({
+      sessionId: parentAcpId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_spawn_1",
+        name: "invoke_subagent",
+        kind: "other",
+        title: "Run invoke_subagent",
+        status: "in_progress",
+        rawInput: {
+          TypeName: "research",
+          Role: "Package Reader",
+          Prompt: "Read package.json and report name",
+        },
+      },
+    });
+    subAdapter.handleSessionNotification({
+      sessionId: parentAcpId,
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call_spawn_1",
+        name: "invoke_subagent",
+        status: "completed",
+      },
+    });
+
+    const mainTaskUses = subEvents.filter((e) => e.type === "tool.use");
+    assert.equal(mainTaskUses.length, 1);
+    assert.equal(mainTaskUses[0]?.type === "tool.use" && mainTaskUses[0].toolName, "Task");
+    assert.equal(
+      subEvents.filter((e) => e.type === "tool.result").length,
+      0,
+      "Task tool.result must wait until subagent completes, not settle on async launch",
+    );
+    const firstRoster = subEvents.filter((e) => e.type === "subagent.update").pop();
+    assert.ok(firstRoster && firstRoster.type === "subagent.update");
+    assert.equal(firstRoster.agents.length, 1);
+    assert.equal(firstRoster.agents[0]?.status, "running");
+    assert.equal(firstRoster.agents[0]?.toolUseId, "call_spawn_1");
+
+    // 2) Child transcript.jsonl writes step 0 + read_file + result
+    const childLogFile = join(childLogDir, "transcript.jsonl");
+    writeFileSync(
+      childLogFile,
+      [
+        JSON.stringify({
+          step_index: 0,
+          type: "SYSTEM_MESSAGE",
+          content: `The following...\n[Message] timestamp=2026-12-08T12:00:00Z sender=${parentAcpId} priority=MESSAGE_PRIORITY_HIGH content=Read package.json and report name\n</SYSTEM_MESSAGE>`,
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          input_tokens: 1000,
+          cache_read_tokens: 500,
+          output_tokens: 100,
+          tool_calls: [{ name: "read_file", args: { Path: '"D:/repo/package.json"' } }],
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: "GENERIC",
+          status: "DONE",
+          content: '{"name":"mcode"}',
+        }),
+      ].join("\n") + "\n",
+    );
+
+    // Trigger immediate discovery via child ACP permission step (<childConvId>:<callId>)
+    subAdapter.handleSessionNotification({
+      sessionId: parentAcpId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: `${childConvId}:call_child_cmd`,
+        name: "run_command",
+        kind: "execute",
+        title: "echo ok",
+        status: "pending",
+        rawInput: { CommandLine: "echo ok" },
+      },
+    });
+    // Allow queued child discovery promise to flush
+    await new Promise((r) => setTimeout(r, 40));
+
+    const childPerm = await subAdapter.handlePermissionRequest(
+      {
+        sessionId: parentAcpId,
+        toolCall: {
+          toolCallId: `${childConvId}:call_child_cmd`,
+          name: "run_command",
+          kind: "execute",
+          title: "echo ok",
+          rawInput: { CommandLine: "echo ok" },
+        },
+        options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+      },
+      new AbortController().signal,
+    );
+    assert.deepEqual(childPerm, { outcome: { outcome: "selected", optionId: "allow_once" } });
+    assert.ok(subApprovalDesc.includes("Package Reader (research)"), "child approval card must tag subagent role");
+
+    subAdapter.handleSessionNotification({
+      sessionId: parentAcpId,
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: `${childConvId}:call_child_cmd`,
+        name: "run_command",
+        kind: "execute",
+        status: "completed",
+        rawOutput: { output: "ok", exit_code: 0 },
+      },
+    });
+
+    // Main chat stream must NOT receive child tool_use cards
+    assert.equal(
+      subEvents.filter((e) => e.type === "tool.use").length,
+      1,
+      "child tool calls must not leak into main chat stream",
+    );
+
+    // 3) Child also records that run_command + send_message + final PLANNER_RESPONSE in transcript.jsonl
+    const prevLog = (await import("node:fs")).readFileSync(childLogFile, "utf8");
+    writeFileSync(
+      childLogFile,
+      prevLog +
+        [
+          JSON.stringify({
+            step_index: 3,
+            type: "PLANNER_RESPONSE",
+            input_tokens: 400,
+            cache_read_tokens: 1200,
+            output_tokens: 80,
+            tool_calls: [{ name: "run_command", args: { CommandLine: '"echo ok"' } }],
+          }),
+          JSON.stringify({
+            step_index: 4,
+            type: "GENERIC",
+            status: "DONE",
+            content: "ok",
+          }),
+          JSON.stringify({
+            step_index: 5,
+            type: "PLANNER_RESPONSE",
+            input_tokens: 200,
+            cache_read_tokens: 1500,
+            output_tokens: 50,
+            tool_calls: [
+              {
+                name: "send_message",
+                args: { Recipient: `"${parentAcpId}"`, Message: '"Package name is mcode"' },
+              },
+            ],
+          }),
+          JSON.stringify({
+            step_index: 6,
+            type: "GENERIC",
+            status: "DONE",
+            content: `Message sent to "${parentAcpId}".`,
+          }),
+          JSON.stringify({
+            step_index: 7,
+            type: "PLANNER_RESPONSE",
+            input_tokens: 150,
+            cache_read_tokens: 1600,
+            output_tokens: 30,
+            content: "Reported package name `mcode` back to parent.",
+          }),
+        ].join("\n") +
+        "\n",
+    );
+
+    await subAdapter.finalize("end_turn");
+
+    const finalRoster = subEvents.filter((e) => e.type === "subagent.update").pop();
+    assert.ok(finalRoster && finalRoster.type === "subagent.update");
+    assert.equal(finalRoster.agents.length, 1);
+    const snap = finalRoster.agents[0]!;
+    assert.equal(snap.status, "completed");
+    assert.equal(snap.totalTokens, 1600 + 1680 + 1750 + 1780);
+    assert.equal(snap.toolUses, 2, "must deduplicate ACP child Bash call with transcript step 3");
+    assert.ok(snap.summary?.includes("Package name is mcode"));
+
+    const finalTranscript = subEvents
+      .filter((e): e is Extract<RuntimeEvent, { type: "subagent.transcript" }> => e.type === "subagent.transcript")
+      .pop();
+    assert.ok(finalTranscript);
+    assert.equal(finalTranscript.parentToolUseId, "call_spawn_1");
+    const toolBlocks = finalTranscript.blocks.filter((b) => b.kind === "tool_use");
+    assert.equal(toolBlocks.length, 3, "Read + deduplicated Bash + SendMessage");
+    assert.equal(toolBlocks[0]?.toolName, "Read");
+    assert.equal(toolBlocks[1]?.toolName, "Bash");
+    assert.equal(toolBlocks[2]?.toolName, "SendMessage");
+    assert.ok(
+      finalTranscript.blocks.some(
+        (b) => b.kind === "text" && b.text.includes("Reported package name"),
+      ),
+    );
+    const settledTaskRes = subEvents.find((e) => e.type === "tool.result" && e.toolCallId === "call_spawn_1");
+    assert.ok(settledTaskRes && settledTaskRes.type === "tool.result" && settledTaskRes.isError === false);
+
+    // 4) Turn 2 carryover + parent send_message wakeup + manage_subagents kill
+    const carryover = subAdapter.exportSubagentCarryover();
+    const turn2Events: RuntimeEvent[] = [];
+    const turn2Adapter = new AntigravityMessageAdapter({
+      sessionId: "s-sub",
+      acpSessionId: parentAcpId,
+      cwd: process.cwd(),
+      appDataRoot: subAppData,
+      sessionOpenedAt: Date.now() - 1000,
+      subagentCarryover: carryover,
+      permissionMode: "default",
+      ctx: {
+        emit: (e) => turn2Events.push(e),
+        log: { info: () => {}, warn: () => {}, error: () => {} },
+      },
+      snapshot: new FileSnapshot(),
+      abortSignal: new AbortController().signal,
+    });
+    turn2Adapter.handleSessionNotification({
+      sessionId: parentAcpId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_wake_1",
+        name: "send_message",
+        status: "completed",
+        rawInput: { Recipient: childConvId, Message: "One more thing" },
+      },
+    });
+    const wokenRoster = turn2Events.filter((e) => e.type === "subagent.update").pop();
+    assert.ok(wokenRoster && wokenRoster.type === "subagent.update");
+    assert.equal(wokenRoster.agents[0]?.status, "running");
+
+    turn2Adapter.handleSessionNotification({
+      sessionId: parentAcpId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_kill_1",
+        name: "manage_subagents",
+        status: "completed",
+        rawInput: { Action: "kill", ConversationIds: [childConvId] },
+      },
+    });
+    const killedRoster = turn2Events.filter((e) => e.type === "subagent.update").pop();
+    assert.ok(killedRoster && killedRoster.type === "subagent.update");
+    assert.equal(killedRoster.agents[0]?.status, "killed");
+    await turn2Adapter.finalize("end_turn");
+  } finally {
+    rmSync(subAppData, { recursive: true, force: true });
+  }
 
   console.log("antigravity-acp-smoke: ALL ASSERTIONS PASSED");
 }

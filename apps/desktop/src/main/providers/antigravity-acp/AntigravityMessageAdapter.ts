@@ -42,6 +42,15 @@ import {
   type AcpPromptUsage,
   type AcpToolCallUpdate,
 } from "./acpProtocol.js";
+import {
+  AntigravitySubagentTracker,
+  extractInvokeSubagentInfo,
+  isManageSubagentsTool,
+  isSendMessageTool,
+  isSubagentSpawnTool,
+  parseChildToolCallId,
+  type AntigravitySubagentCarryover,
+} from "./antigravitySubagentTracker.js";
 
 const DEFAULT_CONTEXT_WINDOW = 1_000_000;
 const NEAR_WINDOW_WARNING_PCT = 80;
@@ -106,6 +115,13 @@ export interface AntigravityAdapterDeps {
   sessionId: string;
   acpSessionId: string;
   cwd: string;
+  /** `<geminiDir>/<appDataDir>` root used by `agy` to store `brain/<convId>/`.
+   *  When provided, enables tailing subagent `transcript.jsonl` logs. */
+  appDataRoot?: string;
+  /** Wall-clock timestamp when the ACP session opened (filters old brain dirs). */
+  sessionOpenedAt?: number;
+  /** Carryover subagent roster/transcripts from earlier turns on the same session. */
+  subagentCarryover?: AntigravitySubagentCarryover;
   model?: string;
   /** Last known context window ceiling from an earlier turn on the same host. */
   contextWindow?: number;
@@ -209,6 +225,16 @@ export function normalizeAgyToolCall(update: {
     return {
       toolName: "TodoWrite",
       input: todos !== null ? { todos } : update.rawInput ?? {},
+      isMutation: false,
+      isRead: false,
+    };
+  }
+
+  if (isSubagentSpawnTool(update.name) || isSubagentSpawnTool(update.title)) {
+    const info = extractInvokeSubagentInfo(update.rawInput);
+    return {
+      toolName: "Task",
+      input: update.rawInput !== undefined ? info.taskInput : {},
       isMutation: false,
       isRead: false,
     };
@@ -386,11 +412,40 @@ export class AntigravityMessageAdapter {
   private windowSize: number | undefined;
   private lastUsedTokens: number | undefined;
   private lastCostUsd: number | undefined;
+  private readonly subagents: AntigravitySubagentTracker;
 
   constructor(private readonly deps: AntigravityAdapterDeps) {
     if (deps.contextWindow && deps.contextWindow > 0) {
       this.windowSize = Math.round(deps.contextWindow);
     }
+    this.subagents = new AntigravitySubagentTracker({
+      sessionId: deps.sessionId,
+      acpSessionId: deps.acpSessionId,
+      appDataRoot: deps.appDataRoot,
+      sessionOpenedAt: deps.sessionOpenedAt,
+      abortSignal: deps.abortSignal,
+      ctx: deps.ctx,
+      normalizeToolCall: normalizeAgyToolCall,
+      extractToolOutput: extractAgyToolOutput,
+      carryover: deps.subagentCarryover,
+      onTaskSettled: (toolUseId, isError, summary) => {
+        const tracked = this.tools.get(toolUseId);
+        if (tracked && !tracked.completed) {
+          tracked.completed = true;
+          this.deps.ctx.emit({
+            type: "tool.result",
+            sessionId: this.deps.sessionId,
+            toolCallId: toolUseId,
+            isError,
+            content: summary,
+          });
+        }
+      },
+    });
+  }
+
+  exportSubagentCarryover(): AntigravitySubagentCarryover {
+    return this.subagents.exportCarryover();
   }
 
   get hasSessionLostNotice(): boolean {
@@ -656,11 +711,6 @@ export class AntigravityMessageAdapter {
   }
 
   private handleToolUpdate(update: AcpToolCallUpdate): void {
-    // Seal current text/thinking message boundary so subsequent prose starts a fresh block.
-    this.currentTextMsgId = null;
-    this.currentThinkingMsgId = null;
-
-    const existing = this.tools.get(update.toolCallId);
     const norm = normalizeAgyToolCall({
       kind: update.kind,
       name: update.name,
@@ -668,6 +718,28 @@ export class AntigravityMessageAdapter {
       rawInput: update.rawInput,
       locations: update.locations,
     });
+
+    // Child subagent waiting steps forwarded over ACP carry `<childConvId>:<callId>`.
+    // Route them into the subagent roster & transcript instead of polluting the main stream.
+    const childRef = parseChildToolCallId(update.toolCallId, this.deps.acpSessionId);
+    if (childRef) {
+      if (norm.isMutation && norm.filePath) {
+        void this.deps.snapshot.recordPre(this.deps.cwd, norm.filePath);
+      }
+      for (const item of update.content ?? []) {
+        if (item.type === "diff" && item.path) {
+          void this.deps.snapshot.recordPre(this.deps.cwd, item.path);
+        }
+      }
+      this.subagents.onChildToolUpdate(childRef.childConvId, childRef.childToolCallId, update, norm);
+      return;
+    }
+
+    // Seal current text/thinking message boundary so subsequent prose starts a fresh block.
+    this.currentTextMsgId = null;
+    this.currentThinkingMsgId = null;
+
+    const existing = this.tools.get(update.toolCallId);
 
     // Allow late classification upgrades when `tool_call` arrived before
     // `rawInput` (e.g., generic title on frame 1 → `update_steps` payload on
@@ -706,6 +778,7 @@ export class AntigravityMessageAdapter {
         typeof r.new_string === "string" ||
         Array.isArray(r.edits) ||
         typeof r.content === "string" ||
+        typeof r.prompt === "string" ||
         (Array.isArray(r.todos) && r.todos.length > 0)
       );
     };
@@ -761,6 +834,25 @@ export class AntigravityMessageAdapter {
       this.emitTodosIfChanged(todos);
     }
 
+    // Track Antigravity subagent lifecycle tools (`invoke_subagent` / `send_message` / `manage_subagents`).
+    const rawToolLabel = update.name ?? update.title;
+    if (nextToolName === "Task" || isSubagentSpawnTool(rawToolLabel)) {
+      if (!existing) {
+        this.subagents.onInvokeSubagentStart(update.toolCallId, update.rawInput);
+      } else {
+        this.subagents.onInvokeSubagentUpdate(
+          update.toolCallId,
+          update.rawInput,
+          update.status,
+          update.status === "failed" ? extractAgyToolOutput(update) : undefined,
+        );
+      }
+    } else if (isSendMessageTool(rawToolLabel)) {
+      this.subagents.onParentSendMessage(update.rawInput);
+    } else if (isManageSubagentsTool(rawToolLabel)) {
+      this.subagents.onManageSubagents(update.rawInput, update.status);
+    }
+
     // Forward inline images from tool content if any.
     for (const item of update.content ?? []) {
       if (
@@ -784,7 +876,11 @@ export class AntigravityMessageAdapter {
 
     if (update.status === "completed" || update.status === "failed") {
       const tracked = this.tools.get(update.toolCallId);
-      if (tracked && !tracked.completed) {
+      const deferAsyncTask =
+        tracked?.toolName === "Task" &&
+        update.status === "completed" &&
+        !this.subagents.isTaskSettled(update.toolCallId);
+      if (tracked && !tracked.completed && !deferAsyncTask) {
         tracked.completed = true;
         // Also record diff items' paths if mutation wasn't caught earlier.
         for (const item of update.content ?? []) {
@@ -855,6 +951,7 @@ export class AntigravityMessageAdapter {
 
     const norm = normalizeAgyToolCall({
       kind: toolCall.kind,
+      name: typeof (toolCall as { name?: unknown }).name === "string" ? ((toolCall as { name?: string }).name) : undefined,
       title: toolCall.title,
       rawInput: toolCall.rawInput,
       locations: toolCall.locations,
@@ -917,9 +1014,14 @@ export class AntigravityMessageAdapter {
     }
 
     const securityWarning = extractSecurityWarning(options);
-    const description = securityWarning
-      ? `${toolCall.title ?? norm.toolName}\n\n⚠ ${securityWarning}`
+    const childRef = parseChildToolCallId(toolCall.toolCallId, this.deps.acpSessionId);
+    const childLabel = childRef ? this.subagents.getSubagentLabel(childRef.childConvId) : undefined;
+    const baseTitle = childLabel
+      ? `[${childLabel}] ${toolCall.title ?? norm.toolName}`
       : toolCall.title;
+    const description = securityWarning
+      ? `${baseTitle ?? norm.toolName}\n\n⚠ ${securityWarning}`
+      : baseTitle;
 
     const decision = await this.deps.ctx.requestApproval({
       requestId: randomUUID(),
@@ -1138,6 +1240,8 @@ export class AntigravityMessageAdapter {
   async finalize(reason: TurnDoneReason): Promise<void> {
     if (this.finalized) return;
     this.finalized = true;
+
+    await this.subagents.finalize(reason);
 
     if (this.emittedPlan) {
       this.deps.ctx.emit({

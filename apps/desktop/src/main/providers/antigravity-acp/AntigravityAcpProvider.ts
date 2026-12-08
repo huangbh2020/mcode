@@ -65,6 +65,7 @@ import {
 } from "./acpProtocol.js";
 import { AcpTransport } from "./acpTransport.js";
 import { AntigravityMessageAdapter } from "./AntigravityMessageAdapter.js";
+import type { AntigravitySubagentCarryover } from "./antigravitySubagentTracker.js";
 import {
   getCachedAntigravityCatalog,
   hydrateAntigravityModelCatalog,
@@ -99,6 +100,8 @@ interface LiveAcpHost {
   fingerprint: string;
   initialized: AcpInitializeResponse;
   acpSessionId: string;
+  appDataRoot: string;
+  openedAt: number;
   currentModel?: string;
   lastWindowSize?: number;
   activeAdapter: AntigravityMessageAdapter | null;
@@ -191,8 +194,12 @@ export class AntigravityAcpProvider implements AgentProvider {
   };
 
   private readonly hosts = new Map<string, LiveAcpHost>();
+  private readonly subagentCarryovers = new Map<string, AntigravitySubagentCarryover>();
 
-  disposeSession(sessionId: string): void {
+  disposeSession(sessionId: string, keepCarryover = false): void {
+    if (!keepCarryover) {
+      this.subagentCarryovers.delete(sessionId);
+    }
     const host = this.hosts.get(sessionId);
     if (!host) return;
     this.hosts.delete(sessionId);
@@ -233,7 +240,7 @@ export class AntigravityAcpProvider implements AgentProvider {
     let host = this.hosts.get(req.sessionId);
 
     if (host && (host.transport.isClosed || host.fingerprint !== fingerprint)) {
-      this.disposeSession(req.sessionId);
+      this.disposeSession(req.sessionId, true);
       host = undefined;
     }
 
@@ -298,6 +305,9 @@ export class AntigravityAcpProvider implements AgentProvider {
           sessionId: req.sessionId,
           acpSessionId: liveHost.acpSessionId,
           cwd: req.cwd,
+          appDataRoot: liveHost.appDataRoot,
+          sessionOpenedAt: liveHost.openedAt,
+          subagentCarryover: this.subagentCarryovers.get(req.sessionId),
           model: !modelSetFailed && req.model && req.model !== "default" ? req.model : liveHost.currentModel,
           contextWindow: liveHost.lastWindowSize,
           permissionMode: req.permissionMode,
@@ -338,7 +348,7 @@ export class AntigravityAcpProvider implements AgentProvider {
         }
 
         if (adapter.hasSessionLostNotice) {
-          this.disposeSession(req.sessionId);
+          this.disposeSession(req.sessionId, true);
         }
       } catch (err) {
         if (ac.signal.aborted || err instanceof AcpAbortedError) {
@@ -355,7 +365,7 @@ export class AntigravityAcpProvider implements AgentProvider {
           ctx.emit({ type: "error", sessionId: req.sessionId, message: msg });
           // If the host connection broke or the session was lost, drop cached host so next turn recovers cleanly.
           if (!host || host.transport.isClosed || isSessionLostError(err, host.acpSessionId)) {
-            this.disposeSession(req.sessionId);
+            this.disposeSession(req.sessionId, true);
           }
         }
       } finally {
@@ -367,6 +377,7 @@ export class AntigravityAcpProvider implements AgentProvider {
         }
         if (adapter) {
           await adapter.finalize(reason);
+          this.subagentCarryovers.set(req.sessionId, adapter.exportSubagentCarryover());
         } else {
           ctx.emit({ type: "turn.done", sessionId: req.sessionId, reason });
         }
@@ -575,6 +586,8 @@ export class AntigravityAcpProvider implements AgentProvider {
         fingerprint,
         initialized,
         acpSessionId: sessionRes.sessionId,
+        appDataRoot: launchCtx.appDataRoot,
+        openedAt: Date.now(),
         currentModel: sessionRes.models?.currentModelId,
         activeAdapter: null,
         turnNumberBox,
