@@ -22,7 +22,10 @@ import {
   parseAntigravityModelListing,
   resolveAntigravityWireModel,
 } from "@main/providers/antigravity-acp/antigravityModels.js";
-import { parseAntigravityUsageStdout } from "@main/providers/antigravity-acp/antigravityUsage.js";
+import {
+  createAntigravityUsageCoordinator,
+  parseAntigravityUsageStdout,
+} from "@main/providers/antigravity-acp/antigravityUsage.js";
 import {
   buildAgyHomeSettingsJson,
   buildAgyIsolatedHomeArgs,
@@ -275,6 +278,92 @@ async function run(): Promise<void> {
 
   const billedTurn = parseAntigravityUsageStdout(JSON.stringify({ conversation_id: "abc", status: "SUCCESS", num_turns: 1 }));
   assert.equal(billedTurn.ranModelTurn, true, "num_turns > 0 or non-empty conversation_id must trigger safety latch");
+
+  // 6b. Verify usage coordinator coalesces concurrent forced refreshes & rejects out-of-order writes
+  {
+    let rev = 1;
+    let clock = 1_000;
+    let fetchCount = 0;
+    type Deferred = {
+      revision: number;
+      resolve: (pct: number, fetchedAt?: number) => void;
+    };
+    const pending: Deferred[] = [];
+    const coord = createAntigravityUsageCoordinator({
+      getRevision: () => rev,
+      now: () => clock,
+      cacheMs: 60_000,
+      fetch: () => {
+        fetchCount += 1;
+        const capturedRev = rev;
+        return new Promise((resolve) => {
+          pending.push({
+            revision: capturedRev,
+            resolve: (pct, fetchedAt = clock) =>
+              resolve({
+                revision: capturedRev,
+                result: {
+                  ok: true,
+                  fetchedAt,
+                  groups: [
+                    {
+                      name: "Gemini Models",
+                      buckets: [{ id: "g-5h", name: "5h", window: "5h", remainingPercent: pct, resetsAt: null }],
+                    },
+                  ],
+                },
+              }),
+          });
+        });
+      },
+    });
+
+    // Two concurrent force=true calls share one underlying fetch.
+    const f1 = coord.get(true);
+    const f2 = coord.get(true);
+    assert.equal(fetchCount, 1, "concurrent forced refreshes must coalesce into a single fetch");
+    pending.shift()!.resolve(88, 1_000);
+    const [r1, r2] = await Promise.all([f1, f2]);
+    assert.equal(r1.groups[0]?.buckets[0]?.remainingPercent, 88);
+    assert.equal(r2.groups[0]?.buckets[0]?.remainingPercent, 88);
+
+    // Cached hit within TTL does not refetch.
+    clock = 10_000;
+    const cachedHit = await coord.get(false);
+    assert.equal(fetchCount, 1);
+    assert.equal(cachedHit.groups[0]?.buckets[0]?.remainingPercent, 88);
+
+    // Out-of-order: non-forced fetch starts, then a newer forced fetch finishes first.
+    clock = 90_000;
+    const slow = coord.get(false);
+    const fast = coord.get(true);
+    assert.equal(fetchCount, 3, "forced refresh supersedes an in-flight non-forced fetch");
+    const slowDef = pending.shift()!;
+    const fastDef = pending.shift()!;
+    fastDef.resolve(72, 90_500);
+    await fast;
+    slowDef.resolve(85, 90_100);
+    await slow;
+    const afterRace = await coord.get(false);
+    assert.equal(
+      afterRace.groups[0]?.buckets[0]?.remainingPercent,
+      72,
+      "older in-flight response must not overwrite newer cached quota",
+    );
+
+    // Account switch invalidates cache and drops pre-switch in-flight response.
+    const preSwitch = coord.get(true);
+    const preDef = pending.shift()!;
+    rev = 2;
+    coord.invalidate();
+    preDef.resolve(10, 91_000);
+    await preSwitch;
+    const postSwitch = coord.get(false);
+    assert.equal(fetchCount, 5, "post-switch fetch must not reuse pre-switch response");
+    pending.shift()!.resolve(99, 92_000);
+    const postRes = await postSwitch;
+    assert.equal(postRes.groups[0]?.buckets[0]?.remainingPercent, 99);
+  }
 
   // 7. Verify host MCP read-only browser & orch_submit_plan tools are auto-approved in default mode
   let defaultApprovalCalls = 0;

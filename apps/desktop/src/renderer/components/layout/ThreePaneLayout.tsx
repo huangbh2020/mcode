@@ -65,6 +65,9 @@ interface Props {
    *  browser WebContentsView is active so bounds never lag-jitter behind an
    *  animated DOM width). */
   disableRightTransition?: boolean;
+  /** Elevate center column stacking context (e.g. z-[41]) so a fixed floating
+   *  session panel inside it paints above sidebars and settings/sched overlays. */
+  centerElevated?: boolean;
   /** Called when the right-panel divider starts/ends dragging. */
   onRightDragChange?: (dragging: boolean) => void;
   onResizeLeft?: (deltaPx: number) => void;
@@ -112,6 +115,7 @@ export function ThreePaneLayout({
   centerChromeless = false,
   bottomTerminalHeight,
   disableRightTransition = false,
+  centerElevated = false,
   onRightDragChange,
   onResizeLeft,
   onResizeRight,
@@ -165,7 +169,8 @@ export function ThreePaneLayout({
           center area never visually merges with the terminal. */}
       <div
         className={cn(
-          "relative z-10 flex min-w-[600px] shrink-0 flex-1 flex-col",
+          "relative flex min-w-[600px] shrink-0 flex-1 flex-col",
+          centerElevated ? "z-[41]" : "z-10",
           bottomTerminal && bottomTerminalOpen && "gap-[3px]",
           attachToTitlebar && "-mt-px",
           rightMaximized && "hidden",

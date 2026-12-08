@@ -27,9 +27,9 @@ import {
   type GitRepo,
 } from "@contracts/ipc";
 import {
-  loadSimpleGit,
+  openGit,
   findContainingProject,
-  mapStatus,
+  getRepoStatus,
   findGitRepos,
   generateCommitMessageForRepo,
   cancelCommitMessageGeneration,
@@ -83,11 +83,7 @@ const handlers: Record<string, RpcHandler> = {
     try {
       // Queued like the desktop handler — status shares the submodule
       // index.lock a concurrent commit needs (see ipc/git.ts header note).
-      return await runGitOp(input.repoPath, async () => {
-        const git = (await loadSimpleGit())(input.repoPath);
-        const status = await git.status();
-        return { status: mapStatus(status) };
-      });
+      return { status: await getRepoStatus(input.repoPath) };
     } catch (err) {
       log.warn(`mobile git.status failed for ${input.repoPath}: ${(err as Error).message}`);
       return { status: { branch: "", ahead: 0, behind: 0, files: [] } };
@@ -98,7 +94,7 @@ const handlers: Record<string, RpcHandler> = {
     const input = GitDiffSchema.parse(raw);
     if (!findContainingProject(input.repoPath)) return { patch: "" };
     try {
-      const git = (await loadSimpleGit())(input.repoPath);
+      const git = await openGit(input.repoPath);
       const args = input.staged ? ["--cached", "--", input.filePath] : ["--", input.filePath];
       const patch = await git.diff(args);
       return { patch };
@@ -113,7 +109,7 @@ const handlers: Record<string, RpcHandler> = {
     if (!findContainingProject(input.repoPath)) return { ok: false, error: REFUSE };
     try {
       await runGitOp(input.repoPath, async () => {
-        const git = (await loadSimpleGit())(input.repoPath);
+        const git = await openGit(input.repoPath);
         await git.add(input.filePaths);
       });
       broadcastGitChanged(input.repoPath);
@@ -128,7 +124,7 @@ const handlers: Record<string, RpcHandler> = {
     if (!findContainingProject(input.repoPath)) return { ok: false, error: REFUSE };
     try {
       await runGitOp(input.repoPath, async () => {
-        const git = (await loadSimpleGit())(input.repoPath);
+        const git = await openGit(input.repoPath);
         await git.reset(input.filePaths.length > 0 ? ["--", ...input.filePaths] : []);
       });
       broadcastGitChanged(input.repoPath);
@@ -143,7 +139,7 @@ const handlers: Record<string, RpcHandler> = {
     if (!findContainingProject(input.repoPath)) return { ok: false, error: REFUSE };
     try {
       await runGitOp(input.repoPath, async () => {
-        const git = (await loadSimpleGit())(input.repoPath);
+        const git = await openGit(input.repoPath);
         await git.commit(input.message);
       });
       broadcastGitChanged(input.repoPath);
@@ -167,7 +163,7 @@ const handlers: Record<string, RpcHandler> = {
         conflict?: boolean;
         conflictedFiles?: string[];
       }> => {
-        const git = (await loadSimpleGit())(input.repoPath);
+        const git = await openGit(input.repoPath);
         try {
           await git.pull();
         } catch (pullErr) {
@@ -235,7 +231,7 @@ const handlers: Record<string, RpcHandler> = {
     const limit = input.limit ?? 30;
     const skip = input.skip ?? 0;
     try {
-      const git = (await loadSimpleGit())(input.repoPath);
+      const git = await openGit(input.repoPath);
       const args = [
         "log",
         `--max-count=${limit + 1}`,
@@ -258,7 +254,7 @@ const handlers: Record<string, RpcHandler> = {
     const input = GitShowCommitSchema.parse(raw);
     if (!findContainingProject(input.repoPath)) return null;
     try {
-      const git = (await loadSimpleGit())(input.repoPath);
+      const git = await openGit(input.repoPath);
       return await loadCommitDetail(git, input.commitHash);
     } catch (err) {
       log.warn(`mobile git.showCommit failed for ${input.repoPath}@${input.commitHash}: ${(err as Error).message}`);

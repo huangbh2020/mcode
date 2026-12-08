@@ -26,7 +26,7 @@
  */
 import type { IpcMain } from "electron";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type simpleGitFn from "simple-git";
 import {
   IPC,
@@ -62,6 +62,7 @@ import type {
   GitRepo,
   GitStatusResult,
   GitFileStatus,
+  GitFileDiffStat,
   GitStatusCode,
   GitCommitInfo,
   GitCommitFile,
@@ -99,13 +100,20 @@ export async function loadSimpleGit(): Promise<typeof simpleGitFn> {
   return simpleGitLoader;
 }
 
+/** Open a simple-git instance for `repoPath` with `core.quotepath=false` so
+ *  non-ASCII (e.g. CJK) paths are never octal-escaped in git output. */
+export async function openGit(repoPath: string): Promise<import("simple-git").SimpleGit> {
+  const sg = await loadSimpleGit();
+  return sg({ baseDir: repoPath, config: ["core.quotepath=false"] });
+}
+
 /** Grouped ref list for the branch picker (local / remote / tags + current).
  *  Shared by the desktop `git:listBranches` IPC handler and the mobile git
  *  RPC whitelist so both surfaces see identical data. Does NOT apply the
  *  project-containment guard — callers do that themselves (their refusal
  *  payloads differ). */
 export async function listBranchesForRepo(repoPath: string): Promise<GitBranchListResult> {
-  const git = (await loadSimpleGit())(repoPath);
+  const git = await openGit(repoPath);
   // `for-each-ref` gives us refname / short hash / subject in one shot.
   // NOTE: `for-each-ref` uses `%NN` (two hex digits) for byte escapes - NOT
   // the `%xNN` form that `git log --format` uses. So `%1f` = unit sep
@@ -198,7 +206,7 @@ export async function checkoutRef(
 ): Promise<{ ok: boolean; error?: string }> {
   return runGitOp(repoPath, async () => {
     try {
-      const git = (await loadSimpleGit())(repoPath);
+      const git = await openGit(repoPath);
       if (newBranch) {
         // `git checkout -b <newBranch> <branch>` - create + switch.
         await git.checkoutBranch(newBranch, branch);
@@ -228,7 +236,7 @@ export async function deleteLocalBranchForRepo(
 ): Promise<{ ok: boolean; error?: string }> {
   return runGitOp(repoPath, async () => {
     try {
-      const git = (await loadSimpleGit())(repoPath);
+      const git = await openGit(repoPath);
       const flag = force ? "-D" : "-d";
       // Capture git's own message (e.g. "not fully merged") for the dialog.
       let rawOut = "";
@@ -361,6 +369,28 @@ export function cancelCommitMessageGeneration(requestId: string): void {
  *  the *user* message carries the (optional) format/language preference.
  *  When `requestId` is given the query's AbortController is registered for the
  *  lifetime of the call so it can be cancelled mid-flight. */
+/** Lockfiles & minified build artifacts excluded from the detailed patch fed to
+ *  the commit-message LLM (they still appear in the `--stat` summary so the
+ *  model knows they changed without wasting tens of thousands of tokens). */
+const COMMIT_GEN_DIFF_EXCLUDES = [
+  ":(exclude)pnpm-lock.yaml",
+  ":(exclude)package-lock.json",
+  ":(exclude)yarn.lock",
+  ":(exclude)bun.lock",
+  ":(exclude)bun.lockb",
+  ":(exclude)Cargo.lock",
+  ":(exclude)poetry.lock",
+  ":(exclude)composer.lock",
+  ":(exclude)Gemfile.lock",
+  ":(exclude)go.sum",
+  ":(exclude)*.min.js",
+  ":(exclude)*.min.css",
+  ":(exclude)*.map",
+];
+
+/** Maximum characters of raw diff text sent to the commit-message LLM. */
+const MAX_COMMIT_GEN_DIFF_CHARS = 60_000;
+
 export async function generateCommitMessageForRepo(input: {
   repoPath: string;
   prompt?: string;
@@ -377,12 +407,13 @@ export async function generateCommitMessageForRepo(input: {
     //    reads the whole working tree against HEAD — `git diff --cached`
     //    alone would report "nothing staged" for agent edits that were never
     //    staged, which is the COMMON case for a worktree session.
-    const git = (await loadSimpleGit())(input.repoPath);
-    const diff =
-      input.scope === "worktree"
-        ? await git.diff(["HEAD"])
-        : await git.diff(["--cached"]);
-    if (!diff.trim()) {
+    const git = await openGit(input.repoPath);
+    const baseArgs = input.scope === "worktree" ? ["HEAD"] : ["--cached"];
+    const statSummary = (await git.diff([...baseArgs, "--stat"]).catch(() => "")).trim();
+    let diff = await git
+      .diff([...baseArgs, "--", ".", ...COMMIT_GEN_DIFF_EXCLUDES])
+      .catch(() => git.diff(baseArgs));
+    if (!diff.trim() && !statSummary) {
       return {
         ok: false,
         error:
@@ -391,13 +422,28 @@ export async function generateCommitMessageForRepo(input: {
             : "没有已暂存的更改可生成提交信息",
       };
     }
+    // If all changes were in excluded lockfiles/assets, fall back to a capped
+    // slice of the raw diff alongside the stat summary.
+    if (!diff.trim() && statSummary) {
+      const rawFallback = await git.diff(baseArgs).catch(() => "");
+      diff = rawFallback.slice(0, 10_000);
+    }
+    let truncatedNote = "";
+    if (diff.length > MAX_COMMIT_GEN_DIFF_CHARS) {
+      diff = diff.slice(0, MAX_COMMIT_GEN_DIFF_CHARS);
+      truncatedNote = `\n\n[diff 已截断，仅展示前 ${MAX_COMMIT_GEN_DIFF_CHARS} 字符；完整改动文件清单见上方 --stat]`;
+    }
 
     // 2. Build the prompt (see header comment for the shape contract).
     const formatPrompt = input.prompt?.trim() || DEFAULT_COMMIT_FORMAT_PROMPT;
     const diffLabel = input.scope === "worktree" ? "git diff HEAD" : "git diff --cached";
+    const statSection = statSummary
+      ? `--- ${diffLabel} --stat ---\n${statSummary}\n--- end stat ---\n\n`
+      : "";
     const userPrompt =
       `# 格式与语言偏好\n${formatPrompt}\n\n` +
-      `--- ${diffLabel} ---\n${diff}\n--- end diff ---`;
+      statSection +
+      `--- ${diffLabel} ---\n${diff}${truncatedNote}\n--- end diff ---`;
 
     // 3. Resolve the model config. OpenAI-protocol configs get their bridge
     //    activated here too (see resolveModelForGitOp).
@@ -424,15 +470,14 @@ export async function generateCommitMessageForRepo(input: {
         env = buildCustomEnv(cfg);
       }
 
-      // 4. One reply from the user's Claude CLI, with its default tool set
-      //    (maxTurns 1 bounds it). The commit message is the text of the
-      //    last assistant message.
+      // 4. One reply from the user's Claude CLI with tools disabled (default
+      //    in runClaudeOneShot): prevents the model from spending its single
+      //    turn on tool calls and returning empty text.
       let { lastText: message } = await runClaudeOneShot({
         prompt: userPrompt,
         systemPrompt: COMMIT_GEN_SYSTEM_PROMPT,
         model,
         env,
-        tools: "default",
         abortController: ac,
       });
 
@@ -535,22 +580,97 @@ function mapStatusCode(code: string): GitStatusCode {
   }
 }
 
+/** Parse `git diff --numstat -z` / `git diff-tree --numstat -z` output into a
+ *  map of repo-relative path -> `{ additions, deletions }`. Using `-z` avoids
+ *  all path quoting / rename `{old => new}` ambiguity. */
+export function parseNumstatZ(raw: string): Map<string, GitFileDiffStat> {
+  const stats = new Map<string, GitFileDiffStat>();
+  if (!raw) return stats;
+  const tokens = raw.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry) continue;
+    const parts = entry.split("\t");
+    if (parts.length < 3) continue;
+    const addStr = parts[0] ?? "";
+    const delStr = parts[1] ?? "";
+    let filePath = parts.slice(2).join("\t");
+    if (filePath === "") {
+      // Rename / copy record under `-z`: "<adds>\t<dels>\t\0<old>\0<new>\0".
+      const newPath = tokens[i + 2] ?? "";
+      i += 2;
+      filePath = newPath;
+    }
+    if (!filePath || addStr === "-" || delStr === "-") continue;
+    const additions = Number.parseInt(addStr, 10);
+    const deletions = Number.parseInt(delStr, 10);
+    if (!Number.isNaN(additions) && !Number.isNaN(deletions)) {
+      stats.set(filePath, { additions, deletions });
+    }
+  }
+  return stats;
+}
+
 /** Map simple-git's StatusResult to our GitStatusResult contract type.
  *  Exported for the mobile git RPC whitelist. */
-export function mapStatus(raw: import("simple-git").StatusResult): GitStatusResult {
+export function mapStatus(
+  raw: import("simple-git").StatusResult,
+  stagedStatsMap?: Map<string, GitFileDiffStat>,
+  unstagedStatsMap?: Map<string, GitFileDiffStat>,
+): GitStatusResult {
   // simple-git's `.files` array has { path, index, working_dir } where the
   // status codes are single porcelain characters.
-  const files: GitFileStatus[] = raw.files.map((f) => ({
-    path: f.path,
-    index: mapStatusCode(f.index || " "),
-    workingTree: mapStatusCode(f.working_dir || " "),
-  }));
+  const files: GitFileStatus[] = raw.files.map((f) => {
+    const stagedStats = stagedStatsMap?.get(f.path);
+    const unstagedStats = unstagedStatsMap?.get(f.path);
+    return {
+      path: f.path,
+      index: mapStatusCode(f.index || " "),
+      workingTree: mapStatusCode(f.working_dir || " "),
+      ...(stagedStats ? { stagedStats } : {}),
+      ...(unstagedStats ? { unstagedStats } : {}),
+    };
+  });
   return {
     branch: raw.current || "",
     ahead: raw.ahead || 0,
     behind: raw.behind || 0,
     files,
   };
+}
+
+/** Fetch full repo status including batched per-file +/- line stats (2 fast
+ *  `git diff --numstat -z` calls total instead of N per-file `git diff`
+ *  spawns in the renderer). Runs inside `runGitOp` for index.lock safety. */
+export async function getRepoStatus(repoPath: string): Promise<GitStatusResult> {
+  return runGitOp(repoPath, async () => {
+    const git = await openGit(repoPath);
+    const raw = await git.status();
+    const hasStaged = raw.files.some((f) => f.index && f.index !== " " && f.index !== "?");
+    const hasUnstagedTracked = raw.files.some(
+      (f) => f.working_dir && f.working_dir !== " " && f.working_dir !== "?",
+    );
+    const [stagedNumstatRaw, unstagedNumstatRaw] = await Promise.all([
+      hasStaged
+        ? git.raw(["diff", "--cached", "--numstat", "-z"]).catch(() => "")
+        : Promise.resolve(""),
+      hasUnstagedTracked
+        ? git.raw(["diff", "--numstat", "-z"]).catch(() => "")
+        : Promise.resolve(""),
+    ]);
+    return mapStatus(
+      raw,
+      stagedNumstatRaw ? parseNumstatZ(stagedNumstatRaw) : undefined,
+      unstagedNumstatRaw ? parseNumstatZ(unstagedNumstatRaw) : undefined,
+    );
+  });
+}
+
+/** Normalize a file path to a repo-relative POSIX path. Handles callers that
+ *  accidentally pass absolute paths or Windows backslashes. */
+function normalizeRepoRelPath(repoPath: string, filePath: string): string {
+  const rel = isAbsolute(filePath) ? relative(repoPath, filePath) : filePath;
+  return rel.replace(/\\/g, "/");
 }
 
 /* ───────────────────────── merge helpers ───────────────────────── */
@@ -629,7 +749,7 @@ export async function pushRepo(
   }
   try {
     await runGitOp(repoPath, async () => {
-      const git = (await loadSimpleGit())(repoPath);
+      const git = await openGit(repoPath);
       const remotes = await git.getRemotes();
       const remoteName = remotes.find((r) => r.name === "origin")?.name || remotes[0]?.name || "origin";
 
@@ -691,13 +811,15 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
       return { repos: [] };
     }
     const cacheKey = `${input.projectPath}\0${input.rootOnly ? "1" : "0"}`;
-    const cached = discoverReposCache.get(cacheKey);
-    if (cached && Date.now() - cached.at < DISCOVER_REPOS_CACHE_TTL_MS) {
-      return { repos: cached.repos };
-    }
-    const existing = discoverReposInFlight.get(cacheKey);
-    if (existing) {
-      return { repos: await existing };
+    if (!input.force) {
+      const cached = discoverReposCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < DISCOVER_REPOS_CACHE_TTL_MS) {
+        return { repos: cached.repos };
+      }
+      const existing = discoverReposInFlight.get(cacheKey);
+      if (existing) {
+        return { repos: await existing };
+      }
     }
     const scanPromise = (async (): Promise<GitRepo[]> => {
       try {
@@ -741,11 +863,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
       // AND each submodule's index — it needs the same index.lock commit does.
       // Unqueued, the 10s toolbar poll collides with a concurrent add/commit
       // inside `.git/modules/<sub>/` and kills the commit (2026-10-30).
-      return await runGitOp(input.repoPath, async () => {
-        const git = (await loadSimpleGit())(input.repoPath);
-        const status = await git.status();
-        return { status: mapStatus(status) };
-      });
+      return { status: await getRepoStatus(input.repoPath) };
     } catch (err) {
       log.warn(`git.status failed for ${input.repoPath}: ${(err as Error).message}`);
       return { status: { branch: "", ahead: 0, behind: 0, files: [] } };
@@ -760,7 +878,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
     }
     try {
       await runGitOp(input.repoPath, async () => {
-        const git = (await loadSimpleGit())(input.repoPath);
+        const git = await openGit(input.repoPath);
         await git.add(input.filePaths);
       });
       broadcastGitChanged(input.repoPath);
@@ -780,7 +898,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
     }
     try {
       await runGitOp(input.repoPath, async () => {
-        const git = (await loadSimpleGit())(input.repoPath);
+        const git = await openGit(input.repoPath);
         // `git reset HEAD -- <files>` unstages without touching working tree.
         await git.reset(input.filePaths.length > 0 ? ["--", ...input.filePaths] : []);
       });
@@ -801,7 +919,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
     }
     try {
       await runGitOp(input.repoPath, async () => {
-        const git = (await loadSimpleGit())(input.repoPath);
+        const git = await openGit(input.repoPath);
         await git.commit(input.message);
       });
       log.info(`git.commit succeeded in ${input.repoPath}`);
@@ -835,7 +953,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
         conflict?: boolean;
         conflictedFiles?: string[];
       }> => {
-        const git = (await loadSimpleGit())(input.repoPath);
+        const git = await openGit(input.repoPath);
         // `git.pull()` resolves a merge conflict by throwing, OR (for some merge
         // strategies) returns with the working tree left in a conflicted state.
         // We re-check `git.status().conflicted` so both paths are reported.
@@ -880,7 +998,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
       return { patch: "" };
     }
     try {
-      const git = (await loadSimpleGit())(input.repoPath);
+      const git = await openGit(input.repoPath);
       // --cached shows the staged diff (index vs HEAD); without it, the
       // working-tree diff (index vs working tree) is shown.
       const args = input.staged ? ["--cached", "--", input.filePath] : ["--", input.filePath];
@@ -902,7 +1020,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
       return { content: "" };
     }
     try {
-      const git = (await loadSimpleGit())(input.repoPath);
+      const git = await openGit(input.repoPath);
       const rev = input.side === "HEAD" ? "HEAD" : "";
       const content = await showBlob(git, rev, input.filePath);
       // Index blobs are LF-normalized; matching the disk side's CRLF would
@@ -922,7 +1040,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
     }
     try {
       await runGitOp(input.repoPath, async () => {
-        const git = (await loadSimpleGit())(input.repoPath);
+        const git = await openGit(input.repoPath);
         // Separate tracked (modified/staged/deleted) from untracked files:
         // tracked → git checkout -- <file> (restore to index)
         // untracked → git clean -f -- <file> (remove)
@@ -932,7 +1050,8 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
         );
         const tracked: string[] = [];
         const untracked: string[] = [];
-        for (const fp of input.filePaths) {
+        for (const rawFp of input.filePaths) {
+          const fp = normalizeRepoRelPath(input.repoPath, rawFp);
           if (untrackedSet.has(fp)) untracked.push(fp);
           else tracked.push(fp);
         }
@@ -963,7 +1082,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
     const limit = input.limit ?? 50;
     const skip = input.skip ?? 0;
     try {
-      const git = (await loadSimpleGit())(input.repoPath);
+      const git = await openGit(input.repoPath);
       // Custom format via raw so we control fields + --skip cleanly.
       // Record separator \x1e, field separator \x1f.
       // Request one extra row so we can tell whether another page exists.
@@ -999,7 +1118,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
       return null;
     }
     try {
-      const git = (await loadSimpleGit())(input.repoPath);
+      const git = await openGit(input.repoPath);
       const detail = await loadCommitDetail(git, input.commitHash);
       return detail;
     } catch (err) {
@@ -1018,7 +1137,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
       return { before: "", after: "" };
     }
     try {
-      const git = (await loadSimpleGit())(input.repoPath);
+      const git = await openGit(input.repoPath);
       const beforePath = input.oldPath || input.filePath;
       const after = await showBlob(git, input.commitHash, input.filePath);
       // Parent side: `${hash}^:path`. Root commits / added files yield "".
@@ -1096,7 +1215,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
       return { ok: false, upToDate: false, fastForward: false, incomingCommits: 0, error: "仓库路径不在任何已添加的项目内" };
     }
     try {
-      const git = (await loadSimpleGit())(input.repoPath);
+      const git = await openGit(input.repoPath);
       return await mergePreview(git, input.source);
     } catch (err) {
       const msg = (err as Error).message;
@@ -1120,7 +1239,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
         conflictedFiles?: string[];
         fastForward?: boolean;
       }> => {
-        const git = (await loadSimpleGit())(input.repoPath);
+        const git = await openGit(input.repoPath);
 
         // Refuse when a merge is already in flight — a second `git merge` with
         // MERGE_HEAD present would fail confusingly or nest state.
@@ -1193,7 +1312,7 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
     }
     try {
       return await runGitOp(input.repoPath, async () => {
-        const git = (await loadSimpleGit())(input.repoPath);
+        const git = await openGit(input.repoPath);
         if (!(await mergeInProgress(git))) {
           return { ok: false as const, error: "当前没有进行中的合并" };
         }
@@ -1380,19 +1499,25 @@ export async function loadCommitDetail(
     parents,
   };
 
-  // name-status: status letter + path(s). --root handles the initial commit.
+  // name-status: status letter + path(s).
+  // --root handles the initial commit; -m --first-parent makes merge commits
+  // show changes against their first parent instead of an empty list; -z
+  // emits NUL-delimited raw paths without octal quoting or rename ambiguity.
   const nameStatusRaw = await git.raw([
     "diff-tree",
     "--no-commit-id",
     "--name-status",
     "-r",
     "-M",
+    "-m",
+    "--first-parent",
     "--root",
+    "-z",
     commitHash,
   ]);
-  const files = parseNameStatus(nameStatusRaw);
+  const files = parseNameStatusZ(nameStatusRaw);
 
-  // numstat for +/- tallies (best-effort; binary files report "-" ).
+  // numstat for +/- tallies (best-effort; binary files report "-").
   try {
     const numstatRaw = await git.raw([
       "diff-tree",
@@ -1400,10 +1525,20 @@ export async function loadCommitDetail(
       "--numstat",
       "-r",
       "-M",
+      "-m",
+      "--first-parent",
       "--root",
+      "-z",
       commitHash,
     ]);
-    applyNumstat(files, numstatRaw);
+    const statsMap = parseNumstatZ(numstatRaw);
+    for (const file of files) {
+      const st = statsMap.get(file.path);
+      if (st) {
+        file.additions = st.additions;
+        file.deletions = st.deletions;
+      }
+    }
   } catch {
     // tallies are optional
   }
@@ -1411,32 +1546,28 @@ export async function loadCommitDetail(
   return { commit, files };
 }
 
-/** Parse `git diff-tree --name-status` output into GitCommitFile[]. */
-function parseNameStatus(raw: string): GitCommitFile[] {
+/** Parse `git diff-tree --name-status -z` output into GitCommitFile[]. */
+function parseNameStatusZ(raw: string): GitCommitFile[] {
   const files: GitCommitFile[] = [];
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trimEnd();
-    if (!trimmed) continue;
-    // Formats:
-    //   M\tpath
-    //   A\tpath
-    //   D\tpath
-    //   R100\told\tnew
-    //   C100\told\tnew
-    const parts = trimmed.split("\t");
-    if (parts.length < 2) continue;
-    const code = parts[0] ?? "";
+  if (!raw) return files;
+  const tokens = raw.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const code = tokens[i];
+    if (!code) continue;
     const letter = code.charAt(0).toUpperCase();
     const status = mapCommitFileStatus(letter);
     if (letter === "R" || letter === "C") {
-      const oldPath = parts[1] ?? "";
-      const path = parts[2] ?? oldPath;
-      files.push({ path, status, oldPath: oldPath || undefined });
+      const oldPath = tokens[i + 1] ?? "";
+      const path = tokens[i + 2] ?? oldPath;
+      i += 2;
+      if (path) files.push({ path, status, oldPath: oldPath || undefined });
     } else {
-      files.push({ path: parts[1] ?? "", status });
+      const path = tokens[i + 1] ?? "";
+      i += 1;
+      if (path) files.push({ path, status });
     }
   }
-  return files.filter((f) => f.path.length > 0);
+  return files;
 }
 
 function mapCommitFileStatus(letter: string): GitCommitFileStatus {
@@ -1451,28 +1582,5 @@ function mapCommitFileStatus(letter: string): GitCommitFileStatus {
       return "copied";
     default:
       return "modified";
-  }
-}
-
-/** Merge `git diff-tree --numstat` tallies into an existing file list. */
-function applyNumstat(files: GitCommitFile[], raw: string): void {
-  const byPath = new Map(files.map((f) => [f.path, f]));
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trimEnd();
-    if (!trimmed) continue;
-    // numstat: additions\tdeletions\tpath
-    // rename:  additions\tdeletions\told\tnew  OR path with => 
-    const parts = trimmed.split("\t");
-    if (parts.length < 3) continue;
-    const addStr = parts[0] ?? "0";
-    const delStr = parts[1] ?? "0";
-    const additions = addStr === "-" ? undefined : Number.parseInt(addStr, 10);
-    const deletions = delStr === "-" ? undefined : Number.parseInt(delStr, 10);
-    // For renames, last field is the new path.
-    const path = parts[parts.length - 1] ?? "";
-    const file = byPath.get(path);
-    if (!file) continue;
-    if (additions != null && !Number.isNaN(additions)) file.additions = additions;
-    if (deletions != null && !Number.isNaN(deletions)) file.deletions = deletions;
   }
 }

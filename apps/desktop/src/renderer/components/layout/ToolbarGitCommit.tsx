@@ -33,7 +33,7 @@ import { Popover } from "@base-ui/react/popover";
 import { api } from "@renderer/lib/api.js";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { relativePath, joinPath, basename } from "@renderer/lib/path.js";
+import { relativePath, basename } from "@renderer/lib/path.js";
 import { isMac } from "@renderer/lib/platform.js";
 import { browserUuid } from "@renderer/lib/uuid.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
@@ -56,6 +56,7 @@ import {
   IconX,
 } from "@renderer/lib/icons.js";
 import { ProjectBranchIndicator } from "@renderer/components/chat/ProjectBranchIndicator.js";
+import { openGitFileInMainEditor } from "@renderer/components/ide/git/helpers.js";
 
 /** Poll cadence for the badge while the project is open. Only one
  *  `git status` per tick — cheap next to serviceScanner's 5s platform calls. */
@@ -101,7 +102,6 @@ export function ToolbarGitCommit() {
   const projects = useSessionStore((s) => s.projects);
   const commitGenModel = useSessionStore((s) => s.commitGenModel);
   const commitGenPrompt = useSessionStore((s) => s.commitGenPrompt);
-  const openFileInIde = useSessionStore((s) => s.openFileInIde);
 
   const { projectPath } = useMemo(() => {
     if (!activeProjectId) return { projectPath: "" };
@@ -192,12 +192,8 @@ export function ToolbarGitCommit() {
     }
   }, [selectedRepo]);
 
-  // Repo (re)selection refetches immediately.
-  useEffect(() => {
-    void refreshStatus();
-  }, [refreshStatus]);
-
-  // Any git op on this repo bumps store version -> refetch
+  // Repo (re)selection + git.changed refetches in one effect so mount doesn't
+  // double-fire git.status.
   const changeVersion = useSessionStore((s) =>
     selectedRepo ? s.gitChangeVersionByRepo[selectedRepo.path] ?? 0 : 0,
   );
@@ -205,10 +201,12 @@ export function ToolbarGitCommit() {
     void refreshStatus();
   }, [changeVersion, refreshStatus]);
 
-  // Light poll + focus refresh
+  // Light poll (only while window is visible) + focus refresh
   useEffect(() => {
     if (!selectedRepo) return;
-    const id = window.setInterval(() => void refreshStatus(), STATUS_POLL_MS);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refreshStatus();
+    }, STATUS_POLL_MS);
     const onFocus = () => void refreshStatus();
     window.addEventListener("focus", onFocus);
     return () => {
@@ -529,13 +527,15 @@ export function ToolbarGitCommit() {
                           ? f.path.slice(0, f.path.lastIndexOf("/"))
                           : "";
 
+                        const stagedOnly =
+                          f.workingTree === "unmodified" &&
+                          f.index !== "unmodified" &&
+                          f.index !== "untracked";
                         return (
                           <div
                             key={f.path}
                             onClick={() => {
-                              openFileInIde(joinPath(selectedRepo.path, f.path), {
-                                diff: true,
-                              });
+                              void openGitFileInMainEditor(selectedRepo.path, f.path, stagedOnly);
                             }}
                             title={`${f.path} — ${t("layout.gitCommit.viewDiff")}`}
                             className="group flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] hover:bg-surface-hover/80 cursor-pointer transition-colors"

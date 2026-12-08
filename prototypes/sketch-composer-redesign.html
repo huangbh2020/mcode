@@ -1,0 +1,651 @@
+<!doctype html>
+<html lang="zh-CN" data-scheme="cotton" data-mode="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mcode 手绘风输入框形态设计稿 · 3 套备选形态 × 3 套配色 × 深浅双主题</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/style.css">
+<style>
+/* ── 与项目 styles.css 完全同步的三套手绘配色（浅色 + 深色）── */
+html[data-scheme="cotton"][data-mode="light"] {
+  color-scheme: light;
+  --surface: 253 252 250;
+  --surface-muted: 241 239 233;
+  --surface-hover: 231 228 220;
+  --surface-card: 255 255 254;
+  --surface-card-header: 246 244 239;
+  --surface-card-well: 244 242 236;
+  --content: 30 34 40;
+  --content-muted: 80 85 94;
+  --content-subtle: 101 106 114;
+  --edge: 209 205 196;
+  --panel-edge: 223 220 212;
+  --input-edge: 180 175 165;
+  --accent: 41 94 160;
+  --accent-strong: 31 74 128;
+  --danger: 194 54 48;
+  --warning: 158 92 12;
+  --success: 24 124 88;
+}
+html[data-scheme="cotton"][data-mode="dark"] {
+  color-scheme: dark;
+  --surface: 40 39 36;
+  --surface-muted: 29 28 26;
+  --surface-hover: 59 57 52;
+  --surface-card: 49 47 43;
+  --surface-card-header: 56 54 49;
+  --surface-card-well: 33 32 29;
+  --content: 241 239 233;
+  --content-muted: 199 195 187;
+  --content-subtle: 157 152 144;
+  --edge: 79 76 69;
+  --panel-edge: 66 63 58;
+  --input-edge: 100 96 88;
+  --accent: 122 178 240;
+  --accent-strong: 122 178 240;
+  --danger: 244 122 116;
+  --warning: 236 184 84;
+  --success: 96 204 158;
+}
+html[data-scheme="washi"][data-mode="light"] {
+  color-scheme: light;
+  --surface: 251 252 249;
+  --surface-muted: 239 243 237;
+  --surface-hover: 227 233 224;
+  --surface-card: 255 255 253;
+  --surface-card-header: 244 247 242;
+  --surface-card-well: 238 242 235;
+  --content: 29 36 32;
+  --content-muted: 76 87 80;
+  --content-subtle: 100 111 104;
+  --edge: 202 210 200;
+  --panel-edge: 218 224 216;
+  --input-edge: 173 183 171;
+  --accent: 28 110 90;
+  --accent-strong: 20 88 72;
+  --danger: 192 58 52;
+  --warning: 156 95 14;
+  --success: 26 126 86;
+}
+html[data-scheme="washi"][data-mode="dark"] {
+  color-scheme: dark;
+  --surface: 36 41 39;
+  --surface-muted: 26 30 29;
+  --surface-hover: 55 62 59;
+  --surface-card: 45 51 48;
+  --surface-card-header: 51 58 55;
+  --surface-card-well: 29 34 32;
+  --content: 238 242 239;
+  --content-muted: 192 200 195;
+  --content-subtle: 150 160 154;
+  --edge: 72 82 77;
+  --panel-edge: 60 69 65;
+  --input-edge: 93 105 99;
+  --accent: 98 202 172;
+  --accent-strong: 98 202 172;
+  --danger: 244 122 116;
+  --warning: 236 184 84;
+  --success: 98 202 158;
+}
+html[data-scheme="stone"][data-mode="light"] {
+  color-scheme: light;
+  --surface: 251 249 246;
+  --surface-muted: 240 237 231;
+  --surface-hover: 229 224 216;
+  --surface-card: 255 254 252;
+  --surface-card-header: 245 242 237;
+  --surface-card-well: 238 234 227;
+  --content: 36 33 30;
+  --content-muted: 88 82 76;
+  --content-subtle: 112 105 97;
+  --edge: 212 206 196;
+  --panel-edge: 225 220 212;
+  --input-edge: 184 177 166;
+  --accent: 168 74 48;
+  --accent-strong: 140 58 36;
+  --danger: 196 52 48;
+  --warning: 154 90 12;
+  --success: 32 124 84;
+}
+html[data-scheme="stone"][data-mode="dark"] {
+  color-scheme: dark;
+  --surface: 43 39 36;
+  --surface-muted: 32 29 26;
+  --surface-hover: 64 58 54;
+  --surface-card: 52 47 44;
+  --surface-card-header: 58 53 49;
+  --surface-card-well: 36 32 29;
+  --content: 242 237 231;
+  --content-muted: 202 193 184;
+  --content-subtle: 160 151 142;
+  --edge: 82 75 69;
+  --panel-edge: 69 63 58;
+  --input-edge: 103 95 88;
+  --accent: 232 144 112;
+  --accent-strong: 232 144 112;
+  --danger: 244 124 118;
+  --warning: 236 184 86;
+  --success: 100 202 154;
+}
+
+:root {
+  --sk-r-lg: 255px 18px 225px 18px / 18px 225px 18px 255px;
+  --sk-r-lg-alt: 18px 235px 18px 255px / 245px 18px 230px 18px;
+  --sk-r-md: 95px 9px 85px 10px / 10px 80px 9px 95px;
+  --sk-r-sm: 30px 7px 26px 8px / 8px 24px 7px 30px;
+  --sk-r-blob: 46% 54% 52% 48% / 54% 46% 54% 46%;
+  --sk-sh: 3px 4px 0 rgb(var(--content) / 0.065);
+  --sk-sh-btn: 2px 2px 0 rgb(var(--content) / 0.14);
+  --sk-font: "LXGW WenKai", "LXGW WenKai Lite", "Kaiti SC", "STKaiti", "KaiTi", "DFKai-SB",
+    -apple-system, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --mono-font: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+html[data-mode="dark"] {
+  --sk-sh: 3px 4px 0 rgb(0 0 0 / 0.28);
+  --sk-sh-btn: 2px 2px 0 rgb(0 0 0 / 0.34);
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  background: rgb(var(--surface-muted));
+  color: rgb(var(--content));
+  font-family: var(--sk-font);
+  font-size: 15px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.2s, color 0.2s;
+}
+button, textarea { font-family: inherit; color: inherit; }
+.ic { filter: url(#sk-wobble); flex: none; display: inline-block; }
+
+.wrap { max-width: 1040px; margin: 0 auto; padding: 20px 24px 72px; }
+
+/* 顶部说明与控制条 */
+.top-header {
+  background: rgb(var(--surface));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-lg);
+  box-shadow: var(--sk-sh);
+  padding: 16px 20px;
+  margin-bottom: 14px;
+}
+.top-header h1 { margin: 0 0 6px; font-size: 19px; font-weight: 700; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pill-tag {
+  font-size: 11.5px; font-weight: 600; padding: 1px 9px;
+  border-radius: var(--sk-r-sm);
+  background: rgb(var(--accent) / 0.12);
+  color: rgb(var(--accent-strong));
+  border: 1px solid rgb(var(--accent) / 0.35);
+}
+.top-header p { margin: 0; font-size: 13.5px; color: rgb(var(--content-muted)); }
+
+.ctrl-bar {
+  position: sticky; top: 10px; z-index: 200;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 9px 13px; margin-bottom: 18px;
+  background: rgb(var(--surface));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-md);
+  box-shadow: 4px 5px 0 rgb(var(--content) / 0.08);
+}
+.seg {
+  display: inline-flex; flex-wrap: wrap;
+  background: rgb(var(--surface-muted));
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-sm);
+  overflow: hidden;
+}
+.seg button {
+  border: 0; background: transparent; cursor: pointer;
+  padding: 5px 11px; font-size: 12.5px; color: rgb(var(--content-muted));
+  border-right: 1px solid rgb(var(--panel-edge));
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+}
+.seg button:last-child { border-right: 0; }
+.seg button:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+.seg button.on { background: rgb(var(--accent)); color: #fff; font-weight: 600; }
+html[data-mode="dark"] .seg button.on { color: #16181a; }
+.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.ctrl-hint { margin-left: auto; font-size: 12px; color: rgb(var(--content-subtle)); }
+
+/* 每个方案的展示画布（模拟 Mcode 真实中栏点阵纸面） */
+.stage-card {
+  margin-bottom: 22px;
+  background: rgb(var(--surface));
+  background-image: radial-gradient(rgb(var(--content-subtle) / 0.13) 1px, transparent 1px);
+  background-size: 20px 20px;
+  border: 1.5px solid rgb(var(--edge));
+  border-radius: var(--sk-r-lg);
+  overflow: hidden;
+}
+.stage-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 11px 18px;
+  background: rgb(var(--surface-card-header));
+  border-bottom: 1.5px dashed rgb(var(--edge));
+}
+.stage-head h2 { margin: 0; font-size: 15.5px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.stage-head p { margin: 2px 0 0; font-size: 12.5px; color: rgb(var(--content-muted)); width: 100%; }
+.stage-body { padding: 28px 26px 26px; }
+
+/* 公共内部排版（对齐截图里的真实工具条元素） */
+.c-inner { max-width: 820px; margin: 0 auto; }
+.c-ta {
+  width: 100%; border: 0; outline: 0; resize: none; background: transparent;
+  font-size: 15px; line-height: 26px; color: rgb(var(--content));
+  min-height: 54px; display: block;
+}
+.c-ta::placeholder { color: rgb(var(--content-subtle)); }
+
+.c-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  font-size: 13px; color: rgb(var(--content-muted));
+}
+.c-item {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 6px; border-radius: 6px; cursor: pointer;
+  transition: background-color 0.14s, color 0.14s, border-color 0.14s;
+}
+.c-item:hover { background: rgb(var(--surface-hover) / 0.7); color: rgb(var(--content)); }
+.c-g {
+  width: 18px; height: 18px; border-radius: 5px;
+  background: #6d28d9; color: #fff; font-weight: 700; font-size: 11px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-family: -apple-system, sans-serif;
+}
+.c-bypass { color: rgb(var(--danger)); }
+.c-ring {
+  width: 15px; height: 15px; border-radius: 50%;
+  background: conic-gradient(rgb(var(--content-muted)) 28%, rgb(var(--edge)) 0);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.c-ring::after { content: ""; width: 9px; height: 9px; border-radius: 50%; background: rgb(var(--surface-card)); }
+.c-right { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }
+
+.c-send {
+  width: 34px; height: 34px; border: 0; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgb(var(--surface-hover));
+  color: rgb(var(--content-muted));
+  border-radius: 50%;
+  transition: transform 0.12s, box-shadow 0.12s, background-color 0.15s, color 0.15s;
+}
+.c-send[data-ready="1"] {
+  background: rgb(var(--accent));
+  color: #fff;
+}
+html[data-mode="dark"] .c-send[data-ready="1"] { color: #16181a; }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   0. 现状（Before）：完全还原截图的 rounded-[22px] + 平行 outline 形态
+   ═══════════════════════════════════════════════════════════════════════════ */
+.comp-before {
+  position: relative;
+  background: rgb(var(--surface-card));
+  border: 1.5px solid rgb(var(--edge) / 0.85);
+  border-radius: 22px;
+  outline: 1px solid rgb(var(--edge) / 0.45);
+  outline-offset: 3px;
+  box-shadow: var(--sk-sh);
+  padding: 13px 16px 10px;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   形态一 · 钢笔双描手绘卡（Double-Stroke Sketch Card · 推荐）
+   - 真正错位重描（::before 反向不规则弧度 + 轻微错位，不再是 CAD 平行双线）
+   - 写作区与底部工具条之间加铅笔虚线分割 + 轻页脚底色
+   - 聚焦时顶部浮现手绘波浪荧光笔触；发送键为手绘墨滴圆印章
+   ═══════════════════════════════════════════════════════════════════════════ */
+.comp-v1 {
+  position: relative;
+  background: rgb(var(--surface-card));
+  border: 1.8px solid rgb(var(--input-edge));
+  border-radius: var(--sk-r-lg);
+  box-shadow: 4px 5px 0 rgb(var(--content) / 0.075);
+  transition: border-color 0.18s, box-shadow 0.18s;
+}
+html[data-mode="dark"] .comp-v1 {
+  box-shadow: 4px 5px 0 rgb(0 0 0 / 0.30);
+}
+/* 第二笔错位重描：镜像不规则圆角，模拟画了两遍的手绘轮廓 */
+.comp-v1::before {
+  content: "";
+  position: absolute;
+  inset: -3.5px -2px -2px -3.5px;
+  border: 1.2px solid rgb(var(--edge) / 0.65);
+  border-radius: var(--sk-r-lg-alt);
+  pointer-events: none;
+  transition: border-color 0.2s, transform 0.2s;
+}
+/* 聚焦时顶部波浪荧光笔触 */
+.comp-v1::after {
+  content: "";
+  position: absolute;
+  left: 22px; right: 22px; top: -3px; height: 6px;
+  background: rgb(var(--accent) / 0.85);
+  opacity: 0;
+  transition: opacity 0.2s;
+  pointer-events: none;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 10' preserveAspectRatio='none'%3E%3Cpath d='M3 6C35 2 70 9 115 5S195 2 237 6' fill='none' stroke='black' stroke-width='3.2' stroke-linecap='round'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 10' preserveAspectRatio='none'%3E%3Cpath d='M3 6C35 2 70 9 115 5S195 2 237 6' fill='none' stroke='black' stroke-width='3.2' stroke-linecap='round'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+.comp-v1:focus-within {
+  border-color: rgb(var(--accent) / 0.82);
+  box-shadow: 5px 6px 0 rgb(var(--accent) / 0.14);
+}
+.comp-v1:focus-within::before {
+  border-color: rgb(var(--accent) / 0.35);
+}
+.comp-v1:focus-within::after { opacity: 1; }
+
+.comp-v1 .v1-write { padding: 13px 16px 8px; }
+.comp-v1 .v1-foot {
+  padding: 7px 14px 9px;
+  border-top: 1.5px dashed rgb(var(--edge) / 0.72);
+  background: rgb(var(--surface-card-header) / 0.55);
+  border-radius: 0 0 18px 18px;
+}
+.comp-v1 .c-send {
+  border-radius: var(--sk-r-blob);
+  border: 1.5px solid rgb(var(--input-edge));
+  box-shadow: 2px 2px 0 rgb(var(--content) / 0.12);
+}
+.comp-v1 .c-send[data-ready="1"] {
+  border-color: rgb(var(--accent-strong));
+  box-shadow: 2.5px 2.5px 0 rgb(var(--content) / 0.22);
+}
+.comp-v1 .c-send:hover { transform: translate(1px, 1px); box-shadow: 1px 1px 0 rgb(var(--content) / 0.16); }
+.comp-v1 .c-send:active { transform: translate(2px, 2px); box-shadow: none; }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   形态二 · 和纸胶带便签本（Washi-Tape Note · 最有手账温度）
+   - 顶部半透明和纸胶带装饰（微倾 -1.6deg）
+   - 写作区铺 26px 淡横线信纸纹，打字对齐横线
+   - 底部工具项轻虚线胶囊；发送键为斜角手绘小方印
+   ═══════════════════════════════════════════════════════════════════════════ */
+.comp-v2 {
+  position: relative;
+  background: rgb(var(--surface-card));
+  border: 1.6px solid rgb(var(--input-edge));
+  border-radius: 14px 4px 16px 5px / 5px 14px 6px 15px;
+  box-shadow: 4px 5px 0 rgb(var(--content) / 0.08);
+  padding: 16px 16px 10px;
+  transition: border-color 0.18s, box-shadow 0.18s;
+}
+html[data-mode="dark"] .comp-v2 { box-shadow: 4px 5px 0 rgb(0 0 0 / 0.32); }
+/* 顶部半透明和纸胶带 */
+.comp-v2::before {
+  content: "";
+  position: absolute;
+  top: -10px; left: 50%;
+  width: 74px; height: 18px;
+  transform: translateX(-50%) rotate(-1.6deg);
+  background: rgb(var(--accent) / 0.18);
+  border-left: 2px dotted rgb(var(--surface));
+  border-right: 2px dotted rgb(var(--surface));
+  box-shadow: 0 1px 2px rgb(var(--content) / 0.08);
+  pointer-events: none;
+  transition: background-color 0.2s, transform 0.2s;
+}
+.comp-v2:focus-within {
+  border-color: rgb(var(--accent) / 0.78);
+  box-shadow: 5px 6px 0 rgb(var(--accent) / 0.14);
+}
+.comp-v2:focus-within::before {
+  background: rgb(var(--accent) / 0.30);
+  transform: translateX(-50%) rotate(0.6deg);
+}
+/* 淡横线信纸 */
+.comp-v2 .c-ta {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 25px,
+    rgb(var(--edge) / 0.38) 25px,
+    rgb(var(--edge) / 0.38) 26px
+  );
+  background-position: 0 2px;
+  padding-bottom: 6px;
+}
+.comp-v2 .c-bar { margin-top: 8px; padding-top: 7px; border-top: 1px dashed rgb(var(--edge) / 0.6); }
+.comp-v2 .c-item {
+  border: 1px dashed rgb(var(--edge) / 0.85);
+  border-radius: var(--sk-r-sm);
+  background: rgb(var(--surface));
+  padding: 2px 8px;
+}
+.comp-v2 .c-item:hover { border-style: solid; border-color: rgb(var(--accent) / 0.5); }
+.comp-v2 .c-send {
+  border-radius: var(--sk-r-sm);
+  border: 1.5px solid rgb(var(--input-edge));
+  box-shadow: 2px 2px 0 rgb(var(--content) / 0.14);
+  transform: rotate(-2deg);
+}
+.comp-v2 .c-send[data-ready="1"] { border-color: rgb(var(--accent-strong)); }
+.comp-v2 .c-send:hover { transform: rotate(0deg) translate(1px, 1px); box-shadow: 1px 1px 0 rgb(var(--content) / 0.14); }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   形态三 · 建筑速写草图框（Drafting Sketchpad · 理性工程手绘风）
+   - 四角微微出头的十字铅笔延长线（不占顶部空间、极耐看）
+   - 紧致小手抖圆角 + 左侧 3px 铅笔装订边 + 干净实色阴影
+   - 聚焦时四角标尺线与左侧装订边同步亮起强调色
+   ═══════════════════════════════════════════════════════════════════════════ */
+.comp-v3-wrap { position: relative; padding: 5px; }
+.comp-v3 {
+  position: relative;
+  background: rgb(var(--surface-card));
+  border: 1.6px solid rgb(var(--input-edge));
+  border-left: 3.5px solid rgb(var(--edge));
+  border-radius: 12px 5px 11px 6px / 5px 11px 6px 12px;
+  box-shadow: 3.5px 4px 0 rgb(var(--content) / 0.065);
+  padding: 12px 15px 9px;
+  transition: border-color 0.18s, box-shadow 0.18s;
+}
+html[data-mode="dark"] .comp-v3 { box-shadow: 3.5px 4px 0 rgb(0 0 0 / 0.28); }
+/* 四角微微出头的草图定位十字线（纯 CSS 8 组渐变，自适应任意宽高，零额外 DOM） */
+.comp-v3-ticks {
+  position: absolute; inset: 0; pointer-events: none;
+  --tk: rgb(var(--input-edge) / 0.9);
+  background-repeat: no-repeat;
+  background-image:
+    linear-gradient(var(--tk), var(--tk)), linear-gradient(var(--tk), var(--tk)),
+    linear-gradient(var(--tk), var(--tk)), linear-gradient(var(--tk), var(--tk)),
+    linear-gradient(var(--tk), var(--tk)), linear-gradient(var(--tk), var(--tk)),
+    linear-gradient(var(--tk), var(--tk)), linear-gradient(var(--tk), var(--tk));
+  background-size:
+    14px 1.5px, 1.5px 14px,
+    14px 1.5px, 1.5px 14px,
+    14px 1.5px, 1.5px 14px,
+    14px 1.5px, 1.5px 14px;
+  background-position:
+    0 5px, 5px 0,
+    100% 5px, calc(100% - 5px) 0,
+    0 calc(100% - 5px), 5px 100%,
+    100% calc(100% - 5px), calc(100% - 5px) 100%;
+  transition: opacity 0.18s;
+}
+.comp-v3-wrap:focus-within .comp-v3 {
+  border-color: rgb(var(--accent) / 0.72);
+  border-left-color: rgb(var(--accent));
+  box-shadow: 4px 5px 0 rgb(var(--accent) / 0.13);
+}
+.comp-v3-wrap:focus-within .comp-v3-ticks { --tk: rgb(var(--accent)); }
+
+.comp-v3 .c-bar { margin-top: 8px; padding-top: 7px; border-top: 1px solid rgb(var(--panel-edge)); }
+.comp-v3 .c-send {
+  border-radius: 10px 4px 9px 5px / 4px 9px 5px 10px;
+  border: 1.5px solid rgb(var(--input-edge));
+  box-shadow: 2px 2px 0 rgb(var(--content) / 0.12);
+}
+.comp-v3 .c-send[data-ready="1"] { border-color: rgb(var(--accent-strong)); }
+.comp-v3 .c-send:hover { transform: translate(1px, 1px); box-shadow: 1px 1px 0 rgb(var(--content) / 0.14); }
+</style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <filter id="sk-wobble" x="-8%" y="-8%" width="116%" height="116%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.019 0.032" numOctaves="2" seed="7" result="n" />
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="1.9" xChannelSelector="R" yChannelSelector="G" />
+    </filter>
+  </svg>
+
+  <div class="wrap">
+    <header class="top-header">
+      <h1>
+        Mcode 手绘风输入框（Composer）形态设计稿
+        <span class="pill-tag">3 套手绘形态 × 实时可打字体验</span>
+      </h1>
+      <p>
+        定位原因：目前代码里 <code>.composer-card</code> 写了 <code>rounded-[22px]</code>，没有命中 <code>.rounded-xl/.rounded-2xl</code> 的手抖圆角映射，且 <code>outline-offset: 3px</code> 是等距平行线，所以显得像规则的“双层胶囊”。下方提供 <strong>3 套真正手绘化的输入框形态</strong>，点击任意输入框打字即可实时看聚焦态与发送印章状态。
+      </p>
+    </header>
+
+    <div class="ctrl-bar">
+      <div class="seg" role="group" aria-label="配色方案">
+        <button data-scheme-btn="cotton" class="on"><i class="dot" style="background:#295ea0"></i> 棉纸靛墨</button>
+        <button data-scheme-btn="washi"><i class="dot" style="background:#1c6e5a"></i> 和纸松绿</button>
+        <button data-scheme-btn="stone"><i class="dot" style="background:#a84a30"></i> 暖石赤陶</button>
+      </div>
+      <div class="seg" role="group" aria-label="明暗">
+        <button data-mode-btn="light" class="on">☀️ 浅色</button>
+        <button data-mode-btn="dark">🌙 深色</button>
+      </div>
+      <button class="seg" id="btn-fill" style="padding:5px 11px; font-size:12.5px; cursor:pointer; background:rgb(var(--surface-card-well)); color:rgb(var(--content));">一键填入示例文字（看可发送态）</button>
+      <span class="ctrl-hint">快捷键：按 D 切深浅 / 1-3 切配色</span>
+    </div>
+
+    <!-- 0. 现状对照 -->
+    <section class="stage-card">
+      <div class="stage-head">
+        <h2>0. 现状对照（截图当前形态）</h2>
+        <p>规则 22px 胶囊圆角 + 等距平行外圈 + 扁平灰色圆形发送钮，与周围手绘卡片语言略割裂。</p>
+      </div>
+      <div class="stage-body">
+        <div class="c-inner">
+          <div class="comp-before">
+            <textarea class="c-ta" rows="2" placeholder="发送消息…（@ 引用文件 · / 命令 · 粘贴图片）"></textarea>
+            <div class="c-bar" data-bar-tpl></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 形态一 -->
+    <section class="stage-card">
+      <div class="stage-head">
+        <h2>形态一 · 钢笔双描手绘卡 <span class="pill-tag">推荐 · 最耐看百搭</span></h2>
+        <p>反向错位不规则双笔描边（不再平行呆板）+ 写作区/工具区虚线分割与淡纸页脚 + 聚焦顶部手绘波浪荧光笔 + 不规则墨滴发送印章。</p>
+      </div>
+      <div class="stage-body">
+        <div class="c-inner">
+          <div class="comp-v1">
+            <div class="v1-write">
+              <textarea class="c-ta" rows="2" placeholder="发送消息…（@ 引用文件 · / 命令 · 粘贴图片）"></textarea>
+            </div>
+            <div class="v1-foot">
+              <div class="c-bar" data-bar-tpl></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 形态二 -->
+    <section class="stage-card">
+      <div class="stage-head">
+        <h2>形态二 · 和纸胶带便签本 <span class="pill-tag">手账氛围最强</span></h2>
+        <p>顶部贴一段微倾半透明和纸胶带 + 写作区 26px 淡横线信纸 + 底部工具项轻虚线铅笔胶囊 + 微斜小方印发送按钮。</p>
+      </div>
+      <div class="stage-body">
+        <div class="c-inner">
+          <div class="comp-v2">
+            <textarea class="c-ta" rows="2" placeholder="发送消息…（@ 引用文件 · / 命令 · 粘贴图片）"></textarea>
+            <div class="c-bar" data-bar-tpl></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 形态三 -->
+    <section class="stage-card">
+      <div class="stage-head">
+        <h2>形态三 · 建筑速写草图框 <span class="pill-tag">工程 × 手绘平衡</span></h2>
+        <p>紧致小手抖方框 + 四角微微出头的铅笔十字定位延长线 + 左侧装订厚边，零额外垂直占位，聚焦时四角标尺与装订边同步亮起强调色。</p>
+      </div>
+      <div class="stage-body">
+        <div class="c-inner">
+          <div class="comp-v3-wrap">
+            <div class="comp-v3-ticks" aria-hidden="true"></div>
+            <div class="comp-v3">
+              <textarea class="c-ta" rows="2" placeholder="发送消息…（@ 引用文件 · / 命令 · 粘贴图片）"></textarea>
+              <div class="c-bar" data-bar-tpl></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+<script>
+const BAR_HTML = `
+  <span class="c-item" title="添加附件">+</span>
+  <span class="c-item"><span class="c-g">G</span> Gemini 4 Neon · Medium</span>
+  <span class="c-item c-bypass">
+    <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l7 3v6c0 5-3.5 8-7 9-3.5-1-7-4-7-9V6l7-3z"/><path d="M12 8v5"/><circle cx="12" cy="16" r="0.8" fill="currentColor"/></svg>
+    Bypass
+  </span>
+  <span class="c-item">
+    <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5z"/><path d="M18 15l.8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8z"/></svg>
+    自动编排
+  </span>
+  <span class="c-item"><span class="c-ring"></span> 28%</span>
+  <span class="c-right">
+    <span class="c-item" title="语音输入">
+      <svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+    </span>
+    <span class="c-item" style="color:rgb(var(--content-subtle))">▲ Antigravity 🔒</span>
+    <button class="c-send" data-ready="0" title="发送">
+      <svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+    </button>
+  </span>
+`;
+
+document.querySelectorAll("[data-bar-tpl]").forEach(el => el.innerHTML = BAR_HTML);
+
+function syncReady() {
+  document.querySelectorAll(".c-inner").forEach(box => {
+    const ta = box.querySelector(".c-ta");
+    const btn = box.querySelector(".c-send");
+    if (ta && btn) btn.dataset.ready = ta.value.trim().length > 0 ? "1" : "0";
+  });
+}
+document.querySelectorAll(".c-ta").forEach(ta => ta.addEventListener("input", syncReady));
+
+let filled = false;
+document.getElementById("btn-fill").addEventListener("click", (e) => {
+  filled = !filled;
+  document.querySelectorAll(".c-ta").forEach(ta => {
+    ta.value = filled ? "帮我把这套手绘输入框应用到 Mcode，并确认浅色与深色模式都协调" : "";
+  });
+  e.currentTarget.textContent = filled ? "清空示例文字（看空态）" : "一键填入示例文字（看可发送态）";
+  syncReady();
+});
+
+const root = document.documentElement;
+const setScheme = s => { root.dataset.scheme = s; document.querySelectorAll("[data-scheme-btn]").forEach(b => b.classList.toggle("on", b.dataset.schemeBtn === s)); };
+const setMode = m => { root.dataset.mode = m; document.querySelectorAll("[data-mode-btn]").forEach(b => b.classList.toggle("on", b.dataset.modeBtn === m)); };
+
+document.querySelectorAll("[data-scheme-btn]").forEach(b => b.addEventListener("click", () => setScheme(b.dataset.schemeBtn)));
+document.querySelectorAll("[data-mode-btn]").forEach(b => b.addEventListener("click", () => setMode(b.dataset.modeBtn)));
+
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
+  if (e.key === "d" || e.key === "D") setMode(root.dataset.mode === "light" ? "dark" : "light");
+  if (e.key === "1") setScheme("cotton");
+  if (e.key === "2") setScheme("washi");
+  if (e.key === "3") setScheme("stone");
+});
+</script>
+</body>
+</html>

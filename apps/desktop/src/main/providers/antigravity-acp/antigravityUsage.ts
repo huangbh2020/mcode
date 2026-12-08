@@ -29,12 +29,77 @@ const CACHE_MS = 2 * 60_000;
 /** Epoch ms threshold below which reset_time is treated as unset (e.g. 1970-01-01T00:00:00Z). */
 const MIN_VALID_RESET_MS = 946_684_800_000; // 2000-01-01T00:00:00Z
 
-let cachedUsage: { at: number; result: AntigravityUsageResult } | undefined;
-let inFlightUsage: Promise<AntigravityUsageResult> | null = null;
 let usageCommandLatchedOff = false;
 
+export interface AntigravityUsageCoordinator {
+  get: (force?: boolean) => Promise<AntigravityUsageResult>;
+  invalidate: () => void;
+}
+
+/**
+ * Coordinates quota caching, concurrent request coalescing (including parallel
+ * `force: true` refreshes), and monotonic sequence protection so out-of-order
+ * or pre-account-switch responses never overwrite newer cached quota.
+ * Exported as a pure factory so smoke tests can exercise it without Electron.
+ */
+export function createAntigravityUsageCoordinator(deps: {
+  getRevision: () => number;
+  fetch: (force: boolean) => Promise<{ revision: number; result: AntigravityUsageResult }>;
+  cacheMs?: number;
+  now?: () => number;
+}): AntigravityUsageCoordinator {
+  const cacheMs = deps.cacheMs ?? CACHE_MS;
+  const now = deps.now ?? Date.now;
+  let cached: { at: number; revision: number; result: AntigravityUsageResult } | undefined;
+  let inFlight: {
+    promise: Promise<AntigravityUsageResult>;
+    revision: number;
+    forced: boolean;
+  } | null = null;
+  let fetchSeq = 0;
+  let latestCommittedSeq = 0;
+
+  return {
+    invalidate() {
+      cached = undefined;
+      inFlight = null;
+      latestCommittedSeq = ++fetchSeq;
+    },
+    get(force = false) {
+      const revision = deps.getRevision();
+      if (!force && cached && cached.revision === revision && now() - cached.at < cacheMs) {
+        return Promise.resolve(cached.result);
+      }
+      if (inFlight && inFlight.revision === revision && (!force || inFlight.forced)) {
+        return inFlight.promise;
+      }
+      const seq = ++fetchSeq;
+      const entry = {
+        revision,
+        forced: force,
+        promise: deps
+          .fetch(force)
+          .then(({ revision: fetchedRev, result }) => {
+            if (result.ok && deps.getRevision() === fetchedRev && seq >= latestCommittedSeq) {
+              latestCommittedSeq = seq;
+              cached = { at: result.fetchedAt, revision: fetchedRev, result };
+            }
+            return result;
+          })
+          .finally(() => {
+            if (inFlight === entry) inFlight = null;
+          }),
+      };
+      inFlight = entry;
+      return entry.promise;
+    },
+  };
+}
+
+let defaultCoordinator: AntigravityUsageCoordinator | null = null;
+
 export function invalidateAntigravityUsageCache(): void {
-  cachedUsage = undefined;
+  defaultCoordinator?.invalidate();
 }
 
 function isRecord(val: unknown): val is Record<string, unknown> {
@@ -168,47 +233,58 @@ function execUsage(
   });
 }
 
-async function fetchAntigravityUsage(force: boolean): Promise<AntigravityUsageResult> {
+async function fetchAntigravityUsage(
+  force: boolean,
+  resolveActiveAntigravityLaunchContext: () => Promise<{
+    method: string;
+    revision: number;
+    env: NodeJS.ProcessEnv;
+  }>,
+): Promise<{ revision: number; result: AntigravityUsageResult }> {
   const now = Date.now();
-  const {
-    getAntigravityAccountRevision,
-    resolveActiveAntigravityLaunchContext,
-  } = await import("./antigravityAccounts.js");
   const launchCtx = await resolveActiveAntigravityLaunchContext();
   if (launchCtx.method === "gemini-api-key" || launchCtx.method === "agent-platform") {
-    const result: AntigravityUsageResult = {
-      ok: true,
-      groups: [],
-      fetchedAt: now,
-      unmetered: true,
+    return {
+      revision: launchCtx.revision,
+      result: {
+        ok: true,
+        groups: [],
+        fetchedAt: now,
+        unmetered: true,
+      },
     };
-    if (getAntigravityAccountRevision() === launchCtx.revision) {
-      cachedUsage = { at: now, result };
-    }
-    return result;
   }
 
   if (usageCommandLatchedOff) {
     return {
-      ok: false,
-      groups: [],
-      fetchedAt: now,
-      error: "当前 agy CLI 版本将 /usage 视为普通对话，已停止自动查询以保护配额，请升级 agy。",
+      revision: launchCtx.revision,
+      result: {
+        ok: false,
+        groups: [],
+        fetchedAt: now,
+        error: "当前 agy CLI 版本将 /usage 视为普通对话，已停止自动查询以保护配额，请升级 agy。",
+      },
     };
   }
 
   const exePath = resolveAntigravityExecutable();
   if (!exePath) {
-    return { ok: false, groups: [], fetchedAt: now, error: "未检测到 Antigravity CLI (agy)" };
+    return {
+      revision: launchCtx.revision,
+      result: { ok: false, groups: [], fetchedAt: now, error: "未检测到 Antigravity CLI (agy)" },
+    };
   }
 
   const version = await probeAntigravityCliVersion(exePath, 8_000, force);
   if (version && compareVersions(version, MIN_ANTIGRAVITY_CLI_VERSION) < 0) {
     return {
-      ok: false,
-      groups: [],
-      fetchedAt: now,
-      error: `Antigravity CLI 版本过低 (${version})，需 >= ${MIN_ANTIGRAVITY_CLI_VERSION}`,
+      revision: launchCtx.revision,
+      result: {
+        ok: false,
+        groups: [],
+        fetchedAt: now,
+        error: `Antigravity CLI 版本过低 (${version})，需 >= ${MIN_ANTIGRAVITY_CLI_VERSION}`,
+      },
     };
   }
 
@@ -219,44 +295,52 @@ async function fetchAntigravityUsage(force: boolean): Promise<AntigravityUsageRe
       usageCommandLatchedOff = true;
       log.warn("antigravity /usage triggered a model turn — latching off usage polling");
       return {
-        ok: false,
-        groups: [],
-        fetchedAt: Date.now(),
-        error: "当前 agy CLI 版本将 /usage 视为普通对话，已停止自动查询以保护配额，请升级 agy。",
+        revision: launchCtx.revision,
+        result: {
+          ok: false,
+          groups: [],
+          fetchedAt: Date.now(),
+          error: "当前 agy CLI 版本将 /usage 视为普通对话，已停止自动查询以保护配额，请升级 agy。",
+        },
       };
     }
     if (parsed) {
-      const result: AntigravityUsageResult = {
-        ok: true,
-        groups: parsed.groups,
-        ...(parsed.description ? { description: parsed.description } : {}),
-        fetchedAt: Date.now(),
+      return {
+        revision: launchCtx.revision,
+        result: {
+          ok: true,
+          groups: parsed.groups,
+          ...(parsed.description ? { description: parsed.description } : {}),
+          fetchedAt: Date.now(),
+        },
       };
-      if (getAntigravityAccountRevision() === launchCtx.revision) {
-        cachedUsage = { at: result.fetchedAt, result };
-      }
-      return result;
     }
     const msg = error || stderr.trim() || "未能解析 Antigravity 配额响应";
     log.warn(`antigravity /usage parse failed: ${msg}`);
-    return { ok: false, groups: [], fetchedAt: Date.now(), error: msg };
+    return {
+      revision: launchCtx.revision,
+      result: { ok: false, groups: [], fetchedAt: Date.now(), error: msg },
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log.warn(`antigravity /usage failed: ${msg}`);
-    return { ok: false, groups: [], fetchedAt: Date.now(), error: msg };
+    return {
+      revision: launchCtx.revision,
+      result: { ok: false, groups: [], fetchedAt: Date.now(), error: msg },
+    };
   }
 }
 
 export async function getAntigravityUsage(force = false): Promise<AntigravityUsageResult> {
-  if (!force && cachedUsage && Date.now() - cachedUsage.at < CACHE_MS) {
-    return cachedUsage.result;
+  if (!defaultCoordinator) {
+    const {
+      getAntigravityAccountRevision,
+      resolveActiveAntigravityLaunchContext,
+    } = await import("./antigravityAccounts.js");
+    defaultCoordinator ??= createAntigravityUsageCoordinator({
+      getRevision: getAntigravityAccountRevision,
+      fetch: (f) => fetchAntigravityUsage(f, resolveActiveAntigravityLaunchContext),
+    });
   }
-  if (!force && inFlightUsage) {
-    return inFlightUsage;
-  }
-  const task = fetchAntigravityUsage(force).finally(() => {
-    if (inFlightUsage === task) inFlightUsage = null;
-  });
-  inFlightUsage = task;
-  return task;
+  return defaultCoordinator.get(force);
 }

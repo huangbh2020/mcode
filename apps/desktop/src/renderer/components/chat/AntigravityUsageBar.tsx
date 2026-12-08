@@ -6,12 +6,13 @@
  * mini progress bars, and opens an upward portal popover on click to inspect
  * every model group (Gemini Models / Claude and GPT models) and reset timers.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AntigravityUsageBucket, AntigravityUsageGroup, AntigravityUsageResult } from "@contracts/ipc";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { IconChevronDown, IconChevronUp, IconRefresh } from "@renderer/lib/icons.js";
+import { useAntigravityUsageStore } from "@renderer/stores/antigravityUsageStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 
@@ -152,12 +153,6 @@ function UsagePopover({
             </div>
           ))}
         </div>
-
-        {usage.description && (
-          <p className="mt-2.5 border-t border-edge pt-2 text-[10px] leading-relaxed text-content-subtle">
-            {usage.description}
-          </p>
-        )}
       </div>
     </>,
     document.body,
@@ -165,66 +160,41 @@ function UsagePopover({
 }
 
 export function AntigravityUsageBar({
-  busy,
+  sessionId,
+  sessionModel,
 }: {
-  busy: boolean;
+  sessionId: string;
+  sessionModel?: string;
 }) {
   const { t } = useI18n();
-  const activeModel = useSessionStore((s) => s.model);
+  // Use the live composer model when this pane is the focused session, and
+  // preserve each unfocused/split session's own model so split panes using
+  // different model families (Gemini vs Claude/GPT) don't jump together.
+  const activeModel = useSessionStore((s) =>
+    s.activeSessionId === sessionId && s.model && s.model !== "default"
+      ? s.model
+      : sessionModel,
+  );
   const accountVersion = useSessionStore((s) => s.antigravityAccountVersion);
-  const [usage, setUsage] = useState<AntigravityUsageResult | null>(null);
-  const [loading, setLoading] = useState(false);
+  const usage = useAntigravityUsageStore((s) => s.usage);
+  const loading = useAntigravityUsageStore((s) => s.loading);
+  const refresh = useAntigravityUsageStore((s) => s.refresh);
   const [popoverRect, setPopoverRect] = useState<DOMRect | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const prevBusyRef = useRef(busy);
   const prevAccountVersionRef = useRef(accountVersion);
-  const mountedRef = useRef(true);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  // Subscribe to the shared global quota store (initial fetch, focus/visibility
+  // refresh, and reset-boundary auto-refresh are coordinated once globally).
+  useEffect(() => useAntigravityUsageStore.getState().registerBar(), []);
 
-  const loadUsage = useCallback(async (force: boolean) => {
-    setLoading(true);
-    try {
-      const res = await window.api.antigravity.usage({ force });
-      if (mountedRef.current) setUsage(res);
-    } catch {
-      // Ignore transient/unsupported web errors
-    } finally {
-      if (mountedRef.current) setLoading(false);
-    }
-  }, []);
-
-  // Initial fetch (hits main-process 2-min cache so switching tabs is cheap).
-  useEffect(() => {
-    void loadUsage(false);
-  }, [loadUsage]);
-
-  // Force refresh whenever the active Antigravity account changes.
+  // Dismiss any open popover when the active Antigravity account switches;
+  // the quota re-fetch itself is triggered once globally in sessionStore.
   useEffect(() => {
     if (prevAccountVersionRef.current !== accountVersion) {
       prevAccountVersionRef.current = accountVersion;
       setPopoverRect(null);
-      void loadUsage(true);
     }
-  }, [accountVersion, loadUsage]);
-
-  // Refresh quietly right after an Antigravity turn finishes.
-  useEffect(() => {
-    const wasBusy = prevBusyRef.current;
-    prevBusyRef.current = busy;
-    if (wasBusy && !busy) {
-      const timer = setTimeout(() => {
-        void loadUsage(true);
-      }, 1200);
-      return () => clearTimeout(timer);
-    }
-    return undefined;
-  }, [busy, loadUsage]);
+  }, [accountVersion]);
 
   const primaryGroup = usage?.ok ? pickPrimaryGroup(usage.groups, activeModel) : null;
   const fiveHour = primaryGroup?.buckets.find((b) => b.window === "5h");
@@ -291,7 +261,7 @@ export function AntigravityUsageBar({
 
       <button
         type="button"
-        onClick={() => void loadUsage(true)}
+        onClick={() => void refresh({ force: true })}
         disabled={loading}
         title={t("chat.agyUsage.refresh")}
         aria-label={t("chat.agyUsage.refresh")}

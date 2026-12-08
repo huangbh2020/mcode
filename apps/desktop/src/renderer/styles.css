@@ -2742,6 +2742,7 @@ html.sketch {
    * 值刻意是「不可能的手绘圆角」——相邻角 225px/18px 的悬殊让浏览器按比例
    * 收缩出歪扭的有机边缘。 */
   --sk-r-lg: 255px 18px 225px 18px / 18px 225px 18px 255px;
+  --sk-r-lg-alt: 18px 235px 18px 255px / 245px 18px 230px 18px;
   --sk-r-md: 95px 9px 85px 10px / 10px 80px 9px 95px;
   --sk-r-md-alt1: 11px 88px 9px 92px / 85px 10px 95px 9px;
   --sk-r-md-alt2: 88px 11px 96px 8px / 9px 90px 11px 84px;
@@ -2863,13 +2864,83 @@ html.sketch [data-terminal-session] {
   background: rgb(var(--surface-muted) / 0.45);
 }
 
-/* 双笔描边(重描一圈):composer 是页面常驻的重点卡,用 outline 实现——
- * composer-card 的 ::before/::after 已被 busy 扫光与聚焦发丝线占用。Chromium
- * 的 outline 跟随 border-radius,正好描出手抖外圈的镜像。 */
+/* 钢笔双描手绘输入框(形态一 · prototypes/sketch-composer-redesign.html):
+ * 覆盖 ChatPane 的 rounded-[22px] 与 overflow-hidden,用 ::before 反向错位
+ * 不规则圆角模拟手绘重描第二笔(不再用机械平行的 outline),::after 聚焦顶部
+ * 浮现手绘波浪荧光笔触,底部工具条加铅笔虚线分割与淡纸页脚,发送/停止钮改
+ * 为不规则墨滴印章。 */
 html.sketch [data-chat-root] .composer-card {
-  outline: 1px solid rgb(var(--edge) / 0.45);
-  outline-offset: 3px;
-  box-shadow: var(--sk-sh);
+  overflow: visible;
+  border-width: 1.8px;
+  border-color: rgb(var(--input-edge));
+  border-radius: var(--sk-r-lg);
+  outline: none;
+  box-shadow: 4px 5px 0 rgb(var(--content) / 0.075);
+}
+html.sketch.dark [data-chat-root] .composer-card {
+  box-shadow: 4px 5px 0 rgb(0 0 0 / 0.30);
+}
+html.sketch [data-chat-root] .composer-card::before {
+  content: "";
+  position: absolute;
+  inset: -3.5px -2px -2px -3.5px;
+  border: 1.2px solid rgb(var(--edge) / 0.65);
+  border-radius: var(--sk-r-lg-alt);
+  pointer-events: none;
+  transition: border-color 0.2s ease;
+}
+html.sketch [data-chat-root] .composer-card::after {
+  left: 22px;
+  right: 22px;
+  top: -3px;
+  height: 6px;
+  border-radius: 0;
+  background: rgb(var(--accent) / 0.85);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 10' preserveAspectRatio='none'%3E%3Cpath d='M3 6C35 2 70 9 115 5S195 2 237 6' fill='none' stroke='black' stroke-width='3.2' stroke-linecap='round'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 10' preserveAspectRatio='none'%3E%3Cpath d='M3 6C35 2 70 9 115 5S195 2 237 6' fill='none' stroke='black' stroke-width='3.2' stroke-linecap='round'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+html.sketch [data-chat-root] .composer-card:focus-within {
+  border-color: rgb(var(--accent) / 0.82);
+  box-shadow: 5px 6px 0 rgb(var(--accent) / 0.14);
+}
+html.sketch [data-chat-root] .composer-card:focus-within::before {
+  border-color: rgb(var(--accent) / 0.35);
+}
+html.sketch [data-chat-root] .composer-card .composer-action-row {
+  margin-top: 4px;
+  padding-top: 7px;
+  padding-bottom: 9px;
+  border-top: 1.5px dashed rgb(var(--edge) / 0.72);
+  background: rgb(var(--surface-card-header) / 0.55);
+  border-radius: 0 0 225px 18px / 0 0 18px 255px;
+}
+html.sketch [data-chat-root] .composer-send,
+html.sketch [data-chat-root] .composer-stop {
+  border-radius: var(--sk-r-blob);
+  border: 1.5px solid rgb(var(--input-edge));
+  box-shadow: 2px 2px 0 rgb(var(--content) / 0.12);
+}
+html.sketch.dark [data-chat-root] .composer-send,
+html.sketch.dark [data-chat-root] .composer-stop {
+  box-shadow: 2px 2px 0 rgb(0 0 0 / 0.30);
+}
+html.sketch [data-chat-root] .composer-send[data-ready="1"] {
+  border-color: rgb(var(--accent-strong));
+  box-shadow: 2.5px 2.5px 0 rgb(var(--content) / 0.22);
+}
+html.sketch [data-chat-root] .composer-stop {
+  border-color: rgb(var(--danger));
+  box-shadow: 2.5px 2.5px 0 rgb(var(--content) / 0.20);
+}
+html.sketch [data-chat-root] .composer-send:not(:disabled):hover,
+html.sketch [data-chat-root] .composer-stop:hover {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 rgb(var(--content) / 0.16);
+}
+html.sketch [data-chat-root] .composer-send:not(:disabled):active,
+html.sketch [data-chat-root] .composer-stop:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
 }
 
 /* ── 进阶手绘语言(v2):点阵纸面 / 交替笔触 / 荧光笔 / 波浪线 / 贴纸印章 ─── */

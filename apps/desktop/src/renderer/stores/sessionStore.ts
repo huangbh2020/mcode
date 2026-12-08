@@ -228,6 +228,7 @@ export interface BrowserTab {
 }
 import type { BuiltinModelOption, UserInputAnswers } from "@contracts/provider";
 import { useToastStore } from "@renderer/stores/toastStore.js";
+import { useAntigravityUsageStore } from "@renderer/stores/antigravityUsageStore.js";
 
 /** Toast push for orchestration flows (outside ingestEvent's session-gated
  *  helper). Always shown — orchestration toasts concern runs, not a
@@ -499,6 +500,81 @@ function activeTabsModeSplitRoot(s: Pick<SessionState, "activeSessionId" | "open
     if (members.includes(a)) return root;
   }
   return null;
+}
+
+type TabProjectLookupState = Pick<
+  SessionState,
+  | "openTabs"
+  | "sessionsByProject"
+  | "archivedSessionsByProject"
+  | "pinnedSessions"
+  | "streamSessions"
+  | "orchWorkersById"
+>;
+
+function resolveTabProjectId(s: TabProjectLookupState, sessionId: string): string | undefined {
+  return findSession(
+    s.sessionsByProject,
+    s.archivedSessionsByProject,
+    s.pinnedSessions,
+    s.streamSessions,
+    sessionId,
+    s.orchWorkersById,
+  )?.projectId;
+}
+
+/** Insert `sessionId` right after the last existing tab belonging to the same
+ *  project so multi-project tabs stay naturally clustered instead of
+ *  interleaving across projects. Falls back to appending at the end when this
+ *  project has no open tabs yet. */
+function insertTabGroupedByProject(
+  s: TabProjectLookupState,
+  sessionId: string,
+  knownProjectId?: string,
+): string[] {
+  if (s.openTabs.includes(sessionId)) return s.openTabs;
+  const targetProjectId = knownProjectId ?? resolveTabProjectId(s, sessionId);
+  if (targetProjectId) {
+    let lastSameIdx = -1;
+    for (let i = s.openTabs.length - 1; i >= 0; i--) {
+      if (resolveTabProjectId(s, s.openTabs[i]) === targetProjectId) {
+        lastSameIdx = i;
+        break;
+      }
+    }
+    if (lastSameIdx !== -1) {
+      const next = [...s.openTabs];
+      next.splice(lastSameIdx + 1, 0, sessionId);
+      return next;
+    }
+  }
+  return [...s.openTabs, sessionId];
+}
+
+/** Stable-group `openTabs` by owning project, preserving the first-seen order
+ *  of projects and the relative order of tabs within each project. Returns the
+ *  original array reference when already grouped. */
+function groupOpenTabsByProject(s: TabProjectLookupState): string[] {
+  if (s.openTabs.length <= 2) return s.openTabs;
+  const buckets = new Map<string, string[]>();
+  const order: string[] = [];
+  for (const id of s.openTabs) {
+    const key = resolveTabProjectId(s, id) ?? `__unknown__:${id}`;
+    let list = buckets.get(key);
+    if (!list) {
+      list = [];
+      buckets.set(key, list);
+      order.push(key);
+    }
+    list.push(id);
+  }
+  const next: string[] = [];
+  for (const key of order) {
+    const list = buckets.get(key);
+    if (list) next.push(...list);
+  }
+  const unchanged = next.every((id, idx) => id === s.openTabs[idx]);
+  return unchanged ? s.openTabs : next;
 }
 
 /** True when `sid` belongs to a loaded side chat (any parent's bucket in
@@ -931,13 +1007,29 @@ export interface GitDiffDialogTab {
   staged?: boolean;
 }
 
-export type SelectedGitDiffTarget = {
-  repoPath: string;
-  repoName: string;
-  filePath: string;
-  staged: boolean;
-  status: string;
-};
+export type SelectedGitDiffTarget =
+  | {
+      source?: "working";
+      repoPath: string;
+      repoName: string;
+      filePath: string;
+      staged: boolean;
+      status: string;
+      additions?: number;
+      deletions?: number;
+    }
+  | {
+      source: "history";
+      repoPath: string;
+      repoName: string;
+      filePath: string;
+      oldPath?: string;
+      commitHash: string;
+      shortHash: string;
+      status: string;
+      additions?: number;
+      deletions?: number;
+    };
 
 /** Composer working-environment choice (the chip above the textarea). The
  *  two worktree forms differ ONLY in what materialization creates — a
@@ -2150,6 +2242,9 @@ export interface SessionState {
    *  unaffected (it keys off the session row, not tab order), and the
    *  order is not persisted (openTabs is in-memory only). */
   reorderTab: (from: number, to: number) => void;
+  /** Stable-group open session tabs by project (preserving each project's
+   *  first-seen position and intra-project order). */
+  groupTabsByProject: () => void;
   /** Step to the previous (-1) or next (+1) open session tab, wrapping
    *  around at both ends. Resolves split-group members to their owning tab. */
   stepSessionTab: (delta: -1 | 1) => void;
@@ -8776,7 +8871,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           // Locally-created session: the empty bucket IS the full history —
           // mark it hydrated so selectSession/openTab never re-fetch for it.
           historyLoadedBySession: { ...s.historyLoadedBySession, [session.id]: true },
-          openTabs: s.openTabs.includes(session.id) ? s.openTabs : [...s.openTabs, session.id],
+          openTabs: insertTabGroupedByProject(s, session.id, projectId),
           centerTabFocus: "chat" as const,
           ...projectBrowserSwitchPatch(s, projectId),
         };
@@ -8850,9 +8945,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         // Locally-created session: the empty bucket IS the full history — mark
         // it hydrated so selectSession/openTab never re-fetch for it.
         historyLoadedBySession: { ...s.historyLoadedBySession, [session.id]: true },
-        // New session lands as a fresh tab. If it was somehow already open
-        // (e.g. a duplicate id — shouldn't happen) we don't double-add.
-        openTabs: s.openTabs.includes(session.id) ? s.openTabs : [...s.openTabs, session.id],
+        // New session lands next to its owning project's open tabs (or at the
+        // tail when that project has no open tabs yet).
+        openTabs: insertTabGroupedByProject(s, session.id, projectId),
         // A brand-new session is a chat view by definition.
         centerTabFocus: "chat" as const,
         ...projectBrowserSwitchPatch(s, projectId),
@@ -8905,7 +9000,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         messagesBySession: { ...s.messagesBySession, [session.id]: [] },
         hasMoreMessagesBySession: { ...s.hasMoreMessagesBySession, [session.id]: false },
         historyLoadedBySession: { ...s.historyLoadedBySession, [session.id]: true },
-        openTabs: s.openTabs.includes(session.id) ? s.openTabs : [...s.openTabs, session.id],
+        openTabs: insertTabGroupedByProject(s, session.id, projectId),
         centerTabFocus: "chat" as const,
         ...projectBrowserSwitchPatch(s, projectId),
       };
@@ -8980,6 +9075,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         // `sessions` mirrors the ACTIVE project's bucket — refresh it when
         // the eviction touched that project.
         sessions: s.activeProjectId === fromProjectId ? nextFrom : s.sessions,
+        // Re-cluster the moved tab alongside its new project's open tabs.
+        ...(s.openTabs.includes(sessionId)
+          ? {
+              openTabs: insertTabGroupedByProject(
+                { ...s, openTabs: s.openTabs.filter((id) => id !== sessionId) },
+                sessionId,
+                toProjectId,
+              ),
+            }
+          : {}),
         streamDirty: true,
       };
     });
@@ -9097,9 +9202,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       delete unreadBySession[sessionId];
       return {
         activeSessionId: sessionId,
-        // Append only if not already present; preserves the order in which
-        // tabs were opened (newer tabs on the right).
-        openTabs: s.openTabs.includes(sessionId) ? s.openTabs : [...s.openTabs, sessionId],
+        // Insert next to existing tabs of the same project (or append when
+        // that project has no open tabs yet).
+        openTabs: insertTabGroupedByProject(s, sessionId),
         unreadBySession,
         // Opening/activating a session tab shows its chat in the center.
         centerTabFocus: "chat" as const,
@@ -9549,6 +9654,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const [moved] = next.splice(from, 1);
       next.splice(to, 0, moved);
       return { openTabs: next };
+    }),
+
+  groupTabsByProject: () =>
+    set((s) => {
+      const next = groupOpenTabsByProject(s);
+      return next === s.openTabs ? {} : { openTabs: next };
     }),
 
   stepSessionTab: (delta) => {
@@ -12248,6 +12359,26 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // no-op when still busy (e.g. backgrounded subagents still running) or
       // when the queue is empty.
       get().drainPromptQueueIfIdle(sid);
+
+      // Refresh the shared Antigravity quota snapshot after any Antigravity
+      // session finishes a turn (foreground, background tab, split pane, or
+      // side chat) so every open session stays in sync.
+      if (e.type === "error" || e.reason !== "tool_use") {
+        const st = get();
+        let finishedProviderId = st.getSessionById(sid)?.providerId;
+        if (!finishedProviderId) {
+          for (const list of Object.values(st.sideChatsByParent)) {
+            const found = list.find((x) => x.id === sid);
+            if (found) {
+              finishedProviderId = found.providerId;
+              break;
+            }
+          }
+        }
+        if (finishedProviderId === "antigravity-acp") {
+          useAntigravityUsageStore.getState().scheduleRefresh();
+        }
+      }
     }
   },
 
@@ -14523,6 +14654,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (shouldReload) {
         void get().reloadAntigravityAvailableModels(true);
       }
+      useAntigravityUsageStore.getState().onAccountChanged();
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -14551,6 +14683,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       }));
       if (accountChanged) {
         void get().reloadAntigravityAvailableModels(true);
+        useAntigravityUsageStore.getState().onAccountChanged();
       }
       return { ok: true };
     } catch (err) {

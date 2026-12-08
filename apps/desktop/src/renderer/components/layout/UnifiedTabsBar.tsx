@@ -20,7 +20,7 @@ import {
   IconChevronRight,
   IconClipboard,
   IconLayoutColumns,
-  IconMessage,
+  IconLayoutGrid,
   IconPlus,
   IconSearch,
   IconStack2,
@@ -98,6 +98,7 @@ export function UnifiedTabsBar() {
   const unreadBySession = useSessionStore((s) => s.unreadBySession);
   const closeTab = useSessionStore((s) => s.closeTab);
   const reorderTab = useSessionStore((s) => s.reorderTab);
+  const groupTabsByProject = useSessionStore((s) => s.groupTabsByProject);
   const splitGroupsBySession = useSessionStore((s) => s.splitGroupsBySession);
 
   const isTabActive = useCallback(
@@ -232,6 +233,54 @@ export function UnifiedTabsBar() {
     [tabs, reorderTab],
   );
 
+  const resolvedTabs = useMemo(
+    () =>
+      tabs.map((id) => {
+        const displayId = displayedIdFor(id);
+        const sess = findSession(
+          sessionsByProject,
+          pinnedSessions,
+          streamSessions,
+          displayId,
+          orchWorkersById,
+        );
+        const rootSess =
+          displayId === id
+            ? sess
+            : findSession(
+                sessionsByProject,
+                pinnedSessions,
+                streamSessions,
+                id,
+                orchWorkersById,
+              );
+        return {
+          id,
+          displayId,
+          sess,
+          projectId: rootSess?.projectId ?? sess?.projectId,
+        };
+      }),
+    [tabs, displayedIdFor, sessionsByProject, pinnedSessions, streamSessions, orchWorkersById],
+  );
+
+  // True when tabs belonging to the same project are split across non-adjacent
+  // positions (e.g. after manual drag-reordering), so the user can re-group
+  // them in one click.
+  const isScattered = useMemo(() => {
+    const seen = new Set<string>();
+    let prevKey: string | null = null;
+    for (const entry of resolvedTabs) {
+      const key = entry.projectId ?? `__unknown__:${entry.id}`;
+      if (key !== prevKey) {
+        if (seen.has(key)) return true;
+        seen.add(key);
+        prevKey = key;
+      }
+    }
+    return false;
+  }, [resolvedTabs]);
+
   const closeSessionTabs = useCallback(
     (ids: readonly string[]) => {
       for (const id of ids) void closeTab(id);
@@ -244,10 +293,36 @@ export function UnifiedTabsBar() {
       closeOthers: (id) => closeSessionTabs(tabs.filter((x) => x !== id)),
       closeRight: (id) => closeSessionTabs(tabs.slice(tabs.indexOf(id) + 1)),
       closeAll: () => closeSessionTabs([...tabs]),
+      closeProject: (id) => {
+        const targetProj = resolvedTabs.find((r) => r.id === id)?.projectId;
+        if (!targetProj) return;
+        closeSessionTabs(resolvedTabs.filter((r) => r.projectId === targetProj).map((r) => r.id));
+      },
+      closeOtherProjects: (id) => {
+        const targetProj = resolvedTabs.find((r) => r.id === id)?.projectId;
+        if (!targetProj) return;
+        closeSessionTabs(resolvedTabs.filter((r) => r.projectId !== targetProj).map((r) => r.id));
+      },
+      groupByProject: () => groupTabsByProject(),
       openInSplit: (id) => void useSessionStore.getState().addToSplit(id),
     }),
-    [tabs, closeTab, closeSessionTabs],
+    [tabs, resolvedTabs, closeTab, closeSessionTabs, groupTabsByProject],
   );
+
+  const ctxMeta = useMemo(() => {
+    if (!sessionCtx) {
+      return { sameProjectCount: 0, hasOtherProjects: false };
+    }
+    const targetProj = resolvedTabs.find((r) => r.id === sessionCtx.id)?.projectId;
+    if (!targetProj) return { sameProjectCount: 0, hasOtherProjects: false };
+    let sameProjectCount = 0;
+    let hasOtherProjects = false;
+    for (const r of resolvedTabs) {
+      if (r.projectId === targetProj) sameProjectCount += 1;
+      else hasOtherProjects = true;
+    }
+    return { sameProjectCount, hasOtherProjects };
+  }, [sessionCtx, resolvedTabs]);
 
   const activeIndex = useMemo(
     () => tabs.findIndex((id) => isTabActive(id)),
@@ -282,22 +357,28 @@ export function UnifiedTabsBar() {
             onDragEnd={onDragEnd}
           >
             <SortableContext items={tabs} strategy={horizontalListSortingStrategy}>
-              {tabs.map((id, idx) => {
-                const displayId = displayedIdFor(id);
-                const sess = findSession(
-                  sessionsByProject,
-                  pinnedSessions,
-                  streamSessions,
-                  displayId,
-                  orchWorkersById,
-                );
+              {resolvedTabs.map(({ id, displayId, sess, projectId }, idx) => {
                 const active = isTabActive(id);
-                const showDivider = !active && idx < tabs.length - 1 && idx !== activeIndex - 1;
+                const prevProjectId = idx > 0 ? resolvedTabs[idx - 1].projectId : undefined;
+                const nextProjectId =
+                  idx < resolvedTabs.length - 1 ? resolvedTabs[idx + 1].projectId : undefined;
+                const sameAsPrev = projectId != null && projectId === prevProjectId;
+                const groupDividerAfter =
+                  idx < resolvedTabs.length - 1 &&
+                  projectId !== nextProjectId &&
+                  (projectId != null || nextProjectId != null);
+                const showDivider =
+                  !groupDividerAfter &&
+                  !active &&
+                  idx < resolvedTabs.length - 1 &&
+                  idx !== activeIndex - 1;
                 return (
                   <SortableSessionTab
                     key={id}
                     variant="floating"
                     showDivider={showDivider}
+                    groupDividerAfter={groupDividerAfter}
+                    projectBadgeMode={sameAsPrev ? "dot" : "avatar"}
                     session={sess}
                     sessionId={id}
                     isActive={active}
@@ -355,8 +436,11 @@ export function UnifiedTabsBar() {
           orchAnchors={orchAnchors}
           backgroundActiveSet={backgroundActiveSet}
           unreadBySession={unreadBySession}
+          isScattered={isScattered}
+          onGroupByProject={groupTabsByProject}
           onSelect={activateSessionTab}
           onCloseTab={(id) => void closeTab(id)}
+          onCloseTabs={closeSessionTabs}
         />
       )}
 
@@ -369,6 +453,9 @@ export function UnifiedTabsBar() {
         actions={sessionCtxActions}
         total={tabs.length}
         isLast={sessionCtx != null && tabs.indexOf(sessionCtx.id) === tabs.length - 1}
+        isScattered={isScattered}
+        sameProjectCount={ctxMeta.sameProjectCount}
+        hasOtherProjects={ctxMeta.hasOtherProjects}
       />
     </div>
   );
@@ -384,8 +471,11 @@ function AllSessionTabsPopover({
   orchAnchors,
   backgroundActiveSet,
   unreadBySession,
+  isScattered,
+  onGroupByProject,
   onSelect,
   onCloseTab,
+  onCloseTabs,
 }: {
   tabs: string[];
   activeRootId: string | null;
@@ -394,8 +484,11 @@ function AllSessionTabsPopover({
   orchAnchors: Record<string, number>;
   backgroundActiveSet: Set<string>;
   unreadBySession: Record<string, number>;
+  isScattered: boolean;
+  onGroupByProject: () => void;
   onSelect: (id: string) => void;
   onCloseTab: (id: string) => void;
+  onCloseTabs: (ids: readonly string[]) => void;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -446,6 +539,27 @@ function AllSessionTabsPopover({
     t,
   ]);
 
+  const groupedItems = useMemo(() => {
+    const buckets = new Map<
+      string,
+      { key: string; project: (typeof projects)[number] | undefined; items: typeof items }
+    >();
+    const order: string[] = [];
+    for (const item of items) {
+      const key = item.project?.id ?? "__other__";
+      let group = buckets.get(key);
+      if (!group) {
+        group = { key, project: item.project, items: [] };
+        buckets.set(key, group);
+        order.push(key);
+      }
+      group.items.push(item);
+    }
+    return order.map((k) => buckets.get(k)!);
+  }, [items]);
+
+  const showGroupHeaders = groupedItems.length >= 2;
+
   useEffect(() => {
     if (open) {
       setQuery("");
@@ -476,7 +590,7 @@ function AllSessionTabsPopover({
         <Popover.Positioner side="bottom" align="end" sideOffset={6} className="z-[60]">
           <Popover.Popup
             ref={popupRef}
-            className="flex w-[300px] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl outline-none"
+            className="flex w-[308px] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl outline-none"
           >
             <div className="flex items-center gap-1.5 border-b border-edge px-2.5 py-2">
               <IconSearch size={13} className="shrink-0 text-content-subtle" />
@@ -486,9 +600,10 @@ function AllSessionTabsPopover({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && items.length > 0) {
+                  const first = groupedItems[0]?.items[0];
+                  if (e.key === "Enter" && first) {
                     e.preventDefault();
-                    onSelect(items[0].id);
+                    onSelect(first.id);
                     setOpen(false);
                   } else if (e.key === "Escape") {
                     setOpen(false);
@@ -506,83 +621,127 @@ function AllSessionTabsPopover({
                   <IconX size={11} />
                 </button>
               )}
+              {isScattered && (
+                <button
+                  type="button"
+                  onClick={onGroupByProject}
+                  title={t("layout.groupTabsByProject")}
+                  aria-label={t("layout.groupTabsByProject")}
+                  className="inline-flex h-5 shrink-0 items-center gap-1 rounded px-1.5 text-[10px] font-medium text-accent hover:bg-accent/10 transition-colors"
+                >
+                  <IconLayoutGrid size={12} className="shrink-0" />
+                </button>
+              )}
             </div>
-            <div className="max-h-[min(60vh,320px)] overflow-y-auto p-1">
+            <div className="max-h-[min(60vh,340px)] overflow-y-auto p-1">
               {items.length === 0 ? (
                 <div className="px-3 py-5 text-center text-xs text-content-subtle">
                   {t("layout.noMatchingSessions")}
                 </div>
               ) : (
-                items.map(({ id, displayId, sess, project, title }) => {
-                  const isActive = id === activeRootId;
-                  const running = !!runningBySession[displayId] || orchAnchors[displayId] != null;
-                  const bgActive = !running && backgroundActiveSet.has(displayId);
-                  const unread = unreadBySession[displayId] ?? 0;
-                  const { Icon: ProviderIcon, color: providerColor } = getProviderIcon(
-                    sess?.providerId,
-                  );
-                  return (
-                    <div
-                      key={id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        onSelect(id);
-                        setOpen(false);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          onSelect(id);
-                          setOpen(false);
-                        }
-                      }}
-                      className={cn(
-                        "group flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors",
-                        isActive
-                          ? "bg-accent/12 font-medium text-accent-strong dark:text-accent"
-                          : "text-content-muted hover:bg-surface-muted hover:text-content",
-                      )}
-                    >
-                      {project && (
-                        <ProjectAvatar
-                          name={project.name}
-                          color={projectDisplayColor(project, projectColors)}
-                        />
-                      )}
-                      <ProviderIcon size={12} className={cn("shrink-0", providerColor)} />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate">{title}</div>
-                        {project && (
-                          <div className="truncate text-[10px] font-normal text-content-subtle">
-                            {project.name}
-                          </div>
+                groupedItems.map((group, groupIdx) => (
+                  <div key={group.key} className={cn(groupIdx > 0 && showGroupHeaders && "mt-1.5 border-t border-edge/60 pt-1.5")}>
+                    {showGroupHeaders && (
+                      <div className="group/hdr flex items-center gap-1.5 px-2 py-1 text-[10.5px] font-medium text-content-subtle">
+                        {group.project && (
+                          <ProjectAvatar
+                            name={group.project.name}
+                            color={projectDisplayColor(group.project, projectColors)}
+                          />
                         )}
-                      </div>
-                      {running ? (
-                        <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
-                      ) : bgActive ? (
-                        <span className="apple-live-dot shrink-0 bg-warning" />
-                      ) : null}
-                      {!isActive && unread > 0 && (
-                        <span className="min-w-[15px] shrink-0 rounded-full bg-accent px-1 text-center text-[9px] font-medium leading-[15px] text-white group-hover:hidden">
-                          {unread > 9 ? "9+" : unread}
+                        <span className="min-w-0 flex-1 truncate text-content-muted">
+                          {group.project?.name ?? t("layout.otherProjectGroup")}
                         </span>
-                      )}
-                      <button
-                        type="button"
-                        aria-label={t("layout.closeTab")}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onCloseTab(id);
-                        }}
-                        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle opacity-0 transition-opacity hover:bg-black/10 hover:text-content group-hover:opacity-100 dark:hover:bg-white/15"
-                      >
-                        <IconX size={11} />
-                      </button>
-                    </div>
-                  );
-                })
+                        <span className="shrink-0 tabular-nums text-[10px] text-content-subtle/80">
+                          {group.items.length}
+                        </span>
+                        <button
+                          type="button"
+                          title={t("layout.closeProjectTabs")}
+                          aria-label={t("layout.closeProjectTabs")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCloseTabs(group.items.map((x) => x.id));
+                          }}
+                          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle opacity-0 transition-opacity hover:bg-black/10 hover:text-content group-hover/hdr:opacity-100 dark:hover:bg-white/15"
+                        >
+                          <IconX size={10} />
+                        </button>
+                      </div>
+                    )}
+                    {group.items.map(({ id, displayId, sess, project, title }) => {
+                      const isActive = id === activeRootId;
+                      const running = !!runningBySession[displayId] || orchAnchors[displayId] != null;
+                      const bgActive = !running && backgroundActiveSet.has(displayId);
+                      const unread = unreadBySession[displayId] ?? 0;
+                      const { Icon: ProviderIcon, color: providerColor } = getProviderIcon(
+                        sess?.providerId,
+                      );
+                      return (
+                        <div
+                          key={id}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => {
+                            onSelect(id);
+                            setOpen(false);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              onSelect(id);
+                              setOpen(false);
+                            }
+                          }}
+                          className={cn(
+                            "group flex w-full cursor-pointer items-center gap-2 rounded-lg py-1.5 pr-2 text-left text-xs transition-colors",
+                            showGroupHeaders ? "pl-3" : "pl-2",
+                            isActive
+                              ? "bg-accent/12 font-medium text-accent-strong dark:text-accent"
+                              : "text-content-muted hover:bg-surface-muted hover:text-content",
+                          )}
+                        >
+                          {!showGroupHeaders && project && (
+                            <ProjectAvatar
+                              name={project.name}
+                              color={projectDisplayColor(project, projectColors)}
+                            />
+                          )}
+                          <ProviderIcon size={12} className={cn("shrink-0", providerColor)} />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate">{title}</div>
+                            {!showGroupHeaders && project && (
+                              <div className="truncate text-[10px] font-normal text-content-subtle">
+                                {project.name}
+                              </div>
+                            )}
+                          </div>
+                          {running ? (
+                            <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
+                          ) : bgActive ? (
+                            <span className="apple-live-dot shrink-0 bg-warning" />
+                          ) : null}
+                          {!isActive && unread > 0 && (
+                            <span className="min-w-[15px] shrink-0 rounded-full bg-accent px-1 text-center text-[9px] font-medium leading-[15px] text-white group-hover:hidden">
+                              {unread > 9 ? "9+" : unread}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={t("layout.closeTab")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCloseTab(id);
+                            }}
+                            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle opacity-0 transition-opacity hover:bg-black/10 hover:text-content group-hover:opacity-100 dark:hover:bg-white/15"
+                          >
+                            <IconX size={11} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))
               )}
             </div>
           </Popover.Popup>
@@ -631,7 +790,6 @@ export function CenterFileSubbar() {
   const clearIdeActiveFile = useSessionStore((s) => s.clearIdeActiveFile);
   const enqueueChatFile = useSessionStore((s) => s.enqueueChatFile);
   const centerTabFocus = useSessionStore((s) => s.centerTabFocus);
-  const setCenterTabFocus = useSessionStore((s) => s.setCenterTabFocus);
   const planText = useSessionStore((s) =>
     activeId ? s.planDrawerPlanBySession[activeId] ?? null : null,
   );
@@ -751,27 +909,7 @@ export function CenterFileSubbar() {
             inert={!visible || undefined}
             className="center-file-subbar-inner flex h-8 shrink-0 items-center gap-1.5 border-b border-edge/80 bg-surface-card px-2 text-[11.5px]"
           >
-            {/* 返回当前对话胶囊 */}
-            <button
-              type="button"
-              onClick={() => {
-                if (activeId && planTabActive) setPlanTabActive(activeId, false);
-                setCenterTabFocus("chat");
-              }}
-              className={cn(
-                "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 font-medium transition-colors",
-                !displayEditorFocused
-                  ? "border-edge bg-surface text-content shadow-sm"
-                  : "border-transparent text-content-muted hover:bg-surface-hover/65 hover:text-content",
-              )}
-            >
-              <IconMessage size={12} className="shrink-0 text-accent" />
-              <span>{t("layout.backToChat")}</span>
-            </button>
-
-            <span className="h-3.5 w-px shrink-0 bg-edge/80" aria-hidden />
-
-            {/* 可滚动的文件 + Plan 标签轨 */}
+            {/* 可滚动的文件 + Plan 标签轨（返回/迷你预览由画布内 FloatingSessionCapsule 承接） */}
             <div
               ref={scrollRef}
               onWheel={onWheel}
@@ -942,6 +1080,9 @@ export interface SessionTabContextMenuActions {
   closeOthers: (id: string) => void;
   closeRight: (id: string) => void;
   closeAll: () => void;
+  closeProject: (id: string) => void;
+  closeOtherProjects: (id: string) => void;
+  groupByProject: () => void;
   openInSplit: (id: string) => void;
 }
 
@@ -951,16 +1092,23 @@ export function SessionTabContextMenu({
   actions,
   total,
   isLast,
+  isScattered,
+  sameProjectCount,
+  hasOtherProjects,
 }: {
   ctxMenu: { id: string; x: number; y: number } | null;
   onClose: () => void;
   actions: SessionTabContextMenuActions;
   total: number;
   isLast: boolean;
+  isScattered: boolean;
+  sameProjectCount: number;
+  hasOtherProjects: boolean;
 }) {
   const { t } = useI18n();
   const anchor = useCursorAnchor(ctxMenu);
   const id = ctxMenu?.id;
+  const showProjectGroupSection = isScattered || sameProjectCount >= 2 || hasOtherProjects;
 
   return (
     <Menu.Root open={!!ctxMenu} onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -997,6 +1145,38 @@ export function SessionTabContextMenu({
               <IconStack2 size={14} className="shrink-0" />
               <span>{t("ide.editor.closeAll")}</span>
             </Menu.Item>
+            {showProjectGroupSection && (
+              <>
+                <Menu.Separator className="my-1 h-px bg-edge" />
+                {isScattered && (
+                  <Menu.Item
+                    onClick={() => actions.groupByProject()}
+                    className={MENU_ITEM_CLASS}
+                  >
+                    <IconLayoutGrid size={14} className="shrink-0" />
+                    <span>{t("layout.groupTabsByProject")}</span>
+                  </Menu.Item>
+                )}
+                {sameProjectCount >= 2 && (
+                  <Menu.Item
+                    onClick={() => { if (id) actions.closeProject(id); }}
+                    className={MENU_ITEM_CLASS}
+                  >
+                    <IconX size={14} className="shrink-0 opacity-60" />
+                    <span>{t("layout.closeProjectTabs")}</span>
+                  </Menu.Item>
+                )}
+                {hasOtherProjects && (
+                  <Menu.Item
+                    onClick={() => { if (id) actions.closeOtherProjects(id); }}
+                    className={MENU_ITEM_CLASS}
+                  >
+                    <IconX size={14} className="shrink-0 opacity-60" />
+                    <span>{t("layout.closeOtherProjectTabs")}</span>
+                  </Menu.Item>
+                )}
+              </>
+            )}
             <Menu.Separator className="my-1 h-px bg-edge" />
             <Menu.Item
               onClick={() => { if (id) actions.openInSplit(id); }}

@@ -1,150 +1,172 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { DiffEditor } from "@monaco-editor/react";
-import "@renderer/lib/monacoSetup.js";
 import { api } from "@renderer/lib/api.js";
 import { cn } from "@renderer/lib/cn.js";
-import { joinPath, extname, basename } from "@renderer/lib/path.js";
+import { joinPath, basename } from "@renderer/lib/path.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { useMonacoTheme, languageForExt } from "@renderer/lib/monacoHelpers.js";
-import { lineDiff, diffSummary } from "@renderer/lib/lineDiff.js";
+import { useToastStore } from "@renderer/stores/toastStore.js";
 import { Button, Dialog, MiddleEllipsis } from "@renderer/components/ui/index.js";
+import { DiffPane, type DiffNavHandle, type DiffStats } from "./FileEditor.js";
+import { loadWorkingFileDiffPair } from "./git/helpers.js";
 import {
   IconGitBranch,
   IconGitCommit,
   IconLoader2,
   IconArrowsSplit,
   IconSquare,
-  IconCheck,
   IconX,
   IconAlertTriangle,
   IconTrash,
   IconPlus,
   IconMinus,
+  IconChevronUp,
+  IconChevronDown,
+  IconArrowsMinimize,
+  IconArrowsMaximize,
+  IconFileCode,
 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 
-function parsePatchToBeforeAfter(patch: string): { before: string; after: string } {
-  const beforeLines: string[] = [];
-  const afterLines: string[] = [];
-  const lines = patch.split("\n");
-  for (const line of lines) {
-    if (line.startsWith("---") || line.startsWith("+++")) continue;
-    if (line.startsWith("@@")) continue;
-    if (line.startsWith("-")) {
-      beforeLines.push(line.slice(1));
-    } else if (line.startsWith("+")) {
-      afterLines.push(line.slice(1));
-    } else if (line.startsWith(" ")) {
-      const text = line.slice(1);
-      beforeLines.push(text);
-      afterLines.push(text);
-    }
+const SPLIT_MODE_STORAGE_KEY = "mcode.git.diffSplitMode";
+const HIDE_UNCHANGED_STORAGE_KEY = "mcode.git.diffHideUnchanged";
+
+function readBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+  } catch {
+    /* ignore */
   }
-  return {
-    before: beforeLines.join("\n"),
-    after: afterLines.join("\n"),
-  };
+  return fallback;
 }
 
-export function GitDiffPreviewPane() {
+function writeBoolPref(key: string, val: boolean): void {
+  try {
+    localStorage.setItem(key, val ? "true" : "false");
+  } catch {
+    /* ignore */
+  }
+}
+
+export function GitDiffPreviewPane({ activeRepoPaths }: { activeRepoPaths?: Set<string> }) {
   const { t } = useI18n();
   const selected = useSessionStore((s) => s.selectedGitDiffFile);
   const setSelected = useSessionStore((s) => s.setSelectedGitDiffFile);
+  const openFileInIde = useSessionStore((s) => s.openFileInIde);
   const diffShowLineNumbers = useSessionStore((s) => s.diffShowLineNumbers);
   const setDiffShowLineNumbers = useSessionStore((s) => s.setDiffShowLineNumbers);
 
-  const [splitMode, setSplitMode] = useState<boolean>(true);
+  const [splitMode, setSplitMode] = useState<boolean>(() =>
+    readBoolPref(SPLIT_MODE_STORAGE_KEY, true),
+  );
+  const [hideUnchanged, setHideUnchanged] = useState<boolean>(() =>
+    readBoolPref(HIDE_UNCHANGED_STORAGE_KEY, false),
+  );
   const [loading, setLoading] = useState(false);
   const [before, setBefore] = useState<string>("");
   const [after, setAfter] = useState<string>("");
-  const [diffTally, setDiffTally] = useState<{ adds: number; dels: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"stage" | "unstage" | "discard" | null>(null);
   const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
 
-  const theme = useMonacoTheme();
-  const filePath = selected?.filePath ?? "";
-  const language = languageForExt(extname(filePath));
+  const navRef = useRef<DiffNavHandle | null>(null);
+  const [hunkStats, setHunkStats] = useState<DiffStats | null>(null);
 
-  // Keep track of load requests to prevent stale responses
+  // Watch per-repo git mutations so the live diff refreshes automatically when
+  // the user commits / stages / edits externally.
+  const repoChangeVersion = useSessionStore((s) =>
+    selected ? (s.gitChangeVersionByRepo[selected.repoPath] ?? 0) : 0,
+  );
+
+  // Clear stale selection when switching projects (selected repo no longer
+  // belongs to the active project's discovered repos).
+  useEffect(() => {
+    if (!selected || !activeRepoPaths) return;
+    if (!activeRepoPaths.has(selected.repoPath)) {
+      setSelected(null);
+    }
+  }, [selected, activeRepoPaths, setSelected]);
+
   const activeReqRef = useRef(0);
 
   const loadDiff = useCallback(async () => {
     if (!selected) {
       setBefore("");
       setAfter("");
-      setDiffTally(null);
+      setError(null);
       setLoading(false);
       return;
     }
 
     const reqId = ++activeReqRef.current;
     setLoading(true);
+    setError(null);
 
     try {
-      const { repoPath, filePath, staged } = selected;
-      const absPath = joinPath(repoPath, filePath);
-
-      // Async tally calculation
-      api.git
-        .diff({ repoPath, filePath, staged })
-        .then(({ patch }) => {
-          if (activeReqRef.current !== reqId || !patch) return;
-          const { before: b, after: a } = parsePatchToBeforeAfter(patch);
-          const diff = lineDiff(b, a);
-          setDiffTally(diffSummary(diff));
-        })
-        .catch(() => {});
-
       let beforeContent = "";
       let afterContent = "";
 
-      if (staged) {
-        const [headRes, indexRes] = await Promise.allSettled([
-          api.git.fileBlob({ repoPath, filePath, side: "HEAD" }),
-          api.git.fileBlob({ repoPath, filePath, side: "index" }),
-        ]);
-        beforeContent = headRes.status === "fulfilled" ? headRes.value.content : "";
-        afterContent = indexRes.status === "fulfilled" ? indexRes.value.content : "";
+      if (selected.source === "history") {
+        const res = await api.git.showFile({
+          repoPath: selected.repoPath,
+          commitHash: selected.commitHash,
+          filePath: selected.filePath,
+          oldPath: selected.oldPath,
+        });
+        beforeContent = res.before;
+        afterContent = res.after;
       } else {
-        // Unstaged: before is git index, after is working tree on disk
-        try {
-          const indexRes = await api.git.fileBlob({ repoPath, filePath, side: "index" });
-          beforeContent = indexRes.content;
-        } catch {
-          beforeContent = "";
-        }
-
-        try {
-          const fileRes = await api.file.readFile({ filePath: absPath });
-          afterContent = fileRes.content;
-        } catch {
-          afterContent = "";
-        }
+        const pair = await loadWorkingFileDiffPair(
+          selected.repoPath,
+          selected.filePath,
+          selected.staged,
+          { readDiskAfter: true },
+        );
+        beforeContent = pair.before;
+        afterContent = pair.after ?? "";
       }
 
       if (activeReqRef.current === reqId) {
         setBefore(beforeContent);
         setAfter(afterContent);
       }
-    } catch {
+    } catch (err) {
       if (activeReqRef.current === reqId) {
         setBefore("");
         setAfter("");
+        setError((err as Error).message || t("ide.git.openFileDiffFailed"));
       }
     } finally {
       if (activeReqRef.current === reqId) {
         setLoading(false);
       }
     }
-  }, [selected]);
+  }, [selected, t]);
 
+  // Reload whenever selection changes OR (for working-tree previews) the repo
+  // mutates. History commit blobs are immutable so they ignore repoChangeVersion.
+  const reloadToken = selected?.source === "history" ? 0 : repoChangeVersion;
   useEffect(() => {
     void loadDiff();
-  }, [loadDiff]);
+  }, [loadDiff, reloadToken]);
+
+  const toggleSplitMode = (next: boolean) => {
+    setSplitMode(next);
+    writeBoolPref(SPLIT_MODE_STORAGE_KEY, next);
+  };
+
+  const toggleHideUnchanged = () => {
+    setHideUnchanged((prev) => {
+      const next = !prev;
+      writeBoolPref(HIDE_UNCHANGED_STORAGE_KEY, next);
+      return next;
+    });
+  };
 
   const handleStage = async () => {
-    if (!selected || busy) return;
+    if (!selected || selected.source === "history" || busy) return;
     setBusy("stage");
+    setError(null);
     try {
       const res = await api.git.stage({
         repoPath: selected.repoPath,
@@ -152,16 +174,24 @@ export function GitDiffPreviewPane() {
       });
       if (res.ok) {
         setSelected({ ...selected, staged: true });
-        useSessionStore.getState().bumpGitStatusNonce();
+      } else {
+        const msg = res.error ?? t("ide.git.stageFailed");
+        setError(msg);
+        useToastStore.getState().push({ kind: "error", title: t("ide.git.stageFailed"), body: msg });
       }
+    } catch (err) {
+      const msg = (err as Error).message || t("ide.git.stageFailed");
+      setError(msg);
+      useToastStore.getState().push({ kind: "error", title: t("ide.git.stageFailed"), body: msg });
     } finally {
       setBusy(null);
     }
   };
 
   const handleUnstage = async () => {
-    if (!selected || busy) return;
+    if (!selected || selected.source === "history" || busy) return;
     setBusy("unstage");
+    setError(null);
     try {
       const res = await api.git.unstage({
         repoPath: selected.repoPath,
@@ -169,26 +199,45 @@ export function GitDiffPreviewPane() {
       });
       if (res.ok) {
         setSelected({ ...selected, staged: false });
-        useSessionStore.getState().bumpGitStatusNonce();
+      } else {
+        const msg = res.error ?? t("ide.git.unstageFailed");
+        setError(msg);
+        useToastStore
+          .getState()
+          .push({ kind: "error", title: t("ide.git.unstageFailed"), body: msg });
       }
+    } catch (err) {
+      const msg = (err as Error).message || t("ide.git.unstageFailed");
+      setError(msg);
+      useToastStore.getState().push({ kind: "error", title: t("ide.git.unstageFailed"), body: msg });
     } finally {
       setBusy(null);
     }
   };
 
   const handleDiscardConfirm = async () => {
-    if (!selected || busy) return;
+    if (!selected || selected.source === "history" || busy) return;
     setBusy("discard");
+    setError(null);
     try {
-      const absPath = joinPath(selected.repoPath, selected.filePath);
+      // Pass repo-relative path so main's untrackedSet matches accurately.
       const res = await api.git.discard({
         repoPath: selected.repoPath,
-        filePaths: [absPath],
+        filePaths: [selected.filePath],
       });
       if (res.ok) {
         setSelected(null);
-        useSessionStore.getState().bumpGitStatusNonce();
+      } else {
+        const msg = res.error ?? t("ide.git.discardFailed");
+        setError(msg);
+        useToastStore
+          .getState()
+          .push({ kind: "error", title: t("ide.git.discardFailed"), body: msg });
       }
+    } catch (err) {
+      const msg = (err as Error).message || t("ide.git.discardFailed");
+      setError(msg);
+      useToastStore.getState().push({ kind: "error", title: t("ide.git.discardFailed"), body: msg });
     } finally {
       setBusy(null);
       setDiscardDialogOpen(false);
@@ -209,16 +258,25 @@ export function GitDiffPreviewPane() {
     );
   }
 
+  const isHistory = selected.source === "history";
+  const absPath = joinPath(selected.repoPath, selected.filePath);
   const filename = basename(selected.filePath);
+  const paneKey = isHistory
+    ? `hist:${selected.repoPath}:${selected.commitHash}:${selected.filePath}`
+    : `work:${selected.repoPath}:${selected.staged ? "s" : "u"}:${selected.filePath}`;
+  const hasStats =
+    (selected.additions != null && selected.additions > 0) ||
+    (selected.deletions != null && selected.deletions > 0);
+  const hasHunks = (hunkStats?.count ?? 0) > 0;
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-surface">
       {/* ── Stage Header ── */}
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-edge bg-surface-muted/40 px-3 gap-2">
-        {/* Left: repo badge + path + staged pill */}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-edge bg-surface-muted/40 px-3">
+        {/* Left: repo badge + path + status pill + +/- tally */}
         <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
           <span
-            className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent truncate max-w-[130px]"
+            className="max-w-[120px] shrink-0 truncate rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent"
             title={selected.repoPath}
           >
             {selected.repoName}
@@ -228,7 +286,12 @@ export function GitDiffPreviewPane() {
             title={selected.filePath}
             className="flex-initial font-mono text-[11px] font-medium text-content"
           />
-          {selected.staged ? (
+          {isHistory ? (
+            <span className="flex shrink-0 items-center gap-0.5 rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[9px] font-medium text-accent">
+              <IconGitCommit size={10} />
+              {t("ide.git.historyCommitBadge", { hash: selected.shortHash })}
+            </span>
+          ) : selected.staged ? (
             <span className="shrink-0 rounded border border-success/30 bg-success/15 px-1 py-0.2 text-[9px] font-medium text-success">
               {t("ide.git.staged")}
             </span>
@@ -237,47 +300,91 @@ export function GitDiffPreviewPane() {
               {t("ide.git.changes")}
             </span>
           )}
-          {diffTally && (diffTally.adds > 0 || diffTally.dels > 0) && (
-            <span className="flex shrink-0 items-center gap-0.5 font-mono text-[10px] tabular-nums ml-1">
-              {diffTally.adds > 0 && <span className="text-success font-medium">+{diffTally.adds}</span>}
-              {diffTally.dels > 0 && <span className="text-danger font-medium">−{diffTally.dels}</span>}
+          {hasStats && (
+            <span className="ml-1 flex shrink-0 items-center gap-0.5 font-mono text-[10px] tabular-nums">
+              {selected.additions != null && selected.additions > 0 && (
+                <span className="font-medium text-success">+{selected.additions}</span>
+              )}
+              {selected.deletions != null && selected.deletions > 0 && (
+                <span className="font-medium text-danger">−{selected.deletions}</span>
+              )}
             </span>
           )}
         </div>
 
-        {/* Right: view mode toggle & actions */}
+        {/* Right: hunk navigation + view toggles + file actions */}
         <div className="flex shrink-0 items-center gap-1">
+          {/* Hunk prev/next navigation */}
+          {hasHunks && (
+            <div className="flex items-center gap-0.5 rounded border border-edge bg-surface px-1 py-0.5">
+              <button
+                type="button"
+                onClick={() => navRef.current?.prev()}
+                title={t("ide.editor.diffPrev")}
+                className="flex h-4 w-4 items-center justify-center rounded text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+              >
+                <IconChevronUp size={11} />
+              </button>
+              <span className="px-0.5 font-mono text-[10px] tabular-nums text-content-subtle">
+                {(hunkStats?.index ?? 0) + 1}/{hunkStats?.count ?? 0}
+              </span>
+              <button
+                type="button"
+                onClick={() => navRef.current?.next()}
+                title={t("ide.editor.diffNext")}
+                className="flex h-4 w-4 items-center justify-center rounded text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+              >
+                <IconChevronDown size={11} />
+              </button>
+            </div>
+          )}
+
           {/* Split / Unified toggle */}
           <div className="flex items-center rounded border border-edge bg-surface p-0.5">
             <button
               type="button"
-              onClick={() => setSplitMode(true)}
+              onClick={() => toggleSplitMode(true)}
               className={cn(
                 "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition-colors",
                 splitMode
-                  ? "bg-accent text-surface font-medium"
+                  ? "bg-accent font-medium text-surface"
                   : "text-content-muted hover:text-content",
               )}
               title={t("ide.git.splitView")}
             >
               <IconArrowsSplit size={11} />
-              <span>{t("ide.git.splitView")}</span>
+              <span className="hidden xl:inline">{t("ide.git.splitView")}</span>
             </button>
             <button
               type="button"
-              onClick={() => setSplitMode(false)}
+              onClick={() => toggleSplitMode(false)}
               className={cn(
                 "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition-colors",
                 !splitMode
-                  ? "bg-accent text-surface font-medium"
+                  ? "bg-accent font-medium text-surface"
                   : "text-content-muted hover:text-content",
               )}
               title={t("ide.git.unifiedView")}
             >
               <IconSquare size={11} />
-              <span>{t("ide.git.unifiedView")}</span>
+              <span className="hidden xl:inline">{t("ide.git.unifiedView")}</span>
             </button>
           </div>
+
+          {/* Hide unchanged regions toggle */}
+          <button
+            type="button"
+            onClick={toggleHideUnchanged}
+            className={cn(
+              "flex h-6 w-6 items-center justify-center rounded border transition-colors",
+              hideUnchanged
+                ? "border-accent/40 bg-accent/15 text-accent"
+                : "border-edge bg-surface text-content-muted hover:text-content",
+            )}
+            title={hideUnchanged ? t("ide.git.showUnchanged") : t("ide.git.hideUnchanged")}
+          >
+            {hideUnchanged ? <IconArrowsMaximize size={12} /> : <IconArrowsMinimize size={12} />}
+          </button>
 
           {/* Line numbers toggle */}
           <button
@@ -286,7 +393,7 @@ export function GitDiffPreviewPane() {
             className={cn(
               "flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] transition-colors",
               diffShowLineNumbers
-                ? "border-accent/40 bg-accent/15 text-accent font-medium"
+                ? "border-accent/40 bg-accent/15 font-medium text-accent"
                 : "border-edge bg-surface text-content-muted hover:text-content",
             )}
             title={diffShowLineNumbers ? t("ide.git.hideLineNumbers") : t("ide.git.showLineNumbers")}
@@ -294,42 +401,63 @@ export function GitDiffPreviewPane() {
             <span>{t("ide.git.lineNumbers")}</span>
           </button>
 
-          <div className="h-3.5 w-px bg-edge mx-0.5" />
-
-          {/* Staged: Unstage action */}
-          {selected.staged ? (
+          {/* Open source file in main editor (skip for deleted files) */}
+          {selected.status !== "deleted" && (
             <button
               type="button"
-              onClick={handleUnstage}
-              disabled={busy !== null}
-              title={t("ide.git.unstageFile")}
-              className="flex items-center gap-1 rounded border border-edge bg-surface px-2 py-0.5 text-[11px] text-content-muted transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
+              onClick={() => openFileInIde(absPath)}
+              title={t("ide.git.openSourceFile")}
+              className="flex h-6 w-6 items-center justify-center rounded border border-edge bg-surface text-content-muted transition-colors hover:border-accent hover:text-accent"
             >
-              {busy === "unstage" ? <IconLoader2 size={11} className="animate-spin" /> : <IconMinus size={11} />}
-              <span>{t("ide.git.unstage")}</span>
+              <IconFileCode size={12} />
             </button>
-          ) : (
+          )}
+
+          {!isHistory && (
             <>
-              {/* Unstaged: Stage & Discard action */}
-              <button
-                type="button"
-                onClick={handleStage}
-                disabled={busy !== null}
-                title={t("ide.git.stageFile")}
-                className="flex items-center gap-1 rounded border border-edge bg-surface px-2 py-0.5 text-[11px] text-content-muted transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
-              >
-                {busy === "stage" ? <IconLoader2 size={11} className="animate-spin" /> : <IconPlus size={11} />}
-                <span>{t("ide.git.stage")}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setDiscardDialogOpen(true)}
-                disabled={busy !== null}
-                title={t("ide.git.discard")}
-                className="flex items-center gap-1 rounded border border-edge bg-surface p-1 text-[11px] text-content-subtle transition-colors hover:border-danger/40 hover:bg-danger/10 hover:text-danger disabled:opacity-50"
-              >
-                <IconTrash size={11} />
-              </button>
+              <div className="mx-0.5 h-3.5 w-px bg-edge" />
+              {selected.staged ? (
+                <button
+                  type="button"
+                  onClick={handleUnstage}
+                  disabled={busy !== null}
+                  title={t("ide.git.unstageFile")}
+                  className="flex items-center gap-1 rounded border border-edge bg-surface px-2 py-0.5 text-[11px] text-content-muted transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
+                >
+                  {busy === "unstage" ? (
+                    <IconLoader2 size={11} className="animate-spin" />
+                  ) : (
+                    <IconMinus size={11} />
+                  )}
+                  <span>{t("ide.git.unstage")}</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleStage}
+                    disabled={busy !== null}
+                    title={t("ide.git.stageFile")}
+                    className="flex items-center gap-1 rounded border border-edge bg-surface px-2 py-0.5 text-[11px] text-content-muted transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
+                  >
+                    {busy === "stage" ? (
+                      <IconLoader2 size={11} className="animate-spin" />
+                    ) : (
+                      <IconPlus size={11} />
+                    )}
+                    <span>{t("ide.git.stage")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDiscardDialogOpen(true)}
+                    disabled={busy !== null}
+                    title={t("ide.git.discard")}
+                    className="flex items-center gap-1 rounded border border-edge bg-surface p-1 text-[11px] text-content-subtle transition-colors hover:border-danger/40 hover:bg-danger/10 hover:text-danger disabled:opacity-50"
+                  >
+                    <IconTrash size={11} />
+                  </button>
+                </>
+              )}
             </>
           )}
 
@@ -345,7 +473,22 @@ export function GitDiffPreviewPane() {
         </div>
       </div>
 
-      {/* ── Monaco Diff Editor Body ── */}
+      {/* Inline error banner */}
+      {error && (
+        <div className="flex items-start gap-1.5 border-b border-danger/30 bg-danger/10 px-3 py-1.5 text-[11px] text-danger">
+          <IconAlertTriangle size={12} className="mt-0.5 shrink-0" />
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            className="shrink-0 rounded p-0.5 hover:bg-danger/10"
+          >
+            <IconX size={11} />
+          </button>
+        </div>
+      )}
+
+      {/* ── Diff Body (reuses DiffPane for safe Monaco model disposal + LSP) ── */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {loading ? (
           <div className="flex h-full items-center justify-center gap-2 text-xs text-content-subtle">
@@ -353,25 +496,15 @@ export function GitDiffPreviewPane() {
             <span>{t("ide.editor.loadingDiff")}</span>
           </div>
         ) : (
-          <DiffEditor
-            height="100%"
-            language={language}
-            original={before}
-            modified={after}
-            theme={theme}
-            options={{
-              readOnly: true,
-              renderSideBySide: splitMode,
-              useInlineViewWhenSpaceIsLimited: false,
-              minimap: { enabled: false },
-              fontSize: 12,
-              scrollBeyondLastLine: false,
-              automaticLayout: true,
-              glyphMargin: false,
-              lineNumbers: diffShowLineNumbers ? "on" : "off",
-              lineDecorationsWidth: diffShowLineNumbers ? 8 : 0,
-              lineNumbersMinChars: diffShowLineNumbers ? 3 : 1,
-            }}
+          <DiffPane
+            key={paneKey}
+            filePath={absPath}
+            before={before}
+            after={after}
+            navRef={navRef}
+            onStats={setHunkStats}
+            renderSideBySide={splitMode}
+            hideUnchangedRegions={hideUnchanged}
           />
         )}
       </div>
@@ -396,8 +529,17 @@ export function GitDiffPreviewPane() {
               <Button variant="ghost" size="sm" onClick={() => setDiscardDialogOpen(false)}>
                 {t("common.cancel")}
               </Button>
-              <Button variant="danger" size="sm" onClick={handleDiscardConfirm} disabled={busy !== null}>
-                {busy === "discard" ? <IconLoader2 size={12} className="animate-spin" /> : <IconTrash size={12} />}
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={handleDiscardConfirm}
+                disabled={busy !== null}
+              >
+                {busy === "discard" ? (
+                  <IconLoader2 size={12} className="animate-spin" />
+                ) : (
+                  <IconTrash size={12} />
+                )}
                 {t("ide.git.discard")}
               </Button>
             </div>

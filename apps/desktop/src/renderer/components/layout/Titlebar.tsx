@@ -32,6 +32,8 @@ interface Props {
   mode: Mode;
   leftOpen: boolean;
   rightOpen: boolean;
+  /** 左栏展开时中栏左边界距窗口左边缘的像素偏移（用于方案 A：顶栏左翼与左栏等宽对齐）。 */
+  alignedCenterStartPx?: number | null;
   onToggleLeft?: () => void;
   onToggleRight?: () => void;
   onBack?: () => void;
@@ -46,6 +48,7 @@ export function Titlebar({
   mode,
   leftOpen,
   rightOpen,
+  alignedCenterStartPx = null,
   onToggleLeft,
   onToggleRight,
   onBack,
@@ -70,6 +73,13 @@ export function Titlebar({
     const a = resolveShortcut(commandId, overrides);
     return a ? ` (${acceleratorToDisplayString(a)})` : "";
   };
+
+  const padLeftPx = isMac ? 78 : 10;
+  // leftZone 与 UnifiedTabsBar 之间：gap-1 (4px) + mx-0.5 w-px (5px) + gap-1 (4px) = 13px
+  const leftWingWidth =
+    !isOverlayPage && !isBrowserMode && alignedCenterStartPx != null
+      ? Math.max(isMac ? 110 : 140, alignedCenterStartPx - padLeftPx - 13)
+      : null;
 
   // 仅 Logo 图标（省出 ~50px 宽度给顶部会话 Tab）
   const brandElement =
@@ -131,10 +141,13 @@ export function Titlebar({
           </>
         ) : (
           <>
-            {/* 左侧：仅 Logo + 当前所处项目切换器 + 宽屏/浏览器覆盖层返回按钮 */}
-            <div className="flex shrink-0 items-center gap-1">
+            {/* 左侧：仅 Logo + 当前所处项目切换器 + 宽屏/浏览器覆盖层返回按钮（左栏展开时等宽对齐中栏左边界） */}
+            <div
+              className="flex shrink-0 items-center gap-1"
+              style={leftWingWidth != null ? { width: leftWingWidth } : undefined}
+            >
               {brandElement}
-              {!isBrowserOverlay && <ActiveProjectChip />}
+              {!isBrowserOverlay && <ActiveProjectChip aligned={leftWingWidth != null} />}
               {isBrowserMode && (
                 <>
                   <span className="mx-0.5 h-3.5 w-px shrink-0 bg-edge" aria-hidden />
@@ -162,7 +175,13 @@ export function Titlebar({
             {/* 中部：顶部通栏会话 Tab 栏（含右侧最小 44px 拖拽留白区） */}
             {!isBrowserOverlay ? (
               <>
-                <span className="mx-1 h-4 w-px shrink-0 bg-edge" aria-hidden />
+                <span
+                  className={cn(
+                    "h-4 w-px shrink-0 bg-edge",
+                    leftWingWidth != null ? "mx-0.5" : "mx-1",
+                  )}
+                  aria-hidden
+                />
                 <UnifiedTabsBar />
               </>
             ) : (
@@ -247,7 +266,7 @@ export function Titlebar({
 /** 顶栏左侧「当前所处项目」快捷切换胶囊：
  *  随当前激活会话自动同步所属项目，点击弹出项目列表快捷切换。
  *  切换项目时优先复用/打开该项目会话，不清空用户已在其他项目打开的并行会话 Tab。 */
-function ActiveProjectChip() {
+function ActiveProjectChip({ aligned = false }: { aligned?: boolean }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const popupRef = useRef<HTMLDivElement>(null);
@@ -368,7 +387,8 @@ function ActiveProjectChip() {
               : t("layout.switchProject")
           }
           className={cn(
-            "inline-flex h-7 max-w-[172px] shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium text-content transition-all focus:outline-none",
+            "inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium text-content transition-all focus:outline-none",
+            aligned ? "min-w-0 flex-1 max-w-[220px]" : "w-[172px] shrink-0",
             open
               ? "border-edge bg-surface shadow-sm"
               : "border-transparent bg-surface/55 hover:border-edge hover:bg-surface hover:shadow-sm",
@@ -380,7 +400,7 @@ function ActiveProjectChip() {
               color={projectDisplayColor(currentProject, projectColors)}
             />
           )}
-          <span className="min-w-0 truncate">
+          <span className="min-w-0 flex-1 truncate text-left">
             {currentProject ? currentProject.name : t("layout.switchProject")}
           </span>
           <IconChevronDown

@@ -36,6 +36,13 @@ interface SortableTabProps {
   /** True when a subtle vertical separator should appear at the right edge
    *  between two inactive floating tabs. */
   showDivider?: boolean;
+  /** True when the next tab belongs to a different project — adds a slightly
+   *  wider cluster gap and a dedicated cross-project separator. */
+  groupDividerAfter?: boolean;
+  /** Project badge style: "avatar" (colored initial square on the first tab of
+   *  a contiguous project cluster) or "dot" (compact color dot on subsequent
+   *  same-project tabs to reduce visual clutter). */
+  projectBadgeMode?: "avatar" | "dot";
   running: boolean;
   /** Background work running past the turn's end — amber pulsing dot on the
    *  chip (deliberately not a spinner: the turn isn't active). */
@@ -66,6 +73,8 @@ export function SortableSessionTab({
   variant = "floating",
   isFirst = false,
   showDivider = false,
+  groupDividerAfter = false,
+  projectBadgeMode = "avatar",
   running,
   backgroundActive,
   unreadCount,
@@ -163,6 +172,7 @@ export function SortableSessionTab({
           ? cn(
               // 方案 A 悬浮胶囊：弹性收缩 (112px ~ 186px)，在雾灰顶栏上以微阴影白卡片浮起。
               "h-[30px] min-w-[112px] max-w-[186px] flex-[1_1_164px] rounded-lg px-2 text-[11.5px] transition-colors",
+              groupDividerAfter && "mr-2.5",
               isActive
                 ? "z-10 border border-edge/90 bg-surface font-medium text-content shadow-[0_1px_2px_rgb(15_23_42/0.08)] dark:shadow-[0_1px_3px_rgb(0_0_0/0.3)]"
                 : "border border-transparent text-content-muted hover:bg-surface-hover/65 hover:text-content",
@@ -182,22 +192,36 @@ export function SortableSessionTab({
           className="sk-tab-underline pointer-events-none absolute inset-x-2.5 -bottom-px h-[2px] rounded-full bg-accent/90"
         />
       )}
-      {isFloating && !isActive && showDivider && (
+      {isFloating && groupDividerAfter && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute -right-[7px] top-[6px] bottom-[6px] w-px bg-edge"
+        />
+      )}
+      {isFloating && !groupDividerAfter && !isActive && showDivider && (
         <span
           aria-hidden
           className="pointer-events-none absolute -right-[2px] top-[7px] bottom-[7px] w-px bg-edge/75 transition-opacity group-hover:opacity-0"
         />
       )}
       {!isFloating && isActive && <TabInverseCorners showLeft={!isFirst} />}
-      {/* Project identity leads the tab: the owning project's colored
-          initial, so tabs from different projects read apart at a glance
-          (same mark as the sidebars' project rows). */}
-      {project && (
-        <ProjectAvatar
-          name={project.name}
-          color={projectDisplayColor(project, projectColors)}
-        />
-      )}
+      {/* Project identity leads the tab: the first tab of a contiguous project
+          cluster shows the colored initial badge; immediately following tabs of
+          the same project collapse to a subtle project-color dot so multi-tab
+          clusters read cleanly while preserving project identity when scrolled. */}
+      {project &&
+        (projectBadgeMode === "dot" ? (
+          <span
+            aria-hidden
+            className="h-1.5 w-1.5 shrink-0 rounded-full opacity-85"
+            style={{ backgroundColor: projectDisplayColor(project, projectColors) }}
+          />
+        ) : (
+          <ProjectAvatar
+            name={project.name}
+            color={projectDisplayColor(project, projectColors)}
+          />
+        ))}
       {/* Provider icon — which agent drives the session. */}
       <ProviderIcon size={12} className={cn("shrink-0", providerColor)} />
       {/* Running spinner — the only in-flight indicator on the tab. */}

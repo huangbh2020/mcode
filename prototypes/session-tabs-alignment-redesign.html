@@ -1,0 +1,1323 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="sketch" data-mode="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mcode 顶部会话 Tab 与中栏对齐优化 · 交互设计稿</title>
+<style>
+  /* ─── 主题变量（贴合用户截图的暖纸/微绿手绘风 + 标准浅/深色） ─── */
+  :root {
+    --bg-canvas: #eef1ec;
+    --bg-frame: #f2f4ef;
+    --bg-surface: #ffffff;
+    --bg-card-hdr: #f7f8f5;
+    --bg-pill: #e7ebe4;
+    --bg-hover: #e2e6de;
+    --content: #1a1f1c;
+    --content-muted: #4b544e;
+    --content-subtle: #78827b;
+    --edge: #d0d6cc;
+    --panel-edge: #dce1d8;
+    --accent: #0f766e;
+    --accent-soft: rgba(15, 118, 110, 0.10);
+    --danger: #dc2626;
+    --warning: #b45309;
+    --sky: #2563eb;
+    --pink: #db2777;
+    --shadow-tab: 0 1px 3px rgba(15, 23, 42, 0.08);
+    --shadow-pane: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --guide-bad: #ef4444;
+    --guide-good: #0d9488;
+    --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  html[data-theme="modern"][data-mode="light"] {
+    --bg-canvas: #e9ecf1;
+    --bg-frame: #f0f2f6;
+    --bg-surface: #ffffff;
+    --bg-card-hdr: #f6f7fa;
+    --bg-pill: #e4e7ee;
+    --bg-hover: #dde1ea;
+    --content: #09090b;
+    --content-muted: #3f3f46;
+    --content-subtle: #646b78;
+    --edge: #cfd5e0;
+    --panel-edge: #d8dde6;
+    --accent: #0284c7;
+    --accent-soft: rgba(2, 132, 199, 0.10);
+    --guide-good: #0284c7;
+  }
+  html[data-mode="dark"] {
+    --bg-canvas: #111316;
+    --bg-frame: #181b20;
+    --bg-surface: #21252c;
+    --bg-card-hdr: #262b33;
+    --bg-pill: #2c313b;
+    --bg-hover: #353b47;
+    --content: #eceff4;
+    --content-muted: #b8c0cc;
+    --content-subtle: #8892a0;
+    --edge: #353c47;
+    --panel-edge: #2c323c;
+    --accent: #2dd4bf;
+    --accent-soft: rgba(45, 212, 191, 0.14);
+    --shadow-tab: 0 2px 6px rgba(0, 0, 0, 0.35);
+    --shadow-pane: 0 1px 3px rgba(0, 0, 0, 0.28);
+    --guide-good: #2dd4bf;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans);
+    background: var(--bg-canvas);
+    color: var(--content);
+    font-size: 13px;
+    line-height: 1.5;
+    min-height: 100vh;
+    padding: 20px 24px 36px;
+  }
+
+  .page-wrap { max-width: 1340px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+
+  /* ─── 顶部设计说明与控制栏 ─── */
+  .design-header {
+    background: var(--bg-surface);
+    border: 1px solid var(--edge);
+    border-radius: 14px;
+    padding: 16px 20px;
+    box-shadow: var(--shadow-pane);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .header-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .header-top h1 { font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+  .header-top p { font-size: 12.5px; color: var(--content-muted); margin-top: 3px; max-width: 780px; }
+
+  .theme-controls { display: flex; align-items: center; gap: 8px; }
+  .ctl-btn {
+    border: 1px solid var(--edge);
+    background: var(--bg-card-hdr);
+    color: var(--content-muted);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: all .15s;
+  }
+  .ctl-btn:hover { background: var(--bg-hover); color: var(--content); }
+  .ctl-btn.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* 方案切换 Tabs + 实时调试工具条 */
+  .controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--panel-edge);
+  }
+  .scheme-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .scheme-btn {
+    border: 1px solid var(--edge);
+    background: var(--bg-surface);
+    color: var(--content-muted);
+    border-radius: 10px;
+    padding: 7px 12px;
+    font-size: 12px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all .15s;
+  }
+  .scheme-btn:hover { background: var(--bg-card-hdr); color: var(--content); }
+  .scheme-btn.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    box-shadow: 0 2px 6px rgba(15, 118, 110, 0.25);
+  }
+  .scheme-btn .tag {
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 99px;
+    background: rgba(0, 0, 0, 0.08);
+    color: inherit;
+  }
+  .scheme-btn.active .tag { background: rgba(255, 255, 255, 0.22); }
+
+  .sim-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--content-muted);
+  }
+  .sim-controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  .sim-controls input[type="range"] { width: 110px; accent-color: var(--accent); cursor: pointer; }
+
+  /* ─── 当前方案解析横幅 ─── */
+  .scheme-brief {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 12px;
+    align-items: center;
+    background: var(--bg-surface);
+    border: 1px solid var(--edge);
+    border-left: 4px solid var(--accent);
+    border-radius: 12px;
+    padding: 12px 16px;
+  }
+  @media (max-width: 780px) {
+    .scheme-brief { grid-template-columns: 1fr; }
+  }
+  .scheme-brief.is-bad { border-left-color: var(--danger); }
+  .scheme-brief h2 { font-size: 14px; font-weight: 650; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .scheme-brief p { font-size: 12.5px; color: var(--content-muted); margin-top: 3px; }
+  .pill-badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 99px;
+    font-weight: 600;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .scheme-brief.is-bad .pill-badge { background: rgba(220, 38, 38, 0.12); color: var(--danger); }
+  .brief-metrics { display: flex; gap: 8px; flex-wrap: wrap; }
+  .metric-chip {
+    background: var(--bg-card-hdr);
+    border: 1px solid var(--panel-edge);
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    color: var(--content-muted);
+    white-space: nowrap;
+  }
+  .metric-chip strong { color: var(--content); font-weight: 600; }
+
+  /* ─── 模拟桌面窗口外壳 ─── */
+  .app-scroll-wrap {
+    overflow-x: auto;
+    border-radius: 14px;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.10);
+  }
+  .app-shell {
+    position: relative;
+    min-width: 1020px;
+    background: var(--bg-frame);
+    border: 1px solid var(--edge);
+    border-radius: 14px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    height: 540px;
+    user-select: none;
+  }
+
+  /* 顶部对齐标尺 + 辅助线浮层 */
+  .guide-ruler {
+    height: 26px;
+    flex: none;
+    background: var(--bg-card-hdr);
+    border-bottom: 1px solid var(--panel-edge);
+    position: relative;
+    display: none;
+    font-size: 10.5px;
+  }
+  .app-shell.show-guides .guide-ruler { display: block; }
+  .guide-overlay {
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    z-index: 40;
+    display: none;
+  }
+  .app-shell.show-guides .guide-overlay { display: block; }
+  .guide-line {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 0;
+    border-left: 1.5px dashed var(--guide-good);
+    transition: left .18s ease;
+  }
+  .guide-line.bad { border-left-color: var(--guide-bad); }
+  .ruler-tag {
+    position: absolute;
+    top: 4px;
+    transform: translateX(-50%);
+    padding: 1px 7px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--guide-good);
+    white-space: nowrap;
+    z-index: 45;
+    transition: left .18s ease;
+  }
+  .ruler-tag.bad { background: var(--guide-bad); transform: none; }
+  .ruler-tag.aligned-right { transform: none; }
+  .guide-gap-band {
+    position: absolute;
+    top: 29px;
+    height: 34px;
+    background: repeating-linear-gradient(
+      -45deg,
+      rgba(239, 68, 68, 0.14),
+      rgba(239, 68, 68, 0.14) 6px,
+      rgba(239, 68, 68, 0.04) 6px,
+      rgba(239, 68, 68, 0.04) 12px
+    );
+    border: 1px dashed rgba(239, 68, 68, 0.55);
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--danger);
+  }
+
+  /* ─── 顶部通栏 (Titlebar) ─── */
+  .titlebar {
+    height: 40px;
+    flex: none;
+    background: var(--bg-frame);
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    gap: 6px;
+    position: relative;
+    z-index: 20;
+  }
+  .titlebar.compact { height: 36px; }
+
+  .tb-left-zone {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    min-width: 0;
+    transition: width .18s ease;
+  }
+
+  .brand-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    border: none;
+    background: transparent;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex: none;
+  }
+  .brand-btn:hover { background: var(--bg-hover); }
+  .brand-logo {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: linear-gradient(135deg, #172554, #1e3a8a);
+    color: #93c5fd;
+    font-weight: 800;
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    letter-spacing: -0.04em;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.18);
+  }
+
+  .slash-sep { color: var(--content-subtle); font-size: 13px; opacity: .55; flex: none; }
+
+  .project-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.55);
+    border: 1px solid transparent;
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--content);
+    min-width: 0;
+  }
+  html[data-mode="dark"] .project-chip { background: rgba(255, 255, 255, 0.06); }
+  .project-chip:hover { background: var(--bg-surface); border-color: var(--panel-edge); }
+  .proj-sq {
+    width: 17px;
+    height: 17px;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 700;
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .proj-sq.blue { background: #2563eb; }
+  .proj-sq.red { background: #dc2626; }
+  .proj-sq.teal { background: #0d9488; }
+
+  .tb-search-pill {
+    flex: 1;
+    min-width: 72px;
+    height: 27px;
+    border-radius: 8px;
+    border: 1px solid var(--panel-edge);
+    background: rgba(255, 255, 255, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 8px;
+    font-size: 11.5px;
+    color: var(--content-subtle);
+    cursor: pointer;
+    transition: all .15s;
+  }
+  html[data-mode="dark"] .tb-search-pill { background: rgba(255, 255, 255, 0.05); }
+  .tb-search-pill:hover { background: var(--bg-surface); border-color: var(--edge); color: var(--content); }
+  .kbd {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    padding: 0 4px;
+    border-radius: 4px;
+    background: var(--bg-pill);
+    color: var(--content-subtle);
+  }
+
+  .v-divider {
+    width: 1px;
+    height: 16px;
+    background: var(--edge);
+    flex: none;
+    margin: 0 2px;
+  }
+
+  /* 会话 Tab 轨 */
+  .tabs-strip {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow: hidden;
+  }
+
+  .tab-anchor-btn {
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 8px;
+    border: 1px solid var(--panel-edge);
+    background: var(--bg-surface);
+    color: var(--content-muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    flex: none;
+  }
+  .tab-anchor-btn:hover { background: var(--bg-hover); color: var(--content); }
+
+  .session-tab {
+    position: relative;
+    height: 30px;
+    min-width: 118px;
+    max-width: 186px;
+    flex: 1 1 160px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px;
+    border-radius: 9px;
+    font-size: 11.5px;
+    color: var(--content-muted);
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all .15s;
+    overflow: hidden;
+  }
+  .session-tab:hover { background: rgba(255,255,255,0.65); color: var(--content); }
+  html[data-mode="dark"] .session-tab:hover { background: rgba(255,255,255,0.08); }
+
+  /* 方案 C 的微底托，防止左侧非激活 Tab 隐身 */
+  .session-tab.pill-subtle {
+    background: rgba(255, 255, 255, 0.45);
+    border-color: rgba(0, 0, 0, 0.04);
+  }
+  html[data-mode="dark"] .session-tab.pill-subtle {
+    background: rgba(255, 255, 255, 0.04);
+    border-color: rgba(255, 255, 255, 0.05);
+  }
+  .session-tab.pill-subtle:hover { background: rgba(255, 255, 255, 0.8); }
+
+  .session-tab.active {
+    background: var(--bg-surface);
+    border-color: var(--edge);
+    color: var(--content);
+    font-weight: 600;
+    box-shadow: var(--shadow-tab);
+  }
+  /* 还原用户截图中的手绘感底划线 */
+  .session-tab.active::after {
+    content: "";
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 1px;
+    height: 2px;
+    border-radius: 99px;
+    background: var(--accent);
+  }
+  .tab-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tab-badge {
+    font-size: 9.5px;
+    padding: 0 5px;
+    height: 15px;
+    line-height: 15px;
+    border-radius: 99px;
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    flex: none;
+  }
+  .tab-close {
+    font-size: 12px;
+    color: var(--content-subtle);
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    flex: none;
+  }
+  .session-tab.active .tab-close,
+  .session-tab:hover .tab-close { opacity: 1; }
+  .tab-close:hover { background: var(--bg-hover); color: var(--content); }
+
+  .provider-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 4px;
+    background: linear-gradient(135deg, #3b82f6, #06b6d4);
+    color: #fff;
+    font-size: 8px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+
+  .tb-icon-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: var(--content-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex: none;
+  }
+  .tb-icon-btn:hover { background: var(--bg-hover); color: var(--content); }
+
+  .tb-right-zone {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    margin-left: auto;
+  }
+  .win-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-left: 10px;
+    margin-left: 4px;
+    border-left: 1px solid var(--panel-edge);
+    color: var(--content-subtle);
+    font-size: 12px;
+  }
+
+  /* ─── 下方三栏工作区 ─── */
+  .workspace {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    padding: 0 5px 5px;
+    gap: 4px;
+  }
+
+  .pane {
+    background: var(--bg-surface);
+    border: 1px solid var(--edge);
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: var(--shadow-pane);
+  }
+
+  .left-pane {
+    flex: none;
+    transition: width .18s ease;
+  }
+  .left-pane.collapsed { display: none; }
+
+  .left-top-tabs {
+    height: 36px;
+    background: var(--bg-card-hdr);
+    border-bottom: 1px solid var(--panel-edge);
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .seg-tab {
+    flex: 1;
+    height: 26px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--content-muted);
+    cursor: pointer;
+  }
+  .seg-tab.active {
+    background: var(--bg-surface);
+    color: var(--content);
+    font-weight: 600;
+    box-shadow: var(--shadow-pane);
+  }
+  .count-pill {
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 99px;
+    background: var(--bg-pill);
+    color: var(--content-subtle);
+  }
+
+  .left-body { padding: 10px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; flex: 1; }
+  .left-section-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--content-subtle);
+    padding: 2px 4px;
+  }
+  .left-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    font-size: 12px;
+    color: var(--content-muted);
+    cursor: pointer;
+  }
+  .left-item:hover { background: var(--bg-card-hdr); color: var(--content); }
+  .left-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .left-item .truncate { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .left-item .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+
+  /* 中间主面板 */
+  .center-pane { flex: 1; min-width: 0; }
+
+  /* 方案 B 中栏自有会话 Tab 条 */
+  .center-session-bar {
+    height: 36px;
+    background: var(--bg-card-hdr);
+    border-bottom: 1px solid var(--panel-edge);
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .center-file-bar {
+    height: 32px;
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--panel-edge);
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--content-muted);
+  }
+  .back-chat-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--edge);
+    background: var(--bg-card-hdr);
+    color: var(--content);
+    font-weight: 500;
+    font-size: 11.5px;
+  }
+  .file-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 7px;
+    color: var(--content-muted);
+  }
+  .file-tab.active { background: var(--bg-pill); color: var(--content); font-weight: 600; }
+
+  .chat-body {
+    flex: 1;
+    padding: 18px 24px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .chat-msg-user {
+    align-self: flex-end;
+    background: var(--bg-card-hdr);
+    border: 1px solid var(--panel-edge);
+    border-radius: 12px;
+    padding: 10px 14px;
+    max-width: 72%;
+    font-size: 12.5px;
+  }
+  .chat-msg-ai {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: 85%;
+  }
+  .chat-msg-ai .title { font-size: 12px; font-weight: 600; color: var(--accent); display: flex; align-items: center; gap: 6px; }
+  .chat-msg-ai .bubble {
+    font-size: 12.5px;
+    color: var(--content-muted);
+    background: var(--bg-card-hdr);
+    border: 1px solid var(--panel-edge);
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+
+  .composer-mock {
+    margin: 0 18px 14px;
+    border: 1px solid var(--edge);
+    border-radius: 12px;
+    padding: 10px 12px;
+    background: var(--bg-surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--content-subtle);
+    font-size: 12px;
+  }
+
+  /* 方案 D 顶栏上下文面包屑 */
+  .context-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 9px;
+    background: var(--bg-surface);
+    border: 1px solid var(--edge);
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: var(--shadow-tab);
+  }
+  .nav-arrows { display: inline-flex; gap: 2px; }
+  .nav-arrows button {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    border: 1px solid var(--panel-edge);
+    background: var(--bg-surface);
+    color: var(--content-muted);
+    cursor: pointer;
+  }
+
+  /* ─── 底部对比矩阵 ─── */
+  .matrix-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--edge);
+    border-radius: 14px;
+    padding: 16px 20px;
+    box-shadow: var(--shadow-pane);
+  }
+  .matrix-card h3 { font-size: 14px; font-weight: 650; margin-bottom: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td {
+    text-align: left;
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--panel-edge);
+    vertical-align: top;
+  }
+  th { color: var(--content-subtle); font-weight: 600; background: var(--bg-card-hdr); }
+  tr:last-child td { border-bottom: none; }
+  .rec-tag {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--accent-soft);
+    color: var(--accent);
+    margin-left: 4px;
+  }
+</style>
+</head>
+<body>
+<div class="page-wrap">
+
+  <!-- 1. 设计说明与控制面板 -->
+  <section class="design-header">
+    <div class="header-top">
+      <div>
+        <h1>Mcode 顶部会话 Tab 与中栏对齐优化 · 交互设计稿</h1>
+        <p>问题诊断：当前顶部通栏的左侧区（Logo + 项目胶囊）仅约 105px，远窄于下方左栏（~260px），导致前 1~2 个会话 Tab 落在左栏正上方；人眼锚定在中栏左边界时，左栏上方的 Tab 很容易掉入视觉盲区。</p>
+      </div>
+      <div class="theme-controls">
+        <button class="ctl-btn active" data-set-theme="sketch" onclick="setTheme('sketch')">手绘暖纸风</button>
+        <button class="ctl-btn" data-set-theme="modern" onclick="setTheme('modern')">极简冷灰风</button>
+        <button class="ctl-btn" id="modeBtn" onclick="toggleMode()">☀ 浅色</button>
+      </div>
+    </div>
+
+    <div class="controls-row">
+      <div class="scheme-tabs" id="schemeTabs">
+        <button class="scheme-btn active" data-scheme="current">现状（问题复现）</button>
+        <button class="scheme-btn" data-scheme="planA">方案 A · 左翼等宽对齐</button>
+        <button class="scheme-btn" data-scheme="planB">方案 B · 下沉中栏顶部</button>
+        <button class="scheme-btn" data-scheme="planC">方案 C · 搜索填充 + 锚点增强 <span class="tag">推荐</span></button>
+        <button class="scheme-btn" data-scheme="planD">方案 D · 左栏置顶 + 顶栏面包屑</button>
+      </div>
+
+      <div class="sim-controls">
+        <label>
+          <input type="checkbox" id="guideToggle" checked />
+          显示对齐辅助线
+        </label>
+        <label>
+          左栏宽度 <span id="leftWidthVal">270px</span>
+          <input type="range" id="leftWidthRange" min="210" max="340" value="270" />
+        </label>
+        <label>
+          <input type="checkbox" id="leftCollapseToggle" />
+          折叠左栏
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. 当前选中方案解析 -->
+  <section class="scheme-brief is-bad" id="schemeBrief">
+    <div>
+      <h2 id="briefTitle">现状：错位导致左侧 Tab 落入“左栏上方盲区” <span class="pill-badge" id="briefBadge">存在盲区</span></h2>
+      <p id="briefDesc">前两个 Tab（「问题修复」「支付成功后」）越过中栏左边界压在左栏上方。且非激活 Tab 背景全透明，与雾灰顶栏融为一体，视觉重心全被右侧白底激活 Tab 吸走。</p>
+    </div>
+    <div class="brief-metrics" id="briefMetrics">
+      <div class="metric-chip">顶栏高度 <strong>40px</strong></div>
+      <div class="metric-chip">对齐偏差 <strong style="color:var(--danger)">-158px</strong></div>
+      <div class="metric-chip">改动范围 <strong>基准对照</strong></div>
+    </div>
+  </section>
+
+  <!-- 3. 交互式桌面应用高保真模拟框 -->
+  <div class="app-scroll-wrap">
+    <main class="app-shell show-guides" id="appShell">
+      <!-- 标尺条（不遮挡按钮） -->
+      <div class="guide-ruler" id="guideRuler">
+        <span class="ruler-tag bad" id="tabRulerTag" style="left:114px;">▼ Tab 起点</span>
+        <span class="ruler-tag aligned-right" id="centerRulerTag" style="left:279px;">▼ 中栏左边界 (视线锚点)</span>
+      </div>
+
+      <!-- 对齐辅助线 -->
+      <div class="guide-overlay" id="guideOverlay">
+        <div class="guide-gap-band" id="guideGapBand" style="left:114px; width:165px;">盲区：压在左栏上方</div>
+        <div class="guide-line bad" id="tabStartGuide" style="left:114px;"></div>
+        <div class="guide-line" id="centerStartGuide" style="left:279px;"></div>
+      </div>
+
+      <!-- 顶部通栏 -->
+      <header class="titlebar" id="titlebar"></header>
+
+      <!-- 下方多栏 -->
+      <div class="workspace">
+        <aside class="pane left-pane" id="leftPane" style="width:270px;"></aside>
+        <section class="pane center-pane" id="centerPane"></section>
+      </div>
+    </main>
+  </div>
+
+  <!-- 4. 方案对比矩阵 -->
+  <section class="matrix-card">
+    <h3>方案对比与落地建议</h3>
+    <div style="overflow-x:auto;">
+    <table style="min-width:760px;">
+      <thead>
+        <tr>
+          <th style="width:190px;">方案</th>
+          <th>核心改造方式</th>
+          <th style="width:110px;">垂直空间</th>
+          <th style="width:150px;">与中栏对齐度</th>
+          <th>优点 / 需要注意的取舍</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>方案 A · 左翼等宽对齐</strong></td>
+          <td><code>Titlebar</code> 左侧区设为动态宽度 <code>leftWidth</code>，右端放入 <code>+ 新建</code> 或 <code>搜索</code> 占满空档</td>
+          <td>保持 40px</td>
+          <td>100% 严格对齐</td>
+          <td>改动最小（仅调 <code>Titlebar.tsx</code>），左栏折叠时自动缩回；若左栏拉得很宽（&gt;340px）会挤压 Tab 数量。</td>
+        </tr>
+        <tr>
+          <td><strong>方案 B · 下沉中栏顶部</strong></td>
+          <td>会话 Tab 移入 <code>CenterPane</code> 顶部，顶栏只留 Logo / 项目 / 全局操作</td>
+          <td>+34px（或与文件单轨合并 +0px）</td>
+          <td>100% 天然归属</td>
+          <td>空间归属最清晰，分屏/右栏最大化时逻辑更顺；双轨会占 36px 高度，建议与文件条结合或精简顶栏到 34px。</td>
+        </tr>
+        <tr>
+          <td><strong>方案 C · 搜索填充 + 锚点增强</strong><span class="rec-tag">推荐</span></td>
+          <td>左翼放 <strong>Logo + 项目 + 搜索框(⌘K)</strong> 对齐左栏宽度；Tab 轨首端放固定 <code>[+ / 列表]</code> 视觉桩，非激活 Tab 加微底托</td>
+          <td>保持 40px</td>
+          <td>100% 严格对齐</td>
+          <td>一举两得：既填补左栏上方空白并完美对齐中栏，又把孤立搜索图标变成高可用入口，同时彻底解决非激活 Tab 隐身问题。</td>
+        </tr>
+        <tr>
+          <td><strong>方案 D · 左栏置顶 + 顶栏面包屑</strong></td>
+          <td>已打开会话置顶于左栏，顶栏仅展示当前会话名称与 <code>&lt; &gt;</code> 快速切换</td>
+          <td>保持 40px</td>
+          <td>不依赖横向 Tab</td>
+          <td>适合同时开 10+ 会话的重度用户（完整显示长标题不截断）；但折叠左栏后切换略依赖下拉菜单。</td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+</div>
+
+<script>
+const SESSIONS = [
+  { id: "s1", proj: "J", color: "red", title: "问题修复：创建退款订单失败", unread: 2, activeFile: "refund-service.ts", prompt: "帮我排查创建退款订单时流水号重复的问题", reply: "已定位到 refund-service.ts 第 84 行幂等键未包含商户子订单号，已补充修复建议。" },
+  { id: "s2", proj: "J", color: "red", title: "支付成功后流水付款状态未同步", unread: 0, activeFile: "pay-callback.ts", prompt: "支付回调偶发没有更新流水状态", reply: "回调事务在 Redis 锁释放前提前提交了，建议把解锁放到 afterCommit 钩子中。" },
+  { id: "s3", proj: "X", color: "blue", title: "撰写X帖子引用回复", unread: 0, activeFile: "article-02-agent-p...", prompt: "把这篇 agent 架构长文改写成 3 条适合引用的 X 短帖", reply: "已基于 article-02-agent-patterns.md 提炼 3 组观点卡片：第一条聚焦上下文工程与子代理边界。" },
+  { id: "s4", proj: "M", color: "teal", title: "Mcode 顶部布局与交互梳理", unread: 1, activeFile: "Titlebar.tsx", prompt: "顶部工具栏的会话 tab 和中间面板不对齐怎么办", reply: "建议让左侧区域等宽于左栏并嵌入快捷搜索，使第一个会话 Tab 紧贴中栏左边缘。" }
+];
+
+const state = {
+  scheme: "current",
+  activeId: "s3",
+  leftWidth: 270,
+  leftCollapsed: false,
+  showGuides: true
+};
+
+function setTheme(name) {
+  document.documentElement.setAttribute("data-theme", name);
+  document.querySelectorAll("[data-set-theme]").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.setTheme === name);
+  });
+}
+
+function toggleMode() {
+  const cur = document.documentElement.getAttribute("data-mode");
+  const next = cur === "light" ? "dark" : "light";
+  document.documentElement.setAttribute("data-mode", next);
+  document.getElementById("modeBtn").textContent = next === "light" ? "☀ 浅色" : "🌙 深色";
+}
+
+function renderTabHtml(sess, opts = {}) {
+  const isActive = sess.id === state.activeId;
+  const subtleClass = opts.subtlePill ? "pill-subtle" : "";
+  const badge = !isActive && sess.unread > 0
+    ? `<span class="tab-badge">${sess.unread}</span>`
+    : "";
+  return `
+    <div class="session-tab ${isActive ? "active" : ""} ${subtleClass}" onclick="selectSession('${sess.id}')" title="${sess.title}">
+      <span class="proj-sq ${sess.color}">${sess.proj}</span>
+      <span class="provider-dot">A</span>
+      <span class="tab-title">${sess.title}</span>
+      ${badge}
+      <span class="tab-close" onclick="event.stopPropagation()">×</span>
+    </div>
+  `;
+}
+
+function render() {
+  const shell = document.getElementById("appShell");
+  shell.classList.toggle("show-guides", state.showGuides);
+
+  const leftPane = document.getElementById("leftPane");
+  leftPane.classList.toggle("collapsed", state.leftCollapsed);
+  leftPane.style.width = `${state.leftWidth}px`;
+
+  const effectiveLeftWidth = state.leftCollapsed ? 0 : state.leftWidth;
+
+  // ── 1. 渲染 LeftPane ──
+  const openSessionsBlock = state.scheme === "planD" ? `
+    <div class="left-section-hdr"><span>已打开会话 (${SESSIONS.length})</span><span>＋</span></div>
+    ${SESSIONS.map(s => `
+      <div class="left-item ${s.id === state.activeId ? "active" : ""}" onclick="selectSession('${s.id}')">
+        <span class="proj-sq ${s.color}">${s.proj}</span>
+        <span class="truncate">${s.title}</span>
+        ${s.unread && s.id !== state.activeId ? `<span class="tab-badge">${s.unread}</span>` : ""}
+      </div>
+    `).join("")}
+    <div style="height:1px; background:var(--panel-edge); margin:4px 0;"></div>
+  ` : "";
+
+  leftPane.innerHTML = `
+    <div class="left-top-tabs">
+      <div class="seg-tab active">☰ 项目</div>
+      <div class="seg-tab">▣ 动态 <span class="count-pill">5</span></div>
+      <button class="tb-icon-btn" title="新建">＋</button>
+    </div>
+    <div class="left-body">
+      ${openSessionsBlock}
+      <div class="left-section-hdr"><span>项目列表</span><span>▾</span></div>
+      <div class="left-item active"><span class="proj-sq blue">X</span><span class="truncate">x-growth-workspace</span><span class="dot"></span></div>
+      <div class="left-item"><span class="proj-sq red">J</span><span class="truncate">java-payment-core</span></div>
+      <div class="left-item"><span class="proj-sq teal">M</span><span class="truncate">my-claude-gui</span></div>
+    </div>
+  `;
+
+  // ── 2. 渲染 Titlebar ──
+  const titlebar = document.getElementById("titlebar");
+  titlebar.classList.toggle("compact", state.scheme === "planB");
+
+  const brandAndProj = `
+    <button class="brand-btn" title="折叠/展开左栏" onclick="toggleLeftCollapse()">
+      <div class="brand-logo">M</div>
+    </button>
+    <span class="slash-sep">/</span>
+    <div class="project-chip" title="当前项目">
+      <span class="proj-sq blue">X</span>
+      <span>x</span>
+      <span style="font-size:10px;color:var(--content-subtle)">▾</span>
+    </div>
+  `;
+
+  const rightTools = `
+    <div class="tb-right-zone">
+      ${state.scheme !== "planC" ? `<button class="tb-icon-btn" title="全局搜索">🔍</button>` : ""}
+      <button class="tb-icon-btn" title="Git 提交">⎇</button>
+      <button class="tb-icon-btn" title="终端">⌨</button>
+      <button class="tb-icon-btn" title="右栏">◨</button>
+      <div class="win-controls">
+        <span>—</span><span>▢</span><span>✕</span>
+      </div>
+    </div>
+  `;
+
+  let leftZoneHtml = "";
+  let middleZoneHtml = "";
+
+  if (state.scheme === "current") {
+    leftZoneHtml = `<div class="tb-left-zone">${brandAndProj}</div>`;
+    middleZoneHtml = `
+      <span class="v-divider"></span>
+      <div class="tabs-strip">
+        ${SESSIONS.map(s => renderTabHtml(s)).join("")}
+        <button class="tb-icon-btn" title="新建会话">＋</button>
+      </div>
+    `;
+  } else if (state.scheme === "planA") {
+    const syncStyle = state.leftCollapsed ? "" : `style="width:${state.leftWidth - 10}px"`;
+    leftZoneHtml = `
+      <div class="tb-left-zone" ${syncStyle}>
+        ${brandAndProj}
+        <div style="flex:1"></div>
+        <button class="tab-anchor-btn" title="在此项目新建会话">＋ 新建</button>
+      </div>
+    `;
+    middleZoneHtml = `
+      <span class="v-divider"></span>
+      <div class="tabs-strip">
+        ${SESSIONS.map(s => renderTabHtml(s)).join("")}
+        <button class="tb-icon-btn" title="全部打开会话">4 ▾</button>
+      </div>
+    `;
+  } else if (state.scheme === "planB") {
+    leftZoneHtml = `<div class="tb-left-zone">${brandAndProj}</div>`;
+    middleZoneHtml = `<div style="flex:1; text-align:center; font-size:11px; color:var(--content-subtle);">— 全局导航与窗口拖拽区（会话 Tab 已下沉至中栏首行）—</div>`;
+  } else if (state.scheme === "planC") {
+    const syncStyle = state.leftCollapsed ? "" : `style="width:${state.leftWidth - 10}px"`;
+    leftZoneHtml = `
+      <div class="tb-left-zone" ${syncStyle}>
+        ${brandAndProj}
+        <div class="tb-search-pill" title="快速搜索会话与命令">
+          <span>🔍 搜索...</span>
+          <span class="kbd">⌘K</span>
+        </div>
+      </div>
+    `;
+    middleZoneHtml = `
+      <span class="v-divider"></span>
+      <div class="tabs-strip">
+        <button class="tab-anchor-btn" title="新建 / 切换全部会话">＋ ▾</button>
+        ${SESSIONS.map(s => renderTabHtml(s, { subtlePill: true })).join("")}
+      </div>
+    `;
+  } else if (state.scheme === "planD") {
+    const activeSess = SESSIONS.find(s => s.id === state.activeId) || SESSIONS[0];
+    const syncStyle = state.leftCollapsed ? "" : `style="width:${state.leftWidth - 10}px"`;
+    leftZoneHtml = `
+      <div class="tb-left-zone" ${syncStyle}>
+        ${brandAndProj}
+        <div class="tb-search-pill"><span>🔍 搜索...</span><span class="kbd">⌘K</span></div>
+      </div>
+    `;
+    middleZoneHtml = `
+      <span class="v-divider"></span>
+      <div style="display:flex; align-items:center; gap:6px; flex:1; min-width:0;">
+        <div class="nav-arrows">
+          <button onclick="stepSession(-1)" title="上一个会话">‹</button>
+          <button onclick="stepSession(1)" title="下一个会话">›</button>
+        </div>
+        <div class="context-pill">
+          <span class="proj-sq ${activeSess.color}">${activeSess.proj}</span>
+          <span class="provider-dot">A</span>
+          <span>${activeSess.title}</span>
+          <span style="font-size:10px;color:var(--content-subtle)">▾</span>
+        </div>
+        <button class="tab-anchor-btn">＋ 新建会话</button>
+      </div>
+    `;
+  }
+
+  titlebar.innerHTML = leftZoneHtml + middleZoneHtml + rightTools;
+
+  // ── 3. 渲染 CenterPane ──
+  const activeSess = SESSIONS.find(s => s.id === state.activeId) || SESSIONS[0];
+  const centerPane = document.getElementById("centerPane");
+  const planBHeader = state.scheme === "planB" ? `
+    <div class="center-session-bar">
+      ${SESSIONS.map(s => renderTabHtml(s)).join("")}
+      <button class="tb-icon-btn" title="新建会话">＋</button>
+    </div>
+  ` : "";
+
+  centerPane.innerHTML = `
+    ${planBHeader}
+    <div class="center-file-bar">
+      <div class="back-chat-chip">💬 返回当前对话</div>
+      <span style="color:var(--edge)">|</span>
+      <div class="file-tab active"><span style="color:var(--sky);font-weight:700">M↓</span> ${activeSess.activeFile}</div>
+      <div class="file-tab"><span style="color:var(--sky);font-weight:700">M↓</span> design-notes.md</div>
+    </div>
+    <div class="chat-body">
+      <div class="chat-msg-user">${activeSess.prompt}</div>
+      <div class="chat-msg-ai">
+        <div class="title">✦ Antigravity · ${activeSess.title}</div>
+        <div class="bubble">${activeSess.reply}</div>
+      </div>
+    </div>
+    <div class="composer-mock">
+      <span>输入消息，或使用 / 触发命令...</span>
+      <span>Claude Sonnet · ⌘↵ 发送</span>
+    </div>
+  `;
+
+  // ── 4. 更新对齐辅助线位置 ──
+  updateGuides(effectiveLeftWidth);
+  updateBrief(effectiveLeftWidth);
+}
+
+function updateGuides(leftPx) {
+  const centerEdge = state.leftCollapsed ? 10 : leftPx + 9;
+  const centerGuide = document.getElementById("centerStartGuide");
+  const tabGuide = document.getElementById("tabStartGuide");
+  const gapBand = document.getElementById("guideGapBand");
+  const tabTag = document.getElementById("tabRulerTag");
+  const centerTag = document.getElementById("centerRulerTag");
+
+  centerGuide.style.left = `${centerEdge}px`;
+
+  if (state.scheme === "current") {
+    const tabX = 114;
+    tabGuide.style.display = "block";
+    tabGuide.classList.add("bad");
+    tabGuide.style.left = `${tabX}px`;
+
+    tabTag.style.display = "inline-block";
+    tabTag.classList.add("bad");
+    tabTag.style.left = `${tabX}px`;
+    tabTag.textContent = `▼ Tab 起点 (${tabX}px)`;
+
+    centerTag.style.left = `${centerEdge + 4}px`;
+    centerTag.textContent = `▼ 中栏左边界 (${centerEdge}px)`;
+
+    if (!state.leftCollapsed && centerEdge > tabX + 20) {
+      gapBand.style.display = "flex";
+      gapBand.style.left = `${tabX}px`;
+      gapBand.style.width = `${centerEdge - tabX}px`;
+      gapBand.textContent = `盲区 ${centerEdge - tabX}px`;
+    } else {
+      gapBand.style.display = "none";
+    }
+  } else {
+    tabGuide.style.display = "none";
+    tabTag.style.display = "none";
+    gapBand.style.display = "none";
+    centerTag.style.left = `${centerEdge + 4}px`;
+
+    if (state.scheme === "planB") {
+      centerTag.textContent = `✓ 中栏 Tab 起点 = 中栏左边界 (${centerEdge}px)`;
+    } else if (state.scheme === "planD") {
+      centerTag.textContent = `✓ 上下文面包屑 = 中栏左边界 (${centerEdge}px)`;
+    } else {
+      centerTag.textContent = `✓ 会话 Tab 起点 = 中栏左边界 (${centerEdge}px)`;
+    }
+  }
+}
+
+function updateBrief(leftPx) {
+  const brief = document.getElementById("schemeBrief");
+  const title = document.getElementById("briefTitle");
+  const desc = document.getElementById("briefDesc");
+  const metrics = document.getElementById("briefMetrics");
+
+  const map = {
+    current: {
+      bad: true,
+      title: `现状：错位导致左侧 Tab 落入“左栏上方盲区” <span class="pill-badge">存在盲区</span>`,
+      desc: `前两个 Tab（「问题修复」「支付成功后」）压在左栏上方，落在主工作区视线边界之外；非激活 Tab 全透明，极易被忽略。`,
+      m: [
+        `顶栏高度 <strong>40px</strong>`,
+        `对齐偏差 <strong style="color:var(--danger)">${state.leftCollapsed ? "0px" : `-${Math.max(0, leftPx - 105)}px`}</strong>`,
+        `推荐度 <strong>对照基准</strong>`
+      ]
+    },
+    planA: {
+      bad: false,
+      title: `方案 A：左翼等宽对齐（Titlebar 左侧同步 leftWidth） <span class="pill-badge">最小改动</span>`,
+      desc: `让顶栏左侧区宽度实时等于左栏宽度（折叠时自动收拢），右端放「＋ 新建」按钮，使第 1 个会话 Tab 严丝合缝站在中栏左边缘正上方。`,
+      m: [
+        `顶栏高度 <strong>40px</strong>`,
+        `对齐偏差 <strong style="color:var(--accent)">0px</strong>`,
+        `改动量 <strong>小（仅 Titlebar）</strong>`
+      ]
+    },
+    planB: {
+      bad: false,
+      title: `方案 B：会话 Tab 下沉进中栏首行 <span class="pill-badge">归属最彻底</span>`,
+      desc: `顶栏退化为轻量全局工具栏（36px），会话 Tab 成为中栏卡片自有的顶条，天然与「返回当前对话 / 文件 Tab」共享同一条左边界。`,
+      m: [
+        `顶栏+Tab <strong>36 + 36px</strong>`,
+        `对齐偏差 <strong style="color:var(--accent)">0px（物理同栏）</strong>`,
+        `改动量 <strong>中等（结构迁移）</strong>`
+      ]
+    },
+    planC: {
+      bad: false,
+      title: `方案 C：左翼搜索框填充 + 左端锚点 + 微底托 <span class="pill-badge">综合最优推荐</span>`,
+      desc: `把搜索入口升级为左栏上方的轻量搜索条（恰好填满 ${leftPx}px），右侧 Tab 栏以固定「＋ ▾」桩开头且非激活 Tab 带微透明白底，零高度开销下彻底消除视觉盲区。`,
+      m: [
+        `顶栏高度 <strong>40px（无损耗）</strong>`,
+        `对齐偏差 <strong style="color:var(--accent)">0px</strong>`,
+        `左Tab可见度 <strong>高（微底托+锚点）</strong>`
+      ]
+    },
+    planD: {
+      bad: false,
+      title: `方案 D：左栏置顶「已打开会话」 + 顶栏面包屑 <span class="pill-badge">适合超多会话</span>`,
+      desc: `适合同时打开 8~15 个会话的用户：左栏顶部完整展示长标题不截断，顶栏只保留对齐中栏的「上一个 / 下一个 + 当前会话胶囊」。`,
+      m: [
+        `顶栏高度 <strong>40px</strong>`,
+        `标题完整度 <strong style="color:var(--accent)">100% 不截断</strong>`,
+        `改动量 <strong>中等</strong>`
+      ]
+    }
+  };
+
+  const info = map[state.scheme];
+  brief.classList.toggle("is-bad", info.bad);
+  title.innerHTML = info.title;
+  desc.textContent = info.desc;
+  metrics.innerHTML = info.m.map(x => `<div class="metric-chip">${x}</div>`).join("");
+}
+
+function selectSession(id) {
+  state.activeId = id;
+  render();
+}
+
+function stepSession(delta) {
+  const idx = SESSIONS.findIndex(s => s.id === state.activeId);
+  const next = (idx + delta + SESSIONS.length) % SESSIONS.length;
+  state.activeId = SESSIONS[next].id;
+  render();
+}
+
+function toggleLeftCollapse() {
+  state.leftCollapsed = !state.leftCollapsed;
+  document.getElementById("leftCollapseToggle").checked = state.leftCollapsed;
+  render();
+}
+
+document.getElementById("schemeTabs").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-scheme]");
+  if (!btn) return;
+  state.scheme = btn.dataset.scheme;
+  document.querySelectorAll(".scheme-btn").forEach(b => b.classList.toggle("active", b === btn));
+  render();
+});
+
+document.getElementById("guideToggle").addEventListener("change", (e) => {
+  state.showGuides = e.target.checked;
+  render();
+});
+
+document.getElementById("leftWidthRange").addEventListener("input", (e) => {
+  state.leftWidth = Number(e.target.value);
+  document.getElementById("leftWidthVal").textContent = `${state.leftWidth}px`;
+  render();
+});
+
+document.getElementById("leftCollapseToggle").addEventListener("change", (e) => {
+  state.leftCollapsed = e.target.checked;
+  render();
+});
+
+render();
+</script>
+</body>
+</html>

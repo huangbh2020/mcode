@@ -2761,6 +2761,12 @@ export type GitStatusCode =
   | "ignored"
   | "untracked";
 
+/** Per-file added/deleted line counts from `git diff --numstat`. */
+export interface GitFileDiffStat {
+  additions: number;
+  deletions: number;
+}
+
 /** One file's status in a repo. `path` is relative to the repo root. */
 export interface GitFileStatus {
   path: string;
@@ -2768,6 +2774,10 @@ export interface GitFileStatus {
   index: GitStatusCode;
   /** Working-tree status (what's on disk vs the index). */
   workingTree: GitStatusCode;
+  /** Line tally for staged changes (HEAD vs index), batched by `git:status`. */
+  stagedStats?: GitFileDiffStat;
+  /** Line tally for unstaged working-tree changes (index vs disk), batched by `git:status`. */
+  unstagedStats?: GitFileDiffStat;
 }
 
 /** Full status of a single repo. */
@@ -2803,6 +2813,8 @@ export interface GitOpResult {
 export const GitDiscoverReposSchema = z.object({
   projectPath: z.string(),
   rootOnly: z.boolean().optional(),
+  /** Bypass the short-lived discovery cache (used by explicit rescan buttons). */
+  force: z.boolean().optional(),
 });
 export type GitDiscoverReposInput = z.infer<typeof GitDiscoverReposSchema>;
 

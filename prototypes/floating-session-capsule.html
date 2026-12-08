@@ -1,0 +1,990 @@
+<!doctype html>
+<html lang="zh-CN" data-mode="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mcode 创意设计稿 · 打开文件时的可拖动「悬浮会话胶囊」</title>
+<style>
+  :root {
+    --bg-canvas: #eef1ec;
+    --bg-frame: #f2f4ef;
+    --bg-surface: #ffffff;
+    --bg-card-hdr: #f7f8f5;
+    --bg-pill: #e7ebe4;
+    --bg-hover: #e2e6de;
+    --content: #181d1a;
+    --content-muted: #4b544e;
+    --content-subtle: #78827b;
+    --edge: #d0d6cc;
+    --panel-edge: #dce1d8;
+    --accent: #0f766e;
+    --accent-soft: rgba(15, 118, 110, 0.11);
+    --sky: #0284c7;
+    --warning: #b45309;
+    --warning-soft: rgba(180, 83, 9, 0.12);
+    --success: #047857;
+    --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.08);
+    --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.08);
+    --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  html[data-mode="dark"] {
+    --bg-canvas: #111316;
+    --bg-frame: #181b20;
+    --bg-surface: #1f232a;
+    --bg-card-hdr: #252a32;
+    --bg-pill: #2c313b;
+    --bg-hover: #353b47;
+    --content: #eceff4;
+    --content-muted: #b8c0cc;
+    --content-subtle: #8892a0;
+    --edge: #353c47;
+    --panel-edge: #2c323c;
+    --accent: #2dd4bf;
+    --accent-soft: rgba(45, 212, 191, 0.14);
+    --sky: #38bdf8;
+    --warning: #fbbf24;
+    --warning-soft: rgba(251, 191, 36, 0.14);
+    --success: #34d399;
+    --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.3);
+    --shadow-float: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255,255,255,0.06);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans);
+    background: var(--bg-canvas);
+    color: var(--content);
+    font-size: 13px;
+    line-height: 1.5;
+    padding: 18px 22px 36px;
+  }
+  .page { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+
+  /* ─── 顶部控制面板 ─── */
+  .top-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--edge);
+    border-radius: 14px;
+    padding: 15px 18px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .top-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .top-row h1 { font-size: 16.5px; font-weight: 650; }
+  .top-row p { font-size: 12.5px; color: var(--content-muted); margin-top: 2px; max-width: 780px; }
+
+  .ctl-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .ctl-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--panel-edge);
+  }
+  .seg-label { font-size: 11.5px; font-weight: 600; color: var(--content-subtle); margin-right: 2px; }
+  .chip-btn {
+    border: 1px solid var(--edge);
+    background: var(--bg-card-hdr);
+    color: var(--content-muted);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all .15s;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .chip-btn:hover { background: var(--bg-hover); color: var(--content); }
+  .chip-btn.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
+
+  /* ─── 模拟 Mcode 工作区 ─── */
+  .app-scroll { overflow-x: auto; border-radius: 14px; box-shadow: 0 12px 30px rgba(15,23,42,0.10); }
+  .app-shell {
+    min-width: 720px;
+    height: 540px;
+    background: var(--bg-frame);
+    border: 1px solid var(--edge);
+    border-radius: 14px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* 顶部 Titlebar（已按方案A左翼对齐） */
+  .titlebar {
+    height: 40px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    gap: 6px;
+  }
+  .tb-left { width: 208px; flex: none; display: flex; align-items: center; gap: 6px; }
+  .logo {
+    width: 22px; height: 22px; border-radius: 6px;
+    background: linear-gradient(135deg, #172554, #1e3a8a); color: #93c5fd;
+    font-weight: 800; font-size: 11px; display: flex; align-items: center; justify-content: center;
+  }
+  .proj-pill {
+    display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 8px;
+    border-radius: 8px; background: rgba(255,255,255,0.6); font-size: 12px; flex: 1;
+  }
+  html[data-mode="dark"] .proj-pill { background: rgba(255,255,255,0.06); }
+  .proj-sq {
+    width: 16px; height: 16px; border-radius: 4px; background: #0d9488; color: #fff;
+    font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .v-sep { width: 1px; height: 16px; background: var(--edge); flex: none; }
+  .sess-tab {
+    height: 30px; padding: 0 10px; border-radius: 8px; display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11.5px; color: var(--content-muted);
+  }
+  .sess-tab.active {
+    background: var(--bg-surface); border: 1px solid var(--edge); color: var(--content); font-weight: 600;
+    box-shadow: var(--shadow-sm); position: relative;
+  }
+  .sess-tab.active::after {
+    content: ""; position: absolute; left: 10px; right: 10px; bottom: 1px; height: 2px;
+    border-radius: 99px; background: var(--accent);
+  }
+
+  /* 下方主工作区 */
+  .workspace { flex: 1; min-height: 0; display: flex; padding: 0 5px 5px; gap: 4px; }
+  .left-pane {
+    width: 210px; flex: none; background: var(--bg-surface); border: 1px solid var(--edge);
+    border-radius: 12px; display: flex; flex-direction: column; overflow: hidden;
+  }
+  @media (min-width: 1120px) {
+    .tb-left { width: 238px; }
+    .left-pane { width: 240px; }
+  }
+  .pane-hdr {
+    height: 34px; background: var(--bg-card-hdr); border-bottom: 1px solid var(--panel-edge);
+    display: flex; align-items: center; padding: 0 10px; font-size: 12px; font-weight: 600; color: var(--content-muted);
+  }
+  .tree-list { padding: 8px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--content-muted); }
+  .tree-row { padding: 5px 8px; border-radius: 7px; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .tree-row:hover { background: var(--bg-card-hdr); }
+  .tree-row.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+  /* 中间主面板（文件视图 <-> 对话视图） */
+  .center-pane {
+    flex: 1; min-width: 0; background: var(--bg-surface); border: 1px solid var(--edge);
+    border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; position: relative;
+  }
+  .file-subbar {
+    height: 34px; flex: none; background: var(--bg-card-hdr); border-bottom: 1px solid var(--panel-edge);
+    display: flex; align-items: center; padding: 0 10px; gap: 6px; font-size: 11.5px;
+  }
+  .file-tab {
+    display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px;
+    border-radius: 6px; color: var(--content-muted); cursor: pointer;
+  }
+  .file-tab:hover { background: var(--bg-hover); }
+  .file-tab.active {
+    background: var(--bg-surface); border: 1px solid var(--edge); color: var(--content); font-weight: 600;
+  }
+  .subbar-hint {
+    margin-left: auto; font-size: 11px; color: var(--content-subtle);
+    display: inline-flex; align-items: center; gap: 6px;
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  /* 编辑器画布（胶囊的拖动舞台） */
+  .editor-stage {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .code-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.65;
+  }
+  .code-line { display: flex; padding: 0 18px 0 0; }
+  .code-line:hover { background: rgba(15, 118, 110, 0.04); }
+  .code-line.highlight { background: rgba(15, 118, 110, 0.08); }
+  .ln {
+    width: 48px; flex: none; text-align: right; padding-right: 16px;
+    color: var(--content-subtle); opacity: 0.6; user-select: none;
+  }
+  .code-text { white-space: pre; color: var(--content); }
+  .kw { color: #7c3aed; }
+  .fn { color: #0284c7; }
+  .str { color: #047857; }
+  .cmt { color: var(--content-subtle); font-style: italic; }
+  html[data-mode="dark"] .kw { color: #c084fc; }
+  html[data-mode="dark"] .fn { color: #38bdf8; }
+  html[data-mode="dark"] .str { color: #34d399; }
+
+  /* ─── 核心创意：可拖动悬浮会话胶囊 + 迷你画中画浮窗 ─── */
+  .capsule-anchor {
+    position: absolute;
+    z-index: 30;
+    /* left/top 由 JS 控制，支持拖拽与四角吸附 */
+    transition: left .24s cubic-bezier(.22, 1, .36, 1), top .24s cubic-bezier(.22, 1, .36, 1);
+  }
+  .capsule-anchor.dragging {
+    transition: none;
+    cursor: grabbing !important;
+  }
+
+  /* 胶囊本体 */
+  .session-capsule {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 38px;
+    padding: 0 10px 0 8px;
+    border-radius: 999px;
+    background: var(--bg-surface);
+    border: 1px solid var(--edge);
+    box-shadow: var(--shadow-float);
+    cursor: grab;
+    user-select: none;
+    max-width: 340px;
+    backdrop-filter: blur(10px);
+    transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease, border-radius .2s ease;
+  }
+  .session-capsule:hover {
+    border-color: var(--accent);
+    transform: translateY(-1px);
+  }
+  .capsule-anchor.dragging .session-capsule {
+    cursor: grabbing;
+    transform: scale(1.03);
+    border-color: var(--accent);
+  }
+
+  /* 形态 3：贴边药丸 */
+  .session-capsule.edge-docked-right {
+    border-radius: 999px 6px 6px 999px;
+    padding-right: 12px;
+  }
+  .session-capsule.edge-docked-left {
+    border-radius: 6px 999px 999px 6px;
+    padding-left: 12px;
+  }
+
+  .grip-dots {
+    display: grid;
+    grid-template-columns: repeat(2, 3px);
+    gap: 2px;
+    opacity: 0.42;
+    padding: 2px;
+    flex: none;
+  }
+  .grip-dots span { width: 2.5px; height: 2.5px; border-radius: 50%; background: var(--content-subtle); }
+
+  .status-orb {
+    width: 22px; height: 22px; border-radius: 50%; flex: none;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 700; position: relative;
+  }
+  .status-orb.idle { background: var(--accent-soft); color: var(--accent); }
+  .status-orb.streaming { background: rgba(2, 132, 199, 0.14); color: var(--sky); }
+  .status-orb.approval { background: var(--warning-soft); color: var(--warning); }
+
+  .pulse-ring {
+    position: absolute; inset: -3px; border-radius: 50%;
+    border: 2px solid currentColor; opacity: 0;
+    animation: pulseRing 1.6s cubic-bezier(.22, 1, .36, 1) infinite;
+  }
+  @keyframes pulseRing {
+    0% { transform: scale(.85); opacity: .75; }
+    100% { transform: scale(1.38); opacity: 0; }
+  }
+
+  .cap-text { min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
+  .cap-title {
+    font-size: 12px; font-weight: 600; color: var(--content);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px;
+  }
+  .cap-sub {
+    font-size: 10.5px; color: var(--content-subtle);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 205px;
+  }
+  .cap-sub.approval-text { color: var(--warning); font-weight: 600; }
+  .cap-sub.streaming-text { color: var(--sky); font-weight: 500; }
+
+  .cap-action-pill {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid var(--panel-edge);
+    background: var(--bg-card-hdr);
+    color: var(--content);
+    font-size: 11px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+    flex: none;
+    transition: all .15s;
+  }
+  .cap-action-pill:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  /* 悬浮展开后的「迷你画中画对话窗」 */
+  .pip-popover {
+    position: absolute;
+    width: 348px;
+    background: var(--bg-surface);
+    border: 1px solid var(--edge);
+    border-radius: 14px;
+    box-shadow: var(--shadow-float);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transform: scale(0.95) translateY(4px);
+    transition: opacity .18s ease, transform .18s cubic-bezier(.22, 1, .36, 1);
+  }
+  .capsule-anchor.expanded .pip-popover {
+    opacity: 1;
+    pointer-events: auto;
+    transform: scale(1) translateY(0);
+  }
+  .capsule-anchor.expanded .session-capsule {
+    border-color: var(--accent);
+  }
+
+  .pip-hdr {
+    padding: 9px 12px;
+    background: var(--bg-card-hdr);
+    border-bottom: 1px solid var(--panel-edge);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .pip-hdr-title { font-size: 12px; font-weight: 650; display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .pip-hdr-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pip-hdr-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+  .pip-btn {
+    height: 24px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--edge);
+    background: var(--bg-surface); color: var(--content); font-size: 11px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+  }
+  .pip-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .pip-btn:hover { filter: brightness(0.95); }
+
+  .pip-msgs {
+    padding: 10px 12px;
+    max-height: 210px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .m-user {
+    align-self: flex-end; background: var(--bg-card-hdr); border: 1px solid var(--panel-edge);
+    padding: 6px 10px; border-radius: 10px; max-width: 86%;
+  }
+  .m-ai {
+    align-self: flex-start; background: var(--accent-soft); border: 1px solid transparent;
+    padding: 7px 10px; border-radius: 10px; max-width: 92%; color: var(--content);
+  }
+  .m-approval {
+    background: var(--warning-soft); border: 1px solid rgba(180,83,9,0.28);
+    border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .m-approval-btns { display: flex; gap: 6px; }
+
+  .pip-composer {
+    padding: 8px 10px;
+    border-top: 1px solid var(--panel-edge);
+    background: var(--bg-card-hdr);
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .pip-composer input {
+    flex: 1; height: 28px; border-radius: 8px; border: 1px solid var(--edge);
+    background: var(--bg-surface); color: var(--content); padding: 0 9px; font-size: 11.5px;
+    outline: none;
+  }
+  .pip-composer input:focus { border-color: var(--accent); }
+
+  /* 切换回全屏对话视图 */
+  .full-chat-view {
+    flex: 1; display: none; flex-direction: column; padding: 18px 24px; gap: 12px; overflow-y: auto;
+  }
+  .center-pane.chat-mode .editor-stage { display: none; }
+  .center-pane.chat-mode .full-chat-view { display: flex; }
+
+  /* 角落磁吸提示区（拖拽时显现） */
+  .snap-zone {
+    position: absolute; width: 120px; height: 42px; border-radius: 12px;
+    border: 1.5px dashed var(--accent); background: var(--accent-soft);
+    opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 15;
+    display: flex; align-items: center; justify-content: center; font-size: 10.5px; color: var(--accent); font-weight: 600;
+  }
+  .editor-stage.is-dragging .snap-zone { opacity: 0.7; }
+  .snap-zone.hot { opacity: 1 !important; background: rgba(15, 118, 110, 0.20); }
+
+  /* ─── 下方设计评估卡片 ─── */
+  .eval-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 12px;
+  }
+  .eval-card {
+    background: var(--bg-surface); border: 1px solid var(--edge); border-radius: 12px;
+    padding: 14px 16px; box-shadow: var(--shadow-sm);
+  }
+  .eval-card h3 { font-size: 13.5px; font-weight: 650; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+  .eval-card ul { padding-left: 16px; display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--content-muted); }
+  .eval-card li strong { color: var(--content); }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <!-- 控制面板 -->
+  <section class="top-card">
+    <div class="top-row">
+      <div>
+        <h1>创意原型：打开文件时的「可拖动悬浮会话胶囊」</h1>
+        <p>当在会话中点开文件进入阅读/编辑模式时，对话不再只是顶部一个静止按钮，而是化作一颗可自由拖动的画中画（PiP）胶囊——随时感知 AI 状态、悬停/点击展开迷你追问窗、点击一键返回全屏对话。</p>
+      </div>
+      <button class="chip-btn" id="modeBtn" onclick="toggleMode()">☀ 浅色模式</button>
+    </div>
+
+    <div class="ctl-row">
+      <div class="ctl-group">
+        <span class="seg-label">胶囊形态：</span>
+        <button class="chip-btn active" data-style="compact" onclick="setStyle('compact')">紧凑灵动胶囊</button>
+        <button class="chip-btn" data-style="preview" onclick="setStyle('preview')">带实时摘要胶囊</button>
+        <button class="chip-btn" data-style="dock" onclick="setStyle('dock')">边缘磁吸模式</button>
+      </div>
+
+      <div class="ctl-group">
+        <span class="seg-label">AI 状态：</span>
+        <button class="chip-btn active" data-status="idle" onclick="setStatus('idle')">✓ 已完成</button>
+        <button class="chip-btn" data-status="streaming" onclick="setStatus('streaming')">✦ 正在输出</button>
+        <button class="chip-btn" data-status="approval" onclick="setStatus('approval')">⚠ 待审批</button>
+      </div>
+
+      <div class="ctl-group">
+        <span class="seg-label">交互模式：</span>
+        <button class="chip-btn active" data-trigger="hover" onclick="setTrigger('hover')">悬停展开 + 点击返回</button>
+        <button class="chip-btn" data-trigger="click" onclick="setTrigger('click')">点击展开 + 按钮返回</button>
+      </div>
+
+      <div class="ctl-group">
+        <span class="seg-label">快速停靠：</span>
+        <button class="chip-btn" onclick="snapToCorner('tl')">↖ 左上</button>
+        <button class="chip-btn" onclick="snapToCorner('tr')">↗ 右上</button>
+        <button class="chip-btn" onclick="snapToCorner('bl')">↙ 左下</button>
+        <button class="chip-btn" onclick="snapToCorner('br')">↘ 右下</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 模拟工作区 -->
+  <div class="app-scroll">
+    <main class="app-shell">
+      <header class="titlebar">
+        <div class="tb-left">
+          <div class="logo">M</div>
+          <span style="opacity:.4">/</span>
+          <div class="proj-pill">
+            <span class="proj-sq">M</span>
+            <span style="font-weight:600">my-claude-gui</span>
+            <span style="margin-left:auto; opacity:.5">▾</span>
+          </div>
+        </div>
+        <span class="v-sep"></span>
+        <div class="sess-tab active">
+          <span class="proj-sq">M</span>
+          <span>优化顶部布局与文件交互</span>
+          <span style="opacity:.5; margin-left:4px">×</span>
+        </div>
+        <div class="sess-tab">
+          <span class="proj-sq" style="background:#dc2626">J</span>
+          <span>支付回调幂等性排查</span>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <aside class="left-pane">
+          <div class="pane-hdr">☰ 项目 · my-claude-gui</div>
+          <div class="tree-list">
+            <div class="tree-row">📁 components/layout</div>
+            <div class="tree-row active" style="padding-left:20px">📄 Titlebar.tsx</div>
+            <div class="tree-row" style="padding-left:20px" onclick="switchFile('UnifiedTabsBar.tsx')">📄 UnifiedTabsBar.tsx</div>
+            <div class="tree-row" style="padding-left:20px" onclick="switchFile('SessionTabs.tsx')">📄 SessionTabs.tsx</div>
+            <div class="tree-row">📁 stores</div>
+            <div class="tree-row" style="padding-left:20px">📄 sessionStore.ts</div>
+          </div>
+        </aside>
+
+        <section class="center-pane" id="centerPane">
+          <div class="file-subbar" id="fileSubbar">
+            <div class="file-tab active" onclick="openFileMode('Titlebar.tsx')">📘 Titlebar.tsx</div>
+            <div class="file-tab" onclick="openFileMode('UnifiedTabsBar.tsx')">📘 UnifiedTabsBar.tsx</div>
+            <div class="file-tab" onclick="openFileMode('SessionTabs.tsx')">📘 SessionTabs.tsx</div>
+            <div class="subbar-hint" id="subbarHint">
+              <span>试试拖动右下角胶囊 · 悬停或点击展开迷你对话</span>
+            </div>
+          </div>
+
+          <!-- 1. 文件编辑舞台（悬浮胶囊在此区域内自由拖动） -->
+          <div class="editor-stage" id="editorStage">
+            <!-- 四角磁吸预览框 -->
+            <div class="snap-zone" id="zone-tl" style="left:16px; top:14px;">停靠左上</div>
+            <div class="snap-zone" id="zone-tr" style="right:20px; top:14px;">停靠右上</div>
+            <div class="snap-zone" id="zone-bl" style="left:16px; bottom:16px;">停靠左下</div>
+            <div class="snap-zone" id="zone-br" style="right:20px; bottom:16px;">停靠右下</div>
+
+            <div class="code-scroll" id="codeView"></div>
+
+            <!-- 悬浮会话胶囊 + 迷你画中画窗 -->
+            <div class="capsule-anchor" id="capsuleAnchor">
+              <div class="pip-popover" id="pipPopover">
+                <div class="pip-hdr">
+                  <div class="pip-hdr-title">
+                    <span class="proj-sq">M</span>
+                    <span>优化顶部布局与文件交互</span>
+                  </div>
+                  <div class="pip-hdr-actions">
+                    <button class="pip-btn" onclick="togglePin()" id="pinBtn" title="固定展开">📌 钉住</button>
+                    <button class="pip-btn primary" onclick="returnToChat()">↩ 返回对话</button>
+                  </div>
+                </div>
+                <div class="pip-msgs" id="pipMsgs"></div>
+                <div class="pip-composer">
+                  <input id="quickInput" type="text" placeholder="直接在这里追问，不用切走文件..." onkeydown="if(event.key==='Enter') sendQuick()" />
+                  <button class="pip-btn primary" onclick="sendQuick()">发送</button>
+                </div>
+              </div>
+
+              <div class="session-capsule" id="sessionCapsule">
+                <div class="grip-dots" title="按住拖动位置">
+                  <span></span><span></span><span></span><span></span><span></span><span></span>
+                </div>
+                <div class="status-orb idle" id="statusOrb">✦</div>
+                <div class="cap-text">
+                  <div class="cap-title" id="capTitle">返回当前对话</div>
+                  <div class="cap-sub" id="capSub" style="display:none;"></div>
+                </div>
+                <button class="cap-action-pill" id="capActionBtn" onclick="onCapActionClick(event)">↩ 返回</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. 全屏对话视图（点击返回对话后展示） -->
+          <div class="full-chat-view" id="fullChatView">
+            <div style="display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--panel-edge); padding-bottom:10px;">
+              <div>
+                <h2 style="font-size:15px;">当前已回到全屏对话视图</h2>
+                <p style="font-size:12px; color:var(--content-subtle);">再次点击顶部文件标签（如 <strong>Titlebar.tsx</strong>）即可重新触发悬浮会话胶囊。</p>
+              </div>
+              <button class="pip-btn primary" onclick="openFileMode('Titlebar.tsx')">📘 重新打开文件预览胶囊</button>
+            </div>
+            <div class="m-user">帮我检查 Titlebar.tsx 里 leftWingWidth 的对齐计算逻辑有没有边界问题</div>
+            <div class="m-ai">已检查第 77–83 行：当左栏在 macOS 缩窄或折叠时，<code>Math.max(isMac ? 110 : 140, ...)</code> 保证了品牌图标与项目切换器不会被挤压溢出。</div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- 创意评估与落地建议 -->
+  <section class="eval-grid">
+    <div class="eval-card">
+      <h3>✨ 为什么这个创意非常好？</h3>
+      <ul>
+        <li><strong>符合「画中画」心智</strong>：打开代码文件时，对话在后台继续跑；胶囊实时显示生成状态 / 审批提醒，无需反复切 Tab 检查进度。</li>
+        <li><strong>就地追问不打断阅读</strong>：悬停展开迷你窗即可看最新回复或发一句“再改一下第 80 行”，读完代码移走鼠标自动收起。</li>
+        <li><strong>解决顶部拥挤</strong>：可去掉文件栏左侧固定的「返回当前对话」按钮，把横向宽度完全留给打开的文件 Tab。</li>
+      </ul>
+    </div>
+    <div class="eval-card">
+      <h3>🛠 工程细节防踩坑（已在本原型验证）</h3>
+      <ul>
+        <li><strong>拖拽与点击防冲突</strong>：设置 <code>5px</code> 移动阈值——低于 5px 算点击，超过则进入拖拽，避免想点返回却拖歪。</li>
+        <li><strong>智能象限展开</strong>：浮窗根据胶囊当前所处象限自动向上/下、向左/右展开（试着拖到左上角再展开看看！），永不裁切出屏。</li>
+        <li><strong>Hover 延迟 + 输入锁定</strong>：悬停 <code>260ms</code> 才展开避免误扫触发；输入框聚焦时自动锁定展开态，打字中途不收起。</li>
+      </ul>
+    </div>
+    <div class="eval-card">
+      <h3>💡 推荐交互组合</h3>
+      <ul>
+        <li>默认停靠在<strong>右下角</strong>（避开右上角代码搜索框与底部边界），并持久化用户的拖拽坐标（按窗口比例或象限记忆）。</li>
+        <li><strong>胶囊主体</strong>悬停展开迷你对话；<strong>右侧「↩ 返回」微按钮</strong>（或双击胶囊）一键切回全屏对话，操作零歧义。</li>
+        <li>有<strong>待审批（Tool Approval）</strong>时胶囊切换琥珀色脉冲，悬停即可直接点击「允许 / 拒绝」。</li>
+      </ul>
+    </div>
+  </section>
+
+</div>
+
+<script>
+const CODE_LINES = [
+  `<span class="kw">export function</span> <span class="fn">Titlebar</span>({`,
+  `  mode, leftOpen, rightOpen, alignedCenterStartPx = <span class="kw">null</span>,`,
+  `}: Props) {`,
+  `  <span class="kw">const</span> padLeftPx = isMac ? 78 : 10;`,
+  `  <span class="cmt">// leftZone 与 UnifiedTabsBar 之间：gap-1 (4px) + mx-0.5 w-px (5px) + gap-1 (4px)</span>`,
+  `  <span class="kw">const</span> leftWingWidth =`,
+  `    !isOverlayPage && !isBrowserMode && alignedCenterStartPx != <span class="kw">null</span>`,
+  `      ? Math.max(isMac ? 110 : 140, alignedCenterStartPx - padLeftPx - 13)`,
+  `      : <span class="kw">null</span>;`,
+  ``,
+  `  <span class="kw">return</span> (`,
+  `    &lt;div className=<span class="str">"relative z-20 -mx-[3px] flex h-10 shrink-0 bg-surface-muted"</span>&gt;`,
+  `      &lt;div style={leftWingWidth != <span class="kw">null</span> ? { width: leftWingWidth } : undefined}&gt;`,
+  `        {brandElement}`,
+  `        {!isBrowserOverlay && &lt;<span class="fn">ActiveProjectChip</span> aligned={leftWingWidth != <span class="kw">null</span>} /&gt;}`,
+  `      &lt;/div&gt;`,
+  `      &lt;<span class="fn">UnifiedTabsBar</span> /&gt;`,
+  `    &lt;/div&gt;`,
+  `  );`,
+  `}`,
+  ``,
+  `<span class="cmt">// 方案 A 验证：当左栏被拖拽到任意宽度时，顶部第一个会话 Tab 始终对齐中栏左边界。</span>`,
+  `<span class="cmt">// 打开文件后，右下角悬浮会话胶囊允许用户随时查看 AI 进度或就地追问。</span>`,
+];
+
+const state = {
+  style: "compact",    // compact | preview | dock
+  status: "idle",      // idle | streaming | approval
+  trigger: "hover",    // hover | click
+  pinned: false,
+  expanded: false,
+  x: 0,
+  y: 0,
+  initialized: false,
+  messages: [
+    { role: "user", text: "帮我检查 Titlebar.tsx 里 leftWingWidth 的对齐逻辑" },
+    { role: "ai", text: "已核对第 78 行边界保护，macOS 与 Windows 下均不会溢出。" }
+  ]
+};
+
+const stage = document.getElementById("editorStage");
+const anchor = document.getElementById("capsuleAnchor");
+const capsule = document.getElementById("sessionCapsule");
+const popover = document.getElementById("pipPopover");
+
+function renderCode() {
+  document.getElementById("codeView").innerHTML = CODE_LINES.map((line, i) => `
+    <div class="code-line ${i >= 5 && i <= 8 ? "highlight" : ""}">
+      <span class="ln">${i + 1}</span>
+      <span class="code-text">${line || " "}</span>
+    </div>
+  `).join("");
+}
+
+function renderCapsule() {
+  const orb = document.getElementById("statusOrb");
+  const title = document.getElementById("capTitle");
+  const sub = document.getElementById("capSub");
+  const actionBtn = document.getElementById("capActionBtn");
+
+  orb.className = `status-orb ${state.status}`;
+  if (state.status === "idle") {
+    orb.innerHTML = "✦";
+    title.textContent = state.style === "compact" ? "对话 · 已完成" : "优化顶部布局与文件交互";
+    sub.textContent = "已核对第 78 行边界保护…";
+    sub.className = "cap-sub";
+  } else if (state.status === "streaming") {
+    orb.innerHTML = `<span class="pulse-ring"></span>✦`;
+    title.textContent = state.style === "compact" ? "AI 正在回复…" : "优化顶部布局与文件交互";
+    sub.textContent = "正在分析 ResizeObserver 性能开销…";
+    sub.className = "cap-sub streaming-text";
+  } else {
+    orb.innerHTML = `<span class="pulse-ring"></span>!`;
+    title.textContent = state.style === "compact" ? "待审批 · 1 项操作" : "优化顶部布局与文件交互";
+    sub.textContent = "请求运行 npx tsc --noEmit";
+    sub.className = "cap-sub approval-text";
+  }
+
+  sub.style.display = state.style === "preview" ? "block" : "none";
+  actionBtn.textContent = state.trigger === "hover" ? "↩ 返回" : "💬 展开";
+
+  // 边缘贴边样式
+  const rect = stage.getBoundingClientRect();
+  const capRect = capsule.getBoundingClientRect();
+  capsule.classList.remove("edge-docked-left", "edge-docked-right");
+  if (state.style === "dock") {
+    if (state.x <= 20) capsule.classList.add("edge-docked-left");
+    else if (state.x >= rect.width - capRect.width - 24) capsule.classList.add("edge-docked-right");
+  }
+
+  renderMessages();
+  updatePopoverDirection();
+}
+
+function renderMessages() {
+  const box = document.getElementById("pipMsgs");
+  let html = state.messages.map(m =>
+    m.role === "user"
+      ? `<div class="m-user">${m.text}</div>`
+      : `<div class="m-ai">${m.text}</div>`
+  ).join("");
+
+  if (state.status === "streaming") {
+    html += `<div class="m-ai" style="border-color:var(--sky);">✦ 正在生成：建议保留 ResizeObserver 的防抖开销极低，无需额外节流…</div>`;
+  } else if (state.status === "approval") {
+    html += `
+      <div class="m-approval">
+        <div style="font-weight:600; color:var(--warning);">⚠ 工具执行审批：run_command</div>
+        <div style="font-family:var(--font-mono); font-size:11px;">npx tsc --noEmit -p tsconfig.json</div>
+        <div class="m-approval-btns">
+          <button class="pip-btn primary" onclick="approveTool(true)">✓ 允许</button>
+          <button class="pip-btn" onclick="approveTool(false)">✕ 拒绝</button>
+        </div>
+      </div>
+    `;
+  }
+  box.innerHTML = html;
+  box.scrollTop = box.scrollHeight;
+}
+
+function approveTool(ok) {
+  state.messages.push({ role: "ai", text: ok ? "✓ 已批准执行类型检查，全部通过。" : "✕ 已跳过该命令。" });
+  setStatus("idle");
+}
+
+function sendQuick() {
+  const input = document.getElementById("quickInput");
+  const val = input.value.trim();
+  if (!val) return;
+  state.messages.push({ role: "user", text: val });
+  state.messages.push({ role: "ai", text: "✦ 收到！已在当前上下文中记录该修改要求，可随时切回全屏查看完整 diff。" });
+  input.value = "";
+  renderMessages();
+}
+
+/* ─── 根据胶囊当前所在象限智能决定浮窗展开方向（防止裁切出编辑器） ─── */
+function updatePopoverDirection() {
+  const sRect = stage.getBoundingClientRect();
+  const cRect = capsule.getBoundingClientRect();
+  const onBottom = state.y > sRect.height * 0.45;
+  const onRight = state.x > sRect.width * 0.45;
+
+  popover.style.top = onBottom ? "auto" : `${cRect.height + 8}px`;
+  popover.style.bottom = onBottom ? `${cRect.height + 8}px` : "auto";
+  popover.style.left = onRight ? "auto" : "0px";
+  popover.style.right = onRight ? "0px" : "auto";
+}
+
+function setAnchorPos(nx, ny) {
+  const sRect = stage.getBoundingClientRect();
+  const cRect = capsule.getBoundingClientRect();
+  const padX = state.style === "dock" ? 4 : 16;
+  const padY = 14;
+  const maxX = Math.max(padX, sRect.width - cRect.width - (state.style === "dock" ? 4 : 18));
+  const maxY = Math.max(padY, sRect.height - cRect.height - 16);
+
+  state.x = Math.min(Math.max(padX, nx), maxX);
+  state.y = Math.min(Math.max(padY, ny), maxY);
+  anchor.style.left = `${state.x}px`;
+  anchor.style.top = `${state.y}px`;
+  updatePopoverDirection();
+}
+
+function snapToCorner(corner) {
+  const sRect = stage.getBoundingClientRect();
+  const cRect = capsule.getBoundingClientRect();
+  const padX = state.style === "dock" ? 4 : 18;
+  const padY = 16;
+  if (corner === "tl") setAnchorPos(padX, padY);
+  if (corner === "tr") setAnchorPos(sRect.width - cRect.width - padX, padY);
+  if (corner === "bl") setAnchorPos(padX, sRect.height - cRect.height - padY);
+  if (corner === "br") setAnchorPos(sRect.width - cRect.width - padX, sRect.height - cRect.height - padY);
+  renderCapsule();
+}
+
+/* ─── 拖拽（含 5px 点击/拖拽阈值） + Hover 防误触延迟 ─── */
+let dragInfo = null;
+let hoverOpenTimer = null;
+let hoverCloseTimer = null;
+
+capsule.addEventListener("pointerdown", (e) => {
+  if (e.target.closest("button")) return;
+  dragInfo = {
+    startX: e.clientX,
+    startY: e.clientY,
+    origX: state.x,
+    origY: state.y,
+    moved: false,
+    pid: e.pointerId
+  };
+  capsule.setPointerCapture(e.pointerId);
+});
+
+capsule.addEventListener("pointermove", (e) => {
+  if (!dragInfo) return;
+  const dx = e.clientX - dragInfo.startX;
+  const dy = e.clientY - dragInfo.startY;
+  if (!dragInfo.moved && Math.hypot(dx, dy) > 5) {
+    dragInfo.moved = true;
+    anchor.classList.add("dragging");
+    stage.classList.add("is-dragging");
+    clearTimeout(hoverOpenTimer);
+    if (!state.pinned) setExpanded(false);
+  }
+  if (dragInfo.moved) {
+    setAnchorPos(dragInfo.origX + dx, dragInfo.origY + dy);
+    highlightSnapZones();
+  }
+});
+
+capsule.addEventListener("pointerup", (e) => {
+  if (!dragInfo) return;
+  const wasMoved = dragInfo.moved;
+  dragInfo = null;
+  anchor.classList.remove("dragging");
+  stage.classList.remove("is-dragging");
+  clearHotZones();
+
+  if (wasMoved) {
+    maybeSnapNearCorner();
+    renderCapsule();
+  } else {
+    // 单击胶囊本体
+    if (state.trigger === "hover") {
+      returnToChat();
+    } else {
+      setExpanded(!state.expanded);
+    }
+  }
+});
+
+function highlightSnapZones() {
+  const sRect = stage.getBoundingClientRect();
+  const cRect = capsule.getBoundingClientRect();
+  const cx = state.x + cRect.width / 2;
+  const cy = state.y + cRect.height / 2;
+  const hot = nearestCorner(cx, cy, sRect);
+  ["tl","tr","bl","br"].forEach(k => {
+    document.getElementById(`zone-${k}`).classList.toggle("hot", k === hot);
+  });
+}
+function clearHotZones() {
+  ["tl","tr","bl","br"].forEach(k => document.getElementById(`zone-${k}`).classList.remove("hot"));
+}
+function nearestCorner(cx, cy, sRect) {
+  const dists = {
+    tl: Math.hypot(cx - 80, cy - 35),
+    tr: Math.hypot(cx - (sRect.width - 80), cy - 35),
+    bl: Math.hypot(cx - 80, cy - (sRect.height - 35)),
+    br: Math.hypot(cx - (sRect.width - 80), cy - (sRect.height - 35)),
+  };
+  let best = null;
+  for (const [k, d] of Object.entries(dists)) {
+    if (d < 110 && (!best || d < dists[best])) best = k;
+  }
+  return best;
+}
+function maybeSnapNearCorner() {
+  const sRect = stage.getBoundingClientRect();
+  const cRect = capsule.getBoundingClientRect();
+  const k = nearestCorner(state.x + cRect.width / 2, state.y + cRect.height / 2, sRect);
+  if (k) snapToCorner(k);
+}
+
+anchor.addEventListener("mouseenter", () => {
+  clearTimeout(hoverCloseTimer);
+  if (state.trigger === "hover" && !dragInfo) {
+    hoverOpenTimer = setTimeout(() => setExpanded(true), 240);
+  }
+});
+anchor.addEventListener("mouseleave", () => {
+  clearTimeout(hoverOpenTimer);
+  const inputFocused = document.activeElement === document.getElementById("quickInput");
+  if (state.trigger === "hover" && !state.pinned && !inputFocused) {
+    hoverCloseTimer = setTimeout(() => setExpanded(false), 260);
+  }
+});
+
+function setExpanded(on) {
+  state.expanded = on;
+  anchor.classList.toggle("expanded", on);
+  updatePopoverDirection();
+}
+
+function togglePin() {
+  state.pinned = !state.pinned;
+  document.getElementById("pinBtn").textContent = state.pinned ? "📌 已钉住" : "📌 钉住";
+  if (state.pinned) setExpanded(true);
+}
+
+function onCapActionClick(e) {
+  e.stopPropagation();
+  if (state.trigger === "hover") returnToChat();
+  else setExpanded(!state.expanded);
+}
+
+function returnToChat() {
+  state.pinned = false;
+  setExpanded(false);
+  document.getElementById("centerPane").classList.add("chat-mode");
+  document.querySelectorAll(".file-tab").forEach(t => t.classList.remove("active"));
+}
+
+function openFileMode(file) {
+  document.getElementById("centerPane").classList.remove("chat-mode");
+  document.querySelectorAll(".file-tab").forEach(t => {
+    t.classList.toggle("active", t.textContent.includes(file));
+  });
+}
+
+function switchFile(file) { openFileMode(file); }
+
+function setStyle(s) {
+  state.style = s;
+  document.querySelectorAll("[data-style]").forEach(b => b.classList.toggle("active", b.dataset.style === s));
+  renderCapsule();
+  requestAnimationFrame(() => setAnchorPos(state.x, state.y));
+}
+function setStatus(st) {
+  state.status = st;
+  document.querySelectorAll("[data-status]").forEach(b => b.classList.toggle("active", b.dataset.status === st));
+  renderCapsule();
+  requestAnimationFrame(() => setAnchorPos(state.x, state.y));
+}
+function setTrigger(tr) {
+  state.trigger = tr;
+  state.pinned = false;
+  setExpanded(false);
+  document.getElementById("pinBtn").textContent = "📌 钉住";
+  document.querySelectorAll("[data-trigger]").forEach(b => b.classList.toggle("active", b.dataset.trigger === tr));
+  renderCapsule();
+}
+function toggleMode() {
+  const cur = document.documentElement.getAttribute("data-mode");
+  const next = cur === "light" ? "dark" : "light";
+  document.documentElement.setAttribute("data-mode", next);
+  document.getElementById("modeBtn").textContent = next === "light" ? "☀ 浅色模式" : "🌙 深色模式";
+}
+
+renderCode();
+renderCapsule();
+requestAnimationFrame(() => snapToCorner("br"));
+window.addEventListener("resize", () => setAnchorPos(state.x, state.y));
+</script>
+</body>
+</html>

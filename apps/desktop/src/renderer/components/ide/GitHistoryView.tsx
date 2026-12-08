@@ -11,33 +11,22 @@ import {
   IconLoader2,
   IconRefresh,
   IconAlertTriangle,
+  IconSearch,
+  IconX,
 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { MiddleEllipsis } from "@renderer/components/ui/middle-ellipsis.js";
 import { layoutCommitGraph, type CommitGraphRow } from "./commitGraph.js";
+import { splitDirAndName } from "./git/helpers.js";
 
 const PAGE_SIZE = 50;
 
-/* ── commit graph gutter geometry ── */
-
-/** Px between lane centers. 12 keeps 9px dots a lane apart with a visible
- *  gap, holding the gutter under ~60px even at the 5-lane cap below. */
 const LANE_W = 12;
-/** Left inset of lane 0's center — keeps dots off the row's left edge. */
 const LANE_PAD = 7;
-/** Lanes beyond this index clamp onto the last lane (overlapping rails): a
- *  wild history degrades visually instead of widening the narrow right
- *  panel indefinitely. Reachable only with many concurrent merged branches. */
 const MAX_LANES = 5;
-/** Normalized y (viewBox 0-100) of the node dot ≈ the vertical center of a
- *  row's first text line. Rows are uniform two-line truncated rows, so this
- *  fraction is stable across all rows. */
 const DOT_Y = 32;
-/** Bezier control-point y for lane-change edges (dot → row bottom). */
 const CURVE_MID = 66;
-/** Row instructions if the layout somehow lacks an entry for a commit —
- *  renders a plain lane-0 dot with no rails. Lengths always match today. */
 const FALLBACK_ROW: CommitGraphRow = {
   lane: 0,
   incoming: false,
@@ -56,15 +45,14 @@ function laneColor(lane: number): string {
 
 /**
  * Git history browser for the right-panel Git tab.
- *
- * Flow:
- *   1. Commit list (paginated) for the selected repo
- *   2. Click a commit → file list for that commit
- *   3. Click a file → center Monaco Diff (parent blob vs commit blob)
- *
- * All state is local; multi-repo selection lives here too.
  */
-export function GitHistoryView({ repos }: { repos: GitRepo[] }) {
+export function GitHistoryView({
+  repos,
+  splitPreview = false,
+}: {
+  repos: GitRepo[];
+  splitPreview?: boolean;
+}) {
   const { t } = useI18n();
   const [repoPath, setRepoPath] = useState(repos[0]?.path ?? "");
   const [commits, setCommits] = useState<GitCommitInfo[]>([]);
@@ -72,6 +60,7 @@ export function GitHistoryView({ repos }: { repos: GitRepo[] }) {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [filterQuery, setFilterQuery] = useState("");
 
   // Detail view
   const [selected, setSelected] = useState<GitCommitInfo | null>(null);
@@ -79,6 +68,14 @@ export function GitHistoryView({ repos }: { repos: GitRepo[] }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+
+  const selectedGitDiffFile = useSessionStore((s) => s.selectedGitDiffFile);
+  const setSelectedGitDiffFile = useSessionStore((s) => s.setSelectedGitDiffFile);
+
+  const activeRepo = useMemo(
+    () => repos.find((r) => r.path === repoPath) ?? repos[0] ?? null,
+    [repos, repoPath],
+  );
 
   // Keep selected repo valid when the repo list changes.
   useEffect(() => {
@@ -91,54 +88,69 @@ export function GitHistoryView({ repos }: { repos: GitRepo[] }) {
     }
   }, [repos, repoPath]);
 
-  const loadCommits = useCallback(async (opts?: { append?: boolean; skip?: number }) => {
-    if (!repoPath) {
-      setCommits([]);
-      setHasMore(false);
-      setLoading(false);
-      return;
-    }
-    const append = !!opts?.append;
-    if (append) setLoadingMore(true);
-    else {
-      setLoading(true);
-      setError(null);
-      setSelected(null);
-      setFiles([]);
-    }
-    try {
-      const skip = opts?.skip ?? 0;
-      const res = await api.git.log({ repoPath, limit: PAGE_SIZE, skip });
-      setCommits((prev) => (append ? [...prev, ...res.commits] : res.commits));
-      setHasMore(res.hasMore);
-    } catch (err) {
-      setError((err as Error).message || t("ide.git.loadHistoryFailed"));
-      if (!append) setCommits([]);
-      setHasMore(false);
-    } finally {
-      setLoading(false);
-      setLoadingMore(false);
-    }
-  }, [repoPath, t]);
+  const loadCommits = useCallback(
+    async (opts?: { append?: boolean; skip?: number }) => {
+      if (!repoPath) {
+        setCommits([]);
+        setHasMore(false);
+        setLoading(false);
+        return;
+      }
+      const append = !!opts?.append;
+      if (append) setLoadingMore(true);
+      else {
+        setLoading(true);
+        setError(null);
+        setSelected(null);
+        setFiles([]);
+      }
+      try {
+        const skip = opts?.skip ?? 0;
+        const res = await api.git.log({ repoPath, limit: PAGE_SIZE, skip });
+        setCommits((prev) => (append ? [...prev, ...res.commits] : res.commits));
+        setHasMore(res.hasMore);
+      } catch (err) {
+        setError((err as Error).message || t("ide.git.loadHistoryFailed"));
+        if (!append) setCommits([]);
+        setHasMore(false);
+      } finally {
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    },
+    [repoPath, t],
+  );
 
-  useEffect(() => {
-    void loadCommits();
-  }, [loadCommits]);
-
-  // Cross-client auto-refresh: the host broadcasts `git.changed` after ANY
-  // client's commit / pull / checkout; bumping this version reloads the
-  // history so a fresh commit shows up without tapping the manual refresh.
-  const gitChangeVersion = useSessionStore(
-    (s) => (repoPath ? s.gitChangeVersionByRepo[repoPath] ?? 0 : 0),
+  // Single effect for initial load + cross-client `git.changed` broadcasts
+  // (eliminates the duplicate git.log call on mount).
+  const gitChangeVersion = useSessionStore((s) =>
+    repoPath ? (s.gitChangeVersionByRepo[repoPath] ?? 0) : 0,
   );
   useEffect(() => {
     void loadCommits();
   }, [gitChangeVersion, loadCommits]);
 
-  // Graph gutter layout over the full loaded list — recomputed on append so
-  // rails stay continuous across page boundaries (see commitGraph.ts).
-  const graph = useMemo(() => layoutCommitGraph(commits), [commits]);
-  const gutterW = LANE_PAD * 2 + (Math.min(graph.laneCount, MAX_LANES) - 1) * LANE_W;
+  const trimmedQuery = filterQuery.trim().toLowerCase();
+  const visibleCommits = useMemo(() => {
+    if (!trimmedQuery) return commits;
+    return commits.filter(
+      (c) =>
+        c.subject.toLowerCase().includes(trimmedQuery) ||
+        c.author.toLowerCase().includes(trimmedQuery) ||
+        c.shortHash.toLowerCase().includes(trimmedQuery) ||
+        c.hash.toLowerCase().includes(trimmedQuery),
+    );
+  }, [commits, trimmedQuery]);
+
+  // Graph layout computed on full list when unfiltered; when filtered, rails
+  // aren't meaningful across dropped intermediate commits so skip the graph.
+  const graph = useMemo(
+    () => (trimmedQuery ? null : layoutCommitGraph(commits)),
+    [commits, trimmedQuery],
+  );
+  const gutterW = graph
+    ? LANE_PAD * 2 + (Math.min(graph.laneCount, MAX_LANES) - 1) * LANE_W
+    : 0;
 
   const openCommit = async (commit: GitCommitInfo) => {
     setSelected(commit);
@@ -167,6 +179,25 @@ export function GitHistoryView({ repos }: { repos: GitRepo[] }) {
   const openFile = async (file: GitCommitFile) => {
     if (!selected) return;
     setFileError(null);
+
+    // Split layout: preview the historical commit file directly in the shared
+    // left diff stage for instant, consistent browsing.
+    if (splitPreview) {
+      setSelectedGitDiffFile({
+        source: "history",
+        repoPath,
+        repoName: activeRepo?.name ?? basename(repoPath),
+        filePath: file.path,
+        oldPath: file.oldPath,
+        commitHash: selected.hash,
+        shortHash: selected.shortHash,
+        status: file.status,
+        additions: file.additions,
+        deletions: file.deletions,
+      });
+      return;
+    }
+
     try {
       const { before, after } = await api.git.showFile({
         repoPath,
@@ -174,16 +205,11 @@ export function GitHistoryView({ repos }: { repos: GitRepo[] }) {
         filePath: file.path,
         oldPath: file.oldPath,
       });
-      // Both empty usually means binary / missing - still open so the user sees empty panes.
       const absPath = joinPath(repoPath, file.path);
       const store = useSessionStore.getState();
-      // Wide-panel (3:7) mode has no center editor column — a center-mode
-      // open would be invisible, so the floating dialog takes it there too.
       if (store.gitDiffOpenMode === "dialog" || store.widePanelOpen) {
-        // Dialog open-mode: open (or refresh) a history diff tab in the
-        // floating dialog (both blobs supplied - DiffPane won't touch disk).
         store.openGitDiffDialogTab({
-          id: absPath,
+          id: `${absPath}::${selected.shortHash}`,
           filePath: absPath,
           before,
           after,
@@ -204,7 +230,9 @@ export function GitHistoryView({ repos }: { repos: GitRepo[] }) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
         <IconGitCommit size={20} className="text-content-subtle" />
-        <p className="[font-size:var(--right-panel-font-size)] text-content-muted">{t("ide.git.noRepos")}</p>
+        <p className="[font-size:var(--right-panel-font-size)] text-content-muted">
+          {t("ide.git.noRepos")}
+        </p>
       </div>
     );
   }
@@ -227,7 +255,10 @@ export function GitHistoryView({ repos }: { repos: GitRepo[] }) {
             ))}
           </select>
         ) : (
-          <span className="min-w-0 flex-1 truncate [font-size:var(--right-panel-font-size)] text-content-muted" title={repoPath}>
+          <span
+            className="min-w-0 flex-1 truncate [font-size:var(--right-panel-font-size)] text-content-muted"
+            title={repoPath}
+          >
             {repos[0]?.name}
           </span>
         )}
@@ -240,6 +271,34 @@ export function GitHistoryView({ repos }: { repos: GitRepo[] }) {
           <IconRefresh size={12} />
         </button>
       </div>
+
+      {/* Commit filter bar (shown on list view) */}
+      {!selected && commits.length > 0 && (
+        <div className="shrink-0 border-b border-edge px-2 py-1.5">
+          <div className="relative flex items-center">
+            <IconSearch
+              size={11}
+              className="pointer-events-none absolute left-2 text-content-subtle"
+            />
+            <input
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder={t("ide.git.filterCommitsPlaceholder")}
+              className="w-full rounded border border-edge bg-surface py-0.5 pl-6 pr-5 [font-size:var(--rp-fs-xxs)] text-content outline-none placeholder:text-content-subtle focus:border-accent"
+            />
+            {filterQuery && (
+              <button
+                type="button"
+                onClick={() => setFilterQuery("")}
+                title={t("ide.git.clearFilter")}
+                className="absolute right-1 flex h-4 w-4 items-center justify-center rounded text-content-subtle hover:bg-surface-hover hover:text-content"
+              >
+                <IconX size={10} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="flex items-start gap-1.5 border-b border-edge bg-danger/10 px-2 py-1.5 [font-size:var(--right-panel-font-size)] text-danger">
@@ -256,6 +315,14 @@ export function GitHistoryView({ repos }: { repos: GitRepo[] }) {
             loading={detailLoading}
             error={detailError}
             fileError={fileError}
+            selectedFilePath={
+              splitPreview &&
+              selectedGitDiffFile?.source === "history" &&
+              selectedGitDiffFile.repoPath === repoPath &&
+              selectedGitDiffFile.commitHash === selected.hash
+                ? selectedGitDiffFile.filePath
+                : null
+            }
             onBack={() => {
               setSelected(null);
               setFiles([]);
@@ -272,17 +339,23 @@ export function GitHistoryView({ repos }: { repos: GitRepo[] }) {
         ) : commits.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-1 px-4 py-10 text-center">
             <IconGitCommit size={18} className="text-content-subtle" />
-            <p className="[font-size:var(--right-panel-font-size)] text-content-muted">{t("ide.git.noCommits")}</p>
+            <p className="[font-size:var(--right-panel-font-size)] text-content-muted">
+              {t("ide.git.noCommits")}
+            </p>
+          </div>
+        ) : visibleCommits.length === 0 ? (
+          <div className="px-4 py-8 text-center [font-size:var(--right-panel-font-size)] text-content-subtle">
+            {t("ide.git.noFilteredCommits")}
           </div>
         ) : (
           <div className="py-1">
-            {commits.map((c, i) => (
+            {visibleCommits.map((c, i) => (
               <CommitRow
                 key={c.hash}
                 commit={c}
-                graph={graph.rows[i] ?? FALLBACK_ROW}
+                graph={graph ? (graph.rows[i] ?? FALLBACK_ROW) : null}
                 gutterW={gutterW}
-                isHead={i === 0}
+                isHead={!trimmedQuery && i === 0}
                 onClick={() => void openCommit(c)}
               />
             ))}
@@ -322,31 +395,37 @@ function CommitRow({
   onClick,
 }: {
   commit: GitCommitInfo;
-  graph: CommitGraphRow;
+  graph: CommitGraphRow | null;
   gutterW: number;
   isHead: boolean;
   onClick: () => void;
 }) {
   return (
-    // No left padding: the graph gutter starts at the row's padding-box edge
-    // so the rails SVG (absolute left-0) and the dot share one coordinate
-    // space. Lane 0's own inset provides the breathing room instead.
     <button
       type="button"
       onClick={onClick}
-      className="relative flex w-full flex-col gap-0.5 py-1.5 pr-2.5 text-left transition-colors hover:bg-surface-hover/50"
+      className={cn(
+        "relative flex w-full flex-col gap-0.5 py-1.5 pr-2.5 text-left transition-colors hover:bg-surface-hover/50",
+        !graph && "pl-2.5",
+      )}
     >
-      <GraphRails graph={graph} gutterW={gutterW} />
+      {graph && <GraphRails graph={graph} gutterW={gutterW} />}
       <div className="flex min-w-0 items-center gap-1.5">
-        <span className="relative self-stretch shrink-0" style={{ width: gutterW }}>
-          <CommitDot graph={graph} isHead={isHead} />
+        {graph && (
+          <span className="relative shrink-0 self-stretch" style={{ width: gutterW }}>
+            <CommitDot graph={graph} isHead={isHead} />
+          </span>
+        )}
+        <span className="shrink-0 font-mono [font-size:var(--rp-fs-xxs)] text-accent">
+          {commit.shortHash}
         </span>
-        <span className="shrink-0 font-mono [font-size:var(--rp-fs-xxs)] text-accent">{commit.shortHash}</span>
-        <span className="min-w-0 truncate [font-size:var(--right-panel-font-size)] text-content">{commit.subject}</span>
+        <span className="min-w-0 truncate [font-size:var(--right-panel-font-size)] text-content">
+          {commit.subject}
+        </span>
       </div>
       <div
         className="flex items-center gap-1.5 [font-size:var(--rp-fs-xxs)] text-content-subtle"
-        style={{ paddingLeft: gutterW + 6 }}
+        style={graph ? { paddingLeft: gutterW + 6 } : undefined}
       >
         <span className="truncate">{commit.author}</span>
         <span>·</span>
@@ -358,20 +437,9 @@ function CommitRow({
   );
 }
 
-/**
- * Rail segments behind one commit row. An SVG stretched over the row's full
- * height (viewBox height normalized to 100, preserveAspectRatio="none"), so
- * verticals and lane-change beziers land on the next row's rails no matter
- * the row's pixel height. Each row draws only within its own bounds: rails
- * leaving the dot end at the bottom edge, rails arriving at the dot start at
- * the top edge — adjacent rows chain seamlessly.
- */
 function GraphRails({ graph, gutterW }: { graph: CommitGraphRow; gutterW: number }) {
   return (
     <svg
-      // h-full is load-bearing: an absolutely positioned replaced element
-      // with auto height resolves to its viewBox ratio (100px), not the row
-      // height — rails would spill into the next row without it.
       className="pointer-events-none absolute left-0 top-0 h-full"
       width={gutterW}
       viewBox={`0 0 ${gutterW} 100`}
@@ -428,9 +496,6 @@ function GraphRails({ graph, gutterW }: { graph: CommitGraphRow; gutterW: number
   );
 }
 
-/** The commit's node. A DOM element (not SVG) so it auto-centers with the
- *  first text line regardless of font size; being later in paint order it
- *  covers the rails passing behind it. Merge commits and HEAD draw larger. */
 function CommitDot({ graph, isHead }: { graph: CommitGraphRow; isHead: boolean }) {
   const size = graph.isMerge || isHead ? 9 : 7;
   return (
@@ -452,6 +517,7 @@ function CommitDetail({
   loading,
   error,
   fileError,
+  selectedFilePath,
   onBack,
   onOpenFile,
 }: {
@@ -460,6 +526,7 @@ function CommitDetail({
   loading: boolean;
   error: string | null;
   fileError: string | null;
+  selectedFilePath: string | null;
   onBack: () => void;
   onOpenFile: (file: GitCommitFile) => void;
 }) {
@@ -479,11 +546,17 @@ function CommitDetail({
           <IconGitCommit size={13} className="mt-0.5 shrink-0 text-content-subtle" />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-baseline gap-1.5">
-              <span className="font-mono [font-size:var(--rp-fs-xxs)] text-accent">{commit.shortHash}</span>
-              <span className="[font-size:var(--right-panel-font-size)] font-medium text-content">{commit.subject}</span>
+              <span className="font-mono [font-size:var(--rp-fs-xxs)] text-accent">
+                {commit.shortHash}
+              </span>
+              <span className="[font-size:var(--right-panel-font-size)] font-medium text-content">
+                {commit.subject}
+              </span>
             </div>
             {commit.body && (
-              <p className="mt-1 whitespace-pre-wrap [font-size:var(--right-panel-font-size)] text-content-muted">{commit.body}</p>
+              <p className="mt-1 whitespace-pre-wrap [font-size:var(--right-panel-font-size)] text-content-muted">
+                {commit.body}
+              </p>
             )}
             <div className="mt-1 flex flex-wrap items-center gap-1.5 [font-size:var(--rp-fs-xxs)] text-content-subtle">
               <span>{commit.author}</span>
@@ -512,14 +585,21 @@ function CommitDetail({
           <span>{error}</span>
         </div>
       ) : files.length === 0 ? (
-        <div className="px-3 py-4 text-center [font-size:var(--right-panel-font-size)] text-content-subtle">{t("ide.git.noFileChanges")}</div>
+        <div className="px-3 py-4 text-center [font-size:var(--right-panel-font-size)] text-content-subtle">
+          {t("ide.git.noFileChanges")}
+        </div>
       ) : (
         <div className="py-1">
           <div className="px-2.5 py-1 [font-size:var(--rp-fs-xxs)] font-medium uppercase tracking-wide text-content-subtle">
             {t("ide.git.fileCount", { n: files.length })}
           </div>
           {files.map((f) => (
-            <CommitFileRow key={`${f.status}:${f.oldPath ?? ""}:${f.path}`} file={f} onClick={() => onOpenFile(f)} />
+            <CommitFileRow
+              key={`${f.status}:${f.oldPath ?? ""}:${f.path}`}
+              file={f}
+              isSelected={selectedFilePath === f.path}
+              onClick={() => onOpenFile(f)}
+            />
           ))}
         </div>
       )}
@@ -529,36 +609,47 @@ function CommitDetail({
 
 function CommitFileRow({
   file,
+  isSelected,
   onClick,
 }: {
   file: GitCommitFile;
+  isSelected: boolean;
   onClick: () => void;
 }) {
-  // Tooltip shows the full repo-relative path (with the rename arrow for
-  // renamed/copied files); the visible label is just the file name(s) so the
-  // list stays scannable when paths are deep.
-  const fullPath =
-    file.status === "renamed" || file.status === "copied"
-      ? `${file.oldPath ?? "?"} -> ${file.path}`
-      : file.path;
-  const label =
-    file.status === "renamed" || file.status === "copied"
-      ? `${basename(file.oldPath ?? "?")} -> ${basename(file.path)}`
-      : basename(file.path);
+  const isRename = file.status === "renamed" || file.status === "copied";
+  const fullPath = isRename ? `${file.oldPath ?? "?"} -> ${file.path}` : file.path;
+  const { name, dir } = splitDirAndName(file.path);
+  const label = isRename ? `${basename(file.oldPath ?? "?")} -> ${name}` : name;
 
   return (
     <button
       type="button"
       onClick={onClick}
-      className="group flex w-full items-center gap-1.5 px-2.5 py-1 text-left transition-colors hover:bg-surface-hover/50"
+      className={cn(
+        "group flex w-full items-center gap-1.5 px-2.5 py-1 text-left transition-colors",
+        isSelected
+          ? "bg-accent/15 text-accent font-medium"
+          : "hover:bg-surface-hover/50 text-content-muted",
+      )}
       title={fullPath}
     >
       <CommitFileStatusIcon status={file.status} />
       <FileTypeIcon path={file.path} size={14} />
-      <MiddleEllipsis
-        text={label}
-        className="font-mono [font-size:var(--right-panel-font-size)] text-content-muted"
-      />
+      <span className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden font-mono">
+        <MiddleEllipsis
+          text={label}
+          className={cn(
+            "shrink-0 [font-size:var(--right-panel-font-size)]",
+            dir ? "max-w-[70%]" : "max-w-full",
+            isSelected ? "text-accent font-medium" : "text-content",
+          )}
+        />
+        {dir && (
+          <span className="min-w-0 flex-1 truncate [font-size:var(--rp-fs-xxs)] text-content-subtle opacity-75">
+            {dir}
+          </span>
+        )}
+      </span>
       {(file.additions != null || file.deletions != null) && (
         <span className="flex shrink-0 items-center gap-0.5 font-mono [font-size:var(--rp-fs-xxs)] tabular-nums">
           {file.additions != null && file.additions > 0 && (

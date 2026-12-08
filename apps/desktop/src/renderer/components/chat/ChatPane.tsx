@@ -6296,7 +6296,7 @@ function ChatPaneForSession({
           {sessionProviderId === "antigravity-acp" &&
             !hideComposer &&
             !(hasPendingPrompt && !composerPortalTarget) && (
-              <AntigravityUsageBar busy={sessionBusy} />
+              <AntigravityUsageBar sessionId={sessionId} sessionModel={sessionModel} />
             )}
           {/* Content-tag preview popover. Fixed-positioned to the clicked
               chip's top-right; rendered outside the composer container so

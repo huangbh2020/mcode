@@ -2317,14 +2317,14 @@ function UnsupportedPane({ filePath }: { filePath: string }) {
 /** Toolbar → DiffPane navigation handle: step to the previous/next diff hunk
  *  (wrap-around). The pane publishes an instance into the caller's ref while
  *  its widget is alive and clears it on teardown. */
-interface DiffNavHandle {
+export interface DiffNavHandle {
   prev: () => void;
   next: () => void;
 }
 
 /** Hunk-position snapshot for the toolbar counter: current hunk (0-based) of
  *  `count` total. */
-interface DiffStats {
+export interface DiffStats {
   index: number;
   count: number;
 }
@@ -2346,6 +2346,8 @@ export function DiffPane({
   after,
   navRef,
   onStats,
+  renderSideBySide = true,
+  hideUnchangedRegions = false,
 }: {
   filePath: string;
   before: string;
@@ -2359,6 +2361,10 @@ export function DiffPane({
   /** Hunk stats reported on every diff (re)computation and navigation; null
    *  on teardown so the toolbar counter resets. */
   onStats?: (stats: DiffStats | null) => void;
+  /** Side-by-side (true, default) vs unified inline (false). */
+  renderSideBySide?: boolean;
+  /** Collapse unchanged code regions outside changed hunks. */
+  hideUnchangedRegions?: boolean;
 }) {
   const { t } = useI18n();
   const diffShowLineNumbers = useSessionStore((s) => s.diffShowLineNumbers);
@@ -2775,7 +2781,8 @@ export function DiffPane({
         }}
         options={{
           readOnly: true,
-          renderSideBySide: true,
+          renderSideBySide,
+          hideUnchangedRegions: { enabled: hideUnchangedRegions },
           // Center column is often <900px (chat | editor split). Monaco's default
           // then collapses side-by-side into inline mode, which paints TWO line-
           // number gutters (original | modified) on a single pane — looks like a
