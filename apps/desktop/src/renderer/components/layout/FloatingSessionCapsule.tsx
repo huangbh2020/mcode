@@ -495,6 +495,9 @@ export function FloatingSessionCapsule({
           role="button"
           tabIndex={0}
           aria-expanded={expanded}
+          data-expanded={expanded ? "1" : undefined}
+          data-dragging={dragging ? "1" : undefined}
+          data-attention={hasAttention ? "1" : undefined}
           title={t("layout.capsule.dragHint")}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -507,11 +510,10 @@ export function FloatingSessionCapsule({
             }
           }}
           className={cn(
-            "group flex h-9 max-w-[320px] select-none items-center gap-2 rounded-full border bg-surface/95 px-2.5 shadow-lg backdrop-blur-md transition-all",
+            "floating-session-capsule group flex h-9 max-w-[320px] select-none items-center gap-2 rounded-full border bg-surface/95 px-2.5 backdrop-blur-md transition-all",
             dragging
-              ? "scale-[1.03] cursor-grabbing border-accent shadow-xl"
-              : "cursor-grab border-edge hover:-translate-y-0.5 hover:border-accent",
-            expanded && "border-accent ring-1 ring-accent/25",
+              ? "scale-[1.03] cursor-grabbing"
+              : "cursor-grab hover:-translate-y-0.5",
           )}
         >
           {/* 拖拽抓手点阵 */}

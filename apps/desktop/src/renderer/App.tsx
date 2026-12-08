@@ -424,6 +424,15 @@ export function App() {
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
   const openTabs = useSessionStore((s) => s.openTabs);
   const splitGroupsBySession = useSessionStore((s) => s.splitGroupsBySession);
+  const floatingSessionAttention = useSessionStore((s) => {
+    const sid = s.activeSessionId;
+    if (!sid) return false;
+    return (
+      s.pendingApprovals.some((a) => a.sessionId === sid) ||
+      !!s.pendingQuestionBySession[sid] ||
+      !!s.pendingPlanApprovalBySession[sid]
+    );
+  });
 
   const editorVisibleInCenter =
     !widePanelOpen &&
@@ -674,6 +683,7 @@ export function App() {
                 inPlaceFloatingActive
                   ? {
                       active: true,
+                      attention: floatingSessionAttention,
                       rect: floatingPanelRect,
                       panelRef: floatingPanelRef,
                       onReturnToChat: returnFromFloatingToChat,
@@ -762,7 +772,8 @@ export function App() {
             <div
               ref={floatingPanelRef}
               style={floatingPanelRect}
-              className="fixed z-[41] flex flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl"
+              data-attention={floatingSessionAttention ? "1" : undefined}
+              className="floating-session-panel fixed z-[41] flex flex-col overflow-hidden rounded-xl border bg-surface"
             >
               <FloatingSessionHeader
                 sessionId={activeSessionId}
@@ -868,6 +879,7 @@ function CornerOverlayColumn({ children }: { children: ReactNode }) {
  *  drafts) and everything else below this point survive the toggle. */
 interface FloatingPipBridge {
   active: boolean;
+  attention?: boolean;
   rect: FloatingPanelRect | null;
   panelRef: React.RefObject<HTMLDivElement | null>;
   onReturnToChat: () => void;
@@ -1189,9 +1201,10 @@ function UnifiedTabbedPane({
                   key={sid}
                   ref={isFloatingPip ? floatingPip.panelRef : undefined}
                   style={isFloatingPip && floatingPip.rect ? floatingPip.rect : undefined}
+                  data-attention={isFloatingPip && floatingPip.attention ? "1" : undefined}
                   className={cn(
                     isFloatingPip
-                      ? "pointer-events-auto fixed z-[41] flex flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl"
+                      ? "floating-session-panel pointer-events-auto fixed z-[41] flex flex-col overflow-hidden rounded-xl border bg-surface"
                       : "absolute inset-0 flex flex-col",
                     !surfaceVisible && "hidden",
                   )}
