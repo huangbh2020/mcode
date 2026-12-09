@@ -111,6 +111,7 @@ export const zh = {
   "layout.stream.empty": "暂无打开的会话",
   "layout.stream.emptyInScope": "当前筛选范围下暂无打开的会话",
   "layout.stream.showAllOpen": "查看全部已打开会话 ({n})",
+  "layout.stream.otherProjects": "其他项目",
 
   /* ── project groups ── */
   "layout.moveToGroup": "移动到分组",

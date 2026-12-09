@@ -186,6 +186,44 @@ export function FileEditor({
   const unsupported = isUnsupported(filePath);
   const html = isHtml(filePath);
   const isExternal = !isUnderKnownProject(filePath);
+  const [savingPreviewPath, setSavingPreviewPath] = useState<string | null>(null);
+
+  // Auto-save unsaved edits before switching into preview so the rendered
+  // preview reads the latest content from disk and the dirty dot clears.
+  const handleSelectViewMode = useCallback(
+    async (nextMode: "edit" | "preview") => {
+      if (savingPreviewPath === filePath) return;
+      if (nextMode === "preview" && !isExternal) {
+        const entry = getModelEntry(filePath);
+        const isDirty =
+          ideDirtyTracker.has(filePath) ||
+          (entry !== undefined && entry.model.getValue() !== entry.baseline);
+        if (isDirty && entry) {
+          const value = entry.model.getValue();
+          setSavingPreviewPath(filePath);
+          try {
+            const ok = await useSessionStore.getState().saveFileContent(filePath, value);
+            if (!ok) {
+              useToastStore.getState().push({
+                kind: "error",
+                title: t("ide.editor.saveFailed"),
+              });
+              return;
+            }
+            updateBaseline(filePath, value);
+            ideDirtyTracker.set(filePath, false);
+            if (projectPath) {
+              void notifyLspSave(projectPath, filePath, languageForExt(extname(filePath)), value);
+            }
+          } finally {
+            setSavingPreviewPath((cur) => (cur === filePath ? null : cur));
+          }
+        }
+      }
+      setViewMode(filePath, nextMode);
+    },
+    [filePath, isExternal, projectPath, savingPreviewPath, setViewMode, t],
+  );
 
   return (
     <div data-file-editor="true" className="flex h-full flex-col">
@@ -203,7 +241,8 @@ export function FileEditor({
         isUnsupported={unsupported}
         isHtml={html}
         isExternal={isExternal}
-        onSelectViewMode={(m) => setViewMode(filePath, m)}
+        onSelectViewMode={(m) => void handleSelectViewMode(m)}
+        savingPreview={savingPreviewPath === filePath}
         diffStats={diffStats}
         diffNavRef={diffNavRef}
         editorMode={editorMode}
@@ -270,6 +309,7 @@ function EditorToolbar({
   isHtml,
   isExternal,
   onSelectViewMode,
+  savingPreview = false,
   diffStats,
   diffNavRef,
   editorMode,
@@ -289,6 +329,7 @@ function EditorToolbar({
   isHtml: boolean;
   isExternal: boolean;
   onSelectViewMode: (mode: "edit" | "preview") => void;
+  savingPreview?: boolean;
   /** Diff-hunk position + total, reported live by DiffPane (null until the
    *  first diff computation lands). Drives the prev/next-change nav group. */
   diffStats?: DiffStats | null;
@@ -560,9 +601,10 @@ function EditorToolbar({
           <button
             type="button"
             onClick={() => onSelectViewMode(mode === "preview" ? "edit" : "preview")}
+            disabled={savingPreview}
             aria-label={mode === "preview" ? t("ide.editor.editMode") : t("ide.editor.previewMode")}
             title={mode === "preview" ? t("ide.editor.editMode") : t("ide.editor.previewMode")}
-            className="flex items-center justify-center rounded p-0.5 text-content-subtle transition-colors hover:bg-surface-hover hover:text-content"
+            className="flex items-center justify-center rounded p-0.5 text-content-subtle transition-colors hover:bg-surface-hover hover:text-content disabled:opacity-50"
           >
             {mode === "preview" ? <IconEdit size={14} /> : <IconEye size={14} />}
           </button>

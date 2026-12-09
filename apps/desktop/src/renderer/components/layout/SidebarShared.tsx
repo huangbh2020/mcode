@@ -23,6 +23,7 @@ import {
   IconPin,
   IconPinnedFilled,
   IconTrash,
+  IconX,
 } from "@renderer/lib/icons.js";
 import { cn } from "@renderer/lib/cn.js";
 import { Button, Dialog, Input } from "@renderer/components/ui/index.js";
@@ -82,11 +83,15 @@ export interface SessionContextMenuProps {
    *  grid (the drag-in gesture's keyboard/fallback entry). Both sidebar
    *  views wire it; hosts that don't pass it see no entry. */
   onOpenInSplit?: (session: Session) => void;
+  /** "Close tab" — removes the session from open tabs / stream view without
+   *  archiving or deleting it. Wired only by StreamSidebar. */
+  onCloseTab?: (session: Session) => void;
 }
 
 export function SessionContextMenu({
   ctxMenu, onClose, onRename, onCopyTitle, onFork, onOpenFolder, onTogglePin,
   onNewWorktreeSession, onMergeWorktree, onRenameWorktree, onRemoveWorktree, onOpenInSplit,
+  onCloseTab,
 }: SessionContextMenuProps) {
   const { t } = useI18n();
   // Virtual anchor pinned to the cursor coords so the popup opens where the
@@ -202,6 +207,18 @@ export function SessionContextMenu({
               <IconFolder size={14} className="shrink-0" />
               {t("layout.openInFileManager")}
             </Menu.Item>
+            {onCloseTab && (
+              <>
+                <Menu.Separator className="my-1 h-px bg-edge" />
+                <Menu.Item
+                  onClick={() => session && onCloseTab(session)}
+                  className={itemClass}
+                >
+                  <IconX size={14} className="shrink-0" />
+                  {t("layout.closeTab")}
+                </Menu.Item>
+              </>
+            )}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>

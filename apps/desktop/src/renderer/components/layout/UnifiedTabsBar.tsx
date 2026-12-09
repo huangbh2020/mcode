@@ -16,6 +16,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { cn } from "@renderer/lib/cn.js";
 import {
+  IconArrowBackUp,
   IconChevronDown,
   IconChevronRight,
   IconClipboard,
@@ -790,6 +791,7 @@ export function CenterFileSubbar() {
   const clearIdeActiveFile = useSessionStore((s) => s.clearIdeActiveFile);
   const enqueueChatFile = useSessionStore((s) => s.enqueueChatFile);
   const centerTabFocus = useSessionStore((s) => s.centerTabFocus);
+  const setCenterTabFocus = useSessionStore((s) => s.setCenterTabFocus);
   const planText = useSessionStore((s) =>
     activeId ? s.planDrawerPlanBySession[activeId] ?? null : null,
   );
@@ -909,7 +911,27 @@ export function CenterFileSubbar() {
             inert={!visible || undefined}
             className="center-file-subbar-inner flex h-8 shrink-0 items-center gap-1.5 border-b border-edge/80 bg-surface-card px-2 text-[11.5px]"
           >
-            {/* 可滚动的文件 + Plan 标签轨（返回/迷你预览由画布内 FloatingSessionCapsule 承接） */}
+            {/* 返回当前对话胶囊 */}
+            <button
+              type="button"
+              onClick={() => {
+                if (activeId && planTabActive) setPlanTabActive(activeId, false);
+                setCenterTabFocus("chat");
+              }}
+              className={cn(
+                "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 font-medium transition-colors",
+                !displayEditorFocused
+                  ? "border-edge bg-surface text-content shadow-sm"
+                  : "border-transparent text-content-muted hover:bg-surface-hover/65 hover:text-content",
+              )}
+            >
+              <IconArrowBackUp size={12} stroke={2} className="shrink-0 text-accent" />
+              <span>{t("layout.backToChat")}</span>
+            </button>
+
+            <span className="h-3.5 w-px shrink-0 bg-edge/80" aria-hidden />
+
+            {/* 可滚动的文件 + Plan 标签轨 */}
             <div
               ref={scrollRef}
               onWheel={onWheel}

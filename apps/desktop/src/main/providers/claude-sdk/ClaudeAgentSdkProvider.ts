@@ -95,9 +95,9 @@ import {
 } from "@main/orchestrator/planTool.js";
 import {
   BROWSER_MCP_SERVER,
-  BROWSER_MCP_PREFIX,
   buildBrowserMcpTools,
   isReadOnlyBrowserTool,
+  isBrowserNavigateTool,
 } from "@main/providers/browserMcpTools.js";
 import { gateBrowserNavigation } from "@main/browser/domainGate.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
@@ -939,13 +939,13 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       }
 
       // --- Browser-navigation domain gate ---
-      // browser_navigate is approved per DOMAIN, not per call: localhost/file
+      // Browser navigate is approved per DOMAIN, not per call: localhost/file
       // origins and already-trusted hosts pass silently, a new host raises a
       // domain-kind approval card (its always-grant records the domain, never
       // the tool name — see domainGate.ts). This branch REPLACES the generic
       // approval for this tool, so there is never a double prompt; a denied
       // domain returns here without falling through to the request below.
-      if (toolName === `${BROWSER_MCP_PREFIX}browser_navigate`) {
+      if (isBrowserNavigateTool(toolName)) {
         const url = (input as { url?: unknown }).url;
         if (typeof url === "string" && url.length > 0 && requestApproval) {
           const gate = await gateBrowserNavigation(url, {

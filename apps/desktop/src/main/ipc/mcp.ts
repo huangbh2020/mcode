@@ -64,7 +64,7 @@ function findKnownProject(projectPath: string) {
 import { stopDesktopDriverProcess } from "@main/desktop/desktopService.js";
 
 /** Description line for the built-in browser server row. */
-const BUILTIN_DETAIL = "browser_navigate / browser_snapshot / browser_click 等应用内浏览器工具";
+const BUILTIN_DETAIL = "navigate / snapshot / click 等应用内浏览器工具";
 /** Description line for the built-in desktop control server row. */
 const BUILTIN_DESKTOP_DETAIL = "cua-driver 后台无感操控本地桌面应用（窗口/无障碍树/点击/输入）";
 

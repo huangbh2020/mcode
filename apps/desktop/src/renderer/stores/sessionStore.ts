@@ -103,6 +103,7 @@ import {
   UI_LAST_PROJECT_SETTING_KEY,
   UI_LAST_SESSION_SETTING_KEY,
   UI_STREAM_SCOPE_SETTING_KEY,
+  UI_STREAM_COLLAPSED_PROJECTS_SETTING_KEY,
   UI_SHORTCUTS_SETTING_KEY,
   UI_GESTURES_SETTING_KEY,
   UI_CHAT_DENSITY_SETTING_KEY,
@@ -1105,6 +1106,10 @@ export interface SessionState {
    *  the view (remount or relaunch) restores the last selected project
    *  instead of resetting to the unfiltered view. */
   streamScope: string | null;
+  /** Which project sections in the stream sidebar are collapsed
+   *  (projectId → collapsed). Absent key = expanded. Persisted under
+   *  `ui.streamCollapsedProjects`. */
+  streamCollapsedProjects: Record<string, boolean>;
 
   /** Sessions whose LAST turn ended in an error — the stream sidebar's red
    *  「失败」status label. Cleared when a new turn starts. */
@@ -2551,6 +2556,10 @@ export interface SessionState {
   /** Set the stream sidebar's project scope filter. Persists under
    *  `ui.streamScope` so the selection survives remounts and relaunches. */
   setStreamScope: (scope: string | null) => void;
+  /** Toggle a project section's collapsed state in the stream sidebar. */
+  toggleStreamProjectCollapsed: (projectId: string) => void;
+  /** Explicitly set a project section's collapsed state in the stream sidebar. */
+  setStreamProjectCollapsed: (projectId: string, collapsed: boolean) => void;
   /** (Re)fetch the stream sidebar's aggregate first page. No-op when the
    *  cache is warm and clean; `reset` forces a refetch. */
   loadStreamSessions: (reset?: boolean) => Promise<void>;
@@ -3594,6 +3603,7 @@ let leftbarExpansionLastWritten: {
   groups: string;
   pinnedSessionsOpen: string;
   pinnedProjectsOpen: string;
+  streamCollapsedProjects: string;
 } | null = null;
 function persistLeftbarExpansion(get: () => SessionState): void {
   if (leftbarExpansionPersistTimer) clearTimeout(leftbarExpansionPersistTimer);
@@ -3607,6 +3617,7 @@ function persistLeftbarExpansion(get: () => SessionState): void {
       groups: JSON.stringify(s.collapsedGroups),
       pinnedSessionsOpen: s.pinnedSessionsOpen ? "true" : "false",
       pinnedProjectsOpen: s.pinnedProjectsOpen ? "true" : "false",
+      streamCollapsedProjects: JSON.stringify(s.streamCollapsedProjects),
     };
     const last = leftbarExpansionLastWritten;
     if (last?.projects !== next.projects) {
@@ -3638,6 +3649,11 @@ function persistLeftbarExpansion(get: () => SessionState): void {
       void api.setting
         .set({ key: LEFTBAR_PINNED_PROJECTS_OPEN_SETTING_KEY, value: next.pinnedProjectsOpen })
         .catch((err) => console.error("setting.set(leftbar.pinnedProjectsOpen) failed:", err));
+    }
+    if (last?.streamCollapsedProjects !== next.streamCollapsedProjects) {
+      void api.setting
+        .set({ key: UI_STREAM_COLLAPSED_PROJECTS_SETTING_KEY, value: next.streamCollapsedProjects })
+        .catch((err) => console.error("setting.set(ui.streamCollapsedProjects) failed:", err));
     }
     leftbarExpansionLastWritten = next;
   }, LEFTBAR_EXPANSION_PERSIST_DEBOUNCE_MS);
@@ -7206,6 +7222,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   // Stream scope filter: unfiltered until init() hydrates the persisted
   // ui.streamScope choice.
   streamScope: null,
+  streamCollapsedProjects: {},
   worktreeInfoByRepo: {},
   interruptedBySession: {},
   turnIncompleteBySession: {},
@@ -7445,6 +7462,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           UI_LAST_PROJECT_SETTING_KEY,
           UI_LAST_SESSION_SETTING_KEY,
           UI_STREAM_SCOPE_SETTING_KEY,
+  UI_STREAM_COLLAPSED_PROJECTS_SETTING_KEY,
           UI_COMPOSER_MODEL_SETTING_KEY,
           SESSION_WORKTREE_DEFAULT_SETTING_KEY,
           WORKTREE_NAMES_SETTING_KEY,
@@ -7629,6 +7647,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (value != null) set({ streamScope: value === "" ? null : value });
     } catch (err) {
       console.error("apply(streamScope) failed:", err);
+    }
+    try {
+      const map = parseExpandedFlagMap(fp[UI_STREAM_COLLAPSED_PROJECTS_SETTING_KEY]);
+      if (map) set({ streamCollapsedProjects: map });
+    } catch (err) {
+      console.error("apply(ui.streamCollapsedProjects) failed:", err);
     }
 
     // locale drives every translated string — must land before first paint so
@@ -13363,6 +13387,32 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     api.setting
       .set({ key: UI_STREAM_SCOPE_SETTING_KEY, value: scope ?? "" })
       .catch((err) => console.error("setting.set(streamScope) failed:", err));
+  },
+
+  toggleStreamProjectCollapsed: (projectId) => {
+    set((s) => ({
+      streamCollapsedProjects: {
+        ...s.streamCollapsedProjects,
+        [projectId]: !s.streamCollapsedProjects[projectId],
+      },
+    }));
+    persistLeftbarExpansion(get);
+  },
+
+  setStreamProjectCollapsed: (projectId, collapsed) => {
+    const cur = !!get().streamCollapsedProjects[projectId];
+    if (cur === collapsed) return;
+    set((s) => {
+      if (collapsed) {
+        return {
+          streamCollapsedProjects: { ...s.streamCollapsedProjects, [projectId]: true },
+        };
+      }
+      const next = { ...s.streamCollapsedProjects };
+      delete next[projectId];
+      return { streamCollapsedProjects: next };
+    });
+    persistLeftbarExpansion(get);
   },
 
   loadStreamSessions: async (reset) => {

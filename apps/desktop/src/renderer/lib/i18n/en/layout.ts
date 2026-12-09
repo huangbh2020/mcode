@@ -108,6 +108,7 @@ export const en = {
   "layout.stream.empty": "No open sessions",
   "layout.stream.emptyInScope": "No open sessions in the selected scope",
   "layout.stream.showAllOpen": "Show all open sessions ({n})",
+  "layout.stream.otherProjects": "Other projects",
 
   /* ── project groups ── */
   "layout.moveToGroup": "Move to group",

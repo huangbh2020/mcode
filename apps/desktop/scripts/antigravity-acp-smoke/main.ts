@@ -391,12 +391,21 @@ async function run(): Promise<void> {
   const roBrowserPerm = await mcpAdapter.handlePermissionRequest(
     {
       sessionId: "agy-sess-mcp",
-      toolCall: { toolCallId: "tc_1", title: "mcp__mcode-browser__browser_snapshot" },
+      toolCall: { toolCallId: "tc_1", title: "mcp_browser_snapshot" },
       options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
     },
     new AbortController().signal,
   );
   assert.deepEqual(roBrowserPerm, { outcome: { outcome: "selected", optionId: "allow_once" } });
+  const roBrowserClaudePerm = await mcpAdapter.handlePermissionRequest(
+    {
+      sessionId: "agy-sess-mcp",
+      toolCall: { toolCallId: "tc_1b", title: "mcp__browser__snapshot" },
+      options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+    },
+    new AbortController().signal,
+  );
+  assert.deepEqual(roBrowserClaudePerm, { outcome: { outcome: "selected", optionId: "allow_once" } });
   const orchPerm = await mcpAdapter.handlePermissionRequest(
     {
       sessionId: "agy-sess-mcp",

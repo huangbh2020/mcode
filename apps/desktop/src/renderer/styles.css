@@ -76,6 +76,23 @@ div:has(> [role="menu"]) {
   pointer-events: none;
 }
 
+/* ───────────── Monaco editor high-visibility text cursor ─────────────
+ * Chromium on Windows renders system `cursor: text` as a razor-thin I-beam
+ * (and swaps light/dark variants inconsistently under color-scheme), making it
+ * hard to locate on both light and dark editor backgrounds. Explicit
+ * theme-matched SVG I-beam cursors (contrasting halo + crisp core, 32x32
+ * logical size, hotspot at 16,16) keep the pointer clearly visible across
+ * every editor theme while preserving `cursor: pointer` on links/hover actions
+ * and `cursor: default` on line-number margins and inline widgets. */
+.monaco-editor .lines-content,
+.monaco-editor .monaco-mouse-cursor-text {
+  cursor: var(--editor-text-cursor, text);
+}
+
+.monaco-editor .contentWidgets {
+  cursor: default;
+}
+
 /* ───────────── Theme variables ─────────────
  * Each value is a space-separated "R G B" triplet (no commas, no #) so
  * Tailwind's <alpha-value> placeholder can compose alpha variants like
@@ -198,6 +215,10 @@ div:has(> [role="menu"]) {
    * (below) track this via calc. */
   --right-panel-font-size: 14px;
 
+  /* High-visibility SVG I-beam cursor for Monaco editor (light mode: dark
+   * core with white halo). See also lib/cursors.ts. */
+  --editor-text-cursor: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'><g fill='none' stroke-linecap='round' stroke-linejoin='round'><path d='M11.5 6.5 H20.5 M16 6.5 V25.5 M11.5 25.5 H20.5' stroke='%23ffffff' stroke-width='4.5'/><path d='M11.5 6.5 H20.5 M16 6.5 V25.5 M11.5 25.5 H20.5' stroke='%2309090b' stroke-width='2.2'/></g></svg>") 16 16, text;
+
   color-scheme: light;
 }
 
@@ -275,6 +296,10 @@ div:has(> [role="menu"]) {
    * cursor variant, invisible against the dark surfaces. Scrollbars are safe:
    * they're custom-styled (*::-webkit-scrollbar below), not native. */
   color-scheme: dark;
+
+  /* High-visibility SVG I-beam cursor for Monaco editor (dark mode: bright
+   * core with dark halo). */
+  --editor-text-cursor: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'><g fill='none' stroke-linecap='round' stroke-linejoin='round'><path d='M11.5 6.5 H20.5 M16 6.5 V25.5 M11.5 25.5 H20.5' stroke='%2309090b' stroke-width='4.5'/><path d='M11.5 6.5 H20.5 M16 6.5 V25.5 M11.5 25.5 H20.5' stroke='%23ffffff' stroke-width='2.2'/></g></svg>") 16 16, text;
 }
 
 /* ───────────── Settings overlay text lift (dark only) ─────────────

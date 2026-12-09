@@ -35,6 +35,7 @@ export {
   BROWSER_MCP_PREFIX,
   BROWSER_READONLY_SUFFIXES,
   isReadOnlyBrowserTool,
+  isBrowserNavigateTool,
 } from "./browserMcpNames.js";
 
 /** Build the in-process browser MCP server spec for a session. */
@@ -50,13 +51,13 @@ export function buildBrowserMcpTools(
     alwaysLoad: true,
     tools: [
       {
-        name: "browser_list",
+        name: "list",
         description: BROWSER_TOOL_SPECS.browser_list.description,
         inputSchema: {},
         handler: async () => browserList(ownerProjectPath),
       },
       {
-        name: "browser_navigate",
+        name: "navigate",
         description: BROWSER_TOOL_SPECS.browser_navigate.description,
         inputSchema: {
           url: z.string().describe("目标 URL,http(s):// 网页或 file:/// 本地文件"),
@@ -85,7 +86,7 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_snapshot",
+        name: "snapshot",
         description: BROWSER_TOOL_SPECS.browser_snapshot.description,
         inputSchema: {
           backend: z.enum(["chrome"]).optional().describe("true=读取用户真实 Chrome 的当前标签页"),
@@ -101,10 +102,10 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_click",
+        name: "click",
         description: BROWSER_TOOL_SPECS.browser_click.description,
         inputSchema: {
-          index: z.number().optional().describe("要点击元素的索引(来自最近一次 browser_snapshot 的 [n]),优先使用"),
+          index: z.number().optional().describe("要点击元素的索引(来自最近一次 snapshot 的 [n]),优先使用"),
           selector: z.string().optional().describe("要点击元素的 CSS selector(index 的替代写法)"),
           coordinateX: z.number().optional().describe("视口坐标点击的 X(canvas 等无 selector 元素用)"),
           coordinateY: z.number().optional().describe("视口坐标点击的 Y"),
@@ -123,10 +124,10 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_type",
+        name: "type",
         description: BROWSER_TOOL_SPECS.browser_type.description,
         inputSchema: {
-          index: z.number().optional().describe("目标输入元素的索引(来自最近一次 browser_snapshot),优先使用"),
+          index: z.number().optional().describe("目标输入元素的索引(来自最近一次 snapshot),优先使用"),
           selector: z.string().optional().describe("目标输入元素的 CSS selector(index 的替代写法)"),
           text: z.string().describe("要输入的文本内容;空串=清空字段"),
           clear: z.boolean().optional().describe("true(默认)=清空后输入;false=追加到现有内容之后"),
@@ -145,7 +146,7 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_keys",
+        name: "keys",
         description: BROWSER_TOOL_SPECS.browser_keys.description,
         inputSchema: {
           keys: z.string().describe('按键或组合键,如 "Enter" / "Escape" / "Tab" / "ArrowDown" / "Control+a" / "Shift+Enter"'),
@@ -161,7 +162,7 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_scroll",
+        name: "scroll",
         description: BROWSER_TOOL_SPECS.browser_scroll.description,
         inputSchema: {
           direction: z.enum(["up", "down"]).describe("滚动方向"),
@@ -181,7 +182,7 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_wait",
+        name: "wait",
         description: BROWSER_TOOL_SPECS.browser_wait.description,
         inputSchema: {
           selector: z.string().optional().describe("等待该 CSS selector 元素出现"),
@@ -203,7 +204,7 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_history",
+        name: "history",
         description: BROWSER_TOOL_SPECS.browser_history.description,
         inputSchema: {
           action: z.enum(["back", "forward", "reload"]).describe("后退/前进/刷新"),
@@ -219,10 +220,10 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_select",
+        name: "select",
         description: BROWSER_TOOL_SPECS.browser_select.description,
         inputSchema: {
-          index: z.number().optional().describe("下拉框元素的索引(来自最近一次 browser_snapshot),优先使用"),
+          index: z.number().optional().describe("下拉框元素的索引(来自最近一次 snapshot),优先使用"),
           selector: z.string().optional().describe("下拉框元素的 CSS selector(index 的替代写法)"),
           value: z.string().describe("选项的 value 或精确可见文本"),
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
@@ -239,7 +240,7 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_find",
+        name: "find",
         description: BROWSER_TOOL_SPECS.browser_find.description,
         inputSchema: {
           selector: z.string().optional().describe("按 CSS 查询元素(与 text 二选一)"),
@@ -271,16 +272,16 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_switch_tab",
+        name: "switch_tab",
         description: BROWSER_TOOL_SPECS.browser_switch_tab.description,
         inputSchema: {
-          browserId: z.string().describe("要切换到的浏览器视图 id(browser_list 查询)"),
+          browserId: z.string().describe("要切换到的浏览器视图 id(list 查询)"),
         },
         handler: async (args: Record<string, unknown>) =>
           browserSwitchTab({ browserId: args.browserId as string }, ownerProjectPath),
       },
       {
-        name: "browser_close_tab",
+        name: "close_tab",
         description: BROWSER_TOOL_SPECS.browser_close_tab.description,
         inputSchema: {
           browserId: z.string().describe("要关闭的浏览器视图 id"),
@@ -289,10 +290,10 @@ export function buildBrowserMcpTools(
           browserCloseTab({ browserId: args.browserId as string }, ownerProjectPath),
       },
       {
-        name: "browser_upload_file",
+        name: "upload_file",
         description: BROWSER_TOOL_SPECS.browser_upload_file.description,
         inputSchema: {
-          index: z.number().optional().describe("文件输入框元素的索引(来自最近一次 browser_snapshot),优先使用"),
+          index: z.number().optional().describe("文件输入框元素的索引(来自最近一次 snapshot),优先使用"),
           selector: z.string().optional().describe("文件输入框元素的 CSS selector(index 的替代写法)"),
           paths: z.array(z.string()).describe("要上传的本地文件路径数组(绝对路径,或相对项目根的路径)"),
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
@@ -310,7 +311,7 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_save_pdf",
+        name: "save_pdf",
         description: BROWSER_TOOL_SPECS.browser_save_pdf.description,
         inputSchema: {
           fileName: z.string().optional().describe("保存的文件名(不含路径;省略则按时间戳命名)"),
@@ -341,13 +342,13 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_downloads",
+        name: "downloads",
         description: BROWSER_TOOL_SPECS.browser_downloads.description,
         inputSchema: {},
         handler: async () => browserDownloads(),
       },
       {
-        name: "browser_evaluate",
+        name: "evaluate",
         description: BROWSER_TOOL_SPECS.browser_evaluate.description,
         inputSchema: {
           script: z.string().describe("要在页面中执行的 JavaScript 代码(可访问 document/window 等页面对象)"),
@@ -363,7 +364,7 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_script",
+        name: "script",
         description: BROWSER_TOOL_SPECS.browser_script.description,
         inputSchema: {
           steps: z
@@ -388,7 +389,7 @@ export function buildBrowserMcpTools(
           ),
       },
       {
-        name: "browser_screenshot",
+        name: "screenshot",
         description: BROWSER_TOOL_SPECS.browser_screenshot.description,
         inputSchema: {
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),

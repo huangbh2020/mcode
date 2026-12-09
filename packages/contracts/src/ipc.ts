@@ -553,6 +553,13 @@ export const UI_LAST_SESSION_SETTING_KEY = "ui.lastSessionId";
  */
 export const UI_STREAM_SCOPE_SETTING_KEY = "ui.streamScope";
 
+/**
+ * Setting key persisting which project sections are collapsed in the stream
+ * sidebar ("ui.leftBarMode" = "stream") as a JSON map `{ [projectId]: true }`.
+ * Projects absent from the map default to expanded.
+ */
+export const UI_STREAM_COLLAPSED_PROJECTS_SETTING_KEY = "ui.streamCollapsedProjects";
+
 /** Metadata for a single project group. */
 export const ProjectGroupMetaSchema = z.object({
   color: z.string().nullable().optional(),
@@ -3620,8 +3627,8 @@ export type McpUnauthorizeInput = McpAuthorizeInput;
  *  staying conservative costs nothing. */
 const MCP_NAME_RE = /^[A-Za-z0-9_-]+$/;
 
-/** Reserved server name — collides with the built-in in-process server. */
-export const MCP_RESERVED_NAME = "mcode-browser";
+/** Reserved server name — collides with the built-in in-process browser server. */
+export const MCP_RESERVED_NAME = "browser";
 
 /** Reserved server name — collides with the built-in desktop control proxy. */
 export const MCP_DESKTOP_RESERVED_NAME = "mcode-desktop";

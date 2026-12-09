@@ -62,11 +62,18 @@ function basenameOfPath(p: string): string {
 
 /** Tools whose image result is a browser capture — no meaningful file name,
  *  so they label as screenshots. Claude's in-process MCP server surfaces the
- *  tool as `mcp__mcode-browser__browser_screenshot`; Pi's native tool is
- *  `browser_screenshot`. */
+ *  tool as `mcp__browser__screenshot` (or `mcp_browser_screenshot` in ACP);
+ *  Pi's native tool is `browser_screenshot`. Legacy `mcode-browser` names are
+ *  kept for historical session records. */
 const SCREENSHOT_TOOL_NAMES = new Set([
+  "mcp__browser__screenshot",
+  "mcp__browser__script",
+  "mcp_browser_screenshot",
+  "mcp_browser_script",
   "mcp__mcode-browser__browser_screenshot",
   "mcp__mcode-browser__browser_script", // finalScreenshot rides the same result shape
+  "mcp_mcode-browser_browser_screenshot",
+  "mcp_mcode-browser_browser_script",
   "browser_screenshot",
 ]);
 
