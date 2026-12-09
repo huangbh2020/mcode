@@ -314,8 +314,6 @@ function StreamSidebarBase() {
   const streamCollapsedProjects = useSessionStore((s) => s.streamCollapsedProjects);
   const toggleStreamProjectCollapsed = useSessionStore((s) => s.toggleStreamProjectCollapsed);
   const setStreamProjectCollapsed = useSessionStore((s) => s.setStreamProjectCollapsed);
-  // Empty projects start collapsed so they stay compact until clicked open.
-  const [expandedEmptyProjects, setExpandedEmptyProjects] = useState<Record<string, boolean>>({});
   // Store action, aliased to the old local-setter name — every scope menu
   // row writes through it (persisting the choice for the next visit).
   const setScope = useSessionStore((s) => s.setStreamScope);
@@ -597,13 +595,11 @@ function StreamSidebarBase() {
     [openTabSessions, openOrderById],
   );
 
-  // Project sections for "全部项目" / group scopes:
-  // 1) `projectSections` — projects with open sessions, sorted by latest
-  //    activity (`updatedAt` desc) so multi-project streams never interleave.
-  // 2) `idleProjects` — remaining non-archived projects in scope with 0 open
-  //    sessions, listed below for one-click session creation.
-  const { projectSections, idleProjects } = useMemo(() => {
-    if (!isGroupedByProject) return { projectSections: [], idleProjects: [] as Project[] };
+  // Project sections for "全部项目" / group scopes: clusters open sessions by
+  // owning project and orders projects by most recent activity (`updatedAt` desc)
+  // so multi-project streams never interleave across projects.
+  const projectSections = useMemo(() => {
+    if (!isGroupedByProject) return [];
     const buckets = new Map<string, { projectId: string; sessions: Session[]; maxUpdatedAt: number; firstIdx: number }>();
     openTabSessions.forEach((s, idx) => {
       let bucket = buckets.get(s.projectId);
@@ -614,7 +610,7 @@ function StreamSidebarBase() {
       bucket.sessions.push(s);
       if (s.updatedAt > bucket.maxUpdatedAt) bucket.maxUpdatedAt = s.updatedAt;
     });
-    const sections = Array.from(buckets.values())
+    return Array.from(buckets.values())
       .map((b) => ({
         projectId: b.projectId,
         project: projectById.get(b.projectId) ?? null,
@@ -626,17 +622,7 @@ function StreamSidebarBase() {
         if (a.maxUpdatedAt !== b.maxUpdatedAt) return b.maxUpdatedAt - a.maxUpdatedAt;
         return a.firstIdx - b.firstIdx;
       });
-    const groupFilter = scope?.startsWith("g:") ? scope.slice(2) : null;
-    const idle = projects
-      .filter((p) => !p.archived && !buckets.has(p.id) && (groupFilter == null || p.group === groupFilter))
-      .sort((a, b) => {
-        const aPin = a.pinnedAt != null;
-        const bPin = b.pinnedAt != null;
-        if (aPin !== bPin) return aPin ? -1 : 1;
-        return 0;
-      });
-    return { projectSections: sections, idleProjects: idle };
-  }, [isGroupedByProject, openTabSessions, projectById, sortWithinProject, projects, scope]);
+  }, [isGroupedByProject, openTabSessions, projectById, sortWithinProject]);
 
   // ── Live duration ticker: only ticks while something is running (turn,
   //  orchestration, OR background work — the background status row carries a
@@ -1022,163 +1008,10 @@ function StreamSidebarBase() {
         </div>
       </div>
 
-      {/* Grouped by project (showing all projects in scope for quick new-session
-          creation) under "全部项目" / group scopes, or flat pinned ─ hairline ─ live
-          when scoped to a single project/worktree. */}
+      {/* Open tabs only — grouped by project under "全部项目" / group scopes,
+          or flat pinned ─ hairline ─ live when scoped to a single project/worktree. */}
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {isGroupedByProject ? (
-          projectSections.length === 0 && idleProjects.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-content-subtle [font-size:var(--rp-fs-sm)]">
-              <span>{t("layout.stream.empty")}</span>
-            </div>
-          ) : (
-            (() => {
-              const renderProjectSection = (
-                projectId: string,
-                project: Project | null,
-                groupSessions: Session[],
-              ) => {
-                const hasSessions = groupSessions.length > 0;
-                const collapsed = hasSessions
-                  ? !!streamCollapsedProjects[projectId]
-                  : !expandedEmptyProjects[projectId];
-                const toggleCollapsed = hasSessions
-                  ? () => toggleStreamProjectCollapsed(projectId)
-                  : () => setExpandedEmptyProjects((prev) => ({ ...prev, [projectId]: !prev[projectId] }));
-                const projectName = project?.name ?? "?";
-                const projectColor = project ? projectDisplayColor(project, projectColors) : "#71717a";
-                // Surface highest-priority attention dot when a populated project section is collapsed.
-                let collapsedDot: { cls: string; title: string } | null = null;
-                if (hasSessions && collapsed) {
-                  let rank = 0;
-                  for (const s of groupSessions) {
-                    const st = statusOf(s, statusSignals);
-                    if (st.kind === "input" && rank < 5) {
-                      rank = 5;
-                      collapsedDot = { cls: "bg-[#d97706] dark:bg-[#f59e0b]", title: t("layout.stream.statusInput") };
-                    } else if (st.kind === "failed" && rank < 4) {
-                      rank = 4;
-                      collapsedDot = { cls: "bg-danger", title: t("layout.stream.statusFailed") };
-                    } else if (st.kind === "working" && rank < 3) {
-                      rank = 3;
-                      collapsedDot = {
-                        cls: "apple-live-dot bg-[#0369a1] dark:bg-[#38bdf8]",
-                        title: t("layout.stream.statusWorking", { dur: "" }).trim(),
-                      };
-                    } else if (st.kind === "background" && rank < 2) {
-                      rank = 2;
-                      collapsedDot = {
-                        cls: "apple-live-dot bg-warning",
-                        title: t("layout.stream.statusBackground", { dur: "" }).trim(),
-                      };
-                    } else if (st.kind === "done" && rank < 1) {
-                      rank = 1;
-                      collapsedDot = { cls: "bg-accent", title: t("layout.stream.statusDone") };
-                    }
-                  }
-                }
-                return (
-                  <section
-                    key={projectId}
-                    className={cn(
-                      "min-w-0 overflow-hidden rounded-xl border shadow-[0_1px_2px_rgb(var(--content)/0.04)]",
-                      hasSessions ? "border-edge/75 bg-surface-card/65" : "border-edge/55 bg-surface-card/45",
-                    )}
-                  >
-                    <div
-                      className={cn(
-                        "group flex items-center gap-1.5 px-2 py-1.5 text-xs transition-colors hover:bg-surface-hover/55",
-                        hasSessions ? "bg-surface-card-header/90" : "bg-surface-card-header/60",
-                        !collapsed && "border-b border-edge/55",
-                      )}
-                    >
-                      <button
-                        type="button"
-                        onClick={toggleCollapsed}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                        title={collapsed ? t("layout.expand") : t("layout.collapse")}
-                        aria-expanded={!collapsed}
-                      >
-                        <IconChevronRight
-                          size={11}
-                          className={cn("shrink-0 text-content-subtle transition-transform", !collapsed && "rotate-90")}
-                        />
-                        <ProjectAvatar name={projectName} color={projectColor} />
-                        <span
-                          className={cn(
-                            "min-w-0 flex-1 truncate",
-                            hasSessions ? "font-semibold text-content" : "font-medium text-content-muted",
-                          )}
-                        >
-                          {projectName}
-                        </span>
-                      </button>
-                      {collapsedDot && (
-                        <span
-                          className={cn("h-1.5 w-1.5 shrink-0 rounded-full group-hover:hidden", collapsedDot.cls)}
-                          title={collapsedDot.title}
-                        />
-                      )}
-                      <span className="shrink-0 rounded-full border border-edge/60 bg-surface/90 px-1.5 py-[1px] text-[10px] font-medium leading-tight tabular-nums text-content-subtle group-hover:hidden">
-                        {groupSessions.length}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void startSession(projectId);
-                        }}
-                        className="hidden h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-colors group-hover:flex hover:bg-surface-hover hover:text-accent"
-                        title={t("layout.newSessionHere")}
-                        aria-label={t("layout.newSessionHere")}
-                      >
-                        <IconPlus size={12} />
-                      </button>
-                    </div>
-                    {!collapsed &&
-                      (hasSessions ? (
-                        <ul className="space-y-0.5 p-1">
-                          {groupSessions.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
-                        </ul>
-                      ) : (
-                        <div className="flex items-center justify-between gap-2 px-2.5 py-2 text-[11px] text-content-subtle">
-                          <span className="truncate">{t("layout.stream.empty")}</span>
-                          <button
-                            type="button"
-                            onClick={() => void startSession(projectId)}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-edge/70 bg-surface px-2 py-0.5 text-[11px] font-medium text-content-muted transition-colors hover:border-accent/50 hover:bg-surface-hover hover:text-accent"
-                            title={t("layout.newSessionHere")}
-                          >
-                            <IconPlus size={11} />
-                            {t("layout.newSession")}
-                          </button>
-                        </div>
-                      ))}
-                  </section>
-                );
-              };
-
-              return (
-                <div className="space-y-2">
-                  {projectSections.map(({ projectId, project, sessions: groupSessions }) =>
-                    renderProjectSection(projectId, project, groupSessions),
-                  )}
-                  {idleProjects.length > 0 && (
-                    <div className="space-y-1.5 pt-0.5">
-                      {projectSections.length > 0 && (
-                        <div className="flex items-center gap-2 px-1 pt-1 text-[10.5px] font-medium text-content-subtle/80">
-                          <span>{t("layout.stream.otherProjects")}</span>
-                          <span className="h-px flex-1 bg-edge/50" aria-hidden />
-                        </div>
-                      )}
-                      {idleProjects.map((p) => renderProjectSection(p.id, p, []))}
-                    </div>
-                  )}
-                </div>
-              );
-            })()
-          )
-        ) : openTabSessions.length === 0 ? (
+        {openTabSessions.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-content-subtle [font-size:var(--rp-fs-sm)]">
             <span>
               {scope != null && allOpenTabSessions.length > 0
@@ -1204,6 +1037,98 @@ function StreamSidebarBase() {
                 {t("layout.stream.showAllOpen", { n: allOpenTabSessions.length })}
               </button>
             )}
+          </div>
+        ) : isGroupedByProject ? (
+          <div className="space-y-2">
+            {projectSections.map(({ projectId, project, sessions: groupSessions }) => {
+              const collapsed = !!streamCollapsedProjects[projectId];
+              const projectName = project?.name ?? "?";
+              const projectColor = project ? projectDisplayColor(project, projectColors) : "#71717a";
+              // Surface highest-priority attention dot when the project section is collapsed.
+              let collapsedDot: { cls: string; title: string } | null = null;
+              if (collapsed) {
+                let rank = 0;
+                for (const s of groupSessions) {
+                  const st = statusOf(s, statusSignals);
+                  if (st.kind === "input" && rank < 5) {
+                    rank = 5;
+                    collapsedDot = { cls: "bg-[#d97706] dark:bg-[#f59e0b]", title: t("layout.stream.statusInput") };
+                  } else if (st.kind === "failed" && rank < 4) {
+                    rank = 4;
+                    collapsedDot = { cls: "bg-danger", title: t("layout.stream.statusFailed") };
+                  } else if (st.kind === "working" && rank < 3) {
+                    rank = 3;
+                    collapsedDot = {
+                      cls: "apple-live-dot bg-[#0369a1] dark:bg-[#38bdf8]",
+                      title: t("layout.stream.statusWorking", { dur: "" }).trim(),
+                    };
+                  } else if (st.kind === "background" && rank < 2) {
+                    rank = 2;
+                    collapsedDot = {
+                      cls: "apple-live-dot bg-warning",
+                      title: t("layout.stream.statusBackground", { dur: "" }).trim(),
+                    };
+                  } else if (st.kind === "done" && rank < 1) {
+                    rank = 1;
+                    collapsedDot = { cls: "bg-accent", title: t("layout.stream.statusDone") };
+                  }
+                }
+              }
+              return (
+                <section
+                  key={projectId}
+                  className="min-w-0 overflow-hidden rounded-xl border border-edge/75 bg-surface-card/65 shadow-[0_1px_2px_rgb(var(--content)/0.04)]"
+                >
+                  <div
+                    className={cn(
+                      "group flex items-center gap-1.5 bg-surface-card-header/90 px-2 py-1.5 text-xs transition-colors hover:bg-surface-hover/55",
+                      !collapsed && "border-b border-edge/55",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleStreamProjectCollapsed(projectId)}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      title={collapsed ? t("layout.expand") : t("layout.collapse")}
+                      aria-expanded={!collapsed}
+                    >
+                      <IconChevronRight
+                        size={11}
+                        className={cn("shrink-0 text-content-subtle transition-transform", !collapsed && "rotate-90")}
+                      />
+                      <ProjectAvatar name={projectName} color={projectColor} />
+                      <span className="min-w-0 flex-1 truncate font-semibold text-content">{projectName}</span>
+                    </button>
+                    {collapsedDot && (
+                      <span
+                        className={cn("h-1.5 w-1.5 shrink-0 rounded-full group-hover:hidden", collapsedDot.cls)}
+                        title={collapsedDot.title}
+                      />
+                    )}
+                    <span className="shrink-0 rounded-full border border-edge/60 bg-surface/90 px-1.5 py-[1px] text-[10px] font-medium leading-tight tabular-nums text-content-subtle group-hover:hidden">
+                      {groupSessions.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void startSession(projectId);
+                      }}
+                      className="hidden h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-colors group-hover:flex hover:bg-surface-hover hover:text-accent"
+                      title={t("layout.newSessionHere")}
+                      aria-label={t("layout.newSessionHere")}
+                    >
+                      <IconPlus size={12} />
+                    </button>
+                  </div>
+                  {!collapsed && (
+                    <ul className="space-y-0.5 p-1">
+                      {groupSessions.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
+                    </ul>
+                  )}
+                </section>
+              );
+            })}
           </div>
         ) : (
           <ul className="space-y-0.5">
