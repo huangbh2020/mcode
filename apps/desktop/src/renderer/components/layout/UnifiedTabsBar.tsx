@@ -911,25 +911,24 @@ export function CenterFileSubbar() {
             inert={!visible || undefined}
             className="center-file-subbar-inner flex h-8 shrink-0 items-center gap-1.5 border-b border-edge/80 bg-surface-card px-2 text-[11.5px]"
           >
-            {/* 返回当前对话胶囊 */}
-            <button
-              type="button"
-              onClick={() => {
-                if (activeId && planTabActive) setPlanTabActive(activeId, false);
-                setCenterTabFocus("chat");
-              }}
-              className={cn(
-                "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 font-medium transition-colors",
-                !displayEditorFocused
-                  ? "border-edge bg-surface text-content shadow-sm"
-                  : "border-transparent text-content-muted hover:bg-surface-hover/65 hover:text-content",
-              )}
-            >
-              <IconArrowBackUp size={12} stroke={2} className="shrink-0 text-accent" />
-              <span>{t("layout.backToChat")}</span>
-            </button>
+            {displayEditorFocused && (
+              <>
+                {/* 返回当前对话胶囊 */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeId && planTabActive) setPlanTabActive(activeId, false);
+                    setCenterTabFocus("chat");
+                  }}
+                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border border-transparent px-2 font-medium text-content-muted transition-colors hover:bg-surface-hover/65 hover:text-content"
+                >
+                  <IconArrowBackUp size={12} stroke={2} className="shrink-0 text-accent" />
+                  <span>{t("layout.backToChat")}</span>
+                </button>
 
-            <span className="h-3.5 w-px shrink-0 bg-edge/80" aria-hidden />
+                <span className="h-3.5 w-px shrink-0 bg-edge/80" aria-hidden />
+              </>
+            )}
 
             {/* 可滚动的文件 + Plan 标签轨 */}
             <div

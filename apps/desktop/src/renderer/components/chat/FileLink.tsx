@@ -20,6 +20,7 @@ import { useI18n } from "@renderer/lib/i18n/index.js";
 import { basename } from "@renderer/lib/path.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { localPathToFileUrl } from "@renderer/lib/browserUrl.js";
 import { isElectron } from "@renderer/lib/platform.js";
 import {
   resolveFilePathToken,
@@ -120,13 +121,18 @@ export function FileLink({
     [],
   );
 
-  /** Open a resolved candidate: the desktop shell opens the IDE editor; the
-   *  mobile shell has no editor column, so it opens the read-only fullscreen
-   *  viewer instead. */
+  /** Open a resolved candidate: on desktop, HTML files referenced in prose
+   *  (no `plain` tool-row flag and no explicit `:line` target) preview in the
+   *  built-in browser first; other files open in the IDE editor. The mobile
+   *  shell has no editor column, so it opens the read-only fullscreen viewer. */
   const openCandidatePath = (c: ResolvedCandidate) => {
     const store = useSessionStore.getState();
     if (isElectron) {
-      store.openFileInIde(c.path, { line, endLine, column });
+      if (!plain && line == null && /\.html?$/i.test(c.path)) {
+        store.openUrlInBrowser(localPathToFileUrl(c.path));
+      } else {
+        store.openFileInIde(c.path, { line, endLine, column });
+      }
     } else {
       // Mobile viewer has no editor gutter to jump to.
       store.openMobileViewer({ kind: "file", name: basename(c.path), path: c.path });

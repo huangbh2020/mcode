@@ -13,6 +13,10 @@
 import type { PickedElement } from "@contracts/ipc";
 import { browserUuid } from "@renderer/lib/uuid.js";
 import { formatAnnotationsPrompt, type MdAnnotation } from "@renderer/lib/mdAnnotations.js";
+import {
+  formatBrowserAnnotationsPrompt,
+  type BrowserElementAnnotation,
+} from "@renderer/lib/browserAnnotations.js";
 
 /** Display char count for a tag's preview text. Single line, whitespace
  *  collapsed; an ellipsis is appended if the original was longer. */
@@ -82,6 +86,13 @@ export interface ContentTag {
     count: number;
     fileCount: number;
     firstFileName: string;
+  };
+  /** Structured summary metadata when kind === "element" represents a batch of
+   *  annotated browser elements. */
+  elementBatchMeta?: {
+    count: number;
+    annotatedCount: number;
+    firstPreview: string;
   };
 }
 
@@ -168,6 +179,34 @@ export function makeElementTag(el: PickedElement): ContentTag {
     kind: "element",
     preview,
     content,
+  };
+}
+
+/** Build a ContentTag for a batch of picked & annotated browser elements. */
+export function makeElementAnnotationsTag(
+  items: readonly BrowserElementAnnotation[],
+): ContentTag {
+  if (items.length === 1 && !items[0].comment.trim()) {
+    return makeElementTag(items[0].element);
+  }
+  const annotatedCount = items.filter((item) => item.comment.trim().length > 0).length;
+  const firstRaw = items[0]?.element.preview || items[0]?.element.selector || "element";
+  const firstPreview =
+    firstRaw.length > TAG_PREVIEW_CHARS ? firstRaw.slice(0, TAG_PREVIEW_CHARS) + "…" : firstRaw;
+  const preview =
+    items.length <= 1
+      ? `${firstPreview} (${annotatedCount})`
+      : `${firstPreview} (+${items.length - 1})`;
+  return {
+    id: cryptoRandomId(),
+    kind: "element",
+    preview,
+    content: formatBrowserAnnotationsPrompt(items),
+    elementBatchMeta: {
+      count: items.length,
+      annotatedCount,
+      firstPreview,
+    },
   };
 }
 

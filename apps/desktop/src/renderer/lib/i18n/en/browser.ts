@@ -39,10 +39,10 @@ export const en = {
 
   /* ── panel ── */
   "browser.selectProjectFirst": "Select a project first",
-  "browser.pickSidebarHint": "Click a page element to add it straight to the input · Esc to exit",
-  "browser.pickOverlayHint": "Click page elements to add them to the input · Esc to exit",
+  "browser.pickSidebarHint": "Click an element to annotate in place, then click \"Add to chat\" · Esc to exit",
+  "browser.pickOverlayHint": "Click an element to annotate in place, then click \"Add to chat\" · Esc to exit",
   "browser.addedToInput": "Added to input",
-  "browser.pickedToList": "Picked to list",
+  "browser.pickedToList": "Added to annotation list",
 
   /* ── basic auth prompt ── */
   "browser.authTitle": "Sign in required — {host}",
@@ -66,11 +66,22 @@ export const en = {
   "browser.collapse": "Collapse",
 
   /* ── picked elements bar ── */
-  "browser.pickedCount": "Picked {n} elements",
+  "browser.pickedCount": "{n} elements",
+  "browser.annotatedCount": "{n} annotated",
   "browser.clearPickedHint": "Clear picked list",
   "browser.clear": "Clear",
   "browser.add": "Add",
-  "browser.addAndReturn": "Add to input and return to the main panel",
+  "browser.addToChat": "Add to chat",
+  "browser.addAndReturn": "Add to chat and return to workspace",
+  "browser.expandPickedList": "Expand element annotations",
+  "browser.collapsePickedList": "Collapse element annotations",
+  "browser.editAnnotation": "Edit annotation",
+  "browser.annotationPlaceholder": "Add an annotation or instruction for this element (optional)…",
+  "browser.annotationEditHint": "Ctrl+Enter to finish · keep clicking page to pick more",
+  "browser.annotationDone": "Done",
+  "browser.addAnnotationPrompt": "Add annotation…",
+  "browser.noSessionToast": "Open or create a conversation first",
+  "browser.addedBatchToChat": "Added {n} element annotations to chat",
 
   /* ── download bar ── */
   "browser.downloadBarLabel": "Downloads",
@@ -129,4 +140,6 @@ export const en = {
   "browser.consoleSendToAi": "Send to AI chat",
   "browser.consoleSentToAi": "Added errors to composer",
   "browser.deviceScaleFit": "Fit {pct}%",
+  "browser.viewSource": "View source",
+  "browser.viewSourceHint": "Open this local file's source in the editor",
 } as const;

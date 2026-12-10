@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { api } from "@renderer/lib/api.js";
 import {
@@ -15,6 +15,7 @@ import {
 } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { isBlankBrowserUrl, normalizeBrowserUrl } from "@renderer/lib/browserUrl.js";
+import { fileHrefToPath } from "@renderer/lib/fileLink.js";
 import {
   resolveBrowserDeviceSpec,
   BROWSER_ADDRESS_HISTORY_SETTING_KEY,
@@ -81,6 +82,14 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const projects = useSessionStore((s) => s.projects);
   const enqueueChatElement = useSessionStore((s) => s.enqueueChatElement);
+  const pickedItems = useSessionStore((s) => s.browserPickedElements);
+  const activePickedId = useSessionStore((s) => s.activeBrowserPickedId);
+  const upsertBrowserPickedElement = useSessionStore((s) => s.upsertBrowserPickedElement);
+  const updateBrowserPickedComment = useSessionStore((s) => s.updateBrowserPickedComment);
+  const removeBrowserPickedElement = useSessionStore((s) => s.removeBrowserPickedElement);
+  const clearBrowserPickedElements = useSessionStore((s) => s.clearBrowserPickedElements);
+  const setActiveBrowserPickedId = useSessionStore((s) => s.setActiveBrowserPickedId);
+  const enqueueChatElementAnnotations = useSessionStore((s) => s.enqueueChatElementAnnotations);
   const setBrowserTabCount = useSessionStore((s) => s.setBrowserTabCount);
   const deviceToolbarOpen = useSessionStore((s) => s.browserDeviceToolbarOpen);
   const setDeviceToolbarOpen = useSessionStore((s) => s.setBrowserDeviceToolbarOpen);
@@ -151,7 +160,6 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
   const [bookmarks, setBookmarks] = useState<BrowserBookmarkEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pickFlash, setPickFlash] = useState(0);
-  const [pickedItems, setPickedItems] = useState<PickedElement[]>([]);
   const [flashPreview, setFlashPreview] = useState<PickedElement | null>(null);
   const [deviceFitScale, setDeviceFitScale] = useState<number>(1);
 
@@ -174,7 +182,6 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
   shouldShowNativeViewRef.current = shouldShowNativeView;
   const tabsRef = useRef<BrowserTab[]>(tabs);
   const activeTabIdRef = useRef<string | null>(activeTabId);
-  const pickedItemsRef = useRef<PickedElement[]>(pickedItems);
   const downloadTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const creatingTabRef = useRef(false);
   const materializingIdsRef = useRef(new Set<string>());
@@ -183,7 +190,6 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
 
   tabsRef.current = tabs;
   activeTabIdRef.current = activeTabId;
-  pickedItemsRef.current = pickedItems;
 
   /** Send the placeholder div's window-relative rect to main for the active
    *  tab's view. In device emulation mode, scales the view proportionally to
@@ -348,10 +354,20 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
   useEffect(() => {
     setError(null);
     setFlashPreview(null);
-    setPickedItems([]);
+    clearBrowserPickedElements();
     setConsoleOpen(false);
     lastBoundsRef.current = null;
-  }, [activeProjectId]);
+  }, [activeProjectId, clearBrowserPickedElements]);
+
+  useEffect(() => {
+    const browserId = activeTab?.browserId;
+    if (!browserId || !isActive) return;
+    const pins = pickedItems.map((item) => ({
+      pickId: item.id,
+      comment: item.comment,
+    }));
+    void api.browser.syncPickPins({ browserId, pins }).catch(() => {});
+  }, [activeTab?.browserId, isActive, pickedItems]);
 
   /** Spawn a WebContentsView for a tab (used for lazy restored tabs or first
    *  navigation from a zero-cost Start Page tab). Returns the live browserId. */
@@ -1200,20 +1216,34 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
     }
   }, [mode, handleReturnToSidebar, setOpen]);
 
-  const handleRemovePicked = useCallback((index: number) => {
-    setPickedItems((prev) => prev.filter((_, i) => i !== index));
+  const handleFocusPickedOnPage = useCallback((id: string) => {
+    const browserId = activeTabIdRef.current
+      ? tabsRef.current.find((item) => item.id === activeTabIdRef.current)?.browserId
+      : undefined;
+    if (!browserId) return;
+    void api.browser.focusPickPin({ browserId, pickId: id }).catch(() => {});
   }, []);
-  const handleClearPicked = useCallback(() => setPickedItems([]), []);
+
+  const handleRemovePicked = useCallback(
+    (id: string) => {
+      removeBrowserPickedElement(id);
+    },
+    [removeBrowserPickedElement],
+  );
+  const handleClearPicked = useCallback(
+    () => clearBrowserPickedElements(),
+    [clearBrowserPickedElements],
+  );
   const handleAddPicked = useCallback(() => {
-    const items = pickedItemsRef.current;
+    const items = useSessionStore.getState().browserPickedElements;
     if (items.length === 0) {
-      handleReturnToSidebar();
+      if (mode === "overlay") handleReturnToSidebar();
       return;
     }
-    for (const el of items) enqueueChatElement(el);
-    setPickedItems([]);
-    handleReturnToSidebar();
-  }, [enqueueChatElement, handleReturnToSidebar]);
+    enqueueChatElementAnnotations(items);
+    clearBrowserPickedElements();
+    if (mode === "overlay") handleReturnToSidebar();
+  }, [clearBrowserPickedElements, enqueueChatElementAnnotations, handleReturnToSidebar, mode]);
 
   // Send captured page console errors directly to the chat composer
   const handleSendConsoleToAi = useCallback(() => {
@@ -1367,11 +1397,7 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
       } else if (msg.type === "pickResult") {
         const el = msg.payload as PickedElement;
         if (el && typeof el.selector === "string") {
-          if (mode === "sidebar") {
-            enqueueChatElement(el);
-          } else {
-            setPickedItems((prev) => [...prev, el]);
-          }
+          upsertBrowserPickedElement(el);
           setFlashPreview(el);
           setPickFlash((n) => n + 1);
         }
@@ -1442,6 +1468,25 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
       ? "fixed inset-x-0 top-10 bottom-0 z-40 flex flex-col bg-surface"
       : "flex h-full flex-col bg-surface";
 
+  const localFilePath = useMemo(() => {
+    const raw = (activeTab?.url ?? "").trim();
+    if (!/^file:\/\//i.test(raw)) return null;
+    const stripped = raw.split(/[?#]/)[0];
+    return fileHrefToPath(stripped) || null;
+  }, [activeTab?.url]);
+
+  const handleOpenSource = useMemo(() => {
+    if (!localFilePath) return undefined;
+    return () => {
+      const store = useSessionStore.getState();
+      if (store.browserPanelOpen) store.setBrowserPanelOpen(false);
+      if (store.rightPanelMaximized && store.tabsFilePreviewPlacement !== "sidebar") {
+        store.setRightPanelMaximized(false);
+      }
+      store.openFileInIde(localFilePath);
+    };
+  }, [localFilePath]);
+
   return (
     <div className={rootClass}>
       <BrowserTabs
@@ -1478,6 +1523,7 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
         onOpenDevTools={handleOpenDevTools}
         onOpenFind={handleOpenFind}
         onOpenExternal={handleOpenExternal}
+        onOpenSource={handleOpenSource}
         onReopenClosedTab={handleReopenClosedTab}
         onClose={handleClose}
         onSwitchMode={handleSwitchMode}
@@ -1666,14 +1712,18 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
         onDismiss={handleDownloadDismiss}
       />
 
-      {mode === "overlay" && (
-        <PickedElementsBar
-          items={pickedItems}
-          onRemove={handleRemovePicked}
-          onClear={handleClearPicked}
-          onAdd={handleAddPicked}
-        />
-      )}
+      <PickedElementsBar
+        items={pickedItems}
+        activeId={activePickedId}
+        isOverlay={mode === "overlay"}
+        pickMode={activeTab?.pickMode}
+        onSelect={setActiveBrowserPickedId}
+        onFocusOnPage={handleFocusPickedOnPage}
+        onUpdateComment={updateBrowserPickedComment}
+        onRemove={handleRemovePicked}
+        onClear={handleClearPicked}
+        onAdd={handleAddPicked}
+      />
 
       <AuthPromptDialog request={authRequest} onClose={handleAuthClose} />
     </div>

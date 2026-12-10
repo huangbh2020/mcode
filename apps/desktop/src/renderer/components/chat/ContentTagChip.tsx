@@ -43,7 +43,20 @@ export const ContentTagChip = forwardRef<
             count: tag.annotationMeta.count,
             files: tag.annotationMeta.fileCount,
           })
-      : tag.preview;
+      : isElement && tag.elementBatchMeta
+        ? tag.elementBatchMeta.count <= 1
+          ? t("chat.tag.elementAnnotationSingle", {
+              name: tag.elementBatchMeta.firstPreview,
+            })
+          : tag.elementBatchMeta.annotatedCount > 0
+            ? t("chat.tag.elementAnnotationsSummary", {
+                count: tag.elementBatchMeta.count,
+                annotated: tag.elementBatchMeta.annotatedCount,
+              })
+            : t("chat.tag.elementsSummary", {
+                count: tag.elementBatchMeta.count,
+              })
+        : tag.preview;
   return (
     <span
       ref={ref}

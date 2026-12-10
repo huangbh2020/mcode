@@ -35,6 +35,10 @@ import {
   type MdAnnotationStatus,
   type SelectionAnchor,
 } from "@renderer/lib/mdAnnotations.js";
+import {
+  createBrowserElementAnnotation,
+  type BrowserElementAnnotation,
+} from "@renderer/lib/browserAnnotations.js";
 import { isValidSnapshot } from "@renderer/lib/contextWindow.js";
 import { getLastCursor, type NavEntry } from "@renderer/lib/editorNav.js";
 import { disposeModel, getDisplayedPath, getModelEntry, updateBaseline } from "@renderer/lib/editorModelCache.js";
@@ -1847,6 +1851,16 @@ export interface SessionState {
    *  {@link drainChatAnnotationQueue} and converts them into an annotation tag. */
   chatAnnotationQueueBySession: Record<string, MdAnnotation[][]>;
 
+  /** Staged DOM elements with per-element annotations picked in the embedded
+   *  browser panel (shared between sidebar and overlay modes). */
+  browserPickedElements: BrowserElementAnnotation[];
+  /** Currently expanded/editing item in `browserPickedElements`. */
+  activeBrowserPickedId: string | null;
+  /** Per-session ephemeral queue of browser element annotation batches pushed
+   *  from the browser panel. ChatPane drains via
+   *  {@link drainChatElementAnnotationQueue}. */
+  chatElementAnnotationQueueBySession: Record<string, BrowserElementAnnotation[][]>;
+
   /** Per-session FIFO prompt queue. Populated when the user "排队" a prompt
    *  while the session is busy; auto-drained (head sent) when the session
    *  goes fully idle (no running turn AND no running background subagent).
@@ -2853,6 +2867,16 @@ export interface SessionState {
   /** Read and clear pending annotation batches queued for a session. */
   drainChatAnnotationQueue: (sessionId?: string) => MdAnnotation[][];
 
+  /** Staged browser element annotations CRUD + batch enqueue to chat. */
+  addBrowserPickedElement: (element: PickedElement) => void;
+  upsertBrowserPickedElement: (element: PickedElement) => void;
+  updateBrowserPickedComment: (id: string, comment: string) => void;
+  removeBrowserPickedElement: (id: string) => void;
+  clearBrowserPickedElements: () => void;
+  setActiveBrowserPickedId: (id: string | null) => void;
+  enqueueChatElementAnnotations: (items: BrowserElementAnnotation[]) => void;
+  drainChatElementAnnotationQueue: (sessionId?: string) => BrowserElementAnnotation[][];
+
   /** Markdown preview annotation CRUD (scoped to active project). */
   addMdAnnotation: (filePath: string, anchor: SelectionAnchor, comment: string) => MdAnnotation | null;
   updateMdAnnotation: (id: string, patch: { comment?: string; status?: MdAnnotationStatus }) => void;
@@ -3403,6 +3427,7 @@ export const EMPTY_CHAT_QUEUE: string[] = [];
 /** Stable empty chat-element queue reference (selector must return a stable array). */
 export const EMPTY_ELEMENT_QUEUE: PickedElement[] = [];
 export const EMPTY_ANNOTATION_QUEUE: MdAnnotation[][] = [];
+export const EMPTY_ELEMENT_ANNOTATION_QUEUE: BrowserElementAnnotation[][] = [];
 /** Stable empty prompt-queue reference (selector must return a stable array). */
 export const EMPTY_PROMPT_QUEUE: QueuedPrompt[] = [];
 const EMPTY_CUSTOM_MODELS: CustomModelPublic[] = [];
@@ -4464,6 +4489,8 @@ function dropSessionBuckets(s: SessionState, id: string) {
   delete chatElementQueueBySession[id];
   const chatAnnotationQueueBySession = { ...s.chatAnnotationQueueBySession };
   delete chatAnnotationQueueBySession[id];
+  const chatElementAnnotationQueueBySession = { ...s.chatElementAnnotationQueueBySession };
+  delete chatElementAnnotationQueueBySession[id];
   const contextSnapshotBySession = { ...s.contextSnapshotBySession };
   delete contextSnapshotBySession[id];
   const usageHistoryBySession = { ...s.usageHistoryBySession };
@@ -4522,6 +4549,7 @@ function dropSessionBuckets(s: SessionState, id: string) {
     chatFileQueueBySession,
     chatElementQueueBySession,
     chatAnnotationQueueBySession,
+    chatElementAnnotationQueueBySession,
     contextSnapshotBySession,
     usageHistoryBySession,
     pendingPlanApprovalBySession,
@@ -7349,6 +7377,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   chatFileQueueBySession: {},
   chatElementQueueBySession: {},
   chatAnnotationQueueBySession: {},
+  browserPickedElements: [],
+  activeBrowserPickedId: null,
+  chatElementAnnotationQueueBySession: {},
   promptQueueBySession: {},
   composerDraftBySession: {},
   // Side chat (right-panel ask tab). Lists hydrate on demand per parent.
@@ -15320,6 +15351,95 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((s) => {
       const { [sessionId]: _drop, ...rest } = s.chatAnnotationQueueBySession;
       return { chatAnnotationQueueBySession: rest };
+    });
+    return queued;
+  },
+
+  addBrowserPickedElement: (element) => {
+    const item = createBrowserElementAnnotation(element);
+    set((s) => ({
+      browserPickedElements: [...s.browserPickedElements, item],
+      activeBrowserPickedId: item.id,
+    }));
+  },
+
+  upsertBrowserPickedElement: (element) => {
+    if (element.action === "remove" && element.pickId) {
+      get().removeBrowserPickedElement(element.pickId);
+      return;
+    }
+    set((s) => {
+      const pickId = element.pickId;
+      if (pickId) {
+        const idx = s.browserPickedElements.findIndex((item) => item.id === pickId);
+        if (idx >= 0) {
+          const next = [...s.browserPickedElements];
+          next[idx] = {
+            ...next[idx],
+            element,
+            comment: element.comment ?? next[idx].comment,
+          };
+          return { browserPickedElements: next, activeBrowserPickedId: null };
+        }
+      }
+      const item = createBrowserElementAnnotation(element);
+      return {
+        browserPickedElements: [...s.browserPickedElements, item],
+        activeBrowserPickedId: null,
+      };
+    });
+  },
+
+  updateBrowserPickedComment: (id, comment) => {
+    set((s) => ({
+      browserPickedElements: s.browserPickedElements.map((item) =>
+        item.id === id ? { ...item, comment } : item,
+      ),
+    }));
+  },
+
+  removeBrowserPickedElement: (id) => {
+    set((s) => {
+      const next = s.browserPickedElements.filter((item) => item.id !== id);
+      const nextActive =
+        s.activeBrowserPickedId === id ? null : s.activeBrowserPickedId;
+      return {
+        browserPickedElements: next,
+        activeBrowserPickedId: nextActive,
+      };
+    });
+  },
+
+  clearBrowserPickedElements: () => {
+    set({ browserPickedElements: [], activeBrowserPickedId: null });
+  },
+
+  setActiveBrowserPickedId: (id) => {
+    set({ activeBrowserPickedId: id });
+  },
+
+  enqueueChatElementAnnotations: (items) => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId || items.length === 0) return;
+    set((s) => {
+      const prev = s.chatElementAnnotationQueueBySession[sessionId] ?? [];
+      return {
+        chatElementAnnotationQueueBySession: {
+          ...s.chatElementAnnotationQueueBySession,
+          [sessionId]: [...prev, items],
+        },
+      };
+    });
+  },
+
+  drainChatElementAnnotationQueue: (sessionIdArg?: string) => {
+    const sessionId = sessionIdArg ?? get().activeSessionId;
+    if (!sessionId) return [];
+    const queued = get().chatElementAnnotationQueueBySession[sessionId];
+    if (!queued || queued.length === 0) return [];
+    set((s) => {
+      const { [sessionId]: _drop, ...rest } = s.chatElementAnnotationQueueBySession;
+      return { chatElementAnnotationQueueBySession: rest };
     });
     return queued;
   },

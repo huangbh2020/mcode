@@ -4266,6 +4266,12 @@ export interface PickedElement {
   url: string;
   /** Short single-line preview for the composer chip (e.g. `button.btn`). */
   preview: string;
+  /** Stable in-page pick identifier for syncing edits/removals with page pins. */
+  pickId?: string;
+  /** User's modification comment / annotation entered in the in-page popover. */
+  comment?: string;
+  /** "upsert" (default) adds/updates the staged annotation; "remove" deletes it. */
+  action?: "upsert" | "remove";
 }
 
 /** Pushed from main -> renderer for the embedded browser panel. The payload
@@ -5146,8 +5152,26 @@ export type BrowserSetBoundsInput = z.infer<typeof BrowserSetBoundsSchema>;
 export const BrowserSetPickModeSchema = z.object({
   browserId: z.string().min(1),
   enabled: z.boolean(),
+  locale: z.enum(["zh", "en"]).optional(),
 });
 export type BrowserSetPickModeInput = z.infer<typeof BrowserSetPickModeSchema>;
+
+export const BrowserSyncPickPinsSchema = z.object({
+  browserId: z.string().min(1),
+  pins: z.array(
+    z.object({
+      pickId: z.string().min(1),
+      comment: z.string(),
+    }),
+  ),
+});
+export type BrowserSyncPickPinsInput = z.infer<typeof BrowserSyncPickPinsSchema>;
+
+export const BrowserFocusPickPinSchema = z.object({
+  browserId: z.string().min(1),
+  pickId: z.string().min(1),
+});
+export type BrowserFocusPickPinInput = z.infer<typeof BrowserFocusPickPinSchema>;
 
 export const BrowserShowSchema = z.object({
   browserId: z.string().min(1),
@@ -5900,6 +5924,10 @@ export interface RpcMap {
   "browser.setBounds": (input: BrowserSetBoundsInput) => Promise<BrowserOpResult>;
   /** Inject/remove the DOM element picker into the page's main world. */
   "browser.setPickMode": (input: BrowserSetPickModeInput) => Promise<BrowserOpResult>;
+  /** Sync staged annotation pins (removals / edits / numbering) into the page. */
+  "browser.syncPickPins": (input: BrowserSyncPickPinsInput) => Promise<BrowserOpResult>;
+  /** Scroll a pinned element into view and open its in-page annotation popover. */
+  "browser.focusPickPin": (input: BrowserFocusPickPinInput) => Promise<BrowserOpResult>;
   /** Show the view (attach + restore bounds). */
   "browser.show": (input: BrowserShowInput) => Promise<BrowserOpResult>;
   /** Hide the view (move offscreen without destroying the session). */
@@ -6499,6 +6527,8 @@ export const IPC = {
   BROWSER_DETECT_LOCAL_SERVERS: "browser:detectLocalServers",
   BROWSER_SET_BOUNDS: "browser:setBounds",
   BROWSER_SET_PICK_MODE: "browser:setPickMode",
+  BROWSER_SYNC_PICK_PINS: "browser:syncPickPins",
+  BROWSER_FOCUS_PICK_PIN: "browser:focusPickPin",
   BROWSER_SHOW: "browser:show",
   BROWSER_HIDE: "browser:hide",
   BROWSER_SET_SUPPRESSED: "browser:setSuppressed",

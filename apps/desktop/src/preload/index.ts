@@ -532,6 +532,10 @@ const api = {
       ipcRenderer.invoke(IPC.BROWSER_SET_BOUNDS, input)) as RpcMap["browser.setBounds"],
     setPickMode: ((input) =>
       ipcRenderer.invoke(IPC.BROWSER_SET_PICK_MODE, input)) as RpcMap["browser.setPickMode"],
+    syncPickPins: ((input) =>
+      ipcRenderer.invoke(IPC.BROWSER_SYNC_PICK_PINS, input)) as RpcMap["browser.syncPickPins"],
+    focusPickPin: ((input) =>
+      ipcRenderer.invoke(IPC.BROWSER_FOCUS_PICK_PIN, input)) as RpcMap["browser.focusPickPin"],
     show: ((input) =>
       ipcRenderer.invoke(IPC.BROWSER_SHOW, input)) as RpcMap["browser.show"],
     hide: ((input) =>

@@ -161,12 +161,58 @@ export function getIsolatedGeminiDir(accountId: string): string {
   return join(app.getPath("userData"), "antigravity-homes", accountId);
 }
 
+/** Snapshot the host's `default` Windows Credential Manager entry before an
+ *  `oauth-personal` account overwrites `gemini:antigravity`. */
+async function snapshotDefaultWindowsCredentialIfNeeded(
+  secrets: SecretMap,
+  prevActiveId: string,
+): Promise<void> {
+  if (process.platform !== "win32") return;
+  if (prevActiveId !== DEFAULT_ANTIGRAVITY_ACCOUNT_ID && DEFAULT_ANTIGRAVITY_ACCOUNT_ID in secrets) {
+    return;
+  }
+  try {
+    const currentB64 = await readAntigravityWindowsCredentialBase64();
+    if (currentB64) {
+      secrets[DEFAULT_ANTIGRAVITY_ACCOUNT_ID] = encryptSecret(currentB64);
+      saveSecretMap(secrets);
+    }
+  } catch (err) {
+    log.warn(`antigravity default credential snapshot failed: ${(err as Error).message}`);
+  }
+}
+
+/** Restore the snapshotted `default` Windows Credential Manager entry when
+ *  switching back to `default`. */
+async function restoreDefaultWindowsCredential(): Promise<void> {
+  if (process.platform !== "win32") return;
+  const secrets = loadSecretMap();
+  const enc = secrets[DEFAULT_ANTIGRAVITY_ACCOUNT_ID];
+  const credB64 = enc ? decryptSecret(enc) : null;
+  if (credB64) {
+    await writeAntigravityWindowsCredentialBase64(credB64);
+  }
+}
+
 /** Switch the active Antigravity account. For saved Google OAuth snapshots,
  *  writes the captured credential back to Windows Credential Manager. */
 export async function selectAntigravityAccount(
   accountId: string,
 ): Promise<{ ok: boolean; activeAccountId: string; error?: string }> {
+  const prevActiveId = getActiveAntigravityAccountId();
+
   if (accountId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+    if (prevActiveId !== DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+      try {
+        await restoreDefaultWindowsCredential();
+      } catch (err) {
+        return {
+          ok: false,
+          activeAccountId: prevActiveId,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
     SettingRepo.set(ACTIVE_ACCOUNT_KEY, DEFAULT_ANTIGRAVITY_ACCOUNT_ID);
     bumpRevision();
     return { ok: true, activeAccountId: DEFAULT_ANTIGRAVITY_ACCOUNT_ID };
@@ -174,7 +220,7 @@ export async function selectAntigravityAccount(
 
   const target = loadStoredAccounts().find((a) => a.id === accountId);
   if (!target) {
-    return { ok: false, activeAccountId: getActiveAntigravityAccountId(), error: "账号不存在" };
+    return { ok: false, activeAccountId: prevActiveId, error: "账号不存在" };
   }
 
   if (target.method === "oauth-personal") {
@@ -184,16 +230,17 @@ export async function selectAntigravityAccount(
     if (!credB64) {
       return {
         ok: false,
-        activeAccountId: getActiveAntigravityAccountId(),
+        activeAccountId: prevActiveId,
         error: "无法读取该 Google 账号的已保存凭据，请删除后重新捕获",
       };
     }
+    await snapshotDefaultWindowsCredentialIfNeeded(secrets, prevActiveId);
     try {
       await writeAntigravityWindowsCredentialBase64(credB64);
     } catch (err) {
       return {
         ok: false,
-        activeAccountId: getActiveAntigravityAccountId(),
+        activeAccountId: prevActiveId,
         error: err instanceof Error ? err.message : String(err),
       };
     }
@@ -333,6 +380,7 @@ export async function deleteAntigravityAccount(
   if (next.length === accounts.length) {
     return { ok: false, activeAccountId: getActiveAntigravityAccountId(), error: "账号不存在" };
   }
+  const wasActive = getActiveAntigravityAccountId() === accountId;
   saveStoredAccounts(next);
 
   const secrets = loadSecretMap();
@@ -343,7 +391,12 @@ export async function deleteAntigravityAccount(
 
   await rm(getIsolatedGeminiDir(accountId), { recursive: true, force: true }).catch(() => {});
 
-  if (getActiveAntigravityAccountId() === accountId) {
+  if (wasActive) {
+    try {
+      await restoreDefaultWindowsCredential();
+    } catch (err) {
+      log.warn(`antigravity default credential restore failed after delete: ${(err as Error).message}`);
+    }
     SettingRepo.set(ACTIVE_ACCOUNT_KEY, DEFAULT_ANTIGRAVITY_ACCOUNT_ID);
     bumpRevision();
   }

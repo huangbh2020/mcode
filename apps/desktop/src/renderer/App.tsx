@@ -7,11 +7,6 @@ import { getSessionDragPayload, isSessionDrag } from "@renderer/lib/sessionDrag.
 import { ThreePaneLayout } from "./components/layout/ThreePaneLayout.js";
 import { Divider } from "./components/layout/Divider.js";
 import { Titlebar } from "./components/layout/Titlebar.js";
-import {
-  FloatingSessionCapsule,
-  FloatingSessionHeader,
-  type FloatingPanelRect,
-} from "./components/layout/FloatingSessionCapsule.js";
 import { EditorPlacementMenu } from "./components/layout/EditorPlacementMenu.js";
 import { CenterFileSubbar } from "./components/layout/UnifiedTabsBar.js";
 import { LeftBar } from "./components/layout/LeftBar.js";
@@ -405,96 +400,9 @@ export function App() {
   // drag delta can be converted into percentage points of that width (the
   // sidebar share is percentage-based so the 3:7 split scales on resize).
   const rootRef = useRef<HTMLDivElement>(null);
-  const workspaceRowRef = useRef<HTMLDivElement>(null);
   const leftAsideRef = useRef<HTMLElement>(null);
-  const floatingPanelRef = useRef<HTMLDivElement>(null);
   const [alignedCenterStartPx, setAlignedCenterStartPx] = useState<number | null>(null);
-  const [capsuleExpanded, setCapsuleExpanded] = useState(false);
-  const [floatingPanelRect, setFloatingPanelRect] = useState<FloatingPanelRect | null>(null);
 
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
-  const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const activeFile = useSessionStore((s) =>
-    activeProjectId ? s.ideActiveFileByProject[activeProjectId] ?? null : null,
-  );
-  const planTabActive = useSessionStore((s) =>
-    activeSessionId ? s.planTabActiveBySession[activeSessionId] ?? false : false,
-  );
-  const centerTabFocus = useSessionStore((s) => s.centerTabFocus);
-  const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
-  const openTabs = useSessionStore((s) => s.openTabs);
-  const splitGroupsBySession = useSessionStore((s) => s.splitGroupsBySession);
-  const floatingSessionAttention = useSessionStore((s) => {
-    const sid = s.activeSessionId;
-    if (!sid) return false;
-    return (
-      s.pendingApprovals.some((a) => a.sessionId === sid) ||
-      !!s.pendingQuestionBySession[sid] ||
-      !!s.pendingPlanApprovalBySession[sid]
-    );
-  });
-
-  const editorVisibleInCenter =
-    !widePanelOpen &&
-    tabsFilePreviewPlacement !== "center-split" &&
-    centerTabFocus === "editor" &&
-    ((!!activeFile && tabsFilePreviewPlacement !== "sidebar") || planTabActive);
-
-  const activeRootTabId = (() => {
-    const a = activeSessionId;
-    if (a && openTabs.includes(a)) return a;
-    if (a) {
-      for (const [root, members] of Object.entries(splitGroupsBySession)) {
-        if (members.includes(a)) return root;
-      }
-    }
-    return null;
-  })();
-  const isCenterSplitGrid =
-    !!activeRootTabId &&
-    (splitGroupsBySession[activeRootTabId]?.length ?? 0) >= 2 &&
-    !editorVisibleInCenter;
-
-  const browserOwnsWorkspace =
-    browserPanelOpen || (rightPanelMaximized && effectiveRightTab === "browser");
-
-  const capsuleVisible =
-    !!activeSessionId &&
-    !browserOwnsWorkspace &&
-    (editorVisibleInCenter || rightPanelMaximized || settingsOpen || schedPageOpen);
-
-  useEffect(() => {
-    if (!capsuleVisible) {
-      setCapsuleExpanded(false);
-    }
-  }, [capsuleVisible]);
-
-  const toggleCapsuleExpanded = useCallback(() => {
-    setCapsuleExpanded((v) => !v);
-  }, []);
-
-  const returnFromFloatingToChat = useCallback(() => {
-    setCapsuleExpanded(false);
-    if (settingsOpen) setSettingsOpen(false);
-    if (schedPageOpen) setSchedPageOpen(false);
-    const st = useSessionStore.getState();
-    if (st.browserPanelOpen) st.setBrowserPanelOpen(false);
-    if (st.rightPanelMaximized) st.setRightPanelMaximized(false);
-    if (activeSessionId) {
-      st.setPlanTabActive(activeSessionId, false);
-    }
-    st.setCenterTabFocus("chat");
-  }, [activeSessionId, settingsOpen, schedPageOpen, setSettingsOpen, setSchedPageOpen]);
-
-  const inPlaceFloatingAvailable =
-    !rightPanelMaximized &&
-    !isCenterSplitGrid &&
-    !!activeSessionId &&
-    openTabs.includes(activeSessionId);
-  const inPlaceFloatingActive =
-    capsuleVisible && capsuleExpanded && inPlaceFloatingAvailable;
-  const fallbackFloatingActive =
-    capsuleVisible && capsuleExpanded && !inPlaceFloatingAvailable;
   const shouldAlignTitlebarLeft =
     leftOpen &&
     !settingsOpen &&
@@ -636,7 +544,7 @@ export function App() {
         onToggleRight={() => setRightOpen(!rightOpen)}
       />
       {/* 下方三栏主工作区行（左栏 + 中栏 + 右栏），设置/定时任务覆盖层铺满此行。 */}
-      <div ref={workspaceRowRef} className="relative flex min-h-0 flex-1 gap-[3px] bg-surface-muted">
+      <div className="relative flex min-h-0 flex-1 gap-[3px] bg-surface-muted">
         <aside
           ref={leftAsideRef}
           onMouseEnter={leftPeekOpen ? cancelLeftPeekClose : undefined}
@@ -676,27 +584,10 @@ export function App() {
         )}
         <ThreePaneLayout
           left={null}
-          center={
-            <CenterPane
-              wide={widePanelOpen}
-              floatingPip={
-                inPlaceFloatingActive
-                  ? {
-                      active: true,
-                      attention: floatingSessionAttention,
-                      rect: floatingPanelRect,
-                      panelRef: floatingPanelRef,
-                      onReturnToChat: returnFromFloatingToChat,
-                      onClose: () => setCapsuleExpanded(false),
-                    }
-                  : undefined
-              }
-            />
-          }
+          center={<CenterPane wide={widePanelOpen} />}
           right={<RightPanel />}
           leftOpen={false}
           centerChromeless
-          centerElevated={inPlaceFloatingActive}
           attachToTitlebar={false}
           flushTopLeft={false}
           flushLeftEdge={false}
@@ -767,34 +658,6 @@ export function App() {
               </Suspense>
             </div>
           )}
-          {/* 右栏最大化或分屏网格下展开全局悬浮会话面板时的兜底容器 */}
-          {fallbackFloatingActive && activeSessionId && floatingPanelRect && (
-            <div
-              ref={floatingPanelRef}
-              style={floatingPanelRect}
-              data-attention={floatingSessionAttention ? "1" : undefined}
-              className="floating-session-panel fixed z-[41] flex flex-col overflow-hidden rounded-xl border bg-surface"
-            >
-              <FloatingSessionHeader
-                sessionId={activeSessionId}
-                onReturnToChat={returnFromFloatingToChat}
-                onClose={() => setCapsuleExpanded(false)}
-              />
-              <div className="relative min-h-0 flex-1">
-                <SessionSurface sessionId={activeSessionId} isActive />
-              </div>
-            </div>
-          )}
-          {/* 全局工作区悬浮会话胶囊（当主对话被文件/右栏最大化/设置页/定时任务页遮挡时浮现，可跨三栏拖拽） */}
-          <FloatingSessionCapsule
-            containerRef={workspaceRowRef}
-            panelRef={floatingPanelRef}
-            visible={capsuleVisible}
-            expanded={capsuleExpanded}
-            onToggleExpanded={toggleCapsuleExpanded}
-            onReturnToChat={returnFromFloatingToChat}
-            onPanelRectChange={setFloatingPanelRect}
-          />
       </div>
       {/* Global bottom-right corner: update notification card + runtime
           reminder card + toast stack share one fixed column so they stack
@@ -877,23 +740,8 @@ function CornerOverlayColumn({ children }: { children: ReactNode }) {
  *  (the plan opens as the WidePlanDialog overlay instead). Toggling wide is
  *  a relayout, never a remount — the chat panes (Tiptap composers, scroll,
  *  drafts) and everything else below this point survive the toggle. */
-interface FloatingPipBridge {
-  active: boolean;
-  attention?: boolean;
-  rect: FloatingPanelRect | null;
-  panelRef: React.RefObject<HTMLDivElement | null>;
-  onReturnToChat: () => void;
-  onClose: () => void;
-}
-
-function CenterPane({
-  wide,
-  floatingPip,
-}: {
-  wide: boolean;
-  floatingPip?: FloatingPipBridge;
-}) {
-  return <UnifiedTabbedPane wide={wide} floatingPip={floatingPip} />;
+function CenterPane({ wide }: { wide: boolean }) {
+  return <UnifiedTabbedPane wide={wide} />;
 }
 
 /** Per-tab surface router: a kind="terminal" session renders the PTY pane
@@ -990,13 +838,7 @@ function SplitChatHeader({ sessionId }: { sessionId: string | null }) {
   );
 }
 
-function UnifiedTabbedPane({
-  wide,
-  floatingPip,
-}: {
-  wide: boolean;
-  floatingPip?: FloatingPipBridge;
-}) {
+function UnifiedTabbedPane({ wide }: { wide: boolean }) {
   // The active file is scoped to the active project - switching projects
   // swaps to that project's open files (or hides the editor if none).
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
@@ -1179,7 +1021,6 @@ function UnifiedTabbedPane({
           <div
             className={cn(
               "absolute inset-0",
-              floatingPip?.active && "pointer-events-none z-[41]",
               showSplitGrid && "hidden",
             )}
           >
@@ -1192,34 +1033,19 @@ function UnifiedTabbedPane({
               // container's keep-alive exists to avoid).
               if (showSplitGrid && sid === activeTabId) return null;
               const isCurrent = sid === activeSessionId;
-              const isFloatingPip =
-                isCurrent && !!floatingPip?.active && floatingPip.rect !== null;
-              const isNormalChat = isCurrent && !editorVisible && !showSplitGrid && !isFloatingPip;
-              const surfaceVisible = isNormalChat || isFloatingPip;
+              const isNormalChat = isCurrent && !editorVisible && !showSplitGrid;
               return (
                 <div
                   key={sid}
-                  ref={isFloatingPip ? floatingPip.panelRef : undefined}
-                  style={isFloatingPip && floatingPip.rect ? floatingPip.rect : undefined}
-                  data-attention={isFloatingPip && floatingPip.attention ? "1" : undefined}
                   className={cn(
-                    isFloatingPip
-                      ? "floating-session-panel pointer-events-auto fixed z-[41] flex flex-col overflow-hidden rounded-xl border bg-surface"
-                      : "absolute inset-0 flex flex-col",
-                    !surfaceVisible && "hidden",
+                    "absolute inset-0 flex flex-col",
+                    !isNormalChat && "hidden",
                   )}
                 >
-                  {isFloatingPip && (
-                    <FloatingSessionHeader
-                      sessionId={sid}
-                      onReturnToChat={floatingPip.onReturnToChat}
-                      onClose={floatingPip.onClose}
-                    />
-                  )}
                   <div key="surface-host" className="relative min-h-0 flex-1">
                     <SessionSurface
                       sessionId={sid}
-                      isActive={surfaceVisible}
+                      isActive={isNormalChat}
                       // The composer is dropped for BACKGROUND tabs only — not
                       // for the focused tab whose file editor is showing (that
                       // pane is still the user's current thread; unloading its

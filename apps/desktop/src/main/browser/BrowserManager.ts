@@ -69,7 +69,7 @@ import { getMainWindow, sendToRenderer } from "@main/window.js";
 import { getOsPrefersDark, getThemePreference } from "@main/lib/theme.js";
 import { log } from "@main/lib/logger.js";
 import { SettingRepo } from "@main/store/repositories.js";
-import { PICKER_INJECT_SCRIPT, PICKER_REMOVE_SCRIPT } from "./pickerScript.js";
+import { buildPickerInjectScript, PICKER_REMOVE_SCRIPT } from "./pickerScript.js";
 import { SNAPSHOT_SCRIPT, buildClickScript, buildCheckFileInputScript, buildElementCenterScript, buildTypeScript, buildEvaluateAsyncScript, buildScrollScript, buildWaitScript, buildSelectScript, buildFindScript } from "./snapshotScript.js";
 import { AddressHistory } from "./addressHistory.js";
 
@@ -1339,12 +1339,16 @@ class BrowserManagerImpl {
   }
 
   /** Inject or remove the DOM element picker from the page's main world. */
-  async setPickMode(id: string, enabled: boolean): Promise<BrowserOpResult> {
+  async setPickMode(
+    id: string,
+    enabled: boolean,
+    locale: "zh" | "en" = "zh",
+  ): Promise<BrowserOpResult> {
     const live = this.get(id);
     if (!live) return { ok: false, error: "浏览器不存在或已关闭" };
     if (enabled === live.pickMode) return { ok: true }; // idempotent
     try {
-      const script = enabled ? PICKER_INJECT_SCRIPT : PICKER_REMOVE_SCRIPT;
+      const script = enabled ? buildPickerInjectScript(locale) : PICKER_REMOVE_SCRIPT;
       await live.view.webContents.executeJavaScript(script, true);
       live.pickMode = enabled;
       return { ok: true };
@@ -1353,6 +1357,41 @@ class BrowserManagerImpl {
       log.warn(`browser setPickMode failed: ${id} ${msg}`);
       // Pages that block script injection (e.g. CSP) leave the flag as-is.
       return { ok: false, error: `无法注入拾取脚本: ${msg}` };
+    }
+  }
+
+  /** Sync staged annotation pins (removals / edits / numbering) into the active picker. */
+  async syncPickPins(
+    id: string,
+    pins: Array<{ pickId: string; comment: string }>,
+  ): Promise<BrowserOpResult> {
+    const live = this.get(id);
+    if (!live || !live.pickMode) return { ok: true };
+    try {
+      const arg = JSON.stringify(pins);
+      await live.view.webContents.executeJavaScript(
+        `window.__mcodePickerSyncPins && window.__mcodePickerSyncPins(${arg});`,
+        true,
+      );
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /** Scroll a pinned element into view and open its in-page annotation popover. */
+  async focusPickPin(id: string, pickId: string): Promise<BrowserOpResult> {
+    const live = this.get(id);
+    if (!live || !live.pickMode) return { ok: false, error: "拾取模式未开启" };
+    try {
+      const arg = JSON.stringify(pickId);
+      await live.view.webContents.executeJavaScript(
+        `window.__mcodePickerFocusPin && window.__mcodePickerFocusPin(${arg});`,
+        true,
+      );
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   }
 

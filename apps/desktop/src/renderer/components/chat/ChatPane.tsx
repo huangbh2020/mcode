@@ -34,7 +34,7 @@ import {
 import { ConfirmDialog } from "@renderer/components/ui/confirm-dialog.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
 import { isElectron } from "@renderer/lib/platform.js";
-import { useSessionStore, resolveTurnModel, isSessionChatOnScreen, EMPTY_MESSAGES, EMPTY_TODOS, EMPTY_SUBAGENTS, EMPTY_CHAT_QUEUE, EMPTY_ELEMENT_QUEUE, EMPTY_ANNOTATION_QUEUE, EMPTY_PROMPT_QUEUE, EMPTY_BOOKMARKS, EMPTY_USAGE, EMPTY_BASH_TASKS, EMPTY_SERVICES, type Block, type ChatMessage, type TodoItem, type TurnMeta, type QueuedPrompt, type StreamRateSnapshot } from "@renderer/stores/sessionStore.js";
+import { useSessionStore, resolveTurnModel, isSessionChatOnScreen, EMPTY_MESSAGES, EMPTY_TODOS, EMPTY_SUBAGENTS, EMPTY_CHAT_QUEUE, EMPTY_ELEMENT_QUEUE, EMPTY_ANNOTATION_QUEUE, EMPTY_ELEMENT_ANNOTATION_QUEUE, EMPTY_PROMPT_QUEUE, EMPTY_BOOKMARKS, EMPTY_USAGE, EMPTY_BASH_TASKS, EMPTY_SERVICES, type Block, type ChatMessage, type TodoItem, type TurnMeta, type QueuedPrompt, type StreamRateSnapshot } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { api, isWebTransport } from "@renderer/lib/api.js";
 import { findNormalizedTextRange, highlightRange } from "@renderer/lib/textFind.js";
@@ -54,6 +54,7 @@ import {
   makeContentTag,
   makeFileTag,
   makeElementTag,
+  makeElementAnnotationsTag,
   makeAnnotationTag,
   shouldPromoteToTag,
   FILE_DRAG_MIME,
@@ -91,7 +92,7 @@ import { TagPopover } from "./TagPopover.js";
 import { FileMentionPicker, type FileMentionPickerMode } from "./FileMentionPicker.js";
 import { EmptyThreadWelcome } from "./EmptyThreadWelcome.js";
 import { SlashCommandPicker } from "./SlashCommandPicker.js";
-import { ActivityCluster, type ActivityClusterHandle } from "./ActivityCluster.js";
+import { ActivityCluster, ComposerSpeedBadge, type ActivityClusterHandle } from "./ActivityCluster.js";
 import { BackgroundTasksBar } from "./BackgroundTasksBar.js";
 import { QuickReplyBar } from "./QuickReplyBar.js";
 import { splitCursorPlaceholder } from "@renderer/lib/quickReplies.js";
@@ -3428,6 +3429,21 @@ function ChatPaneForSession({
     setTags((prev) => [...prev, ...batches.map((b) => makeAnnotationTag(b))]);
   }, [chatAnnotationQueue, drainChatAnnotationQueue, sessionId]);
 
+  const chatElementAnnotationQueue = useSessionStore((s) =>
+    sessionId
+      ? s.chatElementAnnotationQueueBySession[sessionId] ?? EMPTY_ELEMENT_ANNOTATION_QUEUE
+      : EMPTY_ELEMENT_ANNOTATION_QUEUE,
+  );
+  const drainChatElementAnnotationQueue = useSessionStore(
+    (s) => s.drainChatElementAnnotationQueue,
+  );
+  useEffect(() => {
+    if (chatElementAnnotationQueue.length === 0) return;
+    const batches = drainChatElementAnnotationQueue(sessionId);
+    if (batches.length === 0) return;
+    setTags((prev) => [...prev, ...batches.map((b) => makeElementAnnotationsTag(b))]);
+  }, [chatElementAnnotationQueue, drainChatElementAnnotationQueue, sessionId]);
+
   /** Mention picker confirm: drop the @token, add a file tag, refocus. With
    *  the inline-mention setting on (issue #22 follow-up), the token is
    *  replaced by an ATOMIC file pill (`@<basename>`, hover = full path) that
@@ -5620,6 +5636,40 @@ function ChatPaneForSession({
           </button>
         </div>
       )}
+      {/* 右侧边缘悬浮活动卡片组（Desktop） */}
+      {!empty && isElectron && hasActivity && (
+        <ActivityCluster
+          subagents={subagents}
+          todos={todos}
+          planBlocks={planBlocks}
+          bookmarks={bookmarks}
+          bashTasks={bashTasks}
+          services={services}
+          onStopBashTask={(task) => void stopBashTask(sessionId, task.taskId)}
+          onStopService={(service) => void stopService(sessionId, service)}
+          onOpenService={(service) => openUrlInBrowser(`http://localhost:${service.port}`)}
+          sideChats={sideChats}
+          sideChatRunningIds={sideChatRunningIds}
+          onOpenSideChat={(sc) => {
+            const st = useSessionStore.getState();
+            if (st.activeSessionId !== sessionId) void st.openTab(sessionId);
+            st.openSideChatPanel();
+            void st.selectSideChat(sc.id);
+          }}
+          automations={automations}
+          onOpenSchedPanel={() => openSchedPanel(sessionId)}
+          onNewSched={() => setTaskScheduleEditorOpen(sessionId, true)}
+          waiting={!!pendingQuestion}
+          isBookmarkStale={(b) => !msgToRenderIndex.has(b.messageId)}
+          onPickBookmark={(b) => jumpToMessage(b.messageId, b.excerpt)}
+          onPickSubagent={(agent) => openSubagentTranscript(sessionId, agent.taskId)}
+          onRemoveBookmark={(b) => void removeBookmark(sessionId, b.id)}
+          onRenameBookmark={(b, title) => void renameBookmark(sessionId, b.id, title)}
+          onPickPlan={(p) => openPlanDrawer(sessionId, p)}
+          bookmarkNodeRef={bookmarkNodeRef}
+          handleRef={activityClusterHandle}
+        />
+      )}
       </div>
 
       {/* Empty-thread welcome stage — fills the upper space above the
@@ -5776,7 +5826,7 @@ function ChatPaneForSession({
             // Pending decision cards live in the pane above (never portaled),
             // so the column skips its top padding while one owns the input
             // area in single-pane mode — otherwise the card and the chips row would drift apart.
-            !empty && !(hasPendingPrompt && !composerPortalTarget) && (isElectron ? "pt-5" : "pt-1.5"),
+            !empty && !(hasPendingPrompt && !composerPortalTarget) && (isElectron ? "pt-3" : "pt-1.5"),
           )}
         >
           {/* Composer-top chips row — directory switcher (fresh LOCAL
@@ -5790,8 +5840,8 @@ function ChatPaneForSession({
             <SessionDirectoryChip sessionId={sessionId} />
             <WorktreeModeChip sessionId={sessionId} />
           </div>
-          {/* Composer-top activity tray (方案 B「部分拆开」) — 实时焦点 + 任务进度 + 资产收纳 */}
-          {!empty && (hasActivity || streamRate != null) && !hideComposer && !(hasPendingPrompt && !composerPortalTarget) && (
+          {/* Mobile/Web 端保留输入框上沿紧凑活动条；Desktop 端已移至右侧边缘悬浮 */}
+          {!empty && !isElectron && (hasActivity || streamRate != null) && !hideComposer && !(hasPendingPrompt && !composerPortalTarget) && (
             <ActivityCluster
               subagents={subagents}
               todos={todos}
@@ -5825,8 +5875,12 @@ function ChatPaneForSession({
               handleRef={activityClusterHandle}
             />
           )}
-          <div
-            ref={composerCardRef}
+          <div className="relative">
+            {!empty && isElectron && !hideComposer && !(hasPendingPrompt && !composerPortalTarget) && (
+              <ComposerSpeedBadge streamRate={streamRate} />
+            )}
+            <div
+              ref={composerCardRef}
             // composer-card: hooks for the 方案 B polish layers in styles.css —
             // an accent hairline that lights up on focus-within. (The old
             // data-busy top-edge sweep bar is gone — 2026-11-17: running state
@@ -6295,6 +6349,7 @@ function ChatPaneForSession({
                   </button>
                 )}
               </div>
+            </div>
             </div>
           </div>
           {sessionProviderId === "antigravity-acp" &&

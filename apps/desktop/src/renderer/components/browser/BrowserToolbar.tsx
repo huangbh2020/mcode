@@ -25,6 +25,7 @@ import {
   IconCheck,
   IconSearch,
   IconCode,
+  IconFileCode,
   IconZoomIn,
   IconZoomOut,
   IconAlertCircle,
@@ -61,6 +62,7 @@ export interface BrowserToolbarProps {
   onOpenDevTools: () => void;
   onOpenFind: () => void;
   onOpenExternal: () => void;
+  onOpenSource?: () => void;
   onReopenClosedTab: () => void;
   onClose: () => void;
   onSwitchMode: () => void;
@@ -321,6 +323,7 @@ export function BrowserToolbar({
   onOpenDevTools,
   onOpenFind,
   onOpenExternal,
+  onOpenSource,
   onReopenClosedTab,
   onClose,
   onSwitchMode,
@@ -845,6 +848,16 @@ export function BrowserToolbar({
                   onOpenDevTools();
                 }}
               />
+              {onOpenSource && (
+                <MenuActionRow
+                  icon={<IconFileCode size={14} />}
+                  label={t("browser.viewSource")}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenSource();
+                  }}
+                />
+              )}
               <MenuActionRow
                 icon={<IconExternalLink size={14} />}
                 label={t("browser.openInSystemBrowser")}

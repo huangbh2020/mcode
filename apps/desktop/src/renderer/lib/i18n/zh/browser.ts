@@ -42,10 +42,10 @@ export const zh = {
 
   /* ── panel ── */
   "browser.selectProjectFirst": "请先选择一个项目",
-  "browser.pickSidebarHint": "点击页面元素直接添加到输入框 · 按 Esc 退出",
-  "browser.pickOverlayHint": "点击页面元素以添加到输入框 · 按 Esc 退出",
+  "browser.pickSidebarHint": "点击页面元素就地填写修改意见，完成后点击「添加到聊天框」 · 按 Esc 退出",
+  "browser.pickOverlayHint": "点击页面元素就地填写修改意见，完成后点击「添加到聊天框」 · 按 Esc 退出",
   "browser.addedToInput": "已添加到输入框",
-  "browser.pickedToList": "已拾取到列表",
+  "browser.pickedToList": "已加入待批注列表",
 
   /* ── basic auth prompt ── */
   "browser.authTitle": "需要登录 — {host}",
@@ -69,11 +69,22 @@ export const zh = {
   "browser.collapse": "收起",
 
   /* ── picked elements bar ── */
-  "browser.pickedCount": "已拾取 {n} 个元素",
+  "browser.pickedCount": "已选 {n} 处元素",
+  "browser.annotatedCount": "{n} 条批注",
   "browser.clearPickedHint": "清空拾取列表",
   "browser.clear": "清空",
   "browser.add": "添加",
-  "browser.addAndReturn": "添加到输入框并返回主面板",
+  "browser.addToChat": "添加到聊天框",
+  "browser.addAndReturn": "添加到聊天框并返回工作台",
+  "browser.expandPickedList": "展开元素批注列表",
+  "browser.collapsePickedList": "收起元素批注列表",
+  "browser.editAnnotation": "编辑批注",
+  "browser.annotationPlaceholder": "输入对此元素的批注或修改要求（可选）…",
+  "browser.annotationEditHint": "Ctrl+Enter 完成 · 可继续点击页面选下一处",
+  "browser.annotationDone": "完成",
+  "browser.addAnnotationPrompt": "添加批注…",
+  "browser.noSessionToast": "请先打开或新建一个对话",
+  "browser.addedBatchToChat": "已将 {n} 处元素批注添加到聊天框",
 
   /* ── download bar ── */
   "browser.downloadBarLabel": "下载",
@@ -132,4 +143,6 @@ export const zh = {
   "browser.consoleSendToAi": "发送到对话排错",
   "browser.consoleSentToAi": "已添加报错到输入框",
   "browser.deviceScaleFit": "适配缩放 {pct}%",
+  "browser.viewSource": "查看源码",
+  "browser.viewSourceHint": "在编辑器中打开该本地文件源码",
 } as const;

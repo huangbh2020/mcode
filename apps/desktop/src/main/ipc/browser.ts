@@ -28,6 +28,8 @@ import {
   BrowserOpenExternalSchema,
   BrowserSetBoundsSchema,
   BrowserSetPickModeSchema,
+  BrowserSyncPickPinsSchema,
+  BrowserFocusPickPinSchema,
   BrowserShowSchema,
   BrowserHideSchema,
   BrowserSetSuppressedSchema,
@@ -196,7 +198,27 @@ export function registerBrowserHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.BROWSER_SET_PICK_MODE, async (_evt, raw) => {
     try {
       const input = BrowserSetPickModeSchema.parse(raw);
-      return await BrowserManager.setPickMode(input.browserId, input.enabled);
+      return await BrowserManager.setPickMode(input.browserId, input.enabled, input.locale);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false as const, error: msg };
+    }
+  });
+
+  ipcMain.handle(IPC.BROWSER_SYNC_PICK_PINS, async (_evt, raw) => {
+    try {
+      const input = BrowserSyncPickPinsSchema.parse(raw);
+      return await BrowserManager.syncPickPins(input.browserId, input.pins);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false as const, error: msg };
+    }
+  });
+
+  ipcMain.handle(IPC.BROWSER_FOCUS_PICK_PIN, async (_evt, raw) => {
+    try {
+      const input = BrowserFocusPickPinSchema.parse(raw);
+      return await BrowserManager.focusPickPin(input.browserId, input.pickId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { ok: false as const, error: msg };
