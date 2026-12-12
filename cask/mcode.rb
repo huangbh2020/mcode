@@ -37,7 +37,7 @@ cask "mcode" do
   end
 
   name "Mcode"
-  desc "Desktop GUI for the Claude Agent SDK (my Code)"
+  desc "Command Claude Code, Codex & Antigravity from one cockpit"
   homepage "https://github.com/huangbh2020/mcode"
 
   app "Mcode.app"

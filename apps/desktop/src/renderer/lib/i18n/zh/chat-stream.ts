@@ -379,6 +379,12 @@ export const zh = {
   "chatStream.welcome.title": "开始新的会话",
   "chatStream.welcome.withProject": "在「{name}」中开始新的会话",
   "chatStream.welcome.todayUsage": "今天对话 {turns} 轮 · 消耗 {tokens} token",
+  "chatStream.welcome.envReady": "已就绪",
+  "chatStream.welcome.envNeedUpgrade": "需升级 CLI",
+  "chatStream.welcome.envMissing": "待安装 CLI",
+  "chatStream.welcome.envAuto": "首次自动下载",
+  "chatStream.welcome.copyCmd": "复制安装命令",
+  "chatStream.welcome.copied": "已复制",
 
   // ── Mermaid 流程图渲染 ──
   "chatStream.mermaid.chart": "图表",

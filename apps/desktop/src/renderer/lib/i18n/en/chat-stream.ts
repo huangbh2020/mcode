@@ -374,6 +374,12 @@ export const en = {
   "chatStream.welcome.title": "Start a new chat",
   "chatStream.welcome.withProject": "Start a new chat in {name}",
   "chatStream.welcome.todayUsage": "{turns} turns today · {tokens} tokens used",
+  "chatStream.welcome.envReady": "Ready",
+  "chatStream.welcome.envNeedUpgrade": "Upgrade CLI",
+  "chatStream.welcome.envMissing": "Install CLI",
+  "chatStream.welcome.envAuto": "Auto-download",
+  "chatStream.welcome.copyCmd": "Copy install command",
+  "chatStream.welcome.copied": "Copied",
 
   // ── Mermaid 流程图渲染 ──
   "chatStream.mermaid.chart": "Chart",
