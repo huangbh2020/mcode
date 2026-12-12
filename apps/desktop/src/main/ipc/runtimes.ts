@@ -28,8 +28,10 @@ import {
   IPC,
   RuntimesCheckSchema,
   RuntimesClaudeCliSchema,
+  RuntimesCodexCliSchema,
   RuntimesInstallLocalSchema,
   RuntimesInstallSchema,
+  RuntimesPiCliSchema,
   RuntimesRemoveSchema,
   RuntimesRollbackSchema,
   type ClaudeCliStatus,
@@ -44,6 +46,12 @@ import {
   resolveClaudeExecutable,
 } from "@main/lib/claudeExecutable.js";
 import {
+  getPiCliStatus,
+} from "@main/lib/piExecutable.js";
+import {
+  getCodexCliStatus,
+} from "@main/lib/codexExecutable.js";
+import {
   checkRuntimeUpdates,
   installRuntime,
   installRuntimeFromLocalPath,
@@ -53,13 +61,16 @@ import {
 } from "@main/runtimes/runtimeInstaller.js";
 
 /** Agents Mcode no longer downloads: their sessions run the user's own CLI. */
-const UNMANAGED_AGENTS: ReadonlySet<RuntimeAgentId> = new Set(["claude"]);
+const UNMANAGED_AGENTS: ReadonlySet<RuntimeAgentId> = new Set(["claude", "pi", "codex"]);
 
-const UNMANAGED_ERROR =
-  "Claude 会话直接运行本机安装的 claude CLI,Mcode 不再单独下载 Claude 运行时 — 请到 设置 → Agent 的「终端会话类型」里安装或更新。";
+function unmanagedErrorFor(agent: RuntimeAgentId): string {
+  const label = agent === "pi" ? "Pi" : agent === "codex" ? "Codex" : "Claude";
+  const cli = agent === "pi" ? "pi" : agent === "codex" ? "codex" : "claude";
+  return `${label} 会话直接运行本机安装的 ${cli} CLI,Mcode 不再单独下载 ${label} 运行时 — 请到 设置 → Agent 的「终端会话类型」里安装或更新。`;
+}
 
 function unmanagedGuard(agent: RuntimeAgentId): { ok: false; error: string } | null {
-  return UNMANAGED_AGENTS.has(agent) ? { ok: false, error: UNMANAGED_ERROR } : null;
+  return UNMANAGED_AGENTS.has(agent) ? { ok: false, error: unmanagedErrorFor(agent) } : null;
 }
 
 function runningTurnGuard(): { ok: false; error: string } | null {
@@ -145,5 +156,15 @@ export function registerRuntimesHandlers(ipcMain: IpcMain): void {
       ...(tooOld ? { reason: "too-old" as const } : {}),
     };
     return status;
+  });
+
+  ipcMain.handle(IPC.RUNTIMES_PI_CLI, async (_evt, raw) => {
+    const { force } = RuntimesPiCliSchema.parse(raw ?? {});
+    return await getPiCliStatus(force ?? false);
+  });
+
+  ipcMain.handle(IPC.RUNTIMES_CODEX_CLI, async (_evt, raw) => {
+    const { force } = RuntimesCodexCliSchema.parse(raw ?? {});
+    return await getCodexCliStatus(force ?? false);
   });
 }

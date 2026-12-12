@@ -28,8 +28,9 @@
 import { randomUUID } from "node:crypto";
 import type { RuntimeEvent, TurnDoneReason, ContextUsageEvent } from "@contracts/runtime";
 import type { ProviderContext } from "@contracts/provider";
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type { PiAgentSessionEvent } from "./piRpcTypes.js";
 import type { FileSnapshot } from "@main/lib/fileSnapshot.js";
+import { extractBashResultText, type PiBashTracker } from "./piBashTracker.js";
 
 /**
  * Hook the provider installs so the adapter can ask for a token-usage snapshot
@@ -44,7 +45,10 @@ import type { FileSnapshot } from "@main/lib/fileSnapshot.js";
  * (e.g. right after compaction, when the SDK reports null tokens) skips the
  * emit cleanly.
  */
-export type PiTokenSnapshotProvider = () => ContextUsageEvent["snapshot"] | undefined;
+export type PiTokenSnapshotProvider = () =>
+  | Promise<ContextUsageEvent["snapshot"] | undefined>
+  | ContextUsageEvent["snapshot"]
+  | undefined;
 
 export class PiMessageAdapter {
   /** Per-contentIndex message id — mirrors how Claude's SdkMessageAdapter maps
@@ -94,23 +98,29 @@ export class PiMessageAdapter {
   /** contentIndex of the most recent text_delta — the fallback index used
    *  when flushing held-back text at message_end. */
   private lastTextContentIndex = 0;
+  private settlePromise: Promise<void> | null = null;
+  private resolveSettled?: (aborted: boolean) => void;
+  private readonly settledSignal: Promise<boolean>;
 
   constructor(
     private readonly ctx: ProviderContext,
     private readonly sessionId: string,
-    /** Provides a token-usage snapshot at turn end. See
-     *  {@link PiTokenSnapshotProvider} — installed by PiAgentSdkProvider, which
-     *  is the layer that owns the `session` (the adapter only sees events). */
     private readonly provideTokenSnapshot: PiTokenSnapshotProvider = () => undefined,
-    /** Per-session file snapshot backing the "本轮修改" card + 撤销本轮 (rewind).
-     *  Shared with the Claude provider via the snapshot registry — the
-     *  extension's `tool_call` handler records pre-turn content (recordPre),
-     *  and {@link flushFinal} freezes it into a `turn.files` event at turn end. */
     private readonly snapshots: FileSnapshot,
-  ) {}
+    private readonly bashTracker?: PiBashTracker,
+  ) {
+    this.settledSignal = new Promise<boolean>((resolve) => {
+      this.resolveSettled = resolve;
+    });
+  }
+
+  /** Resolves with `aborted` once `agent_settled` has finished snapshot + turn.done + flushFinal. */
+  waitForSettled(): Promise<boolean> {
+    return this.settledSignal;
+  }
 
   /** Dispatch a single Pi agent-session event into RuntimeEvents. */
-  dispatch(event: AgentSessionEvent): void {
+  dispatch(event: PiAgentSessionEvent): void {
     switch (event.type) {
       case "message_update":
         this.handleMessageUpdate(event);
@@ -136,24 +146,42 @@ export class PiMessageAdapter {
         this.skipLfAfterThinkClose = false;
         break;
       case "tool_execution_start": {
-        // Attach the tool to the message that narrated it (snapshot at
-        // toolcall_start). Without this the store's open-turn heuristic would
-        // append every tool to the turn's first message, flattening the
-        // interleaved "text → tool → text → tool" timeline into one pile.
         const targetMessageId = this.pendingToolTargetId;
         this.pendingToolTargetId = null;
+        if (event.toolName === "bash") {
+          const cmd =
+            event.args && typeof event.args === "object"
+              ? String((event.args as { command?: unknown }).command ?? "")
+              : "";
+          this.bashTracker?.onRpcBashStart(event.toolCallId, cmd);
+        }
         this.emit({
           type: "tool.use",
           sessionId: this.sessionId,
           toolCallId: event.toolCallId,
           toolName: event.toolName,
           input: event.args,
-          requiresApproval: false, // Pi has no canUseTool interception; tools run directly
+          requiresApproval: false,
           ...(targetMessageId ? { messageId: targetMessageId } : {}),
         });
         break;
       }
+      case "tool_execution_update":
+        if (event.toolName === "bash") {
+          this.bashTracker?.onRpcBashUpdate(
+            event.toolCallId,
+            extractBashResultText(event.partialResult),
+          );
+        }
+        break;
       case "tool_execution_end":
+        if (event.toolName === "bash") {
+          this.bashTracker?.onRpcBashEnd(
+            event.toolCallId,
+            event.isError,
+            extractBashResultText(event.result),
+          );
+        }
         this.emit({
           type: "tool.result",
           sessionId: this.sessionId,
@@ -164,6 +192,14 @@ export class PiMessageAdapter {
         break;
       case "agent_end":
         this.handleAgentEnd(event);
+        break;
+      case "agent_settled":
+        this.handleAgentSettled(Boolean(event.aborted));
+        break;
+      case "extension_error":
+        this.ctx.log.warn(
+          `pi extension error (${event.extensionPath ?? "unknown"} / ${event.event ?? "?"}): ${event.error ?? ""}`,
+        );
         break;
       case "auto_retry_start":
         // Informational: the model hit a retryable transient error
@@ -249,10 +285,7 @@ export class PiMessageAdapter {
    *  append this turn's usage-history record (it reads lastContextSnapshot at
    *  turn.done). Skipping the emit when the snapshot is undefined (e.g. right
    *  after compaction) is fine — the runtime just won't have a usage record. */
-  private handleAgentEnd(event: Extract<AgentSessionEvent, { type: "agent_end" }>): void {
-    // willRetry:true = an intermediate event; the SDK is about to retry. Do
-    // NOT end the turn — the loading spinner must stay on until the terminal
-    // agent_end (willRetry:false) arrives.
+  private handleAgentEnd(event: Extract<PiAgentSessionEvent, { type: "agent_end" }>): void {
     if (event.willRetry) return;
 
     const terminalError = this.terminalErrorFromMessages(event.messages);
@@ -265,13 +298,23 @@ export class PiMessageAdapter {
         code: "PI_MODEL_ERROR",
       });
     }
+  }
 
-    this.emitTurnEndSnapshot();
-    this.emit({
-      type: "turn.done",
-      sessionId: this.sessionId,
-      reason: this.pickDoneReason(),
-    });
+  private handleAgentSettled(aborted: boolean): void {
+    if (this.settlePromise) return;
+    this.settlePromise = (async () => {
+      try {
+        await this.emitTurnEndSnapshot();
+        this.emit({
+          type: "turn.done",
+          sessionId: this.sessionId,
+          reason: aborted ? "interrupted" : this.pickDoneReason(),
+        });
+        await this.flushFinal();
+      } finally {
+        this.resolveSettled?.(aborted);
+      }
+    })();
   }
 
   /** Extract the terminal model error (if any) from an agent_end's `messages`.
@@ -307,7 +350,7 @@ export class PiMessageAdapter {
   }
 
   private handleMessageUpdate(
-    event: Extract<AgentSessionEvent, { type: "message_update" }>,
+    event: Extract<PiAgentSessionEvent, { type: "message_update" }>,
   ): void {
     const sub = event.assistantMessageEvent;
     if (!sub) return;
@@ -490,14 +533,11 @@ export class PiMessageAdapter {
    *  `turn.done`. A no-op when the provider returns `undefined` (no snapshot
    *  yet — e.g. right after compaction), so a missing snapshot never blocks
    *  turn completion. */
-  private emitTurnEndSnapshot(): void {
+  private async emitTurnEndSnapshot(): Promise<void> {
     let snapshot;
     try {
-      snapshot = this.provideTokenSnapshot();
+      snapshot = await this.provideTokenSnapshot();
     } catch (err) {
-      // The provider's session-reading callback should never throw into the
-      // event stream, but a defensive guard keeps a stats-read failure from
-      // also dropping turn.done.
       this.ctx.log.warn(
         `pi: token snapshot provider threw: ${(err as Error).message}`,
       );

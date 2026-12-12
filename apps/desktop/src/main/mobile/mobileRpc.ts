@@ -60,8 +60,12 @@ import {
   GetManySettingsSchema,
   OpenCodeListModelsSchema,
   RuntimesClaudeCliSchema,
+  RuntimesCodexCliSchema,
+  RuntimesPiCliSchema,
   type AntigravityCliStatus,
   type ClaudeCliStatus,
+  type CodexCliStatus,
+  type PiCliStatus,
 } from "@contracts/ipc";
 import type {
   SaveMessagesInput,
@@ -116,6 +120,8 @@ import {
   probeClaudeCliVersion,
   resolveClaudeExecutable,
 } from "@main/lib/claudeExecutable.js";
+import { getPiCliStatus } from "@main/lib/piExecutable.js";
+import { getCodexCliStatus } from "@main/lib/codexExecutable.js";
 import { listSkillsForProject, readSkillForProject } from "@main/ipc/skills.js";
 import { readFileGuarded, readBinaryGuarded, listDirGuarded, searchFilesGuarded } from "@main/ipc/files.js";
 
@@ -329,6 +335,16 @@ const HANDLERS: Record<string, RpcHandler> = {
       usable: !tooOld,
       ...(tooOld ? { reason: "too-old" as const } : {}),
     };
+  },
+
+  "runtimes:piCli": async (raw): Promise<PiCliStatus> => {
+    const { force } = RuntimesPiCliSchema.parse(raw ?? {});
+    return await getPiCliStatus(force ?? false);
+  },
+
+  "runtimes:codexCli": async (raw): Promise<CodexCliStatus> => {
+    const { force } = RuntimesCodexCliSchema.parse(raw ?? {});
+    return await getCodexCliStatus(force ?? false);
   },
 
   "skills:list": (raw) => {

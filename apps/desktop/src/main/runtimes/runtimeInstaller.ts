@@ -81,7 +81,6 @@ import { sendToRenderer } from "@main/window.js";
 import { log } from "@main/lib/logger.js";
 import { compareVersions, getManagedRuntimeRoot, listManagedVersions } from "./managedRuntimeRoots.js";
 import { codexVendorTriple, findCodexBinaryInPackage } from "@main/providers/codex-sdk/codexBinaryResolve.js";
-import { polyfillWorkerThreads } from "@main/providers/pi-sdk/piSdkLoader.js";
 import { classifyVersion, loadCompatList } from "./runtimeCompat.js";
 import {
   installedManagedPayload,
@@ -469,12 +468,23 @@ function gateClaudeWrapperPairing(stagingDir: string, targetVersion: string): vo
  *  Uses the staging path directly; ESM imports can't be unloaded, but the
  *  module cache holding a staging-path entry after a failed install is
  *  harmless (staging is deleted; nothing references it again). */
+function polyfillWorkerThreadsForGate(): void {
+  try {
+    const wt = require("node:worker_threads") as { markAsUncloneable?: unknown };
+    if (typeof wt.markAsUncloneable !== "function") {
+      wt.markAsUncloneable = function markAsUncloneable() {};
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 async function gateProbePiEntry(stagingDir: string): Promise<void> {
   const pkgJsonPath = payloadEntryPath("pi", stagingDir);
   if (!pkgJsonPath || !existsSync(pkgJsonPath)) {
     throw new Error("pi package.json missing from the extracted payload");
   }
-  polyfillWorkerThreads();
+  polyfillWorkerThreadsForGate();
   const pkgDir = dirname(pkgJsonPath);
   const mod = (await import(pathToFileURL(join(pkgDir, "dist", "index.js")).href)) as Record<
     string,

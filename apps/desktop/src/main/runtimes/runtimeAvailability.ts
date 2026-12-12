@@ -20,19 +20,14 @@
  * Pure node — no electron import (shares modules with the headless codex
  * smoke chain).
  */
-import { existsSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { RuntimeAgentId } from "@contracts/ipc";
 import {
   getManagedRuntimeRoot,
   listManagedVersions,
 } from "./managedRuntimeRoots.js";
-import {
-  findCodexBinaryInPackage,
-  resolveBundledCodexBinaryPath,
-} from "@main/providers/codex-sdk/codexBinaryResolve.js";
+import { findCodexBinaryInPackage } from "@main/providers/codex-sdk/codexBinaryResolve.js";
 
 export type RuntimeSource = "managed" | "dev" | "bundled";
 
@@ -44,24 +39,6 @@ export interface RuntimeAvailability {
   version: string | null;
   /** Absolute path of the payload entry (binary / package.json). */
   path: string;
-}
-
-/** Map an asar-internal path to its on-disk unpacked counterpart. */
-function toUnpackedPath(p: string): string {
-  return p.includes("app.asar") ? p.replace("app.asar", "app.asar.unpacked") : p;
-}
-
-function classifyFallbackPath(path: string): RuntimeSource {
-  return path.includes("app.asar") ? "bundled" : "dev";
-}
-
-function readPkgVersion(pkgJsonPath: string): string | null {
-  try {
-    const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as { version?: string };
-    return typeof pkg.version === "string" ? pkg.version : null;
-  } catch {
-    return null;
-  }
 }
 
 /** Payload entry of an extracted/copied package dir — what a good runtime
@@ -92,59 +69,18 @@ export function installedManagedPayload(
   return null;
 }
 
-/* ── fallback probes (dev node_modules / legacy bundled) ── */
-
-function probeCodexFallback(): RuntimeAvailability | null {
-  const binary = resolveBundledCodexBinaryPath();
-  if (!binary) return null;
-  // Version: the wrapper package's package.json (dev checkout only — in a
-  // legacy bundled build it sits inside the asar, readable either way).
-  let version: string | null = null;
-  try {
-    const req = createRequire(import.meta.url);
-    version = readPkgVersion(req.resolve("@openai/codex/package.json"));
-  } catch {
-    // wrapper absent — leave version unknown
-  }
-  return { source: classifyFallbackPath(binary), version, path: binary };
-}
-
-function probePiFallback(): RuntimeAvailability | null {
-  try {
-    // pi is ESM-only (exports map has only "import" conditions), so
-    // require.resolve CAN'T see it — the error is ERR_PACKAGE_PATH_NOT_EXPORTED
-    // even when the package is right there. Use import.meta.resolve, which
-    // follows the same ESM conditions as the bare dynamic import in
-    // piSdkLoader: dev finds the devDependency, packaged builds (no package)
-    // throw → null.
-    const entryUrl = import.meta.resolve("@earendil-works/pi-coding-agent");
-    const entry = fileURLToPath(entryUrl);
-    // entry = <pkg>/dist/index.js → package root two levels up.
-    const pkgDir = dirname(dirname(entry));
-    return {
-      source: classifyFallbackPath(entry),
-      version: readPkgVersion(join(pkgDir, "package.json")),
-      path: join(pkgDir, "package.json"),
-    };
-  } catch {
-    return null;
-  }
-}
-
 /** Effective source for one agent: managed install first, then the fallback
  *  the resolvers would use. null = not available anywhere. */
 export function probeRuntimeAvailability(agent: RuntimeAgentId): RuntimeAvailability | null {
   const managed = installedManagedPayload(agent);
   if (managed) return { source: "managed", version: managed.version, path: managed.entry };
   switch (agent) {
-    // Not a managed runtime: Claude sessions run the user's own CLI
-    // (lib/claudeExecutable.ts). The managed-dir probe above still reports a
-    // copy an older Mcode left behind until the startup cleanup removes it.
+    // Not managed runtimes: Claude, Pi, and Codex sessions run the user's own CLIs.
+    // The managed-dir probe above still reports a copy an older Mcode left
+    // behind until the startup cleanup removes it.
     case "claude":
-      return null;
-    case "codex":
-      return probeCodexFallback();
     case "pi":
-      return probePiFallback();
+    case "codex":
+      return null;
   }
 }

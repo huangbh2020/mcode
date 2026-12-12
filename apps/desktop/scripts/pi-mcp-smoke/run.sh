@@ -33,7 +33,6 @@ if [[ -z "$ESBUILD" ]]; then ESBUILD="npx esbuild"; fi
   --alias:@main/store/db.js=./scripts/pi-mcp-smoke/stub-db.ts \
   --alias:@main/store/repositories.js=./scripts/pi-mcp-smoke/stub-repositories.ts \
   --alias:@main/providers/claude-sdk/customEnv.js=./scripts/pi-mcp-smoke/stub-customEnv.ts \
-  --external:@earendil-works/pi-coding-agent \
   --outfile="$OUT/smoke.mjs" --log-level=error
 
 # The bundled smoke resolves the fixture server via import.meta.url — put it

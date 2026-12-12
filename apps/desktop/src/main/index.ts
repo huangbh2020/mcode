@@ -27,7 +27,12 @@ import { is } from "@main/utils.js";
 import { preloadClaudeCli } from "@main/providers/claude-sdk/claudeCliQuery.js";
 import { logStartup } from "@main/lib/startupTimer.js";
 import { log } from "@main/lib/logger.js";
-import { removeOrphanedClaudeRuntime, setManagedRuntimeRoot } from "@main/runtimes/managedRuntimeRoots.js";
+import {
+  removeOrphanedClaudeRuntime,
+  removeOrphanedCodexRuntime,
+  removeOrphanedPiRuntime,
+  setManagedRuntimeRoot,
+} from "@main/runtimes/managedRuntimeRoots.js";
 import { killDescendants } from "@main/lib/procTree.js";
 import { join, resolve } from "node:path";
 
@@ -65,6 +70,12 @@ setManagedRuntimeRoot(join(app.getPath("userData"), "runtimes"));
 // path — it only ever runs once per machine.
 void removeOrphanedClaudeRuntime().then((removed) => {
   if (removed) log.info("removed the orphaned managed claude runtime — Claude sessions run the user's own CLI");
+});
+void removeOrphanedPiRuntime().then((removed) => {
+  if (removed) log.info("removed the orphaned managed pi runtime — Pi sessions run the user's own CLI");
+});
+void removeOrphanedCodexRuntime().then((removed) => {
+  if (removed) log.info("removed the orphaned managed codex runtime — Codex sessions run the user's own CLI");
 });
 // Windows: AppUserModelId drives taskbar grouping + the AUMID the toast center
 // uses to attribute notifications. Harmless on macOS/Linux (ignored).

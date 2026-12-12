@@ -18,7 +18,8 @@ if [[ -z "$ESBUILD" ]]; then ESBUILD="npx esbuild"; fi
   --alias:@main/lib/logger.js=./scripts/opencode-provider-smoke/stub-logger.ts \
   --alias:@main/lib/mcpConfig.js=./scripts/opencode-provider-smoke/stub-mcp-config.ts \
   --alias:@main/lib/pathGuard.js=./scripts/opencode-provider-smoke/stub-path-guard.ts \
-  --alias:cross-spawn=./scripts/opencode-provider-smoke/stub-cross-spawn.ts \
+  --alias:@main/desktop/desktopService.js=./scripts/opencode-provider-smoke/stub-desktop-service.ts \
+  --alias:electron=./scripts/opencode-provider-smoke/stub-electron.ts \
   --outfile="$OUT/probe.mjs" --log-level=error
 
 node "$OUT/probe.mjs"

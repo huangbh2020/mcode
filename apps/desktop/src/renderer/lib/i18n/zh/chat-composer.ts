@@ -251,7 +251,7 @@ export const zh = {
   "chat.provider.locked": "该会话的 Agent 已固定,不可更改",
   "chat.provider.selectTitle": "选择会话使用的 Agent",
   "chat.provider.section": "选择 Agent",
-  "chat.provider.notInstalled": "运行时未安装",
+  "chat.provider.notInstalled": "CLI 未安装",
   "chat.provider.cliTooOld": "CLI 版本过低，请更新",
   "chat.provider.manage": "管理 Agent…",
 

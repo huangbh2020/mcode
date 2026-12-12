@@ -649,7 +649,7 @@ export const en = {
   // ── RuntimesPanel "Terminal session types" section (install/update/
   //    uninstall/enable for the user's own terminal CLIs) ──
   "settings.terminalCli.section": "Terminal session types",
-  "settings.terminalCli.sectionDesc": "Terminal sessions run YOUR locally installed CLIs (claude / pi / codex / Antigravity) in a PTY. Missing ones can be installed/updated here via npm; disabled types disappear from the new-terminal menu. Claude chat sessions run the same claude CLI — Mcode no longer downloads a Claude runtime of its own.",
+  "settings.terminalCli.sectionDesc": "Terminal sessions run YOUR locally installed CLIs (claude / pi / codex / Antigravity) in a PTY. Missing ones can be installed/updated here via npm; disabled types disappear from the new-terminal menu. Claude, Codex, and Pi chat sessions run these same local CLIs — updating the CLI updates the engine immediately without separate Mcode runtime downloads.",
   "settings.terminalCli.loading": "Detecting CLI installations…",
   "settings.terminalCli.checkNow": "Check for updates",
   "settings.terminalCli.checking": "Checking…",

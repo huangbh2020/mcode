@@ -28,6 +28,7 @@ import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import type { CodexModelOption, CodexProviderConfig, CodexProviderPublic } from "@contracts/codexModel";
 import { SettingRepo } from "@main/store/repositories.js";
+import type { CodexExecutable } from "@main/lib/codexExecutable.js";
 import { encrypt, decrypt } from "@main/lib/secretStore.js";
 import { log } from "@main/lib/logger.js";
 
@@ -298,21 +299,23 @@ async function materializeConfigToml(cwd?: string): Promise<void> {
  *  app-server start, i.e. every turn). */
 type CatalogEntry = Record<string, unknown> & { slug: string; priority?: number };
 
-/** `codex debug models` costs a full codex process start — cache per binary. */
-let catalogTemplateCache: { codexPath: string; entries: CatalogEntry[] } | null = null;
+/** `codex debug models` costs a full codex process start — cache per executable. */
+let catalogTemplateCache: { exeKey: string; entries: CatalogEntry[] } | null = null;
 /** Signature of the last catalog written, so per-turn materialization is a
  *  no-op unless the configured models actually changed. */
 let catalogCache: { signature: string; path: string } | null = null;
 
 /** Read codex's own catalog to clone entry templates from (see
  *  ensureModelCatalog). Best-effort: null when codex can't be queried. */
-async function readCatalogTemplate(codexPath: string): Promise<CatalogEntry[] | null> {
-  if (catalogTemplateCache?.codexPath === codexPath) return catalogTemplateCache.entries;
+async function readCatalogTemplate(codexExe: CodexExecutable): Promise<CatalogEntry[] | null> {
+  const exeKey = `${codexExe.command}|${codexExe.preArgs.join(" ")}`;
+  if (catalogTemplateCache?.exeKey === exeKey) return catalogTemplateCache.entries;
   try {
-    const { stdout } = await execFileAsync(codexPath, ["debug", "models"], {
-      env: { ...process.env, CODEX_HOME: codexHomePath() },
+    const { stdout } = await execFileAsync(codexExe.command, [...codexExe.preArgs, "debug", "models"], {
+      env: { ...process.env, ...codexExe.env, CODEX_HOME: codexHomePath() },
       maxBuffer: 64 * 1024 * 1024,
       windowsHide: true,
+      shell: codexExe.shell,
     });
     const parsed: unknown = JSON.parse(stdout);
     const raw = (parsed as { models?: unknown }).models;
@@ -323,7 +326,7 @@ async function readCatalogTemplate(codexPath: string): Promise<CatalogEntry[] | 
         )
       : [];
     if (entries.length === 0) return null;
-    catalogTemplateCache = { codexPath, entries };
+    catalogTemplateCache = { exeKey, entries };
     return entries;
   } catch (err) {
     log.warn(`codexModels: could not read codex's builtin model catalog: ${(err as Error).message}`);
@@ -449,10 +452,10 @@ export const CodexModelsStore = {
    *
    *  The file content depends only on the configured models — never on the
    *  session — and is written atomically, so it adds no shared-state race. */
-  async ensureModelCatalog(codexPath: string | null): Promise<string | null> {
+  async ensureModelCatalog(codexExe: CodexExecutable | null): Promise<string | null> {
     const targets = modelsWithContextWindow(readProviders());
     const file = codexModelCatalogPath();
-    if (targets.length === 0 || !codexPath) {
+    if (targets.length === 0 || !codexExe) {
       if (catalogCache) {
         catalogCache = null;
         await fs.rm(file, { force: true }).catch(() => {});
@@ -468,7 +471,7 @@ export const CodexModelsStore = {
         /* removed externally → rebuild below */
       }
     }
-    const entries = await readCatalogTemplate(codexPath);
+    const entries = await readCatalogTemplate(codexExe);
     if (!entries) return null;
     // Clone codex's own default entry (lowest priority = the model codex picks
     // when nothing is pinned) as the template: that keeps the entry

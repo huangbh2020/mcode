@@ -15,7 +15,7 @@ if [[ -z "$ESBUILD" ]]; then ESBUILD="npx esbuild"; fi
   --bundle --platform=node --format=esm \
   --tsconfig=tsconfig.json \
   --alias:@main/lib/logger.js=./scripts/opencode-provider-smoke/stub-logger.ts \
-  --alias:cross-spawn=./scripts/opencode-provider-smoke/stub-cross-spawn.ts \
+  --alias:electron=./scripts/opencode-provider-smoke/stub-electron.ts \
   --outfile="$OUT/probe.mjs" --log-level=error
 
 node "$OUT/probe.mjs"

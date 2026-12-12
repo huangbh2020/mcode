@@ -8,7 +8,7 @@
  * `opencode serve` child alive for the whole app (opencodeServerManager),
  * shares opencode's REAL data dir with the user's terminal CLI (official
  * login is the whole point — no third-party endpoint config exists here),
- * and talks HTTP/SSE via the official `@opencode-ai/sdk` (/v2 exports).
+ * and talks HTTP/SSE directly to the CLI server (via opencodeClient.ts).
  *
  *   - Sessions: created with `location.directory = cwd`; identity persists
  *     in opencode's own SQLite and rides Mcode's claudeSessionId slot (the
@@ -42,7 +42,7 @@ import type {
   ProviderReviseResult,
   TurnHandle,
 } from "@contracts/provider";
-import type { ModelRef } from "@opencode-ai/sdk/v2/types";
+import type { OpenCodeModelRef, OpenCodeSession } from "./opencodeProtocolTypes.js";
 import { ensureOpenCodeServer, onOpenCodeEvent } from "./opencodeServerManager.js";
 import { resolveOpenCodeCliPath } from "./opencodeBinaryResolve.js";
 import { collectOpenCodeMcpConfig } from "./opencodeMcp.js";
@@ -312,15 +312,10 @@ export class OpencodeProvider implements AgentProvider {
 
     /* ── 2. Session identity: resume the persisted id or create ── */
     let opencodeSessionId = req.resumeProviderSessionId ?? null;
-    let existingSession: Record<string, unknown> | null = null;
+    let existingSession: OpenCodeSession | null = null;
     if (opencodeSessionId) {
       try {
-        const getRes = await client.v2.session.get({ sessionID: opencodeSessionId });
-        const record = getRes as { data?: unknown };
-        existingSession = (record?.data && typeof record.data === "object" ? record.data : getRes) as Record<string, unknown>;
-        if (existingSession && typeof existingSession["data"] === "object") {
-          existingSession = existingSession["data"] as Record<string, unknown>;
-        }
+        existingSession = (await client.getSession(opencodeSessionId)) ?? null;
       } catch {
         ctx.log.warn(`opencode: session ${opencodeSessionId} not found, starting a new one`);
         opencodeSessionId = null;
@@ -329,15 +324,11 @@ export class OpencodeProvider implements AgentProvider {
     const modelRef = this.resolveModelRef(req);
     if (!opencodeSessionId) {
       try {
-        const created = await client.v2.session.create({
+        const created = await client.createSession({
           ...(modelRef ? { model: modelRef } : {}),
           location: { directory: req.cwd },
         });
-        // v2 wraps payloads in a {data: …} envelope (hey-api's `.data` is
-        // the envelope body — see unwrapV2Envelope in opencodeModels).
-        opencodeSessionId =
-          ((created as { data?: { data?: { id?: string }; id?: string } }).data?.data ??
-            (created as { data?: { id?: string } }).data)?.id ?? null;
+        opencodeSessionId = created?.id ?? null;
       } catch (err) {
         return failTurn(ctx, req.sessionId, "OPENCODE_SESSION_CREATE", `OpenCode 会话创建失败:${(err as Error).message}`);
       }
@@ -345,7 +336,7 @@ export class OpencodeProvider implements AgentProvider {
       // Session resumed, but model or variant might have changed in Mcode's composer!
       // Synchronize the new model selection to the OpenCode session so subsequent prompt turns
       // execute against the user's chosen model rather than remaining stuck on the initial one.
-      const cur = existingSession?.["model"] as ModelRef | undefined;
+      const cur = existingSession?.model;
       const modelChanged =
         !cur ||
         cur.id !== modelRef.id ||
@@ -357,13 +348,7 @@ export class OpencodeProvider implements AgentProvider {
           ctx.log.info(
             `opencode: switching session ${opencodeSessionId} model from ${cur?.providerID}/${cur?.id}@${cur?.variant ?? "default"} to ${modelRef.providerID}/${modelRef.id}@${modelRef.variant ?? "default"}`
           );
-          const switchRes = await server.fetch(`/api/session/${opencodeSessionId}/model`, {
-            method: "POST",
-            body: JSON.stringify({ model: modelRef }),
-          });
-          if (!switchRes.ok && switchRes.status !== 204) {
-            ctx.log.warn(`opencode: switchModel HTTP ${switchRes.status}: ${(await switchRes.text()).slice(0, 200)}`);
-          }
+          await client.switchSessionModel(opencodeSessionId, modelRef);
         } catch (err) {
           ctx.log.warn(`opencode: switchModel failed: ${(err as Error).message}`);
         }
@@ -426,10 +411,8 @@ export class OpencodeProvider implements AgentProvider {
        *  an earlier turn): verify via session.get's parentID, cache on hit. */
       resolveSessionOwner: async (askSessionId) => {
         try {
-          const res = await client.v2.session.get({ sessionID: askSessionId });
-          const record = (res as { data?: unknown })?.data ?? res;
-          const info = ((record as { data?: unknown })?.data ?? record) as Record<string, unknown> | undefined;
-          const parentID = typeof info?.["parentID"] === "string" ? (info["parentID"] as string) : undefined;
+          const info = await client.getSession(askSessionId);
+          const parentID = typeof info?.parentID === "string" ? info.parentID : undefined;
           const owner = sessionFamily.get(askSessionId);
           if (parentID) {
             const parentOwner = sessionFamily.get(parentID);
@@ -527,11 +510,7 @@ export class OpencodeProvider implements AgentProvider {
     let finished = false;
     const done = (async () => {
       try {
-        /* ── 4. Prompt (fire-and-admit; the event bus drives the turn).
-         *  RAW FETCH, not the SDK method: CLI 2.1.1 takes a FLAT body
-         *  ({text, files?…}) — SDK 1.19.3 still sends {prompt:{text}} which
-         *  the server rejects with 400 "Missing key at [\"text\"]" (verified
-         *  live; this was the original infinite-loading cause #2). */
+        /* ── 4. Prompt (fire-and-admit; the event bus drives the turn). ── */
         const promptBody: Record<string, unknown> = {
           text: req.prompt,
           ...(req.images?.length
@@ -543,13 +522,7 @@ export class OpencodeProvider implements AgentProvider {
               }
             : {}),
         };
-        const promptRes = await server.fetch(`/api/session/${opencodeSessionId}/prompt`, {
-          method: "POST",
-          body: JSON.stringify(promptBody),
-        });
-        if (!promptRes.ok && promptRes.status !== 204) {
-          throw new Error(`prompt ${promptRes.status}: ${(await promptRes.text()).slice(0, 200)}`);
-        }
+        await client.promptSession(opencodeSessionId, promptBody);
 
         const abortedPromise = new Promise<"interrupted">((resolve) => {
           if (ac.signal.aborted) resolve("interrupted");
@@ -559,7 +532,7 @@ export class OpencodeProvider implements AgentProvider {
 
         if (reason === "interrupted") {
           try {
-            await client.v2.session.interrupt({ sessionID: opencodeSessionId! });
+            await client.interruptSession(opencodeSessionId!);
           } catch {
             /* session may have completed concurrently */
           }
@@ -617,7 +590,7 @@ export class OpencodeProvider implements AgentProvider {
    *  ARE variant ids on Zen models; the renderer only offers variants the
    *  selected model declares, so a straight pass-through is safe — an
    *  off-list value (stale persisted slot) is dropped, never sent. */
-  private resolveModelRef(req: StartTurnRequest): ModelRef | null {
+  private resolveModelRef(req: StartTurnRequest): OpenCodeModelRef | null {
     const parsed = parseOpenCodeModelId(req.model);
     if (!parsed) return null;
     const variant =

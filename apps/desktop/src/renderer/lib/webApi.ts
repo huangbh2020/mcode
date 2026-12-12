@@ -906,6 +906,8 @@ const runtimes: Api["runtimes"] = {
   remove: () => webUnsupported("runtimes.remove"),
   rollback: () => webUnsupported("runtimes.rollback"),
   claudeCli: (input) => rpc("runtimes:claudeCli", input),
+  piCli: (input) => rpc("runtimes:piCli", input),
+  codexCli: (input) => rpc("runtimes:codexCli", input),
 };
 
 const shell: Api["shell"] = {

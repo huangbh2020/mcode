@@ -40,7 +40,6 @@ import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { promises as fs, statSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import type {
   AgentProvider,
   StartTurnRequest,
@@ -55,7 +54,15 @@ import { CodexMessageAdapter } from "./CodexMessageAdapter.js";
 import { alignCodexTurns, positionalCodexTurn, type CodexTurnLike } from "./codexRevise.js";
 import type { ProviderReviseInput } from "@contracts/provider";
 import { CodexFileSnapshot } from "./CodexFileSnapshot.js";
-import { resolveCodexBinaryPath } from "./codexBinaryResolve.js";
+import {
+  assertCodexCliUsable,
+  CodexCliUnavailableError,
+  MIN_CODEX_CLI_VERSION,
+  probeCodexCliVersion,
+  resolveCodexExecutable,
+  type CodexExecutable,
+} from "@main/lib/codexExecutable.js";
+import { compareVersions } from "@main/lib/claudeExecutable.js";
 import {
   CodexModelsStore,
   codexHomePath,
@@ -252,13 +259,10 @@ export class CodexAgentSdkProvider implements AgentProvider {
       input.log.info("codex revise: no thread bound, skipping revert");
       return {};
     }
-    const codexPath = resolveCodexBinaryPath();
-    if (!codexPath) {
-      throw new Error("未找到 Codex:请到 设置 → Agent 下载安装");
-    }
+    const { executable: codexExecutable } = await assertCodexCliUsable();
     const env = await buildCodexEnv(input.log);
     const client = new CodexAppServerClient({
-      codexPath,
+      codexExecutable,
       cwd: input.cwd || process.cwd(),
       env,
       log: input.log,
@@ -305,10 +309,16 @@ export class CodexAgentSdkProvider implements AgentProvider {
     async startTurn(req: StartTurnRequest, ctx: ProviderContext): Promise<TurnHandle> {
     const ac = new AbortController();
 
-    /* ── 1. Binary + config bootstrap ── */
-    const codexPath = resolveCodexBinaryPath();
-    if (!codexPath) {
-      return failTurn(ctx, req.sessionId, "CODEX_BINARY_MISSING", "未找到 Codex:请到 设置 → Agent 下载安装(Codex is missing — open Settings → Agent and install it).");
+    /* ── 1. CLI + config bootstrap ── */
+    let codexExecutable: CodexExecutable;
+    try {
+      ({ executable: codexExecutable } = await assertCodexCliUsable());
+    } catch (err) {
+      if (err instanceof CodexCliUnavailableError) {
+        const code = err.reason === "too-old" ? "CODEX_CLI_TOO_OLD" : "CODEX_BINARY_MISSING";
+        return failTurn(ctx, req.sessionId, code, err.message);
+      }
+      throw err;
     }
 
     // Materialize config.toml (model_providers) + AGENTS.md into the isolated
@@ -372,7 +382,7 @@ export class CodexAgentSdkProvider implements AgentProvider {
     //      narrow it (measurements in CodexModelsStore.ensureModelCatalog).
     const selectedModel = providers.find((p) => p.id === providerId)?.models.find((m) => m.id === modelId);
     const contextWindow = selectedModel?.contextWindow;
-    const modelCatalogPath = contextWindow ? await CodexModelsStore.ensureModelCatalog(codexPath) : null;
+    const modelCatalogPath = contextWindow ? await CodexModelsStore.ensureModelCatalog(codexExecutable) : null;
 
     /* ── 4. Spawn app-server (env carries CODEX_HOME + provider keys) ── */
     const env = await buildCodexEnv(ctx.log);
@@ -406,7 +416,7 @@ export class CodexAgentSdkProvider implements AgentProvider {
     // client is constructed below, after the adapter).
     let clientRef: CodexAppServerClient | null = null;
     const client = new CodexAppServerClient({
-      codexPath,
+      codexExecutable,
       cwd: req.cwd,
       env,
       extraArgs: [
@@ -654,12 +664,18 @@ export class CodexAgentSdkProvider implements AgentProvider {
   /** Version probe for the settings UI. */
   async healthCheck(): Promise<{ ok: boolean; version?: string; error?: string }> {
     try {
-      const codexPath = resolveCodexBinaryPath();
-      if (!codexPath) return { ok: false, error: "未找到 Codex(设置 → Agent 可安装)" };
-      const r = spawnSync(codexPath, ["--version"], { timeout: 10_000, encoding: "utf-8" });
-      if (r.error) return { ok: false, error: r.error.message };
-      const version = (r.stdout ?? "").trim().split("\n")[0] || undefined;
-      return { ok: r.status === 0 || Boolean(version), version };
+      const exe = resolveCodexExecutable();
+      if (!exe) return { ok: false, error: "未检测到 Codex CLI(设置 → Agent → 终端会话类型 可安装)" };
+      const version = await probeCodexCliVersion(exe, 8_000, true);
+      if (!version) return { ok: false, error: "codex --version 未返回有效版本号" };
+      if (compareVersions(version, MIN_CODEX_CLI_VERSION) < 0) {
+        return {
+          ok: false,
+          version,
+          error: `Codex CLI 版本过旧(${version} < ${MIN_CODEX_CLI_VERSION}),请升级后重试`,
+        };
+      }
+      return { ok: true, version };
     } catch (err) {
       return { ok: false, error: (err as Error).message };
     }

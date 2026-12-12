@@ -30,7 +30,7 @@
  * so no foreign session can appear.
  */
 import { randomUUID } from "node:crypto";
-import type { V2Event } from "@opencode-ai/sdk/v2/types";
+import type { OpenCodeV2Event } from "./opencodeProtocolTypes.js";
 import type { ProviderContext } from "@contracts/provider";
 import type {
   RuntimeEvent,
@@ -426,7 +426,7 @@ export class OpencodeMessageAdapter {
   /** The provider routes global-bus events here. Unknown event types are
    *  ignored (forward compatibility — the 2.1.x bus is chatty by design and
    *  its vocabulary already drifted once between SDK releases). */
-  dispatch(ev: V2Event): void {
+  dispatch(ev: OpenCodeV2Event): void {
     try {
       this.handle(ev);
     } catch (err) {
@@ -434,7 +434,7 @@ export class OpencodeMessageAdapter {
     }
   }
 
-  private sessionIDOf(ev: V2Event): string | undefined {
+  private sessionIDOf(ev: OpenCodeV2Event): string | undefined {
     return (ev as { data?: { sessionID?: string } }).data?.sessionID;
   }
 
@@ -459,7 +459,7 @@ export class OpencodeMessageAdapter {
     return child;
   }
 
-  private handle(ev: V2Event): void {
+  private handle(ev: OpenCodeV2Event): void {
     const e = ev as unknown as { type: string; data?: Record<string, unknown>; properties?: Record<string, unknown> };
     const data = (e.data ?? e.properties ?? {}) as Record<string, unknown>;
     switch (e.type) {
@@ -864,7 +864,7 @@ export class OpencodeMessageAdapter {
     }
   }
 
-  private isMain(ev: V2Event): boolean {
+  private isMain(ev: OpenCodeV2Event): boolean {
     return this.sessionIDOf(ev) === this.deps.opencodeSessionId;
   }
 

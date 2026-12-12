@@ -33,6 +33,8 @@ import type {
 import { which } from "@main/lib/binaryResolve.js";
 import { resolveClaudeCliPath } from "@main/lib/claudeCli.js";
 import { invalidateClaudeExecutableCache } from "@main/lib/claudeExecutable.js";
+import { invalidateCodexExecutableCache } from "@main/lib/codexExecutable.js";
+import { invalidatePiExecutableCache } from "@main/lib/piExecutable.js";
 import { log } from "@main/lib/logger.js";
 
 /** One catalog row. providerId doubles as the terminal session row's
@@ -188,6 +190,8 @@ export async function listTerminalCliStatuses(force = false): Promise<TerminalCl
 function invalidateProbe(providerId: TerminalCliId): void {
   probeCache.delete(providerId);
   if (providerId === "claude-sdk") invalidateClaudeExecutableCache();
+  if (providerId === "codex-sdk") invalidateCodexExecutableCache();
+  if (providerId === "pi-sdk") invalidatePiExecutableCache();
 }
 
 /* ── npm actions ── */

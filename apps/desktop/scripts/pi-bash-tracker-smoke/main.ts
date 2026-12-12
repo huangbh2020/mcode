@@ -5,10 +5,9 @@
  * inside a pi session); the tracker's only SDK dependency is a type-only
  * import, so no stubs are needed.
  */
-import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import type { BashTaskSnapshot, BashTasksEvent, RuntimeEvent } from "@contracts/runtime";
 import { TASK_OUTPUT_CAP_BYTES } from "@main/lib/taskOutputFile.js";
-import { createPiBashTracker } from "@main/providers/pi-sdk/piBashTracker.js";
+import { createPiBashTracker, type BashOperations } from "@main/providers/pi-sdk/piBashTracker.js";
 
 let failed = 0;
 function assert(cond: boolean, msg: string): void {

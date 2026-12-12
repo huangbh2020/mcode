@@ -44,8 +44,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server as NetServer } from "node:net";
 import { randomBytes } from "node:crypto";
-import { createOpencodeClient, type OpencodeClient } from "@opencode-ai/sdk/v2";
-import type { V2Event } from "@opencode-ai/sdk/v2/types";
+import {
+  createOpenCodeClient,
+  type OpenCodeClient,
+} from "./opencodeClient.js";
+import type { OpenCodeV2Event } from "./opencodeProtocolTypes.js";
 import { resolveOpenCodeCliPath, openCodePathNeedsShellWrap } from "./opencodeBinaryResolve.js";
 import { log } from "@main/lib/logger.js";
 
@@ -55,27 +58,26 @@ const START_TIMEOUT_MS = 20_000;
 const LISTENING_RE = /server listening on (https?:\/\/\S+)/;
 
 export interface OpenCodeServerHandle {
-  client: OpencodeClient;
+  client: OpenCodeClient;
   baseUrl: string;
   fingerprint: string;
-  /** Authenticated raw fetch against the server. Needed where the SDK's
-   *  generated request shapes lag the installed CLI (2.1.1's prompt takes a
-   *  FLAT {text} body while SDK 1.19.3 still sends {prompt:{text}}; the
-   *  permission reply takes {decision} not {reply}). Verified live. */
+  /** Authenticated raw fetch against the server (used by permission/question/
+   *  revert/background bridges). */
   fetch(path: string, init?: RequestInit): Promise<Response>;
 }
 
-type EventListener = (event: V2Event) => void;
+type EventListener = (event: OpenCodeV2Event) => void;
 
 interface ServerState {
   process: ChildProcess | null;
-  client: OpencodeClient | null;
+  client: OpenCodeClient | null;
   baseUrl: string | null;
   password: string;
   fingerprint: string;
   starting: Promise<OpenCodeServerHandle> | null;
   listeners: Set<EventListener>;
   eventTaskRunning: boolean;
+  sseAbort: AbortController | null;
   /** Timer that shuts the server down after {@link IDLE_SHUTDOWN_MS} without
    *  a turn. The child process is ~300 MB of resident memory — the app must
    *  not keep it alive forever just because the user once picked the OpenCode
@@ -93,6 +95,7 @@ const state: ServerState = {
   starting: null,
   listeners: new Set(),
   eventTaskRunning: false,
+  sseAbort: null,
   idleTimer: null,
 };
 
@@ -182,6 +185,10 @@ export function openCodeServerFingerprint(mcp?: Record<string, unknown>): string
 function killServer(): void {
   const p = state.process;
   cancelIdleShutdown();
+  if (state.sseAbort) {
+    state.sseAbort.abort();
+    state.sseAbort = null;
+  }
   state.process = null;
   state.client = null;
   state.baseUrl = null;
@@ -268,11 +275,9 @@ async function startServer(fingerprint: string): Promise<OpenCodeServerHandle> {
     if (line) log.info(`opencode server stderr: ${line.slice(0, 300)}`);
   });
 
-  const client = createOpencodeClient({
+  const client = createOpenCodeClient({
     baseUrl,
-    headers: {
-      Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`,
-    },
+    authHeader: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`,
   });
 
   state.process = child;
@@ -324,16 +329,12 @@ export async function ensureOpenCodeServer(mcp?: Record<string, unknown>): Promi
 
 function handleOf(fingerprint: string): OpenCodeServerHandle {
   const baseUrl = state.baseUrl!;
-  const auth = `Basic ${Buffer.from(`opencode:${state.password}`).toString("base64")}`;
+  const client = state.client!;
   return {
-    client: state.client!,
+    client,
     baseUrl,
     fingerprint,
-    fetch: (path: string, init?: RequestInit) =>
-      fetch(`${baseUrl}${path}`, {
-        ...init,
-        headers: { Authorization: auth, "Content-Type": "application/json", ...(init?.headers ?? {}) },
-      }),
+    fetch: (path: string, init?: RequestInit) => client.fetchRaw(path, init),
   };
 }
 
@@ -341,11 +342,9 @@ function handleOf(fingerprint: string): OpenCodeServerHandle {
 
 /** Single SSE subscription multiplexed to all registered listeners.
  *
- *  ⚠️ WIRE SHAPE (verified live on 2.1.1): the hey-api SSE stream yields the
- *  EVENT OBJECT ITSELF ({id, type, data, …}) per iteration — NOT a
- *  {data: event} wrapper. `chunk.data` is the event's INNER payload; reading
- *  it as the event silently drops everything (the original infinite-loading
- *  bug). Restart logic: if the stream dies while the server is still alive
+ *  ⚠️ WIRE SHAPE (verified live on 2.1.1): each SSE frame yields the EVENT
+ *  OBJECT ITSELF ({id, type, data, …}) — NOT a {data: event} wrapper.
+ *  Restart logic: if the stream dies while the server is still alive
  *  (transient disconnect), resubscribe; if the server died, the next
  *  ensureOpenCodeServer re-runs the hub. */
 function runEventHub(): void {
@@ -354,11 +353,12 @@ function runEventHub(): void {
   state.eventTaskRunning = true;
   void (async () => {
     while (state.client === client && alive()) {
+      const ac = new AbortController();
+      state.sseAbort = ac;
       try {
-        const sub = await client.v2.event.subscribe();
-        for await (const chunk of sub.stream) {
-          if (state.client !== client) break;
-          const ev = chunk as unknown as V2Event;
+        const stream = await client.subscribeEvents(ac.signal);
+        for await (const ev of stream) {
+          if (state.client !== client || ac.signal.aborted) break;
           if (!ev || typeof ev !== "object" || !("type" in ev)) continue;
           for (const listener of [...state.listeners]) {
             try {
@@ -369,9 +369,11 @@ function runEventHub(): void {
           }
         }
       } catch (err) {
-        if (state.client !== client) return;
+        if (state.client !== client || ac.signal.aborted) break;
         log.warn(`opencode event stream error: ${(err as Error).message}; resubscribing in 1s`);
         await new Promise((r) => setTimeout(r, 1000));
+      } finally {
+        if (state.sseAbort === ac) state.sseAbort = null;
       }
     }
     state.eventTaskRunning = false;

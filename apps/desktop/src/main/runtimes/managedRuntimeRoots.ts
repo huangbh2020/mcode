@@ -43,9 +43,9 @@ export function getManagedRuntimeRoot(): string | null {
  *  per machine, off the startup path): a locked file (an older Mcode
  *  instance still running) leaves the rest for the next start. Resolves true
  *  when the directory is gone. */
-export async function removeOrphanedClaudeRuntime(): Promise<boolean> {
+async function removeOrphanedRuntime(agent: "claude" | "pi" | "codex"): Promise<boolean> {
   if (!managedRoot) return false;
-  const dir = join(managedRoot, "claude");
+  const dir = join(managedRoot, agent);
   try {
     if (!existsSync(dir)) return false;
     await fsp.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
@@ -53,6 +53,18 @@ export async function removeOrphanedClaudeRuntime(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function removeOrphanedClaudeRuntime(): Promise<boolean> {
+  return removeOrphanedRuntime("claude");
+}
+
+export async function removeOrphanedPiRuntime(): Promise<boolean> {
+  return removeOrphanedRuntime("pi");
+}
+
+export async function removeOrphanedCodexRuntime(): Promise<boolean> {
+  return removeOrphanedRuntime("codex");
 }
 
 /** "0.3.258" style compare — numeric per dot segment, non-numeric segments

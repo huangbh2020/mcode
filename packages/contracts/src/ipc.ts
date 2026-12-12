@@ -4203,6 +4203,16 @@ export interface ClaudeCliStatus {
 export const RuntimesClaudeCliSchema = z.object({ force: z.boolean().optional() });
 export type RuntimesClaudeCliInput = z.infer<typeof RuntimesClaudeCliSchema>;
 
+/** Status of the USER'S Pi CLI (same shape as ClaudeCliStatus). */
+export type PiCliStatus = ClaudeCliStatus;
+export const RuntimesPiCliSchema = z.object({ force: z.boolean().optional() });
+export type RuntimesPiCliInput = z.infer<typeof RuntimesPiCliSchema>;
+
+/** Status of the USER'S Codex CLI (same shape as ClaudeCliStatus). */
+export type CodexCliStatus = ClaudeCliStatus;
+export const RuntimesCodexCliSchema = z.object({ force: z.boolean().optional() });
+export type RuntimesCodexCliInput = z.infer<typeof RuntimesCodexCliSchema>;
+
 export interface ClaudeEventMessage {
   channel: "claude:event";
   sessionId: string;
@@ -6142,6 +6152,10 @@ export interface RpcMap {
   /** Status of the user's Claude CLI (see {@link ClaudeCliStatus}). The
    *  provider picker gates the claude-sdk item on `usable`. */
   "runtimes.claudeCli": (input: RuntimesClaudeCliInput) => Promise<ClaudeCliStatus>;
+  /** Status of the user's Pi CLI (see {@link PiCliStatus}). */
+  "runtimes.piCli": (input: RuntimesPiCliInput) => Promise<PiCliStatus>;
+  /** Status of the user's Codex CLI (see {@link CodexCliStatus}). */
+  "runtimes.codexCli": (input: RuntimesCodexCliInput) => Promise<CodexCliStatus>;
   // ── Plugins (settings panel; docs/plugin-feasibility.md v1) ──
   /** List installed plugins (manifest + component summaries + enable state).
    *  Enabled plugins are delivered to providers at the next turn start. */
@@ -6616,6 +6630,8 @@ export const IPC = {
   RUNTIMES_CHECK_UPDATES: "runtimes:checkUpdates",
   RUNTIMES_ROLLBACK: "runtimes:rollback",
   RUNTIMES_CLAUDE_CLI: "runtimes:claudeCli",
+  RUNTIMES_PI_CLI: "runtimes:piCli",
+  RUNTIMES_CODEX_CLI: "runtimes:codexCli",
   RUNTIMES_EVENT: "runtimes:event",
   // Plugins (settings panel): list/install (local/git/marketplace)/enable/
   // remove + marketplace management. No push channel — every RPC resolves

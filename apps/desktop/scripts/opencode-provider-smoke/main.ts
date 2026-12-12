@@ -10,10 +10,15 @@
  *   F. MCP entry mapping
  *   G. terminal-adoption exclusion (GUI opencode-sdk ids are claimed)
  *
- * The SDK imports in the adapter/bridge are type-only; the server manager's
- * runtime SDK import is bundled but never invoked (no server is started).
+ * The server manager is bundled but never invoked (no opencode server is
+ * started). Client HTTP + SSE parsing is tested against mock streams/fetch.
  */
-import type { V2Event, PermissionV2Asked, QuestionV2Asked } from "@opencode-ai/sdk/v2/types";
+import type { OpenCodeV2Event } from "@main/providers/opencode-sdk/opencodeProtocolTypes.js";
+import {
+  createOpenCodeClient,
+  OpenCodeHttpError,
+  parseOpenCodeSse,
+} from "@main/providers/opencode-sdk/opencodeClient.js";
 import type { ProviderContext, ProviderApprovalDecision } from "@contracts/provider";
 import type { RuntimeEvent, UserInputDecision } from "@contracts/runtime";
 import type { FileSnapshot } from "@main/lib/fileSnapshot.js";
@@ -108,7 +113,7 @@ function askEvent(over: {
   action: string;
   resources: string[];
   callID?: string;
-}): PermissionV2Asked {
+}): OpenCodeV2Event {
   return {
     id: `ev-${Math.random()}`,
     type: "permission.v2.asked",
@@ -121,10 +126,10 @@ function askEvent(over: {
         ? { source: { type: "tool" as const, messageID: "m1", id: over.callID } }
         : {}),
     },
-  } as unknown as PermissionV2Asked;
+  };
 }
 
-function questionEvent(): QuestionV2Asked {
+function questionEvent(): OpenCodeV2Event {
   return {
     id: "qev-1",
     type: "question.v2.asked",
@@ -144,7 +149,7 @@ function questionEvent(): QuestionV2Asked {
       ],
       tool: { messageID: "m1", callID: "call-1" },
     },
-  } as unknown as QuestionV2Asked;
+  };
 }
 
 function adapter(over: { events: RuntimeEvent[] } = { events: [] }): OpencodeMessageAdapter {
@@ -163,8 +168,8 @@ function adapter(over: { events: RuntimeEvent[] } = { events: [] }): OpencodeMes
   });
 }
 
-function ev(type: string, data: Record<string, unknown>): V2Event {
-  return { id: `syn-${Math.random()}`, type, data } as unknown as V2Event;
+function ev(type: string, data: Record<string, unknown>): OpenCodeV2Event {
+  return { id: `syn-${Math.random()}`, type, data };
 }
 
 /* ═══════════ A. server config ═══════════ */
@@ -983,6 +988,115 @@ console.log("I. ask ownership");
 {
   ok(askBelongsToSession("gui-1", "oc-sess-1") === false, "I1 unregistered session is foreign (pre-turn)");
   ok(askBelongsToSession("gui-2", "oc-sess-1") === false, "I2 unknown ask claimed by nobody");
+}
+
+/* ═══════════ J. direct CLI HTTP + SSE client ═══════════ */
+console.log("J. direct CLI HTTP + SSE client");
+{
+  // J1: SSE chunked CRLF + multi-line data + keepalive filtering
+  const encoder = new TextEncoder();
+  const chunks = [
+    ": keepalive\r\n\r\ndata: {\"type\":\"session.text.delta\",",
+    "\"data\":{\"delta\":\"hi\"}}\r\n\r\ndata: {\"type\":\"session.idle\"",
+    "\ndata: ,\"data\":{\"sessionID\":\"s1\"}}\n\n",
+  ];
+  const stream = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      for (const c of chunks) ctrl.enqueue(encoder.encode(c));
+      ctrl.close();
+    },
+  });
+  const parsed: OpenCodeV2Event[] = [];
+  for await (const e of parseOpenCodeSse(stream)) parsed.push(e);
+  ok(parsed.length === 2, "J1a SSE parsed 2 events across chunk boundaries & keepalives");
+  ok(parsed[0]?.type === "session.text.delta", "J1b first SSE event type preserved");
+  ok(
+    parsed[1]?.type === "session.idle" && parsed[1]?.data?.["sessionID"] === "s1",
+    "J1c multi-line data joined correctly",
+  );
+
+  // J2: AbortSignal stops SSE reading cleanly
+  const ac = new AbortController();
+  ac.abort();
+  const neverEnds = new ReadableStream<Uint8Array>({
+    start() {},
+  });
+  const abortedEvents: OpenCodeV2Event[] = [];
+  for await (const e of parseOpenCodeSse(neverEnds, ac.signal)) abortedEvents.push(e);
+  ok(abortedEvents.length === 0, "J2 aborted SSE stream terminates immediately");
+
+  // J3: Client endpoints + error handling + HTML fallback guard
+  const calls: Array<{ url: string; method: string; body?: string; auth?: string }> = [];
+  const client = createOpenCodeClient({
+    baseUrl: "http://127.0.0.1:9999/",
+    authHeader: "Basic dGVzdDp0ZXN0",
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? init.body : undefined;
+      const headers = new Headers(init?.headers);
+      calls.push({ url, method, body, auth: headers.get("Authorization") ?? undefined });
+
+      if (url.includes("/api/session/missing")) {
+        return new Response("not found", { status: 404 });
+      }
+      if (url.includes("/api/html-fallback")) {
+        return new Response("<html></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
+      }
+      if (url.includes("/api/model")) {
+        return new Response(
+          JSON.stringify({ data: [{ id: "m1", providerID: "opencode", name: "M1" }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/session") && method === "POST") {
+        return new Response(JSON.stringify({ data: { id: "ses-new" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  const models = await client.listModels("D:\\proj");
+  ok(models.length === 1 && models[0]?.id === "m1", "J3a listModels unwraps {data}");
+  ok(
+    calls[0]?.url === "http://127.0.0.1:9999/api/model?location[directory]=D%3A%5Cproj" &&
+      calls[0]?.auth === "Basic dGVzdDp0ZXN0",
+    "J3b listModels encodes location[directory] and Basic auth",
+  );
+
+  const created = await client.createSession({
+    model: { providerID: "opencode", id: "m1", variant: "high" },
+    location: { directory: "D:\\proj" },
+  });
+  ok(created?.id === "ses-new", "J3c createSession unwraps session id");
+
+  await client.promptSession("ses-new", { text: "hello" });
+  ok(
+    calls[2]?.url.endsWith("/api/session/ses-new/prompt") && calls[2]?.body === '{"text":"hello"}',
+    "J3d promptSession posts flat {text} payload",
+  );
+
+  let got404 = false;
+  try {
+    await client.getSession("missing");
+  } catch (err) {
+    got404 = err instanceof OpenCodeHttpError && err.status === 404;
+  }
+  ok(got404, "J3e non-2xx throws OpenCodeHttpError with status");
+
+  let gotHtmlErr = false;
+  try {
+    await client.fetchRaw("/api/html-fallback");
+  } catch (err) {
+    gotHtmlErr = (err as Error).message.includes("text/html");
+  }
+  ok(gotHtmlErr, "J3f text/html fallback throws descriptive error");
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

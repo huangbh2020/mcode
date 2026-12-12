@@ -20,6 +20,7 @@ import type {
   RuntimeAgentId,
   RuntimeAgentState,
   RuntimeCheckResult,
+  TerminalCliCheckResult,
   TerminalCliStatus,
 } from "@contracts/ipc";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
@@ -149,124 +150,121 @@ export function RuntimesPanel() {
       />
 
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto pb-10">
-        {/* ── 模块 1: 全局运行状态与统计看板 ── */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          {/* 已就绪引擎 */}
-          <div className="flex items-center gap-3 rounded-lg border border-edge bg-surface px-4 py-3 shadow-xs">
-            <div
-              className={cn(
-                "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg",
-                summary.isAllHealthy
-                  ? "bg-accent/10 text-accent"
-                  : "bg-warning/10 text-warning",
-              )}
-            >
-              {summary.isAllHealthy ? <IconCheck size={18} /> : <IconAlertTriangle size={18} />}
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[0.75em] font-medium text-content-subtle">
-                {t("settings.runtimes.summaryEnginesReady")}
-              </div>
-              <div className="mt-0.5 text-base font-semibold text-content">
-                {summary.ready} / {summary.total || 3}
-              </div>
-            </div>
-          </div>
-
-          {/* 磁盘空间占用 */}
-          <div className="flex items-center gap-3 rounded-lg border border-edge bg-surface px-4 py-3 shadow-xs">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-muted text-content-muted">
-              <IconDatabase size={18} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[0.75em] font-medium text-content-subtle">
-                {t("settings.runtimes.summaryDiskUsage")}
-              </div>
-              <div className="mt-0.5 text-base font-semibold text-content font-mono">
-                {formatBytes(summary.totalBytes)}
-              </div>
-            </div>
-          </div>
-
-          {/* 环境状态与更新动作 */}
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-edge bg-surface px-4 py-3 shadow-xs">
-            <div className="min-w-0 flex-1">
-              <div className="text-[0.75em] font-medium text-content-subtle">
-                {t("settings.runtimes.summaryStatus")}
-              </div>
-              <div
-                className={cn(
-                  "mt-0.5 truncate text-xs font-semibold",
-                  summary.isAllHealthy ? "text-accent" : "text-amber-500",
-                )}
-              >
-                {summary.isAllHealthy
-                  ? t("settings.runtimes.summaryStatusHealthy")
-                  : t("settings.runtimes.summaryStatusActionNeeded")}
-              </div>
-              {lastCheckAt && !checkError && (
-                <div className="text-[0.6875em] text-content-subtle">
-                  {t("settings.runtimes.lastCheckAt", { time: lastCheckAt })}
+        {runtimes.length > 0 && (
+          <>
+            {/* ── 模块 1: 全局运行状态与统计看板 ── */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {/* 已就绪引擎 */}
+              <div className="flex items-center gap-3 rounded-lg border border-edge bg-surface px-4 py-3 shadow-xs">
+                <div
+                  className={cn(
+                    "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg",
+                    summary.isAllHealthy
+                      ? "bg-accent/10 text-accent"
+                      : "bg-warning/10 text-warning",
+                  )}
+                >
+                  {summary.isAllHealthy ? <IconCheck size={18} /> : <IconAlertTriangle size={18} />}
                 </div>
-              )}
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={doCheck}
-              disabled={checking}
-              className="shrink-0"
-            >
-              {checking ? (
-                <IconLoader2 size={13} className="animate-spin" />
-              ) : (
-                <IconSearch size={13} />
-              )}
-              <span>{checking ? t("settings.runtimes.checking") : t("settings.runtimes.checkNow")}</span>
-            </Button>
-          </div>
-        </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[0.75em] font-medium text-content-subtle">
+                    {t("settings.runtimes.summaryEnginesReady")}
+                  </div>
+                  <div className="mt-0.5 text-base font-semibold text-content">
+                    {summary.ready} / {summary.total || 1}
+                  </div>
+                </div>
+              </div>
 
-        {checkError && (
-          <div className="flex items-center gap-2 rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">
-            <IconAlertTriangle size={14} className="shrink-0" />
-            <span className="truncate">{t("settings.runtimes.checkFailed", { error: checkError })}</span>
-          </div>
+              {/* 磁盘空间占用 */}
+              <div className="flex items-center gap-3 rounded-lg border border-edge bg-surface px-4 py-3 shadow-xs">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-muted text-content-muted">
+                  <IconDatabase size={18} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[0.75em] font-medium text-content-subtle">
+                    {t("settings.runtimes.summaryDiskUsage")}
+                  </div>
+                  <div className="mt-0.5 text-base font-semibold text-content font-mono">
+                    {formatBytes(summary.totalBytes)}
+                  </div>
+                </div>
+              </div>
+
+              {/* 环境状态与更新动作 */}
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-edge bg-surface px-4 py-3 shadow-xs">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[0.75em] font-medium text-content-subtle">
+                    {t("settings.runtimes.summaryStatus")}
+                  </div>
+                  <div
+                    className={cn(
+                      "mt-0.5 truncate text-xs font-semibold",
+                      summary.isAllHealthy ? "text-accent" : "text-amber-500",
+                    )}
+                  >
+                    {summary.isAllHealthy
+                      ? t("settings.runtimes.summaryStatusHealthy")
+                      : t("settings.runtimes.summaryStatusActionNeeded")}
+                  </div>
+                  {lastCheckAt && !checkError && (
+                    <div className="text-[0.6875em] text-content-subtle">
+                      {t("settings.runtimes.lastCheckAt", { time: lastCheckAt })}
+                    </div>
+                  )}
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={doCheck}
+                  disabled={checking}
+                  className="shrink-0"
+                >
+                  {checking ? (
+                    <IconLoader2 size={13} className="animate-spin" />
+                  ) : (
+                    <IconSearch size={13} />
+                  )}
+                  <span>{checking ? t("settings.runtimes.checking") : t("settings.runtimes.checkNow")}</span>
+                </Button>
+              </div>
+            </div>
+
+            {checkError && (
+              <div className="flex items-center gap-2 rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">
+                <IconAlertTriangle size={14} className="shrink-0" />
+                <span className="truncate">{t("settings.runtimes.checkFailed", { error: checkError })}</span>
+              </div>
+            )}
+
+            {/* ── 模块 2: 核心 Agent 引擎卡片矩阵 ── */}
+            <section className="space-y-2.5">
+              <div className="px-1">
+                <div className="flex items-center gap-1.5">
+                  <IconServer size={15} className="text-accent" />
+                  <h3 className="text-[0.9286em] font-semibold text-content">
+                    {t("settings.runtimes.section")}
+                  </h3>
+                </div>
+                <p className="mt-0.5 text-[0.7857em] text-content-subtle">
+                  {t("settings.runtimes.sectionDesc")}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+                {runtimes.map((rt) => (
+                  <AgentEngineCard
+                    key={rt.agent}
+                    state={rt}
+                    check={checkResults[rt.agent]}
+                    progress={progress[rt.agent]}
+                    onReload={reloadRuntimes}
+                  />
+                ))}
+              </div>
+            </section>
+          </>
         )}
-
-        {/* ── 模块 2: 核心 Agent 引擎卡片矩阵 ── */}
-        <section className="space-y-2.5">
-          <div className="px-1">
-            <div className="flex items-center gap-1.5">
-              <IconServer size={15} className="text-accent" />
-              <h3 className="text-[0.9286em] font-semibold text-content">
-                {t("settings.runtimes.section")}
-              </h3>
-            </div>
-            <p className="mt-0.5 text-[0.7857em] text-content-subtle">
-              {t("settings.runtimes.sectionDesc")}
-            </p>
-          </div>
-
-          {runtimes.length === 0 ? (
-            <div className="flex items-center justify-center gap-2 rounded-lg border border-edge bg-surface py-12 text-xs text-content-subtle">
-              <IconLoader2 size={15} className="animate-spin text-accent" />
-              <span>{t("settings.runtimes.loading")}</span>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
-              {runtimes.map((rt) => (
-                <AgentEngineCard
-                  key={rt.agent}
-                  state={rt}
-                  check={checkResults[rt.agent]}
-                  progress={progress[rt.agent]}
-                  onReload={reloadRuntimes}
-                />
-              ))}
-            </div>
-          )}
-        </section>
 
         {/* ── 模块 3: 终端命令行环境 ── */}
         <TerminalCliSection />
@@ -835,10 +833,24 @@ function cliSemver(version: string | undefined): string | null {
   return m ? m[0] : null;
 }
 
+function compareSemver(a: string, b: string): number {
+  const pa = a.split(/[.+-]/).map((n) => parseInt(n, 10) || 0);
+  const pb = b.split(/[.+-]/).map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
 function TerminalCliSection() {
   const { t } = useI18n();
   const [clis, setClis] = useState<TerminalCliStatus[]>([]);
   const [loading, setLoading] = useState(true);
+  const [checking, setChecking] = useState(false);
+  const [checkResults, setCheckResults] = useState<Record<string, TerminalCliCheckResult>>({});
+  const [lastCheckAt, setLastCheckAt] = useState<string | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
 
   const reload = async (): Promise<void> => {
     try {
@@ -848,6 +860,22 @@ function TerminalCliSection() {
       console.error("terminal.cliList failed:", err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const doCheckUpdates = async (): Promise<void> => {
+    setChecking(true);
+    setCheckError(null);
+    try {
+      const res = await api.terminal.cliCheckUpdates();
+      const map: Record<string, TerminalCliCheckResult> = {};
+      for (const item of res.results) map[item.providerId] = item;
+      setCheckResults(map);
+      setLastCheckAt(new Date().toLocaleTimeString());
+    } catch (err) {
+      setCheckError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -861,6 +889,31 @@ function TerminalCliSection() {
       desc={t("settings.terminalCli.sectionDesc")}
       icon={IconTerminal2}
     >
+      {!loading && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-surface-muted/20 px-4 py-2 text-xs">
+          <div className="text-content-subtle">
+            {checkError ? (
+              <span className="text-danger">{t("settings.terminalCli.checkFailed", { error: checkError })}</span>
+            ) : lastCheckAt ? (
+              <span>{t("settings.terminalCli.lastCheckAt", { time: lastCheckAt })}</span>
+            ) : null}
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void doCheckUpdates()}
+            disabled={checking}
+          >
+            {checking ? (
+              <IconLoader2 size={12} className="animate-spin" />
+            ) : (
+              <IconSearch size={12} />
+            )}
+            <span>{checking ? t("settings.terminalCli.checking") : t("settings.terminalCli.checkNow")}</span>
+          </Button>
+        </div>
+      )}
+
       {loading ? (
         <div className="flex items-center justify-center gap-2 px-4 py-8 text-xs text-content-subtle">
           <IconLoader2 size={14} className="animate-spin text-accent" />
@@ -872,6 +925,7 @@ function TerminalCliSection() {
             <TerminalCliRow
               key={cli.providerId}
               cli={cli}
+              check={checkResults[cli.providerId]}
               onReload={reload}
             />
           ))}
@@ -883,9 +937,11 @@ function TerminalCliSection() {
 
 function TerminalCliRow({
   cli,
+  check,
   onReload,
 }: {
   cli: TerminalCliStatus;
+  check?: TerminalCliCheckResult;
   onReload: () => Promise<void>;
 }) {
   const { t } = useI18n();
@@ -899,6 +955,13 @@ function TerminalCliRow({
 
   const label = TERMINAL_CLI_FALLBACK_LABELS[cli.providerId] ?? cli.providerId;
   const current = cliSemver(cli.version);
+  const latest = check?.latestVersion ?? null;
+  const updatable = Boolean(
+    cli.manageMode === "npm" &&
+    cli.installed &&
+    latest &&
+    (!current || compareSemver(current, latest) < 0),
+  );
 
   const doInstall = async () => {
     setBusy(true);
@@ -996,16 +1059,32 @@ function TerminalCliRow({
                   <span>{t("settings.terminalCli.install")}</span>
                 </Button>
               ) : (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={doUninstall}
-                  disabled={busy}
-                  className="text-danger hover:bg-danger/10"
-                >
-                  <IconTrash size={12} />
-                  <span>{t("settings.terminalCli.uninstall")}</span>
-                </Button>
+                <>
+                  <Button
+                    variant={updatable ? "primary" : "outline"}
+                    size="sm"
+                    onClick={doInstall}
+                    disabled={busy}
+                    title={t("settings.terminalCli.reinstallHint")}
+                  >
+                    {busy ? <IconLoader2 size={12} className="animate-spin" /> : <IconRefresh size={12} />}
+                    <span>
+                      {updatable && latest
+                        ? t("settings.terminalCli.updateTo", { v: latest })
+                        : t("settings.terminalCli.update")}
+                    </span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={doUninstall}
+                    disabled={busy}
+                    className="text-danger hover:bg-danger/10"
+                  >
+                    <IconTrash size={12} />
+                    <span>{t("settings.terminalCli.uninstall")}</span>
+                  </Button>
+                </>
               )}
             </>
           ) : (
@@ -1019,7 +1098,12 @@ function TerminalCliRow({
         </div>
       </div>
 
-      {/* 异常错误 */}
+      {/* 可更新提示或异常错误 */}
+      {updatable && latest && !actionError && (
+        <div className="text-xs text-warning">
+          {t("settings.terminalCli.verdict.updatable", { from: current ?? "?", to: latest })}
+        </div>
+      )}
       {actionError && (
         <div className="flex items-start gap-1.5 rounded-md bg-danger/10 px-2.5 py-1 text-xs text-danger">
           <IconAlertTriangle size={12} className="mt-0.5 shrink-0" />

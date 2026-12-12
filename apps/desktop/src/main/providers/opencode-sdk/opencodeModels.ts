@@ -6,7 +6,8 @@
  * auth state can use — including Zen's PUBLIC free models that work with no
  * login at all (settings.apiKey "public", verified live on 2.1.1).
  */
-import type { Model } from "@opencode-ai/sdk/v2/types";
+import type { OpenCodeModel } from "./opencodeProtocolTypes.js";
+import { unwrapV2Envelope } from "./opencodeClient.js";
 import type {
   OpenCodeIntegrationStatus,
   OpenCodeModelOption,
@@ -15,21 +16,7 @@ import { ensureOpenCodeServer } from "./opencodeServerManager.js";
 import { resolveOpenCodeCliPath } from "./opencodeBinaryResolve.js";
 import { log } from "@main/lib/logger.js";
 
-/**
- * v2 endpoints wrap their payloads in `{location?, data}` envelopes and
- * hey-api's RequestResult `.data` is the parsed BODY — i.e. the ENVELOPE, not
- * the inner payload (verified live on 2.1.1: model.list →
- * `{location, data: Model[]}`, session.create → `{data: Session}`). Unwrap
- * defensively; a bare payload (future SDK change) passes through untouched.
- */
-export function unwrapV2Envelope<T>(body: unknown): T | undefined {
-  if (body == null || typeof body !== "object") return undefined;
-  const record = body as { data?: unknown };
-  if ("data" in record) {
-    return (record.data ?? undefined) as T | undefined;
-  }
-  return body as T;
-}
+export { unwrapV2Envelope };
 
 const modelContextCache = new Map<string, number>();
 let cachedOpenCodeModels: OpenCodeModelOption[] = [];
@@ -50,9 +37,8 @@ export function formatContextHint(context: number | undefined): string | undefin
 /** Project one server model row into the picker's option shape. Zen
  *  (providerID "opencode") sorts first, then everything else by provider
  *  and name. `free` marks public models so the UI can badge them. */
-export function projectOpenCodeModel(m: Model): OpenCodeModelOption {
-  const free =
-    (m as unknown as { settings?: { apiKey?: unknown } }).settings?.apiKey === "public";
+export function projectOpenCodeModel(m: OpenCodeModel): OpenCodeModelOption {
+  const free = m.free === true || m.settings?.apiKey === "public";
   const variants = Array.isArray(m.variants)
     ? m.variants.map((v) => v.id).filter((v): v is string => typeof v === "string")
     : undefined;
@@ -140,18 +126,13 @@ export async function listOpenCodeModels(
   directory?: string,
 ): Promise<{ models: OpenCodeModelOption[]; loggedIn: boolean }> {
   const { client } = await ensureOpenCodeServer();
-  const [modelsRes, integrations] = await Promise.all([
-    client.v2.model.list({
-      ...(directory ? { location: { directory } } : {}),
-    }),
-    client.v2.integration.list().catch(() => ({ data: [] as never[] })),
+  const [rows, rawIntegrations] = await Promise.all([
+    client.listModels(directory),
+    client.listIntegrations().catch(() => []),
   ]);
-  const rows = unwrapV2Envelope<Model[]>((modelsRes as { data?: unknown }).data) ?? [];
   const models = sortOpenCodeModels(rows.map(projectOpenCodeModel));
   cachedOpenCodeModels = models;
-  const loggedIn = projectIntegrations(
-    unwrapV2Envelope<never[]>((integrations as { data?: unknown }).data) ?? [],
-  ).some((i) => i.connected);
+  const loggedIn = projectIntegrations(rawIntegrations).some((i) => i.connected);
   return { models, loggedIn };
 }
 
@@ -168,13 +149,7 @@ export async function openCodeAuthStatus(): Promise<{
   }
   try {
     const { client } = await ensureOpenCodeServer();
-    const res = await client.v2.integration.list();
-    const raw = unwrapV2Envelope<Array<{
-      id: string;
-      name: string;
-      methods?: Array<{ type?: string }>;
-      connections?: Array<{ id?: string }>;
-    }>>((res as { data?: unknown }).data) ?? [];
+    const raw = await client.listIntegrations();
     return { installed: true, integrations: projectIntegrations(raw) };
   } catch (err) {
     const message = (err as Error).message;
@@ -193,11 +168,7 @@ export async function connectOpenCodeKey(
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const { client } = await ensureOpenCodeServer();
-    await client.v2.integration.connect.key({
-      integrationID: integrationId,
-      key,
-      ...(label ? { label } : {}),
-    });
+    await client.connectIntegrationKey(integrationId, key, label);
     log.info(`opencode: connected integration ${integrationId} with API key`);
     return { ok: true };
   } catch (err) {
@@ -211,7 +182,7 @@ export async function connectOpenCodeKey(
 export async function logoutOpenCode(credentialId: string): Promise<{ ok: boolean; error?: string }> {
   try {
     const { client } = await ensureOpenCodeServer();
-    await client.v2.credential.remove({ credentialID: credentialId });
+    await client.removeCredential(credentialId);
     log.info(`opencode: removed credential ${credentialId}`);
     return { ok: true };
   } catch (err) {

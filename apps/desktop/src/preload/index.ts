@@ -848,6 +848,10 @@ const api = {
       ipcRenderer.invoke(IPC.RUNTIMES_ROLLBACK, input)) as RpcMap["runtimes.rollback"],
     claudeCli: ((input) =>
       ipcRenderer.invoke(IPC.RUNTIMES_CLAUDE_CLI, input)) as RpcMap["runtimes.claudeCli"],
+    piCli: ((input) =>
+      ipcRenderer.invoke(IPC.RUNTIMES_PI_CLI, input)) as RpcMap["runtimes.piCli"],
+    codexCli: ((input) =>
+      ipcRenderer.invoke(IPC.RUNTIMES_CODEX_CLI, input)) as RpcMap["runtimes.codexCli"],
   },
 
   /** Plugins (settings panel): install/enable/remove over ~/.mcode/plugins +

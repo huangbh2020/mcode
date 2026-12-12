@@ -651,7 +651,7 @@ export const zh = {
 
   // ── RuntimesPanel「终端会话类型」维护区(用户本机 CLI 的安装/更新/卸载/启用) ──
   "settings.terminalCli.section": "终端会话类型",
-  "settings.terminalCli.sectionDesc": "终端会话在 PTY 中运行你本机安装的 CLI(claude / pi / codex / Antigravity)。未安装的可在此经 npm 安装更新;禁用的类型不再出现在「新建终端会话」菜单。Claude 聊天会话同样运行这里的 claude CLI——Mcode 不再单独下载 Claude 运行时。",
+  "settings.terminalCli.sectionDesc": "终端会话在 PTY 中运行你本机安装的 CLI(claude / pi / codex / Antigravity)。未安装的可在此经 npm 安装更新;禁用的类型不再出现在「新建终端会话」菜单。Claude、Codex 与 Pi 聊天会话同样直接运行这里的本机 CLI——更新 CLI 后新回合即生效,Mcode 不再单独下载它们的运行时。",
   "settings.terminalCli.loading": "正在检测 CLI 安装状态…",
   "settings.terminalCli.checkNow": "检查更新",
   "settings.terminalCli.checking": "检查中…",

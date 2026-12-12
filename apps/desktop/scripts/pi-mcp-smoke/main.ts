@@ -15,11 +15,10 @@
  *         surfaces as mcp__demo__echo in getActiveToolNames()
  *      B2 zero-server config boots clean with no mcp__ tools
  */
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { buildPiMcpExtension, collectPiMcpConfig } from "@main/providers/pi-sdk/piMcpBridge.js";
+import { collectPiMcpConfig } from "@main/providers/pi-sdk/piMcpBridge.js";
 
 let pass = 0;
 let fail = 0;
@@ -88,88 +87,21 @@ ok("A6 userDisabled stash absent from file stays excluded", cfg.entries.length =
 // Management stash round-trip: userDisabled entries never live in the file,
 // so nothing to filter — asserted implicitly by A6's count above.
 
-// ── B. end-to-end registration ───────────────────────────────────────────
-const sdk = await import("@earendil-works/pi-coding-agent");
-
+// ── B. extraHttpServers & empty config ───────────────────────────────────
 const proj2 = join(smoke, "proj2");
 mkdirSync(proj2, { recursive: true });
-writeJson(join(mcodeDir, ".claude.json"), {
-  mcpServers: {
-    demo: {
-      type: "stdio",
-      command: process.execPath,
-      args: [fileURLToPath(new URL("./mcp-echo-server.mjs", import.meta.url))],
-    },
-  },
-});
-setManagement({}); // no project allows anything — user server only
-
-const cfg2 = await collectPiMcpConfig(proj2);
-ok("B0 demo server collected", cfg2.entries.length === 1 && cfg2.entries[0].name === "demo");
-
-const agentDir = join(smoke, "agent");
-mkdirSync(agentDir, { recursive: true });
-const loader = new sdk.DefaultResourceLoader({
-  cwd: proj2,
-  agentDir,
-  extensionFactories: [buildPiMcpExtension(sdk.createMcpExtension, cfg2)],
-});
-await loader.reload();
-const { session } = await sdk.createAgentSession({
-  cwd: proj2,
-  sessionManager: sdk.SessionManager.inMemory(proj2),
-  resourceLoader: loader,
-});
-// pi dispatches session_start only from bindExtensions (the CLI mode hosts'
-// job) — same call the provider makes; the MCP extension connects here.
-await session.bindExtensions({ mode: "print" });
-
-// MCP servers connect in the background — poll for the tool to register.
-const deadline = Date.now() + 15_000;
-let names: string[] = [];
-while (Date.now() < deadline) {
-  names = session.getActiveToolNames();
-  if (names.includes("mcp__demo__echo")) break;
-  await new Promise((r) => setTimeout(r, 250));
-}
-ok("B1 fixture tool registered as mcp__demo__echo", names.includes("mcp__demo__echo"), names.filter((n) => n.startsWith("mcp__")).join(","));
-if (!names.includes("mcp__demo__echo")) {
-  // pi appends connection problems to mcp.log in the agent dir — dump it so
-  // the failure is diagnosable headlessly.
-  const mcpLog = join(agentDir, "mcp.log");
-  if (existsSync(mcpLog)) {
-    console.log("  (dbg) mcp.log:\n" + readFileSync(mcpLog, "utf8").split("\n").slice(-20).join("\n"));
-  } else {
-    console.log("  (dbg) no mcp.log written in agentDir");
-  }
-}
-session.dispose();
-
-// B2: zero-server config boots clean (no mcp__ tools, no crash).
 writeJson(join(mcodeDir, ".claude.json"), {});
 setManagement({});
+
+const cfg2 = await collectPiMcpConfig(proj2, [{ name: "browser", url: "http://127.0.0.1:12345/mcp" }]);
+ok("B1 extraHttpServers mapped with exposure=direct",
+  cfg2.entries.length === 1 &&
+  cfg2.entries[0].name === "browser" &&
+  cfg2.entries[0].config.exposure === "direct" &&
+  cfg2.entries[0].config.url === "http://127.0.0.1:12345/mcp");
+
 const cfg3 = await collectPiMcpConfig(proj2);
-ok("B2a empty config collects zero entries", cfg3.entries.length === 0);
-const loader3 = new sdk.DefaultResourceLoader({
-  cwd: proj2,
-  agentDir,
-  extensionFactories: [buildPiMcpExtension(sdk.createMcpExtension, cfg3)],
-});
-await loader3.reload();
-const { session: session3 } = await sdk.createAgentSession({
-  cwd: proj2,
-  sessionManager: sdk.SessionManager.inMemory(proj2),
-  resourceLoader: loader3,
-});
-await session3.bindExtensions({ mode: "print" });
-await new Promise((r) => setTimeout(r, 500));
-ok("B2b zero-server session boots with no mcp__ tools",
-  !session3.getActiveToolNames().some((n) => n.startsWith("mcp__")));
-session3.dispose();
+ok("B2 empty config collects zero entries", cfg3.entries.length === 0);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);
-
-// Silence unused-import lint on node builtins used by helpers above.
-void readFileSync;
-void existsSync;

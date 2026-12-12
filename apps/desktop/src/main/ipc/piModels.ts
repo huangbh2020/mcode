@@ -11,6 +11,9 @@
  * - listAvailable : returns the pi ModelRuntime's getAvailable() projected
  *                   into BuiltinModelOption[] for the composer's model picker.
  */
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
 import type { IpcMain } from "electron";
 import {
   IPC,
@@ -24,7 +27,6 @@ import { PI_1M_CONTEXT_WINDOW } from "@contracts/piModel";
 import type { PiProviderConfig } from "@contracts/piModel";
 import { PiModelsStore } from "@main/lib/piModelsStore.js";
 import { scanPiSessions } from "@main/lib/piSessionImport.js";
-import { loadPiSdk } from "@main/providers/pi-sdk/piSdkLoader.js";
 import { log } from "@main/lib/logger.js";
 
 /** Best-effort projection of a pi Model into BuiltinModelOption.
@@ -45,37 +47,47 @@ function projectModel(model: { id: string; name?: string; provider: string; cont
   };
 }
 
-/** Shared listAvailable core — used by both the desktop IPC handler and the
- *  mobile RPC whitelist. Injects every configured apiKey so the SDK's
- *  auth-priority chain reports custom providers as authenticated. Non-fatal on
+function readAuthJsonProviders(): Set<string> {
+  const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(homedir(), ".pi", "agent");
+  const authPath = path.join(agentDir, "auth.json");
+  if (!existsSync(authPath)) return new Set();
+  try {
+    const parsed = JSON.parse(readFileSync(authPath, "utf8")) as Record<string, unknown>;
+    return new Set(Object.keys(parsed ?? {}));
+  } catch {
+    return new Set();
+  }
+}
+
+/** Shared listAvailable core — reads user-configured providers directly from
+ *  PiModelsStore (`~/.pi/agent/models.json` + encrypted `piProviderKeys`)
+ *  and `~/.pi/agent/auth.json` without loading the Pi SDK. Non-fatal on
  *  failure: returns [] so the picker just shows nothing for pi. */
 export async function listAvailablePiModels(): Promise<BuiltinModelOption[]> {
   try {
-    const sdk = await loadPiSdk();
-    const runtime = await sdk.ModelRuntime.create();
-    // Inject every configured apiKey so the SDK's auth-priority chain
-    // reports these models as authenticated (the env-fallback won't
-    // have credentials for custom providers).
     const publicProviders = await PiModelsStore.listPublic();
-    for (const [name, pub] of Object.entries(publicProviders)) {
-      if (!pub.hasApiKey) continue;
-      const key = PiModelsStore.resolveApiKey(name);
-      if (key) await runtime.setRuntimeApiKey(name, key);
+    const authJsonProviders = readAuthJsonProviders();
+    const out: BuiltinModelOption[] = [];
+    for (const [provider, pub] of Object.entries(publicProviders)) {
+      const hasCredential =
+        pub.hasApiKey ||
+        (typeof pub.apiKey === "string" && pub.apiKey.trim().length > 0) ||
+        authJsonProviders.has(provider);
+      if (!hasCredential) continue;
+      for (const m of pub.models ?? []) {
+        if (!m.id?.trim()) continue;
+        out.push(
+          projectModel({
+            id: m.id,
+            name: m.name,
+            provider,
+            contextWindow: m.contextWindow,
+          }),
+        );
+      }
     }
-    const available = await runtime.getAvailable();
-    // Only providers the user actually configured in models.json may surface
-    // in the picker. The runtime also carries the SDK's builtin provider
-    // catalog (anthropic/openai/…) whose auth can resolve from environment
-    // variables — with ANTHROPIC_API_KEY set (e.g. a Claude Code install on
-    // the same machine) an empty-config picker would otherwise list anthropic
-    // models that were never configured in Mcode.
-    const configured = new Set(Object.keys(publicProviders));
-    return available
-      .filter((m) => configured.has(m.provider))
-      .map((m) => projectModel(m));
+    return out;
   } catch (err) {
-    // Non-fatal: return empty so the picker just shows nothing for pi.
-    // Common case is pi SDK failed to load on a non-pi-user's machine.
     log.warn(`piModels.listAvailable failed: ${(err as Error).message}`);
     return [];
   }

@@ -21,10 +21,7 @@ import type {
   ContextWarning,
   ContextWarningKind,
 } from "@contracts/runtime";
-import type {
-  ContextUsage,
-  SessionStats,
-} from "@earendil-works/pi-coding-agent";
+import type { PiContextUsage, PiSessionStats } from "./piRpcTypes.js";
 
 /** near-window threshold for the granular warning (mirrors the Claude rule). */
 const NEAR_WINDOW_RATIO = 0.8;
@@ -67,8 +64,8 @@ function warningsFromPct(pct: number, maxTokens: number): ContextWarningKind[] {
  *  @param stats  Result of `session.getSessionStats()` — cumulative totals.
  *  @param modelId  Optional model id (e.g. "openai/gpt-4o") for the snapshot. */
 export function buildPiTokenSnapshot(
-  ctx: ContextUsage | undefined,
-  stats: SessionStats | undefined,
+  ctx: PiContextUsage | undefined,
+  stats: PiSessionStats | undefined,
   modelId?: string,
 ): ContextSnapshot | undefined {
   if (!ctx) return undefined;

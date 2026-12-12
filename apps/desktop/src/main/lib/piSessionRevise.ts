@@ -20,6 +20,8 @@
  * PATH (raw parentId can point into an abandoned branch on hand-branched
  * files), so planning takes the context path, not the flat entry list.
  */
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import {
   alignPromptSequences,
   positionalCandidate,
@@ -108,4 +110,77 @@ export function piBranchPoint(
     throw new Error("branch predecessor has no id");
   }
   return prev.id;
+}
+
+/**
+ * Pure-Node JSONL branch revision (replaces `sdk.SessionManager.open` +
+ * `branchWithSummary(branchPoint, "")`).
+ *
+ * Reads the append-only Pi JSONL session file, reconstructs the active leaf
+ * path from the last entry, aligns GUI user rows to locate the target entry,
+ * and appends a `branch_summary` entry with an empty summary parented at the
+ * target's predecessor on the active leaf path.
+ */
+export function revisePiSessionFile(
+  filePath: string,
+  guiUserRows: { id: string; createdAt: number; text: string }[],
+  targetId: string,
+): { missing?: boolean; targetEntryId?: string; branchPoint?: string | null } {
+  if (!existsSync(filePath)) {
+    return { missing: true };
+  }
+  const raw = readFileSync(filePath, "utf8");
+  const entries: PiEntryLike[] = [];
+  const byId = new Map<string, PiEntryLike>();
+  let leafId: string | null = null;
+
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed: PiEntryLike;
+    try {
+      parsed = JSON.parse(trimmed) as PiEntryLike;
+    } catch {
+      continue;
+    }
+    if (parsed.type === "session" || !parsed.id) continue;
+    entries.push(parsed);
+    byId.set(parsed.id, parsed);
+    leafId = parsed.id;
+  }
+
+  const guiIndex = guiUserRows.findIndex((r) => r.id === targetId);
+  const targetEntryId =
+    (guiIndex >= 0 ? alignPiPrompts(guiUserRows, entries).get(guiIndex) : undefined) ??
+    positionalPiPrompt(guiUserRows.length, Math.max(guiIndex, 0), entries);
+  if (!targetEntryId) {
+    throw new Error("cannot locate the message's entry in the pi session file");
+  }
+
+  // Reconstruct active leaf path (matches SessionManager.getBranch(leafId)).
+  const leafPath: PiEntryLike[] = [];
+  let cur = leafId ? byId.get(leafId) : undefined;
+  while (cur) {
+    leafPath.push(cur);
+    cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+  }
+  leafPath.reverse();
+
+  const branchPoint = piBranchPoint(leafPath, targetEntryId);
+
+  let newId = randomUUID().slice(0, 8);
+  while (byId.has(newId)) {
+    newId = randomUUID().slice(0, 8);
+  }
+  const branchEntry = {
+    type: "branch_summary",
+    id: newId,
+    parentId: branchPoint,
+    timestamp: new Date().toISOString(),
+    fromId: leafId ?? "root",
+    summary: "",
+  };
+  const prefix = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
+  appendFileSync(filePath, `${prefix}${JSON.stringify(branchEntry)}\n`, "utf8");
+  return { targetEntryId, branchPoint };
 }

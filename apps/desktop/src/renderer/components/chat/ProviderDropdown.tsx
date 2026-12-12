@@ -8,32 +8,27 @@ import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import { api } from "@renderer/lib/api.js";
-import type { AntigravityCliStatus, ClaudeCliStatus, RuntimeAgentId } from "@contracts/ipc";
+import type {
+  AntigravityCliStatus,
+  ClaudeCliStatus,
+  CodexCliStatus,
+  PiCliStatus,
+  RuntimeAgentId,
+} from "@contracts/ipc";
 
 /** Actual transport / runtime backing each provider, shown in the agent
  *  picker menu so users can tell CLI, SDK, and ACP providers apart. */
 const PROVIDER_TRANSPORT_TAG: Record<string, string> = {
   "claude-sdk": "CLI",
-  "pi-sdk": "SDK",
-  "codex-sdk": "App-Server",
-  "opencode-sdk": "SDK",
+  "pi-sdk": "CLI",
+  "codex-sdk": "CLI",
+  "opencode-sdk": "CLI",
   "antigravity-acp": "ACP",
 };
 
-/** Provider id → runtime agent ("claude-sdk" → "claude", …). Providers
- *  outside the runtime-backed trio (future ones) map to null and are never
- *  gated. */
-function runtimeAgentFor(providerId: string): RuntimeAgentId | null {
-  switch (providerId) {
-    case "claude-sdk":
-      return "claude";
-    case "pi-sdk":
-      return "pi";
-    case "codex-sdk":
-      return "codex";
-    default:
-      return null;
-  }
+/** Provider id → runtime agent (all CLI/ACP providers now use local CLI probes). */
+function runtimeAgentFor(_providerId: string): RuntimeAgentId | null {
+  return null;
 }
 
 /**
@@ -100,6 +95,8 @@ export function ProviderDropdown({
   // probed — treated as available so the item doesn't flash grey before the
   // answer lands (and on the web shell, where the call is unsupported).
   const [claudeCli, setClaudeCli] = useState<ClaudeCliStatus | null>(null);
+  const [piCli, setPiCli] = useState<PiCliStatus | null>(null);
+  const [codexCli, setCodexCli] = useState<CodexCliStatus | null>(null);
   const [agyCli, setAgyCli] = useState<AntigravityCliStatus | null>(null);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   // The active thread has messages → its provider is locked. (Controlled
@@ -111,23 +108,27 @@ export function ProviderDropdown({
   });
 
   // Availability per provider, derived from the runtime list — except
-  // claude-sdk and antigravity-acp, which key on the user's CLI probes.
+  // claude-sdk, pi-sdk and antigravity-acp, which key on the user's CLI probes.
   // Before the list hydrates (and on the web shell, where reloadRuntimes
   // no-ops) it's empty — treat every provider as available rather than
   // flashing everything greyed.
   const runtimeByAgent = new Map(runtimes.map((r) => [r.agent, r]));
   const isAvailable = (pid: string): boolean => {
     if (pid === "claude-sdk") return claudeCli === null || claudeCli.usable;
+    if (pid === "pi-sdk") return piCli === null || piCli.usable;
+    if (pid === "codex-sdk") return codexCli === null || codexCli.usable;
     if (pid === "antigravity-acp") return agyCli === null || agyCli.usable;
     const agent = runtimeAgentFor(pid);
     if (agent === null || runtimes.length === 0) return true;
     const rt = runtimeByAgent.get(agent);
     return rt !== undefined && rt.source !== null;
   };
-  /** Menu-row subtitle for an unavailable provider ("Runtime not installed" /
+  /** Menu-row subtitle for an unavailable provider ("CLI not installed" /
    *  "CLI too old — update it"). */
   const unavailableLabel = (pid: string): string => {
     if (pid === "claude-sdk" && claudeCli?.reason === "too-old") return t("chat.provider.cliTooOld");
+    if (pid === "pi-sdk" && piCli?.reason === "too-old") return t("chat.provider.cliTooOld");
+    if (pid === "codex-sdk" && codexCli?.reason === "too-old") return t("chat.provider.cliTooOld");
     if (pid === "antigravity-acp" && agyCli?.reason === "too-old") return t("chat.provider.cliTooOld");
     return t("chat.provider.notInstalled");
   };
@@ -214,6 +215,14 @@ export function ProviderDropdown({
             .claudeCli({ force: true })
             .then(setClaudeCli)
             .catch(() => setClaudeCli(null));
+          void api.runtimes
+            .piCli({ force: true })
+            .then(setPiCli)
+            .catch(() => setPiCli(null));
+          void api.runtimes
+            .codexCli({ force: true })
+            .then(setCodexCli)
+            .catch(() => setCodexCli(null));
           void api.antigravity
             .cliStatus({ force: true })
             .then(setAgyCli)

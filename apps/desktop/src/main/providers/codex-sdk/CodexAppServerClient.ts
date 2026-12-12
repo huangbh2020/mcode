@@ -30,6 +30,8 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import type { CodexExecutable } from "@main/lib/codexExecutable.js";
+import { killProcessTree } from "@main/lib/procTree.js";
 
 type JsonRpcId = number;
 
@@ -47,8 +49,8 @@ export interface NotificationFrame {
 }
 
 export interface CodexAppServerClientOptions {
-  /** Absolute path to the codex binary. */
-  codexPath: string;
+  /** Resolved user Codex CLI executable (`lib/codexExecutable.ts`). */
+  codexExecutable: CodexExecutable;
   /** Working directory the process starts in (the session cwd). */
   cwd: string;
   /** Full env for the child (caller composes CODEX_HOME + keys + PATH). */
@@ -106,11 +108,13 @@ export class CodexAppServerClient {
     this.started = true;
     this.disposed = false;
 
-    const child = spawn(this.opts.codexPath, ["app-server", ...(this.opts.extraArgs ?? [])], {
+    const exe = this.opts.codexExecutable;
+    const child = spawn(exe.command, [...exe.preArgs, "app-server", ...(this.opts.extraArgs ?? [])], {
       cwd: this.opts.cwd,
-      env: this.opts.env,
+      env: { ...this.opts.env, ...exe.env },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      shell: exe.shell,
     });
     this.proc = child;
 
@@ -178,16 +182,33 @@ export class CodexAppServerClient {
     this.proc = null;
     this.failAllPending(new Error("codex app-server disposed"));
     if (!proc) return;
+    const pid = proc.pid;
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
-        try { proc.kill("SIGKILL"); } catch { /* already dead */ }
-        resolve();
+        if (pid) {
+          void killProcessTree(pid).finally(resolve);
+        } else {
+          try { proc.kill("SIGKILL"); } catch { /* already dead */ }
+          resolve();
+        }
       }, 2000);
       proc.once("exit", () => {
         clearTimeout(timer);
         resolve();
       });
-      try { proc.kill("SIGTERM"); } catch {
+      try {
+        proc.stdin?.end();
+        if (process.platform === "win32" && pid) {
+          clearTimeout(timer);
+          void killProcessTree(pid).finally(() => {
+            proc.stdout?.destroy();
+            proc.stderr?.destroy();
+            resolve();
+          });
+          return;
+        }
+        proc.kill("SIGTERM");
+      } catch {
         clearTimeout(timer);
         resolve();
       }

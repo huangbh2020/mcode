@@ -1,13 +1,13 @@
 /**
  * One-off live probe against the REAL local opencode v2 server: spawn via the
  * same handshake as opencodeServerManager, then print the RAW result shapes
- * of the SDK v2 client calls the provider relies on (model list, integration
- * list, session create). Run with `bash scripts/opencode-provider-smoke/probe-live.sh`.
+ * of the direct CLI HTTP client calls the provider relies on (model list,
+ * integration list, session create). Run with `bash scripts/opencode-provider-smoke/probe-live.sh`.
  */
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { randomBytes } from "node:crypto";
-import { createOpencodeClient } from "@opencode-ai/sdk/v2";
+import { createOpenCodeClient } from "@main/providers/opencode-sdk/opencodeClient.js";
 import { resolveOpenCodeCliPath } from "@main/providers/opencode-sdk/opencodeBinaryResolve.js";
 import { buildOpenCodeServerConfig } from "@main/providers/opencode-sdk/opencodeServerManager.js";
 import { listOpenCodeModels, openCodeAuthStatus } from "@main/providers/opencode-sdk/opencodeModels.js";
@@ -56,30 +56,26 @@ async function main() {
   });
   console.log("listening at", baseUrl);
 
-  const client = createOpencodeClient({
+  const client = createOpenCodeClient({
     baseUrl,
-    headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` },
+    authHeader: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`,
   });
 
-  console.log("\n===== v2.model.list raw =====");
-  const models = await client.v2.model.list();
-  console.log("ok:", (models as { ok?: boolean }).ok);
-  console.log("typeof .data:", typeof (models as { data?: unknown }).data, Array.isArray((models as { data?: unknown }).data));
-  console.log(JSON.stringify((models as { data?: unknown }).data, null, 1).slice(0, 700));
+  console.log("\n===== listModels raw =====");
+  const models = await client.listModels();
+  console.log("count:", models.length);
+  console.log(JSON.stringify(models, null, 1).slice(0, 700));
 
-  console.log("\n===== v2.integration.list raw =====");
-  const integrations = await client.v2.integration.list();
-  const idata = (integrations as { data?: unknown }).data;
-  console.log("typeof .data:", typeof idata, Array.isArray(idata));
-  console.log(JSON.stringify(idata, null, 1).slice(0, 500));
+  console.log("\n===== listIntegrations raw =====");
+  const integrations = await client.listIntegrations();
+  console.log("count:", integrations.length);
+  console.log(JSON.stringify(integrations, null, 1).slice(0, 500));
 
-  console.log("\n===== v2.session.create raw =====");
-  const created = await client.v2.session.create({
+  console.log("\n===== createSession raw =====");
+  const created = await client.createSession({
     location: { directory: process.cwd() },
   });
-  const cdata = (created as { data?: unknown }).data;
-  console.log("typeof .data:", typeof cdata);
-  console.log(JSON.stringify(cdata, null, 1).slice(0, 400));
+  console.log(JSON.stringify(created, null, 1).slice(0, 400));
 
   child.kill();
 

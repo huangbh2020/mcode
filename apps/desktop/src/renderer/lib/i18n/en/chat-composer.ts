@@ -245,7 +245,7 @@ export const en = {
   "chat.provider.locked": "This session's Agent is fixed and cannot be changed",
   "chat.provider.selectTitle": "Choose the Agent for the session",
   "chat.provider.section": "Choose Agent",
-  "chat.provider.notInstalled": "Runtime not installed",
+  "chat.provider.notInstalled": "CLI not installed",
   "chat.provider.cliTooOld": "CLI too old — update it",
   "chat.provider.manage": "Manage agents…",
 
