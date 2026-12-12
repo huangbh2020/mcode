@@ -745,6 +745,10 @@ export class SdkMessageAdapter {
       }
       return;
     }
+    if (this.state.bashPatienceTimer !== null) {
+      clearTimeout(this.state.bashPatienceTimer);
+      this.state.bashPatienceTimer = null;
+    }
     this.state.settled = true;
     // Grace period: the CLI's session-state finalization (last agent
     // completion records) can lag the last edge we saw. Finalizing a beat
@@ -888,6 +892,10 @@ export class SdkMessageAdapter {
    * Async because freeze() now reads each file's post-turn on-disk content
    * to compute the +N -M tallies and carry the pre-turn `before` payload. */
   async flushFinal(finalReason?: TurnDoneEvent["reason"]): Promise<void> {
+    if (this.state.bashPatienceTimer !== null) {
+      clearTimeout(this.state.bashPatienceTimer);
+      this.state.bashPatienceTimer = null;
+    }
     // Close any Bash attribution windows that never saw their tool_result
     // (the stream died mid-command). The diff-at-close still claims sockets
     // bound during the window; for aborted turns the CLI killed the tools,
@@ -1312,6 +1320,12 @@ export class SdkMessageAdapter {
       error: patch.error ?? cur.error,
       isBackgrounded: patch.is_backgrounded ?? cur.isBackgrounded,
     });
+    if (cur.status === "running" && status !== "running") {
+      // Only a subagent completing/settling triggers the CLI's task-notification
+      // resume flow; progress/refinement events must not push lastAgentActivityAt
+      // past a newer result and stall maybeSettle().
+      this.state.lastAgentActivityAt = Date.now();
+    }
     this.flushSubagents();
   }
 
@@ -1327,7 +1341,6 @@ export class SdkMessageAdapter {
     tasks: { task_id: string; task_type: string; description: string; ambient?: boolean }[];
   }): void {
     this.state.backgroundTaskIds = new Set((m.tasks ?? []).map((t) => t.task_id));
-    this.state.lastAgentActivityAt = Date.now();
     this.reconcileBashTasksFromLevel(m.tasks ?? []);
     // The level signal may be the last edge we see when the final background
     // task completes after the result message — recheck the settle gate.
@@ -1509,9 +1522,6 @@ export class SdkMessageAdapter {
     } satisfies SubagentUpdateEvent);
     // A status transition (running → completed/failed/killed) may be the last
     // edge before the settle condition flips — recheck on every roster flush.
-    // It also marks agent activity: an agent completing kicks off the CLI's
-    // task-notification resume flow, so any prior result is intermediate.
-    this.state.lastAgentActivityAt = Date.now();
     this.maybeSettle();
     // A subagent completing after the turn already ended can be the last
     // thing keeping the CLI process alive — give the feed a chance to close.

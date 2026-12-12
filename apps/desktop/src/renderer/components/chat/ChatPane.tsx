@@ -1517,10 +1517,20 @@ function groupMessagesForRender(
     // still group its turn's messages into one panel. Flush any open turn
     // first.
     const isOpener = !!m.turnMeta;
-    if (isOpener) {
-      flush();
+    if (isOpener && !hasOpenTurn) {
       hasOpenTurn = true;
       turnMeta = m.turnMeta;
+    } else if (isOpener && hasOpenTurn && m.turnMeta) {
+      // Merge duplicate turnMeta within the same turn (no user prompt in
+      // between) so one turn never splits into multiple task headers.
+      turnMeta = {
+        startedAt: Math.min(turnMeta?.startedAt ?? m.turnMeta.startedAt, m.turnMeta.startedAt),
+        model: turnMeta?.model ?? m.turnMeta.model,
+        endedAt:
+          turnMeta?.endedAt !== undefined && m.turnMeta.endedAt !== undefined
+            ? Math.max(turnMeta.endedAt, m.turnMeta.endedAt)
+            : (m.turnMeta.endedAt ?? turnMeta?.endedAt),
+      };
     }
 
     if (hasOpenTurn) {
@@ -1566,17 +1576,20 @@ function groupMessagesForRender(
   }
   flush();
 
-  // Synthesize a pendingTurn row when a turn is in flight but no real
-  // assistant content has arrived yet (no open turnMeta exists). This gives
-  // the user immediate "开始 · 用时" + spinner feedback right after send,
-  // instead of a blank gap until the first token lands. The moment a real
-  // assistant message is created (with its own turnMeta), the open-turn
-  // check above consumes it into a turnGroup and this row stops rendering.
+  // Synthesize a pendingTurn row when a turn is in flight and the current turn
+  // (after the last user prompt) has no assistant output yet. Checking for any
+  // assistant message in the current turn guarantees pendingTurn never coexists
+  // with an already-rendered turnGroup or assistant row.
   if (isRunning && runningTurnStartedAt != null) {
-    const openTurnExists = messages.some(
-      (m) => m.role === "assistant" && m.turnMeta && m.turnMeta.endedAt === undefined,
-    );
-    if (!openTurnExists) {
+    let hasAssistantInCurrentTurn = false;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "user") break;
+      if (messages[i].role === "assistant") {
+        hasAssistantInCurrentTurn = true;
+        break;
+      }
+    }
+    if (!hasAssistantInCurrentTurn) {
       items.push({
         kind: "pendingTurn",
         // The model anchor is stamped at send time, so the very first frame
@@ -1591,8 +1604,7 @@ function groupMessagesForRender(
 
 /** Cache shape for historical settled turn items during streaming. */
 interface SettledPrefixCache {
-  firstMsg: ChatMessage;
-  lastUserMsg: ChatMessage;
+  msgs: ChatMessage[];
   settledCount: number;
   items: RenderItem[];
 }
@@ -2009,16 +2021,15 @@ function ChatPaneForSession({
         if (
           cache &&
           cache.settledCount === settledCount &&
-          cache.firstMsg === messages[0] &&
-          cache.lastUserMsg === messages[lastUserIdx]
+          cache.msgs.every((m, idx) => m === messages[idx])
         ) {
           settledItems = cache.items;
         } else {
-          settledItems = groupMessagesForRender(messages.slice(0, settledCount), false);
+          const settledSlice = messages.slice(0, settledCount);
+          settledItems = groupMessagesForRender(settledSlice, false);
           prefixCacheRef.current = {
             settledCount,
-            firstMsg: messages[0],
-            lastUserMsg: messages[lastUserIdx],
+            msgs: settledSlice,
             items: settledItems,
           };
         }
@@ -2045,8 +2056,7 @@ function ChatPaneForSession({
     if (lastUserIdx >= 0 && lastUserIdx + 1 === messages.length) {
       prefixCacheRef.current = {
         settledCount: messages.length,
-        firstMsg: messages[0],
-        lastUserMsg: messages[lastUserIdx],
+        msgs: messages.slice(),
         items,
       };
     } else {
@@ -2142,8 +2152,7 @@ function ChatPaneForSession({
   );
   const settledBeforeCacheRef = useRef<{
     settledCount: number;
-    firstMsg: ChatMessage;
-    lastUserMsg: ChatMessage;
+    msgs: ChatMessage[];
     map: Map<string, string>;
   } | null>(null);
   const prevBeforeMapRef = useRef<BeforeContentMap>(new Map());
@@ -2157,16 +2166,10 @@ function ChatPaneForSession({
       isRunning &&
       prefix &&
       messages.length >= prefix.settledCount &&
-      messages[0] === prefix.firstMsg &&
-      messages[prefix.settledCount - 1] === prefix.lastUserMsg
+      prefix.msgs.every((msg, idx) => msg === messages[idx])
     ) {
       const bc = settledBeforeCacheRef.current;
-      if (
-        bc &&
-        bc.settledCount === prefix.settledCount &&
-        bc.firstMsg === prefix.firstMsg &&
-        bc.lastUserMsg === prefix.lastUserMsg
-      ) {
+      if (bc && bc.settledCount === prefix.settledCount && bc.msgs === prefix.msgs) {
         baseMap = bc.map;
       } else {
         const hist = new Map<string, string>();
@@ -2179,8 +2182,7 @@ function ChatPaneForSession({
         }
         settledBeforeCacheRef.current = {
           settledCount: prefix.settledCount,
-          firstMsg: prefix.firstMsg,
-          lastUserMsg: prefix.lastUserMsg,
+          msgs: prefix.msgs,
           map: hist,
         };
         baseMap = hist;
@@ -5153,7 +5155,7 @@ function ChatPaneForSession({
         ? item.turnMeta
         : item.turnMeta
           ? { ...item.turnMeta, model: sessionModel ?? undefined }
-          : (sessionModel ? { startedAt: Date.now(), model: sessionModel } : undefined);
+          : undefined;
       const hasAnyReplyText = item.textMsgs.some((m) =>
         m.blocks.some((b) => b.kind === "text" && b.text.trim().length > 0),
       );
@@ -5166,6 +5168,7 @@ function ChatPaneForSession({
               blocks={item.panelBlocks}
               beforeMap={beforeMap}
               turnActive={turnActive}
+              turnEnded={!item.isStreamingTail}
               turnMeta={resolvedTurnMeta}
               stats={turnStats}
               onOpenPlan={handleOpenPlan}
@@ -5187,7 +5190,9 @@ function ChatPaneForSession({
                 break;
               }
             }
-            if (lastTextIdx < 0) lastTextIdx = item.textMsgs.length - 1;
+            // Keep lastTextIdx = -1 when there is no reply text so MessageRow
+            // doesn't render a duplicate footer alongside the turnGroup fallback
+            // footer below.
             return item.textMsgs.map((msg, idx) => (
               <MessageRow
                 key={msg.id}
@@ -5407,7 +5412,7 @@ function ChatPaneForSession({
         let end = i;
         while (end < renderItems.length && renderItems[end].kind !== "liveSpineEnd") end++;
         const spineAnchor = it.turnMeta?.startedAt ?? i;
-        const wrapped = wrapLiveSpine(renderItems, `ls:${spineAnchor}`);
+        const wrapped = wrapLiveSpine(renderItems.slice(i, end + 1), `ls:${spineAnchor}`);
         if (wrapped) {
           // The row carries its own element (`liveSpine`); the placeholder msg
           // only satisfies the single-item shape — renderListItem returns
@@ -5544,7 +5549,11 @@ function ChatPaneForSession({
                 // Use turnMeta.startedAt as stable key — it's set once when the turn
                 // begins and never changes, so the TurnPanel (and expanded Edit cards
                 // inside it) survive LegendList recycling during streaming.
-                return `turn:${item.turnMeta?.startedAt ?? item.textMsgs[0]?.id ?? ""}`;
+                const headBlock = item.panelBlocks[0];
+                const disambig =
+                  item.textMsgs[0]?.id ??
+                  (headBlock?.kind === "tool_use" ? headBlock.toolCallId : "");
+                return `turn:${item.turnMeta?.startedAt ?? ""}:${disambig}`;
               }}
               maintainScrollAtEnd={
                 userPausedFollow || anchorSuspension === "full"

@@ -3353,6 +3353,10 @@ export function repairTurnBoundaries(sessionId: string, messages: ChatMessage[])
   const next = messages.slice();
   /** Index of the currently-open turn's opener, -1 when no turn is open. */
   let openIdx = -1;
+  /** Whether the current turn (since the last user prompt) has already seen
+   *  an opener carrying turnMeta. Prevents a turn from carrying multiple
+   *  openers (which would render duplicate task headers). */
+  let turnHasOpener = false;
   /** Last content arrival seen inside the open turn — the phantom's best
    *  known end (its terminal event was lost, so the exact instant isn't
    *  recoverable from rows alone). */
@@ -3379,24 +3383,36 @@ export function repairTurnBoundaries(sessionId: string, messages: ChatMessage[])
     const m = next[i];
     if (m.role === "user") {
       closeOpen();
+      turnHasOpener = false;
       prevRole = "user";
       continue;
     }
     // Assistant row.
-    if (m.turnMeta) {
-      // A new opener arrives while a turn is still open — the previous turn
-      // ended without its user-followup being persisted (or two openers
-      // collided). Close the previous one at this row's arrival.
-      closeOpen();
-      openIdx = m.turnMeta.endedAt === undefined ? i : -1;
-      openLastAt = m.createdAt;
-    } else if (openIdx < 0 && prevRole === "user") {
-      // Orphaned opener: the turn that should own this message lost its stamp
-      // because a phantom open turn blocked isNewTurn when it streamed.
-      next[i] = { ...m, turnMeta: { startedAt: m.createdAt } };
-      openIdx = i;
-      openLastAt = m.createdAt;
+    if (!turnHasOpener) {
+      if (m.turnMeta) {
+        turnHasOpener = true;
+        openIdx = m.turnMeta.endedAt === undefined ? i : -1;
+        openLastAt = m.createdAt;
+      } else if (prevRole === "user") {
+        // Orphaned opener: the turn that should own this message lost its stamp
+        // because a phantom open turn blocked isNewTurn when it streamed.
+        next[i] = { ...m, turnMeta: { startedAt: m.createdAt } };
+        turnHasOpener = true;
+        openIdx = i;
+        openLastAt = m.createdAt;
+        changed = true;
+      }
+    } else if (m.turnMeta) {
+      // Duplicate opener within the same turn (e.g. mid-turn error or
+      // cross-client merge): strip the extra turnMeta so the turn renders
+      // with a single header, and propagate its timestamps onto the turn.
+      const dupMeta = m.turnMeta;
+      const { turnMeta: _drop, ...rest } = m;
+      next[i] = rest;
       changed = true;
+      if (openIdx >= 0) {
+        openLastAt = Math.max(openLastAt, dupMeta.endedAt ?? m.createdAt);
+      }
     } else if (openIdx >= 0) {
       openLastAt = Math.max(openLastAt, m.createdAt);
     }
@@ -5773,6 +5789,18 @@ function hydrateUsageHistory(
  *  append-order-sensitive content (tool_use fallback) use
  *  {@link findOpenTurnLastAssistant} instead, which returns the turn's
  *  chronologically-LAST assistant message. */
+/** Whether the current turn (messages after the last user prompt) already has
+ *  an assistant opener carrying turnMeta. Prevents stamping a second turnMeta
+ *  (which would split one turn into duplicate task headers). */
+function currentTurnHasOpener(messages: readonly ChatMessage[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "user") return false;
+    if (m.role === "assistant" && m.turnMeta) return true;
+  }
+  return false;
+}
+
 function findOpenTurnTrailingAssistant(messages: ChatMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
@@ -5862,13 +5890,9 @@ function upsertLivePlanBlock(
   let next = messages;
   const targetIndex = findOpenTurnTrailingAssistant(next);
   if (targetIndex === -1) {
-    // No open-turn assistant message exists yet. Plan events commonly arrive
-    // before any text/tool block, so we open the turn here - same heuristic
-    // as the tool.use branch: a turn is "open" while any assistant message
-    // has turnMeta.endedAt === undefined; if none, this starts a new turn.
-    const isNewTurn = !next.some(
-      (m) => m.role === "assistant" && m.turnMeta && m.turnMeta.endedAt === undefined,
-    );
+    // No open-turn assistant message exists yet. Only open a new turn if the
+    // current turn (since the last user message) doesn't already have an opener.
+    const isNewTurn = !currentTurnHasOpener(next);
     const msg: ChatMessage = {
       id: `plan_${Date.now()}`,
       sessionId: "",
@@ -6100,8 +6124,9 @@ function appendCompactSummaryBlock(
   model?: string,
 ): ChatMessage[] {
   // Look for an OPEN turn's trailing assistant message (turnMeta present,
-  // endedAt undefined = turn.done hasn't landed). This is the correct target
-  // - the compact belongs to the CURRENT turn, not a previous one.
+  // endedAt undefined = turn.done hasn't landed). If the current turn already
+  // has an opener (e.g. closed early), append to its last assistant message
+  // without stamping a duplicate turnMeta.
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m && m.role === "assistant" && m.turnMeta && m.turnMeta.endedAt === undefined) {
@@ -6110,17 +6135,14 @@ function appendCompactSummaryBlock(
       return next;
     }
   }
-  // No open-turn assistant message yet - the compact_boundary arrived before
-  // any model text. Create a turn-opener assistant message carrying the
-  // compact-summary block, stamped with turnMeta so it renders as the start
-  // of the current turn (with its own stat row, correct grouping, etc.).
+  const hasOpener = currentTurnHasOpener(messages);
   const opener: ChatMessage = {
     id: `compact_${Date.now()}`,
     sessionId: "",
     role: "assistant",
     blocks: [block],
     createdAt: Date.now(),
-    turnMeta: { startedAt, model },
+    ...(hasOpener ? {} : { turnMeta: { startedAt, model } }),
   };
   return [...messages, opener];
 }
@@ -6615,10 +6637,8 @@ function flushDeltas(drainAll = false, onlySessionId?: string): void {
         }
         if (!msg) {
           // First delta for this message — create a new assistant message.
-          // Check if a turn is already open (assistant message without endedAt).
-          const isNewTurn = !next.some(
-            (m) => m.role === "assistant" && m.turnMeta && m.turnMeta.endedAt === undefined,
-          );
+          // Only stamp turnMeta if the current turn doesn't already have an opener.
+          const isNewTurn = !currentTurnHasOpener(next);
           // Prefer the send-time anchor (stamped in sendPrompt) so the real
           // turnMeta continues the synthesized pendingTurn row's timing
           // seamlessly - otherwise the duration would jump (the anchor is
@@ -7013,6 +7033,11 @@ const CONTENT_FROZEN_EVENTS = new Set<RuntimeEvent["type"]>([
   "browser.image",
   "tool.media",
 ]);
+
+/** Count of local interrupt() calls whose matching late turn.done{interrupted}
+ *  has not yet arrived. Distinguishes a stale interrupt event (after stop ->
+ *  fast resend cleared interruptedBySession) from a genuine main-side abort. */
+const pendingInterruptCount = new Map<string, number>();
 
 /* ─── Pane-width persistence (debounced) ───
  * A drag fires many mousemove events; each calls an adjust* action that
@@ -10766,6 +10791,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const sessionId = sessionIdArg ?? get().activeSessionId;
     if (!sessionId) return;
     await api.claude.interrupt({ sessionId });
+    if (get().runningBySession[sessionId]) {
+      pendingInterruptCount.set(sessionId, (pendingInterruptCount.get(sessionId) ?? 0) + 1);
+    }
     // 编排拆解(会话内回合)的停止与普通回合完全同路:orch_submit_plan 的
     // 在途工具调用随生成器中断一起终止,无需单独的旁路中止通道(原
     // orch.abortPlan 已随无头 planner 退役)。
@@ -10823,11 +10851,26 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // SDK unwinds). The turn.done reducer only stamps endedAt where it's
       // still undefined, so this earlier freeze is never overwritten.
       const frozen = list
-        ? list.map((m) =>
-            m.turnMeta && m.turnMeta.endedAt === undefined
-              ? { ...m, turnMeta: { ...m.turnMeta, endedAt: Date.now() } }
-              : m,
-          )
+        ? list.map((m) => {
+            const closeTurnMeta = m.turnMeta && m.turnMeta.endedAt === undefined;
+            const hasRunningTool = m.blocks.some((b) => b.kind === "tool_use" && b.status === "running");
+            if (!closeTurnMeta && !hasRunningTool) return m;
+            return {
+              ...m,
+              ...(closeTurnMeta && m.turnMeta
+                ? { turnMeta: { ...m.turnMeta, endedAt: Date.now() } }
+                : {}),
+              ...(hasRunningTool
+                ? {
+                    blocks: m.blocks.map((b) =>
+                      b.kind === "tool_use" && b.status === "running"
+                        ? { ...b, status: "done" as const, result: b.result ?? "(no result — interrupted)" }
+                        : b,
+                    ),
+                  }
+                : {}),
+            };
+          })
         : undefined;
       return {
         runningBySession: { ...s.runningBySession, [sessionId]: false },
@@ -10946,8 +10989,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // and cleared the sentinel → stale. Drop it. The legitimate path (user
     // stopped, didn't resend) still has the sentinel set when the late
     // turn.done arrives, so it runs and freezes the interrupted turn's opener.
-    if (e.type === "turn.done" && e.reason === "interrupted" && !get().interruptedBySession[sid]) {
-      return;
+    if (e.type === "turn.done") {
+      if (e.reason === "interrupted") {
+        const pending = pendingInterruptCount.get(sid) ?? 0;
+        if (get().interruptedBySession[sid]) {
+          if (pending <= 1) pendingInterruptCount.delete(sid);
+          else pendingInterruptCount.set(sid, pending - 1);
+        } else if (pending > 0) {
+          if (pending <= 1) pendingInterruptCount.delete(sid);
+          else pendingInterruptCount.set(sid, pending - 1);
+          return;
+        }
+      } else {
+        pendingInterruptCount.delete(sid);
+      }
     }
 
     // Turn end: snapshot the final subagent roster + transcripts onto the
@@ -11981,9 +12036,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             // stat row above this message. Past turns' messages still carry
             // their (now-ended) turnMeta, so we checked endedAt above, not
             // just presence.
-            const isNewTurn = !next.some(
-              (m) => m.role === "assistant" && m.turnMeta && m.turnMeta.endedAt === undefined,
-            );
+            const isNewTurn = !currentTurnHasOpener(next);
             // Prefer the send-time anchor (stamped in sendPrompt) so the real
             // turnMeta continues the synthesized pendingTurn row's timing
             // seamlessly - otherwise the duration would jump. Falls back to
@@ -12142,44 +12195,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           break;
         }
         case "error": {
+          // Record the error card and error flag without prematurely closing
+          // the turn: providers emit mid-turn errors while continuing, and
+          // terminal errors always pair with turn.done to seal turnMeta &
+          // clear runningBySession.
           next = [...next, { id: `err_${Date.now()}`, sessionId: sid, role: "assistant", blocks: [{ kind: "error", message: e.message }], createdAt: Date.now() }];
-          // An error terminates the turn just like turn.done - stamp the
-          // end time so the duration row freezes.
-          const errEndedAt = Date.now();
-          closedTurnEndedAt = errEndedAt;
-          next = next.map((m) =>
-            m.turnMeta && m.turnMeta.endedAt === undefined
-              ? { ...m, turnMeta: { ...m.turnMeta, endedAt: errEndedAt } }
-              : m,
-          );
           bumpUnread();
           pushToast("error", translate(get().locale, "store.toast.errorOccurred"), e.message);
-          set((s) => {
-            const runningTurnStartedAt = { ...s.runningTurnStartedAt };
-            delete runningTurnStartedAt[sid];
-            return {
-              runningBySession: { ...s.runningBySession, [sid]: false },
-              runningTurnStartedAt,
-              // Stream sidebar's 「失败」label — sticky until the next turn.
-              turnErrorBySession: { ...s.turnErrorBySession, [sid]: true },
-              // Only drop approvals + files belonging to this session; the
-              // head pendingApprovals is per-session already, but it's a
-              // flat array - filter down to the affected one.
-              pendingApprovals: s.pendingApprovals.filter((p) => p.sessionId !== sid),
-              turnFilesBySession: { ...s.turnFilesBySession, [sid]: [] },
-              // Turn errored out — stop the live rate readout with it.
-              streamRateBySession: (() => {
-                if (!s.streamRateBySession[sid]) return s.streamRateBySession;
-                const m = { ...s.streamRateBySession };
-                delete m[sid];
-                return m;
-              })(),
-            };
-          });
-          // Turn over — any live upstream-retry hint is stale (a later retry
-          // re-arms it for the next turn).
-          clearUpstreamIssue(set, sid);
-          clearStreamRate(sid);
+          set((s) => ({
+            turnErrorBySession: { ...s.turnErrorBySession, [sid]: true },
+          }));
           break;
         }
         case "turn.done": {
@@ -12201,7 +12226,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           // for tool_use turns (the adapter will resume streaming shortly;
           // the intermediate result is not a "done" signal), and for
           // incomplete turns (see above).
-          if (e.reason !== "interrupted" && e.reason !== "tool_use" && !turnIncomplete) {
+          if (e.reason !== "interrupted" && e.reason !== "tool_use" && e.reason !== "error" && !turnIncomplete) {
             bumpUnread();
             pushToast("info", translate(get().locale, "store.toast.turnComplete"), translate(get().locale, "store.toast.turnCompleteBody"));
           }

@@ -1774,6 +1774,7 @@ export const TurnPanel = memo(function TurnPanel({
   blocks,
   beforeMap,
   turnActive = false,
+  turnEnded = false,
   turnMeta,
   stats,
   onOpenPlan,
@@ -1793,6 +1794,11 @@ export const TurnPanel = memo(function TurnPanel({
    *  operation. Does NOT control collapse - that's tied to turnMeta.endedAt
    *  so the panel stays open for the whole run. */
   turnActive?: boolean;
+  /** Structural end-of-turn signal from the stream grouper (e.g. session is
+   *  idle or a subsequent user turn already started). Prevents a TurnPanel
+   *  from staying in running/scanning state forever if turnMeta.endedAt was
+   *  never stamped. */
+  turnEnded?: boolean;
   /** The turn's timing metadata. `startedAt` feeds the header clock and the
    *  duration baseline; `endedAt` undefined means the turn is still running
    *  (duration ticks live via useNow). */
@@ -1822,7 +1828,7 @@ export const TurnPanel = memo(function TurnPanel({
   projectPath?: string | null;
 }) {
   const { t } = useI18n();
-  const completed = turnMeta?.endedAt !== undefined;
+  const completed = Boolean(turnEnded) || turnMeta?.endedAt !== undefined;
   // A turn that JUST completed mounts OPEN for one painted frame and then
   // folds shut via the .chat-fold transition (mount effect below). While
   // streaming, the raw stream renders flat — no TurnPanel at all (see ChatPane's
@@ -2155,6 +2161,7 @@ export const TurnPanel = memo(function TurnPanel({
   sameBlockList(prev.blocks, next.blocks) &&
   prev.beforeMap === next.beforeMap &&
   prev.turnActive === next.turnActive &&
+  prev.turnEnded === next.turnEnded &&
   prev.turnMeta === next.turnMeta &&
   prev.stats?.steps === next.stats?.steps &&
   prev.stats?.files === next.stats?.files &&
