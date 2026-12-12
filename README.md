@@ -20,7 +20,7 @@
 
 <br />
 
-![Mcode - Multi-agent command center](docs/images/hero-cockpit.png)
+![Mcode - Multi-agent command center](docs/images/mcode-demo.gif)
 
 > **Free · Open Source (MIT) · Local-first · Zero telemetry · Uses your existing subscriptions**
 

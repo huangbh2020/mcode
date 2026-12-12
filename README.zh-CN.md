@@ -20,7 +20,7 @@
 
 <br />
 
-![Mcode - 多 Agent 并行指挥中心](docs/images/hero-cockpit.png)
+![Mcode - 多 Agent 并行指挥中心](docs/images/mcode-demo.gif)
 
 > **免费开源（MIT）· 本地优先 · 无遥测追踪 · 直接复用你现有的官方订阅**
 
