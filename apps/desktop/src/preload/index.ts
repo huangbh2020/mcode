@@ -259,6 +259,16 @@ const api = {
       )) as RpcMap["antigravity.captureGoogleAccount"],
     probeGoogleLogin: (() =>
       ipcRenderer.invoke(IPC.ANTIGRAVITY_PROBE_GOOGLE_LOGIN)) as RpcMap["antigravity.probeGoogleLogin"],
+    startGoogleLogin: ((input) =>
+      ipcRenderer.invoke(IPC.ANTIGRAVITY_START_GOOGLE_LOGIN, input)) as RpcMap["antigravity.startGoogleLogin"],
+    cancelGoogleLogin: (() =>
+      ipcRenderer.invoke(IPC.ANTIGRAVITY_CANCEL_GOOGLE_LOGIN)) as RpcMap["antigravity.cancelGoogleLogin"],
+    getGoogleLoginState: (() =>
+      ipcRenderer.invoke(IPC.ANTIGRAVITY_GET_GOOGLE_LOGIN_STATE)) as RpcMap["antigravity.getGoogleLoginState"],
+    renameAccount: ((input) =>
+      ipcRenderer.invoke(IPC.ANTIGRAVITY_RENAME_ACCOUNT, input)) as RpcMap["antigravity.renameAccount"],
+    getApiKey: ((input) =>
+      ipcRenderer.invoke(IPC.ANTIGRAVITY_GET_API_KEY, input)) as RpcMap["antigravity.getApiKey"],
     deleteAccount: ((input) =>
       ipcRenderer.invoke(IPC.ANTIGRAVITY_DELETE_ACCOUNT, input)) as RpcMap["antigravity.deleteAccount"],
   },
@@ -1108,6 +1118,16 @@ const api = {
       ipcRenderer.on(IPC.DESKTOP_EVENT, listener);
       return () => {
         ipcRenderer.off(IPC.DESKTOP_EVENT, listener);
+      };
+    },
+    /** Antigravity in-app Google OAuth login progress & completion events. */
+    antigravityLoginEvent(handler: (msg: Extract<MainToRendererMessage, { channel: "antigravity:loginEvent" }>) => void): () => void {
+      const listener = (_e: unknown, msg: MainToRendererMessage) => {
+        if (msg.channel === IPC.ANTIGRAVITY_LOGIN_EVENT) handler(msg);
+      };
+      ipcRenderer.on(IPC.ANTIGRAVITY_LOGIN_EVENT, listener);
+      return () => {
+        ipcRenderer.off(IPC.ANTIGRAVITY_LOGIN_EVENT, listener);
       };
     },
   },

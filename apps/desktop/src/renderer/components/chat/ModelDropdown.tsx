@@ -884,7 +884,11 @@ export function ModelDropdown({
   // providers) and opencode live on the same "custom-models" page,
   // distinguished by a type badge in its left list.
   const manageTarget: string | null =
-    isPi || isClaude || isCodex || isOpencode ? "custom-models" : null;
+    isPi || isClaude || isCodex || isOpencode
+      ? "custom-models"
+      : isAntigravity
+        ? "custom-models:gemini"
+        : null;
 
   const rowCls = (active: boolean) =>
     cn(
@@ -1394,6 +1398,19 @@ export function ModelDropdown({
                     <IconPlus size={14} />
                     <span>{t("chat.agyAccount.add")}</span>
                   </button>
+                  {isElectron && !controller && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        setSettingsOpen(true, "custom-models:gemini");
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-content-muted transition-colors hover:bg-surface-muted hover:text-content"
+                    >
+                      <IconUser size={14} />
+                      <span>{t("chat.agyAccount.manageInSettings")}</span>
+                    </button>
+                  )}
                 </>
               )}
 

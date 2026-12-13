@@ -2706,6 +2706,8 @@ export interface SessionState {
   reloadAntigravityAccounts: () => Promise<void>;
   /** Switch active Antigravity account, refreshing models & usage. */
   selectAntigravityAccount: (accountId: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Sync store state after main already activated an Antigravity account (e.g. in-app OAuth login). */
+  syncAntigravityAccountActivated: (accountId: string) => Promise<void>;
   /** Delete a saved Antigravity account and refresh lists. */
   deleteAntigravityAccount: (accountId: string) => Promise<{ ok: boolean; error?: string }>;
   setModel: (model: string) => void;
@@ -14765,6 +14767,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+  },
+
+  syncAntigravityAccountActivated: async (accountId: string) => {
+    await get().reloadAntigravityAccounts();
+    set((s) => ({
+      antigravityActiveAccountId: accountId,
+      antigravityAccountVersion: s.antigravityAccountVersion + 1,
+      antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
+      antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
+      antigravityModelsLoaded: false,
+      antigravityModelsLoading: true,
+      antigravityModelsError: null,
+    }));
+    void get().reloadAntigravityAvailableModels(true);
+    useAntigravityUsageStore.getState().onAccountChanged();
   },
 
   deleteAntigravityAccount: async (accountId: string) => {

@@ -146,9 +146,12 @@ export function SettingsPage() {
   const settingsSection = useSessionStore((s) => s.settingsSection);
   const settingsLastSection = useSessionStore((s) => s.settingsLastSection);
   const setSettingsLastSection = useSessionStore((s) => s.setSettingsLastSection);
+  const normalizedTargetSection = settingsSection?.startsWith("custom-models:")
+    ? "custom-models"
+    : settingsSection;
   const [active, setActive] = useState<SectionId>(
     () =>
-      ([settingsSection, settingsLastSection].find(
+      ([normalizedTargetSection, settingsLastSection].find(
         (id): id is SectionId => !!id && NAV_ITEMS.some((n) => n.id === id),
       ) ?? NAV_ITEMS[0].id),
   );

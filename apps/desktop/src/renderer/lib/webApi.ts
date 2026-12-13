@@ -806,6 +806,11 @@ const antigravity: Api["antigravity"] = {
   saveAccount: () => webUnsupported("antigravity.saveAccount"),
   captureGoogleAccount: () => webUnsupported("antigravity.captureGoogleAccount"),
   probeGoogleLogin: () => webUnsupported("antigravity.probeGoogleLogin"),
+  startGoogleLogin: () => webUnsupported("antigravity.startGoogleLogin"),
+  cancelGoogleLogin: () => webUnsupported("antigravity.cancelGoogleLogin"),
+  getGoogleLoginState: () => webUnsupported("antigravity.getGoogleLoginState"),
+  renameAccount: () => webUnsupported("antigravity.renameAccount"),
+  getApiKey: () => webUnsupported("antigravity.getApiKey"),
   deleteAccount: () => webUnsupported("antigravity.deleteAccount"),
 };
 
@@ -962,6 +967,8 @@ const on: Api["on"] = {
   appQuitRequest: () => () => {},
   // Desktop computer-use is desktop-only.
   desktopEvent: () => () => {},
+  // Antigravity in-app OAuth login is desktop-only.
+  antigravityLoginEvent: () => () => {},
 };
 
 /* ────────────────────────── assembly ────────────────────────── */

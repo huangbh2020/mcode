@@ -24,17 +24,32 @@ import {
   invalidateAntigravityUsageCache,
 } from "@main/providers/antigravity-acp/antigravityUsage.js";
 import {
+  cancelGoogleAntigravityLogin,
   captureGoogleAntigravityAccount,
   deleteAntigravityAccount,
+  getAntigravityAccountApiKey,
+  getGoogleAntigravityLoginState,
   listAntigravityAccounts,
   probeGoogleAntigravityLogin,
+  renameAntigravityAccount,
   saveAntigravityAccount,
   selectAntigravityAccount,
+  startGoogleAntigravityLogin,
 } from "@main/providers/antigravity-acp/antigravityAccounts.js";
+import { sendToRenderer } from "@main/window.js";
 
 const SelectAccountSchema = z.object({ accountId: z.string().min(1) });
 const DeleteAccountSchema = z.object({ accountId: z.string().min(1) });
 const CaptureGoogleSchema = z.object({ name: z.string().min(1) });
+const StartGoogleLoginSchema = z.object({
+  name: z.string().optional(),
+  reauthAccountId: z.string().min(1).optional(),
+});
+const RenameAccountSchema = z.object({
+  accountId: z.string().min(1),
+  name: z.string().min(1),
+});
+const GetApiKeySchema = z.object({ accountId: z.string().min(1) });
 const SaveAccountSchema = z.object({
   id: z.string().min(1).optional(),
   name: z.string().min(1),
@@ -84,6 +99,36 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
   });
 
   ipcMain.handle(IPC.ANTIGRAVITY_PROBE_GOOGLE_LOGIN, () => probeGoogleAntigravityLogin());
+
+  ipcMain.handle(IPC.ANTIGRAVITY_START_GOOGLE_LOGIN, async (_evt, raw) => {
+    const parsed = StartGoogleLoginSchema.parse(raw ?? {});
+    return startGoogleAntigravityLogin(parsed, {
+      onStateChange: (state) => {
+        sendToRenderer(IPC.ANTIGRAVITY_LOGIN_EVENT, {
+          channel: IPC.ANTIGRAVITY_LOGIN_EVENT,
+          state,
+        });
+      },
+      onAccountSaved: () => {
+        invalidateAntigravityModelsCache();
+        invalidateAntigravityUsageCache();
+      },
+    });
+  });
+
+  ipcMain.handle(IPC.ANTIGRAVITY_CANCEL_GOOGLE_LOGIN, () => cancelGoogleAntigravityLogin());
+
+  ipcMain.handle(IPC.ANTIGRAVITY_GET_GOOGLE_LOGIN_STATE, () => getGoogleAntigravityLoginState());
+
+  ipcMain.handle(IPC.ANTIGRAVITY_RENAME_ACCOUNT, (_evt, raw) => {
+    const { accountId, name } = RenameAccountSchema.parse(raw);
+    return renameAntigravityAccount(accountId, name);
+  });
+
+  ipcMain.handle(IPC.ANTIGRAVITY_GET_API_KEY, (_evt, raw) => {
+    const { accountId } = GetApiKeySchema.parse(raw);
+    return { apiKey: getAntigravityAccountApiKey(accountId) };
+  });
 
   ipcMain.handle(IPC.ANTIGRAVITY_DELETE_ACCOUNT, async (_evt, raw) => {
     const { accountId } = DeleteAccountSchema.parse(raw);

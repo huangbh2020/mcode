@@ -31,6 +31,7 @@ import {
 import { SiClaude, OpenAIBrandIcon, SiGoogle } from "@renderer/lib/icons.js";
 import { OpenCodeBrandIcon } from "@renderer/lib/opencodeBrandIcon.js";
 import { OpenCodeLoginPanel } from "./OpenCodeLoginPanel.js";
+import { AntigravityAccountsPanel } from "./AntigravityAccountsPanel.js";
 import type {
   CustomModelPublic,
   CustomModelEntry,
@@ -825,7 +826,7 @@ const codexFormFromConfig = (cfg: CodexProviderPublic): CodexFormState => ({
 
 /* ════════════════════════ unified list ════════════════════════ */
 
-type Family = "claude" | "pi" | "codex" | "opencode";
+type Family = "claude" | "pi" | "codex" | "opencode" | "gemini";
 type Selection =
   | { kind: "claude"; id: string | "new" }
   | { kind: "pi"; id: string | "new" }
@@ -840,8 +841,14 @@ export function CustomModelsPanel() {
   const customModels = useSessionStore((s) => s.customModels);
   const activeClaudeProviderId = useSessionStore((s) => s.activeClaudeProviderId);
   const syncClaudeConfigUpdated = useSessionStore((s) => s.syncClaudeConfigUpdated);
+  const settingsSection = useSessionStore((s) => s.settingsSection);
+  const antigravityAccounts = useSessionStore((s) => s.antigravityAccounts);
+  const reloadAntigravityAccounts = useSessionStore((s) => s.reloadAntigravityAccounts);
 
-  const [tab, setTab] = useState<Family>("claude");
+  const [tab, setTab] = useState<Family>(() =>
+    settingsSection === "custom-models:gemini" ? "gemini" : "claude",
+  );
+  const [geminiAddSeq, setGeminiAddSeq] = useState(0);
   const [piProviders, setPiProviders] = useState<Record<string, PiProviderPublic>>({});
   const [codexProviders, setCodexProviders] = useState<CodexProviderPublic[]>([]);
   const [selection, setSelection] = useState<Selection>(null);
@@ -892,7 +899,14 @@ export function CustomModelsPanel() {
     void reloadPi();
     void reloadCodex();
     void reloadSyncState();
-  }, []);
+    void reloadAntigravityAccounts();
+  }, [reloadAntigravityAccounts]);
+
+  useEffect(() => {
+    if (settingsSection === "custom-models:gemini") {
+      setTab("gemini");
+    }
+  }, [settingsSection]);
 
   const listItems = useMemo<ListItem[]>(() => {
     if (tab === "codex") {
@@ -1012,7 +1026,7 @@ export function CustomModelsPanel() {
   // tab) on initial entry / tab switch so the right detail pane opens with
   // real content instead of an empty placeholder.
   useEffect(() => {
-    if (tab === "opencode") return;
+    if (tab === "opencode" || tab === "gemini") return;
     if (selection !== null) {
       autoSelectedTabRef.current = tab;
       return;
@@ -1410,7 +1424,7 @@ export function CustomModelsPanel() {
       {/* ───────── Underline family tabs + contextual toolbar ───────── */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-edge">
         <div className="flex items-center gap-1">
-          {(["claude", "pi", "codex", "opencode"] as const).map((k) => {
+          {(["claude", "pi", "codex", "opencode", "gemini"] as const).map((k) => {
             const count =
               k === "claude"
                 ? customModels.length
@@ -1418,9 +1432,19 @@ export function CustomModelsPanel() {
                   ? codexProviders.length
                   : k === "opencode"
                     ? null
-                    : Object.keys(piProviders).length;
+                    : k === "gemini"
+                      ? antigravityAccounts.length
+                      : Object.keys(piProviders).length;
             const label =
-              k === "claude" ? "Claude" : k === "codex" ? "Codex" : k === "opencode" ? "OpenCode" : "Pi";
+              k === "claude"
+                ? "Claude"
+                : k === "codex"
+                  ? "Codex"
+                  : k === "opencode"
+                    ? "OpenCode"
+                    : k === "gemini"
+                      ? t("settings.gemini.tabLabel")
+                      : "Pi";
             const isActiveTab = tab === k;
             return (
               <button
@@ -1435,6 +1459,7 @@ export function CustomModelsPanel() {
                 {k === "claude" ? <SiClaude size={14} className={isActiveTab ? "text-accent" : "text-content-subtle"} /> : null}
                 {k === "codex" ? <OpenAIBrandIcon size={14} className={isActiveTab ? "text-accent" : "text-content-subtle"} /> : null}
                 {k === "opencode" ? <OpenCodeBrandIcon size={14} className={isActiveTab ? "text-accent" : "text-content-subtle"} /> : null}
+                {k === "gemini" ? <SiGoogle size={13} className={isActiveTab ? "text-accent" : "text-content-subtle"} /> : null}
                 <span>{label}</span>
                 {count !== null && (
                   <span
@@ -1470,6 +1495,20 @@ export function CustomModelsPanel() {
             </Button>
           </div>
         )}
+        {tab === "gemini" && (
+          <div className="pb-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setGeminiAddSeq((n) => n + 1)}
+              className="gap-1"
+            >
+              <IconPlus size={12} />
+              {t("settings.gemini.quickGoogleBtn")}
+            </Button>
+          </div>
+        )}
       </div>
 
       {tab === "claude" && syncNotice && (
@@ -1478,12 +1517,11 @@ export function CustomModelsPanel() {
         </div>
       )}
 
-      {/* OpenCode is a different SHAPE from the other three: no endpoint
-          configs — an official-login surface (CLI health, connected
-          integrations, Zen API-key connect, model preview). It gets the full
-          width and never participates in the Selection/form machinery. */}
+      {/* OpenCode & Gemini have their own dedicated management surfaces. */}
       {tab === "opencode" ? (
         <OpenCodeLoginPanel />
+      ) : tab === "gemini" ? (
+        <AntigravityAccountsPanel externalTriggerAddSeq={geminiAddSeq} />
       ) : (
       <div className="grid min-h-0 flex-1 grid-cols-[260px_1fr] gap-4">
         {/* ───────── Left: provider list card ───────── */}

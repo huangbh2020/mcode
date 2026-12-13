@@ -2218,6 +2218,38 @@ export interface AntigravitySaveAccountInput {
   gcpLocation?: string;
 }
 
+export type AntigravityLoginPhase =
+  | "starting"
+  | "waiting_auth"
+  | "completing"
+  | "succeeded"
+  | "cancelled"
+  | "error";
+
+export interface AntigravityLoginState {
+  active: boolean;
+  phase: AntigravityLoginPhase | "idle";
+  authUrl?: string;
+  reauthAccountId?: string;
+  account?: AntigravityAccountPublic;
+  error?: string;
+}
+
+export interface AntigravityLoginEventMessage {
+  channel: "antigravity:loginEvent";
+  state: AntigravityLoginState;
+}
+
+export interface AntigravityStartGoogleLoginInput {
+  name?: string;
+  reauthAccountId?: string;
+}
+
+export interface AntigravityRenameAccountInput {
+  accountId: string;
+  name: string;
+}
+
 export const OpenCodeListModelsSchema = z.object({
   /** Project directory the server scopes the model list to. */
   directory: z.string().optional(),
@@ -4681,6 +4713,7 @@ export type MainToRendererMessage =
   | RuntimeEventMessage
   | OrchestratorEventMessage
   | AutomationEventMessage
+  | AntigravityLoginEventMessage
   | AppQuitRequestMessage;
 
 /* ── Integrated terminal (xterm.js + node-pty) ──
@@ -5726,6 +5759,11 @@ export interface RpcMap {
   "antigravity.saveAccount": (input: AntigravitySaveAccountInput) => Promise<{ ok: boolean; account?: AntigravityAccountPublic; error?: string }>;
   "antigravity.captureGoogleAccount": (input: { name: string }) => Promise<{ ok: boolean; account?: AntigravityAccountPublic; error?: string }>;
   "antigravity.probeGoogleLogin": () => Promise<AntigravityGoogleLoginProbeResult>;
+  "antigravity.startGoogleLogin": (input?: AntigravityStartGoogleLoginInput) => Promise<{ ok: boolean; started?: boolean; error?: string }>;
+  "antigravity.cancelGoogleLogin": () => Promise<{ ok: boolean }>;
+  "antigravity.getGoogleLoginState": () => Promise<AntigravityLoginState>;
+  "antigravity.renameAccount": (input: AntigravityRenameAccountInput) => Promise<{ ok: boolean; account?: AntigravityAccountPublic; error?: string }>;
+  "antigravity.getApiKey": (input: { accountId: string }) => Promise<{ apiKey: string | null }>;
   "antigravity.deleteAccount": (input: { accountId: string }) => Promise<{ ok: boolean; activeAccountId: string; error?: string }>;
   // GitHub integration (PR / issue panel)
   /** Token status + github.com repos discoverable under a project path. */
@@ -6426,7 +6464,13 @@ export const IPC = {
   ANTIGRAVITY_SAVE_ACCOUNT: "antigravity:saveAccount",
   ANTIGRAVITY_CAPTURE_GOOGLE_ACCOUNT: "antigravity:captureGoogleAccount",
   ANTIGRAVITY_PROBE_GOOGLE_LOGIN: "antigravity:probeGoogleLogin",
+  ANTIGRAVITY_START_GOOGLE_LOGIN: "antigravity:startGoogleLogin",
+  ANTIGRAVITY_CANCEL_GOOGLE_LOGIN: "antigravity:cancelGoogleLogin",
+  ANTIGRAVITY_GET_GOOGLE_LOGIN_STATE: "antigravity:getGoogleLoginState",
+  ANTIGRAVITY_RENAME_ACCOUNT: "antigravity:renameAccount",
+  ANTIGRAVITY_GET_API_KEY: "antigravity:getApiKey",
   ANTIGRAVITY_DELETE_ACCOUNT: "antigravity:deleteAccount",
+  ANTIGRAVITY_LOGIN_EVENT: "antigravity:loginEvent",
   // Theme / color scheme
   THEME_GET: "theme:get",
   THEME_SET: "theme:set",

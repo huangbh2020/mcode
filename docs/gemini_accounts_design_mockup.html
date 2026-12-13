@@ -1,0 +1,2032 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mcode 新功能设计稿 · Gemini (Antigravity) 应用内一键登录与模型配置统一管理</title>
+  <style>
+    /* =====================================================================
+     * 100% 同步自 apps/desktop/src/renderer/styles.css 的真实主题 Token
+     * ===================================================================== */
+    :root {
+      --surface: 255 255 255;
+      --surface-muted: 240 242 246;
+      --surface-hover: 226 229 235;
+      --surface-card: 249 250 252;
+      --surface-card-header: 243 245 249;
+      --surface-card-well: 244 246 250;
+      --surface-card-item: 255 255 255;
+      --content: 9 9 11;
+      --content-muted: 63 63 70;
+      --content-subtle: 92 97 108;
+      --edge: 208 212 220;
+      --panel-edge: 216 220 227;
+      --input-edge: 202 205 212;
+      --accent: 2 132 199;
+      --accent-strong: 3 105 161;
+      --danger: 220 38 38;
+      --warning: 180 83 9;
+      --info: 124 58 237;
+      --success: 4 120 87;
+      --shadow-card: 0 1px 3px rgb(15 23 42 / 0.06), 0 1px 2px rgb(15 23 42 / 0.04);
+      --popup-shadow: 0 16px 40px rgb(15 23 42 / 0.16), 0 0 0 1px rgb(208 212 220 / 0.9);
+      font-weight: 500;
+      color-scheme: light;
+    }
+
+    html.dark {
+      --surface: 42 46 55;
+      --surface-muted: 32 35 42;
+      --surface-hover: 63 69 82;
+      --surface-card: 51 56 67;
+      --surface-card-header: 57 63 75;
+      --surface-card-well: 36 40 48;
+      --surface-card-item: 59 65 78;
+      --content: 244 246 250;
+      --content-muted: 208 211 217;
+      --content-subtle: 184 188 196;
+      --edge: 75 82 98;
+      --panel-edge: 75 82 98;
+      --input-edge: 93 101 120;
+      --accent: 56 189 248;
+      --accent-strong: 56 189 248;
+      --danger: 248 113 113;
+      --warning: 251 191 36;
+      --info: 167 139 250;
+      --success: 16 185 129;
+      --shadow-card: 0 2px 10px rgb(0 0 0 / 0.24), 0 1px 2px rgb(0 0 0 / 0.16);
+      --popup-shadow: 0 18px 44px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(75 82 98 / 0.9);
+      font-weight: 400;
+      color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: rgb(var(--surface-muted));
+      color: rgb(var(--content));
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    button, input, select {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    button { cursor: pointer; border: none; background: transparent; }
+
+    code, .mono {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    }
+
+    /* ───────── 顶部设计稿控制栏 ───────── */
+    .spec-bar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 20px;
+      background: rgb(var(--surface-card-header));
+      border-bottom: 1px solid rgb(var(--edge));
+      backdrop-filter: blur(8px);
+    }
+
+    .spec-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .spec-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: rgb(var(--accent) / 0.14);
+      color: rgb(var(--accent-strong));
+      border: 1px solid rgb(var(--accent) / 0.3);
+      white-space: nowrap;
+    }
+
+    .spec-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: rgb(var(--content));
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .spec-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 10px;
+      background: rgb(var(--surface-muted));
+      border: 1px solid rgb(var(--edge));
+    }
+
+    .spec-tab {
+      padding: 5px 12px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      color: rgb(var(--content-muted));
+      transition: all 0.15s ease;
+    }
+
+    .spec-tab:hover { color: rgb(var(--content)); }
+
+    .spec-tab.active {
+      background: rgb(var(--surface));
+      color: rgb(var(--accent-strong));
+      box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+      font-weight: 600;
+    }
+
+    .spec-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface));
+      color: rgb(var(--content-muted));
+      transition: all 0.15s ease;
+    }
+
+    .pill-btn:hover {
+      background: rgb(var(--surface-hover));
+      color: rgb(var(--content));
+    }
+
+    /* ───────── 舞台容器：模拟 Mcode 桌面应用窗口 ───────── */
+    .stage {
+      flex: 1;
+      padding: 20px;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+    }
+
+    .app-window {
+      width: 100%;
+      max-width: 1240px;
+      height: calc(100vh - 96px);
+      min-height: 680px;
+      background: rgb(var(--surface));
+      border: 1px solid rgb(var(--edge));
+      border-radius: 14px;
+      box-shadow: var(--popup-shadow);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .app-titlebar {
+      height: 38px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      background: rgb(var(--surface-muted));
+      border-bottom: 1px solid rgb(var(--panel-edge));
+      font-size: 12px;
+      color: rgb(var(--content-muted));
+    }
+
+    .titlebar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .win-dots {
+      display: flex;
+      gap: 6px;
+    }
+    .win-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: rgb(var(--edge));
+    }
+
+    .titlebar-crumb {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 6px;
+      background: rgb(var(--surface));
+      border: 1px solid rgb(var(--edge) / 0.8);
+      font-size: 11.5px;
+      color: rgb(var(--content));
+      font-weight: 500;
+    }
+
+    .app-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+    }
+
+    /* ───────── SettingsPage 三栏结构（左导航 240px + 中内容） ───────── */
+    .settings-nav {
+      width: 228px;
+      flex-shrink: 0;
+      background: rgb(var(--surface-muted) / 0.55);
+      border-right: 1px solid rgb(var(--panel-edge));
+      padding: 12px 8px;
+      overflow-y: auto;
+    }
+
+    .nav-group { margin-bottom: 14px; }
+    .nav-eyebrow {
+      padding: 0 12px 4px;
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: rgb(var(--content-subtle));
+    }
+
+    .nav-item {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      color: rgb(var(--content-muted));
+      text-align: left;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .nav-item:hover {
+      background: rgb(var(--surface-hover) / 0.65);
+      color: rgb(var(--content));
+    }
+
+    .nav-item.active {
+      background: rgb(var(--accent) / 0.14);
+      color: rgb(var(--accent-strong));
+      font-weight: 600;
+    }
+
+    .nav-item.active::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 3px;
+      height: 16px;
+      border-radius: 999px;
+      background: rgb(var(--accent));
+    }
+
+    .settings-center {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 0 24px 20px;
+      overflow: hidden;
+    }
+
+    .panel-header {
+      margin-top: 18px;
+      padding: 10px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgb(var(--edge));
+      flex-shrink: 0;
+    }
+
+    .panel-header-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: rgb(var(--content));
+    }
+
+    /* ───────── Underline Family Tabs ───────── */
+    .family-tabs-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgb(var(--edge));
+      margin-bottom: 16px;
+      flex-shrink: 0;
+    }
+
+    .family-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .family-tab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 14px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: rgb(var(--content-muted));
+      transition: color 0.15s ease;
+    }
+
+    .family-tab:hover { color: rgb(var(--content)); }
+
+    .family-tab.active {
+      color: rgb(var(--accent-strong));
+      font-weight: 600;
+    }
+
+    .family-tab.active::after {
+      content: "";
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      bottom: -1px;
+      height: 2px;
+      border-radius: 999px;
+      background: rgb(var(--accent));
+    }
+
+    .tab-count {
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      background: rgb(var(--surface-muted));
+      color: rgb(var(--content-subtle));
+    }
+
+    .family-tab.active .tab-count {
+      background: rgb(var(--accent) / 0.15);
+      color: rgb(var(--accent-strong));
+    }
+
+    .new-tag {
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      background: rgb(var(--success) / 0.15);
+      color: rgb(var(--success));
+    }
+
+    /* ───────── 左右双栏：260px + 1fr ───────── */
+    .split-grid {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 268px 1fr;
+      gap: 16px;
+    }
+
+    .card-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-radius: 10px;
+      border: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface-card));
+      overflow: hidden;
+    }
+
+    .pane-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      background: rgb(var(--surface-card-header));
+      border-bottom: 1px solid rgb(var(--edge));
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: rgb(var(--content-subtle));
+      flex-shrink: 0;
+    }
+
+    .account-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .account-row {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 10px 10px 12px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.12s ease;
+      text-align: left;
+      width: 100%;
+    }
+
+    .account-row:hover {
+      background: rgb(var(--surface-hover) / 0.55);
+    }
+
+    .account-row.selected {
+      background: rgb(var(--surface));
+      border-color: rgb(var(--accent) / 0.45);
+      box-shadow: var(--shadow-card);
+    }
+
+    .account-row.selected::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 8px;
+      bottom: 8px;
+      width: 2.5px;
+      border-radius: 999px;
+      background: rgb(var(--accent));
+    }
+
+    .avatar {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: #fff;
+      flex-shrink: 0;
+      position: relative;
+    }
+
+    .active-dot {
+      position: absolute;
+      right: -2px;
+      bottom: -2px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: rgb(var(--success));
+      border: 2px solid rgb(var(--surface));
+    }
+
+    .row-main {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .row-top {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .row-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: rgb(var(--content));
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .method-badge {
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 500;
+      background: rgb(var(--surface-muted));
+      color: rgb(var(--content-subtle));
+      border: 1px solid rgb(var(--edge) / 0.7);
+      flex-shrink: 0;
+    }
+
+    .method-badge.google {
+      background: rgb(var(--accent) / 0.1);
+      color: rgb(var(--accent-strong));
+      border-color: rgb(var(--accent) / 0.25);
+    }
+
+    .row-sub {
+      margin-top: 2px;
+      font-size: 11px;
+      color: rgb(var(--content-subtle));
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .list-footer {
+      padding: 8px;
+      border-top: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface-card-header) / 0.6);
+      flex-shrink: 0;
+    }
+
+    /* ───────── 通用按钮 & 表单控件 ───────── */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      transition: all 0.14s ease;
+      user-select: none;
+    }
+
+    .btn-sm { height: 26px; padding: 0 9px; font-size: 11.5px; border-radius: 6px; }
+    .btn-lg { height: 38px; padding: 0 16px; font-size: 13px; font-weight: 600; border-radius: 9px; }
+    .btn-full { width: 100%; }
+
+    .btn-primary {
+      background: rgb(var(--accent));
+      color: rgb(var(--surface));
+      font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
+    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .btn-outline {
+      border: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface));
+      color: rgb(var(--content-muted));
+    }
+    .btn-outline:hover:not(:disabled) {
+      background: rgb(var(--surface-hover));
+      color: rgb(var(--content));
+    }
+
+    .btn-ghost {
+      color: rgb(var(--content-muted));
+    }
+    .btn-ghost:hover {
+      background: rgb(var(--surface-hover));
+      color: rgb(var(--content));
+    }
+
+    .btn-danger {
+      color: rgb(var(--danger));
+      border: 1px solid rgb(var(--danger) / 0.3);
+      background: rgb(var(--danger) / 0.06);
+    }
+    .btn-danger:hover { background: rgb(var(--danger) / 0.14); }
+
+    .btn-google {
+      background: rgb(var(--surface));
+      color: rgb(var(--content));
+      border: 1px solid rgb(var(--input-edge));
+      box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+    }
+    .btn-google:hover:not(:disabled) {
+      border-color: rgb(var(--accent));
+      background: rgb(var(--surface-hover) / 0.5);
+    }
+
+    .input {
+      width: 100%;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 7px;
+      border: 1px solid rgb(var(--input-edge));
+      background: rgb(var(--surface));
+      color: rgb(var(--content));
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color 0.14s ease;
+    }
+
+    .input:focus { border-color: rgb(var(--accent)); }
+    .input::placeholder { color: rgb(var(--content-subtle) / 0.7); }
+
+    /* ───────── 右侧详情 / 新建面板 ───────── */
+    .detail-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .detail-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: rgb(var(--surface-card-header));
+      border-bottom: 1px solid rgb(var(--edge));
+      flex-shrink: 0;
+    }
+
+    .detail-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .detail-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: rgb(var(--content));
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .status-pill.active {
+      background: rgb(var(--success) / 0.14);
+      color: rgb(var(--success));
+    }
+
+    .status-pill.idle {
+      background: rgb(var(--surface-muted));
+      color: rgb(var(--content-subtle));
+    }
+
+    .section-block {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .section-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: rgb(var(--content));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .surface-box {
+      border-radius: 9px;
+      border: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface));
+      padding: 14px;
+    }
+
+    /* ───────── 认证方式选择卡片 ───────── */
+    .method-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+
+    .method-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+      padding: 12px;
+      border-radius: 9px;
+      border: 1.5px solid rgb(var(--edge));
+      background: rgb(var(--surface));
+      text-align: left;
+      transition: all 0.15s ease;
+    }
+
+    .method-card:hover {
+      border-color: rgb(var(--accent) / 0.5);
+      background: rgb(var(--surface-hover) / 0.3);
+    }
+
+    .method-card.selected {
+      border-color: rgb(var(--accent));
+      background: rgb(var(--accent) / 0.06);
+      box-shadow: 0 0 0 1px rgb(var(--accent) / 0.25);
+    }
+
+    .method-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+    }
+
+    .method-card-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: rgb(var(--content));
+    }
+
+    .method-card-desc {
+      font-size: 11px;
+      color: rgb(var(--content-subtle));
+      line-height: 1.4;
+    }
+
+    /* ───────── OAuth 登录引导状态面板 ───────── */
+    .oauth-hero {
+      border-radius: 10px;
+      border: 1px solid rgb(var(--accent) / 0.35);
+      background: linear-gradient(135deg, rgb(var(--accent) / 0.07), rgb(var(--surface)));
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .oauth-waiting {
+      border-radius: 10px;
+      border: 1px solid rgb(var(--accent) / 0.45);
+      background: rgb(var(--surface-card-well));
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .oauth-success {
+      border-radius: 10px;
+      border: 1px solid rgb(var(--success) / 0.4);
+      background: rgb(var(--success) / 0.08);
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .url-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 7px;
+      border: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface));
+      font-size: 11px;
+      color: rgb(var(--content-muted));
+    }
+
+    .url-text {
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .spinner {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      border: 2px solid rgb(var(--accent) / 0.25);
+      border-top-color: rgb(var(--accent));
+      animation: spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ───────── 配额进度条 ───────── */
+    .quota-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+
+    .quota-card {
+      padding: 11px 12px;
+      border-radius: 8px;
+      border: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface-card-well));
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .quota-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+    }
+
+    .quota-bar-bg {
+      height: 6px;
+      border-radius: 999px;
+      background: rgb(var(--edge) / 0.6);
+      overflow: hidden;
+    }
+
+    .quota-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: rgb(var(--success));
+      transition: width 0.3s ease;
+    }
+
+    .quota-bar-fill.warn { background: rgb(var(--warning)); }
+    .quota-bar-fill.low { background: rgb(var(--danger)); }
+
+    .kv-list {
+      display: grid;
+      grid-template-columns: 120px 1fr;
+      gap: 8px 12px;
+      font-size: 12px;
+      align-items: center;
+    }
+
+    .kv-k { color: rgb(var(--content-subtle)); }
+    .kv-v { color: rgb(var(--content)); word-break: break-all; }
+
+    /* ───────── 视图 2：聊天栏快捷切换 & 登录弹窗 ───────── */
+    .chat-sim-wrap {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 440px;
+      gap: 20px;
+      padding: 20px 24px;
+      overflow-y: auto;
+      align-items: start;
+    }
+
+    .composer-mock {
+      border-radius: 14px;
+      border: 1px solid rgb(var(--input-edge));
+      background: rgb(var(--surface-card));
+      padding: 14px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .dropdown-popover {
+      width: 310px;
+      border-radius: 12px;
+      border: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface));
+      box-shadow: var(--popup-shadow);
+      overflow: hidden;
+      padding: 6px;
+    }
+
+    .modal-sim {
+      width: 100%;
+      border-radius: 16px;
+      border: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface));
+      box-shadow: var(--popup-shadow);
+      overflow: hidden;
+    }
+
+    /* ───────── 视图 3：新旧对比 & 架构图 ───────── */
+    .compare-wrap {
+      flex: 1;
+      padding: 22px 26px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .compare-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+
+    .step-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    .step-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface-card-well));
+      font-size: 12.5px;
+    }
+
+    .step-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .step-num.bad { background: rgb(var(--danger) / 0.15); color: rgb(var(--danger)); }
+    .step-num.good { background: rgb(var(--success) / 0.15); color: rgb(var(--success)); }
+
+    .toast {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      z-index: 100;
+      padding: 10px 14px;
+      border-radius: 9px;
+      border: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface));
+      box-shadow: var(--popup-shadow);
+      font-size: 12.5px;
+      color: rgb(var(--content));
+      display: none;
+      align-items: center;
+      gap: 8px;
+    }
+    .toast.show { display: flex; }
+
+    .hidden { display: none !important; }
+
+    @media (max-width: 980px) {
+      .split-grid, .chat-sim-wrap, .compare-grid, .method-grid {
+        grid-template-columns: 1fr;
+      }
+      .settings-nav { display: none; }
+      .app-window { height: auto; min-height: 760px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- 顶部设计稿控制台 -->
+  <header class="spec-bar">
+    <div class="spec-brand">
+      <span class="spec-badge">交互设计稿 · v1.0</span>
+      <span class="spec-title">Gemini (Antigravity) 应用内直接登录 &amp; 设置页统一管理（参考 stablyai/orca）</span>
+    </div>
+
+    <div class="spec-tabs" role="tablist">
+      <button class="spec-tab active" data-view="settings" onclick="switchSpecView('settings')">
+        1. 设置 → 模型配置 → Gemini
+      </button>
+      <button class="spec-tab" data-view="chat" onclick="switchSpecView('chat')">
+        2. 对话页快捷切换 &amp; 一键登录弹窗
+      </button>
+      <button class="spec-tab" data-view="arch" onclick="switchSpecView('arch')">
+        3. 新旧流程对比 &amp; 技术方案
+      </button>
+    </div>
+
+    <div class="spec-actions">
+      <button class="pill-btn" onclick="resetDemo()">
+        <span>↺</span><span>重置演示</span>
+      </button>
+      <button class="pill-btn" id="themeBtn" onclick="toggleTheme()">
+        <span id="themeIcon">🌙</span><span id="themeLabel">深色主题</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div class="app-window">
+      <!-- 模拟 Mcode 顶栏 -->
+      <div class="app-titlebar">
+        <div class="titlebar-left">
+          <div class="win-dots">
+            <span class="win-dot"></span><span class="win-dot"></span><span class="win-dot"></span>
+          </div>
+          <span class="titlebar-crumb">
+            <span>📁</span><span>my-claude-gui</span>
+          </span>
+          <span style="opacity: 0.6;">Mcode Desktop · Electron</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;font-size:11px;">
+          <span>CLI: <code class="mono" style="color:rgb(var(--success));">agy v1.5.16 ✓</code></span>
+          <span id="globalActivePill" style="padding:2px 8px;border-radius:999px;background:rgb(var(--surface));border:1px solid rgb(var(--edge));">
+            当前激活: <strong>工作号 (Google)</strong>
+          </span>
+        </div>
+      </div>
+
+      <!-- ==================== 视图 1：设置 -> 模型配置 -> Gemini ==================== -->
+      <div class="app-body" id="view-settings">
+        <!-- 左侧 Settings 导航（复刻 SettingsPage.tsx） -->
+        <aside class="settings-nav">
+          <div class="nav-group">
+            <div class="nav-eyebrow">通用</div>
+            <button class="nav-item">⚙ 常规</button>
+            <button class="nav-item">🎨 外观</button>
+          </div>
+          <div class="nav-group">
+            <div class="nav-eyebrow">AI 能力</div>
+            <button class="nav-item active">🤖 模型配置</button>
+            <button class="nav-item">✨ 智能编排</button>
+            <button class="nav-item">📦 运行时</button>
+            <button class="nav-item">🧩 插件</button>
+            <button class="nav-item">⚡ 技能</button>
+            <button class="nav-item">🔌 MCP</button>
+          </div>
+          <div class="nav-group">
+            <div class="nav-eyebrow">输入与提醒</div>
+            <button class="nav-item">🎙 语音输入</button>
+            <button class="nav-item">⌨ 快捷键</button>
+            <button class="nav-item">🔔 消息通知</button>
+          </div>
+          <div class="nav-group">
+            <div class="nav-eyebrow">工作台</div>
+            <button class="nav-item">⎇ Git</button>
+            <button class="nav-item">⌨ 终端</button>
+            <button class="nav-item">🌐 浏览器</button>
+          </div>
+        </aside>
+
+        <!-- 中间主内容区（复刻 CustomModelsPanel.tsx） -->
+        <section class="settings-center">
+          <div class="panel-header">
+            <div class="panel-header-title">
+              <span style="color:rgb(var(--accent));">🤖</span>
+              <span>模型配置</span>
+            </div>
+            <span style="font-size:11.5px;color:rgb(var(--content-subtle));">
+              统一管理 Claude / Pi / Codex / OpenCode / Gemini 账号与端点
+            </span>
+          </div>
+
+          <!-- Underline Family Tabs -->
+          <div class="family-tabs-bar">
+            <div class="family-tabs">
+              <button class="family-tab" onclick="showToast('这是现有的 Claude 端点配置 Tab（保持不变）')">
+                <span>Claude</span><span class="tab-count">2</span>
+              </button>
+              <button class="family-tab" onclick="showToast('这是现有的 Pi 配置 Tab（保持不变）')">
+                <span>Pi</span><span class="tab-count">1</span>
+              </button>
+              <button class="family-tab" onclick="showToast('这是现有的 Codex 配置 Tab（保持不变）')">
+                <span>Codex</span><span class="tab-count">1</span>
+              </button>
+              <button class="family-tab" onclick="showToast('这是现有的 OpenCode 配置 Tab（保持不变）')">
+                <span>OpenCode</span>
+              </button>
+              <button class="family-tab active">
+                <span style="color:rgb(var(--accent));">✦</span>
+                <span>Gemini (Antigravity)</span>
+                <span class="tab-count" id="geminiAccountCount">4</span>
+                <span class="new-tag">NEW</span>
+              </button>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;padding-bottom:4px;">
+              <button class="btn btn-outline btn-sm" onclick="startAddAccount('oauth-personal')">
+                <span>+ Google 一键登录</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 左右双栏：268px 账号列表 + 1fr 详情/添加表单 -->
+          <div class="split-grid">
+            <!-- 左侧账号列表 -->
+            <aside class="card-pane">
+              <div class="pane-header">
+                <span>Gemini 账号</span>
+                <span id="listCountBadge">4</span>
+              </div>
+              <div class="account-list" id="accountList"></div>
+              <div class="list-footer">
+                <button class="btn btn-primary btn-full" onclick="startAddAccount('oauth-personal')">
+                  <span>+ 添加 Gemini 账号</span>
+                </button>
+              </div>
+            </aside>
+
+            <!-- 右侧工作区：详情态 vs 新建态 -->
+            <section class="card-pane" id="rightDetailPane"></section>
+          </div>
+        </section>
+      </div>
+
+      <!-- ==================== 视图 2：对话页快捷切换 & 登录弹窗 ==================== -->
+      <div class="app-body hidden" id="view-chat">
+        <div class="chat-sim-wrap">
+          <!-- 左列：模拟聊天输入栏 + 展开的账号切换菜单 -->
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <div class="section-title">
+              <span>对话底部栏 · 账号快捷切换浮层（重构后）</span>
+              <span style="font-size:11px;font-weight:400;color:rgb(var(--content-subtle));">无需再出现“请去终端执行命令”的挫败提示</span>
+            </div>
+
+            <div class="dropdown-popover">
+              <div style="padding:6px 10px;font-size:11.5px;color:rgb(var(--content-muted));display:flex;align-items:center;gap:6px;">
+                <span>‹</span><span>返回模型列表</span>
+              </div>
+              <div style="height:1px;background:rgb(var(--edge)/0.6);margin:4px 0;"></div>
+              <div style="padding:4px 10px;font-size:10.5px;text-transform:uppercase;letter-spacing:0.05em;color:rgb(var(--content-subtle));">
+                Antigravity 账号
+              </div>
+              <div id="popoverAccountRows"></div>
+              <div style="height:1px;background:rgb(var(--edge)/0.6);margin:4px 0;"></div>
+              <button class="account-row" style="padding:8px 10px;" onclick="openQuickLoginModal()">
+                <span style="width:20px;text-align:center;color:rgb(var(--accent));font-weight:700;">+</span>
+                <span style="font-size:12.5px;font-weight:500;color:rgb(var(--content));">登录新的 Google 账号…</span>
+              </button>
+              <button class="account-row" style="padding:8px 10px;" onclick="switchSpecView('settings')">
+                <span style="width:20px;text-align:center;">⚙</span>
+                <span style="font-size:12.5px;color:rgb(var(--content-muted));">在「设置 → 模型配置」中管理全部…</span>
+              </button>
+            </div>
+
+            <div class="composer-mock">
+              <div style="font-size:12.5px;color:rgb(var(--content-subtle));">给 Gemini 发送消息…（支持 @ 引用文件、/ 技能）</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:6px;border-top:1px solid rgb(var(--edge)/0.5);">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span style="padding:3px 9px;border-radius:7px;background:rgb(var(--surface-muted));font-size:11.5px;font-weight:600;">
+                    ✦ Antigravity
+                  </span>
+                  <span style="padding:3px 9px;border-radius:7px;background:rgb(var(--accent)/0.12);color:rgb(var(--accent-strong));font-size:11.5px;font-weight:600;" id="composerActiveAccountChip">
+                    Gemini 4 Hydrogen · 工作号
+                  </span>
+                </div>
+                <span style="padding:4px 10px;border-radius:7px;background:rgb(var(--accent));color:rgb(var(--surface));font-size:11.5px;font-weight:600;">
+                  发送 ↵
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 右列：应用内直接登录弹窗（替代原有的 AntigravityAccountDialog） -->
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div class="section-title">
+              <span>应用内 Google 一键登录弹窗（替代原被动捕获弹窗）</span>
+            </div>
+            <div class="modal-sim" id="quickLoginModalBox"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== 视图 3：新旧流程对比 & 技术实现方案 ==================== -->
+      <div class="app-body hidden" id="view-arch">
+        <div class="compare-wrap">
+          <div class="compare-grid">
+            <div class="surface-box" style="border-color:rgb(var(--danger)/0.35);">
+              <div class="section-title">
+                <span>❌ 现有流程痛点（被动捕获）</span>
+                <span class="method-badge" style="color:rgb(var(--danger));">割裂 / 反直觉</span>
+              </div>
+              <div class="step-list">
+                <div class="step-item">
+                  <span class="step-num bad">1</span>
+                  <div>用户点「保存当前凭证…」，弹窗提示<strong>“未检测到凭证，请先打开外部终端运行 `agy` 登录”</strong>。</div>
+                </div>
+                <div class="step-item">
+                  <span class="step-num bad">2</span>
+                  <div>如果要加第二个号，必须切去终端手动执行 <code class="mono">agy → /logout</code> 再重新授权。</div>
+                </div>
+                <div class="step-item">
+                  <span class="step-num bad">3</span>
+                  <div>回到 Mcode 点「重新检测」→ 手填账号名 → 点击保存并切换。</div>
+                </div>
+                <div class="step-item">
+                  <span class="step-num bad">4</span>
+                  <div>后端已实现 <code class="mono">gemini-api-key</code> 和 <code class="mono">agent-platform</code> (Vertex AI)，但设置页完全没有入口与管理界面。</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="surface-box" style="border-color:rgb(var(--success)/0.4);">
+              <div class="section-title">
+                <span>✅ 优化后流程（参考 stablyai/orca）</span>
+                <span class="method-badge" style="color:rgb(var(--success));">直觉 / 闭环</span>
+              </div>
+              <div class="step-list">
+                <div class="step-item">
+                  <span class="step-num good">1</span>
+                  <div>进入<strong>设置 → 模型配置 → Gemini (Antigravity)</strong> 或对话快捷菜单，点击<strong>「使用 Google 账号登录」</strong>。</div>
+                </div>
+                <div class="step-item">
+                  <span class="step-num good">2</span>
+                  <div>主进程安全快照本机 <code class="mono">default</code> 凭据后，直接拉起 <code class="mono">agy acp --login</code> 唤起浏览器完成 Google OAuth（同步展示等待态与可复制授权链接）。</div>
+                </div>
+                <div class="step-item">
+                  <span class="step-num good">3</span>
+                  <div>授权成功自动读取新凭证并提取邮箱（如 <code class="mono">bob@gmail.com</code>），加密存入 Vault 并分配独立 <code class="mono">--gemini-dir</code>，自动切换激活。</div>
+                </div>
+                <div class="step-item">
+                  <span class="step-num good">4</span>
+                  <div>同一设置页支持 <strong>Google OAuth / Gemini API Key / Vertex AI (GCP)</strong> 统一增删改查、一键重登刷新、实时配额预览。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="surface-box">
+            <div class="section-title" style="margin-bottom:10px;">
+              <span>🔧 对应 Mcode 现有代码改造落点（供下一步拆分任务评审）</span>
+            </div>
+            <div class="kv-list" style="grid-template-columns: 220px 1fr;">
+              <div class="kv-k"><code class="mono">antigravityAccounts.ts</code></div>
+              <div class="kv-v">新增 <code class="mono">startGoogleAntigravityLogin()</code> / <code class="mono">cancelGoogleAntigravityLogin()</code>：登录前先快照 <code class="mono">default</code> Windows Credential，子进程执行 <code class="mono">agy acp --login</code>（加单实例互斥锁防止 Orca #50404 的重复弹浏览器问题），捕获 stdout 中的 OAuth URL 实时推送给前端，完成后自动提取邮箱保存新账号并支持更新已有 OAuth 账号的重新授权。</div>
+
+              <div class="kv-k"><code class="mono">contracts/ipc.ts</code> &amp; <code class="mono">ipc/antigravity.ts</code></div>
+              <div class="kv-v">新增 IPC 通道：<code class="mono">antigravity:startGoogleLogin</code>、<code class="mono">antigravity:cancelGoogleLogin</code>、<code class="mono">antigravity:loginEvent</code>（推送授权链接 / 状态变更 / 成功或失败），以及 <code class="mono">antigravity:renameAccount</code>。</div>
+
+              <div class="kv-k"><code class="mono">CustomModelsPanel.tsx</code></div>
+              <div class="kv-v">顶部 Family Tab 从 4 个扩展为 5 个（新增 <code class="mono">Gemini</code> Tab），复用现有的 <code class="mono">260px + 1fr</code> 布局组件化渲染 <code class="mono">AntigravityAccountsPanel</code>：支持三种方式创建、编辑、重新授权、配额预览、设默认激活与删除确认。</div>
+
+              <div class="kv-k"><code class="mono">AntigravityAccountDialog.tsx</code></div>
+              <div class="kv-v">精简为「应用内 Google 登录」复用弹窗：打开即可直接点「使用 Google 账号登录」，同时保留「导入当前本机已登录凭证」作为折叠辅选项；底部增加跳转到「设置 → 模型配置」的入口。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ───────── 演示状态数据 ─────────
+    const INITIAL_ACCOUNTS = [
+      {
+        id: "default",
+        name: "本机默认",
+        method: "default",
+        hint: "~/.gemini (系统当前登录)",
+        email: "system-default@local",
+        geminiDir: "~/.gemini/antigravity-cli",
+        createdAt: "系统内置",
+        quota: { pct5h: 82, reset5h: "2小时14分后重置", pctWeek: 91, resetWeek: "5天后重置" }
+      },
+      {
+        id: "acc-work",
+        name: "工作号",
+        method: "oauth-personal",
+        hint: "dev.huang@company.com",
+        geminiDir: "userData/antigravity-homes/acc-work",
+        createdAt: "2026-12-08 14:20",
+        quota: { pct5h: 64, reset5h: "1小时40分后重置", pctWeek: 78, resetWeek: "3天后重置" }
+      },
+      {
+        id: "acc-personal",
+        name: "个人号",
+        method: "oauth-personal",
+        hint: "alice.personal@gmail.com",
+        geminiDir: "userData/antigravity-homes/acc-personal",
+        createdAt: "2026-12-10 09:15",
+        quota: { pct5h: 100, reset5h: "5小时00分后重置", pctWeek: 96, resetWeek: "6天后重置" }
+      },
+      {
+        id: "acc-apikey",
+        name: "AI Studio 备用 Key",
+        method: "gemini-api-key",
+        hint: "••••9F2A · https://generativelanguage.googleapis.com",
+        baseUrl: "https://generativelanguage.googleapis.com",
+        geminiDir: "userData/antigravity-homes/acc-apikey",
+        createdAt: "2026-12-11 19:02",
+        unmetered: true
+      }
+    ];
+
+    let state = {
+      view: "settings", // settings | chat | arch
+      accounts: JSON.parse(JSON.stringify(INITIAL_ACCOUNTS)),
+      activeId: "acc-work",
+      selectedId: "acc-work", // accountId | "new"
+      newMethod: "oauth-personal", // oauth-personal | gemini-api-key | agent-platform
+      oauthPhase: "idle", // idle | waiting | success | error
+      oauthError: "",
+      oauthUrl: "https://accounts.google.com/o/oauth2/v2/auth?client_id=agy-cli&redirect_uri=http://127.0.0.1:54321/callback&scope=cloud-platform",
+      newName: "",
+      apiKeyInput: "",
+      apiBaseUrl: "",
+      showApiKey: false,
+      gcpProject: "",
+      gcpLocation: "global",
+      showLegacyProbe: false,
+      modalPhase: "idle", // for View 2 quick modal
+      modalName: "",
+    };
+
+    const AVATAR_COLORS = ["#0284c7", "#7c3aed", "#059669", "#d97706", "#e11d48"];
+    function colorFor(id) {
+      let sum = 0;
+      for (const ch of id) sum += ch.charCodeAt(0);
+      return AVATAR_COLORS[sum % AVATAR_COLORS.length];
+    }
+
+    function methodLabel(m) {
+      if (m === "default") return "默认";
+      if (m === "oauth-personal") return "Google";
+      if (m === "gemini-api-key") return "API Key";
+      return "Vertex AI";
+    }
+
+    function googleLogoSvg(size = 15) {
+      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">
+        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"/>
+        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"/>
+        <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"/>
+        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"/>
+      </svg>`;
+    }
+
+    // ───────── 视图 & 主题切换 ─────────
+    function switchSpecView(v) {
+      state.view = v;
+      document.querySelectorAll(".spec-tab").forEach(el => {
+        el.classList.toggle("active", el.dataset.view === v);
+      });
+      ["settings", "chat", "arch"].forEach(k => {
+        document.getElementById("view-" + k).classList.toggle("hidden", k !== v);
+      });
+      renderAll();
+    }
+
+    function toggleTheme() {
+      const dark = document.documentElement.classList.toggle("dark");
+      document.getElementById("themeIcon").textContent = dark ? "☀" : "🌙";
+      document.getElementById("themeLabel").textContent = dark ? "浅色主题" : "深色主题";
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    function resetDemo() {
+      state.accounts = JSON.parse(JSON.stringify(INITIAL_ACCOUNTS));
+      state.activeId = "acc-work";
+      state.selectedId = "acc-work";
+      state.oauthPhase = "idle";
+      state.modalPhase = "idle";
+      state.newName = "";
+      renderAll();
+      showToast("已重置演示数据");
+    }
+
+    // ───────── 账号动作 ─────────
+    function selectItem(id) {
+      state.selectedId = id;
+      state.oauthPhase = "idle";
+      renderAll();
+    }
+
+    function startAddAccount(method = "oauth-personal") {
+      state.selectedId = "new";
+      state.newMethod = method;
+      state.oauthPhase = "idle";
+      state.oauthError = "";
+      state.newName = "";
+      state.apiKeyInput = "";
+      state.apiBaseUrl = "";
+      state.gcpProject = "";
+      state.gcpLocation = "global";
+      renderAll();
+    }
+
+    function setActiveAccount(id) {
+      state.activeId = id;
+      const acc = state.accounts.find(a => a.id === id);
+      renderAll();
+      showToast(`已切换当前激活账号为：${acc.name}（自动刷新模型列表与配额）`);
+    }
+
+    function deleteAccount(id) {
+      if (id === "default") return;
+      const acc = state.accounts.find(a => a.id === id);
+      state.accounts = state.accounts.filter(a => a.id !== id);
+      if (state.activeId === id) state.activeId = "default";
+      state.selectedId = state.accounts[0]?.id || "new";
+      renderAll();
+      showToast(`已移除账号「${acc.name}」并清理隔离目录`);
+    }
+
+    // ───────── 应用内 OAuth 登录状态机（Setting 视图） ─────────
+    let oauthTimer = null;
+    function triggerInAppOAuth(reauthAccountId = null) {
+      if (state.oauthPhase === "waiting") return; // 单实例互斥锁（避免 Orca #50404 重复弹框）
+      state.oauthPhase = "waiting";
+      state.oauthError = "";
+      state.reauthId = reauthAccountId;
+      renderAll();
+      showToast("已拉起 agy 登录流程并打开系统浏览器，请完成 Google 授权…");
+    }
+
+    function simulateOAuthSuccess() {
+      clearTimeout(oauthTimer);
+      if (state.reauthId) {
+        const target = state.accounts.find(a => a.id === state.reauthId);
+        if (target) {
+          target.createdAt = "刚刚重新授权";
+          state.oauthPhase = "idle";
+          state.reauthId = null;
+          renderAll();
+          showToast(`账号「${target.name}」OAuth 凭据已刷新`);
+          return;
+        }
+      }
+      const n = state.accounts.filter(a => a.method === "oauth-personal").length + 1;
+      const email = `bob.dev${n > 2 ? n : ""}@gmail.com`;
+      const finalName = state.newName.trim() || email.split("@")[0];
+      const newAcc = {
+        id: "acc-" + Date.now(),
+        name: finalName,
+        method: "oauth-personal",
+        hint: email,
+        geminiDir: `userData/antigravity-homes/acc-${n}`,
+        createdAt: "刚刚登录保存",
+        quota: { pct5h: 100, reset5h: "5小时00分后重置", pctWeek: 100, resetWeek: "7天后重置" }
+      };
+      state.accounts.push(newAcc);
+      state.activeId = newAcc.id;
+      state.selectedId = newAcc.id;
+      state.oauthPhase = "idle";
+      renderAll();
+      showToast(`登录成功！已自动保存并切换至「${newAcc.name}」(${email})`);
+    }
+
+    function simulateOAuthError() {
+      state.oauthPhase = "error";
+      state.oauthError = "授权等待超时或浏览器被关闭（未检测到有效 Google 凭据），请重试或复制上方链接手动打开。";
+      renderAll();
+    }
+
+    function cancelInAppOAuth() {
+      state.oauthPhase = "idle";
+      state.reauthId = null;
+      renderAll();
+      showToast("已取消本次 Google 登录");
+    }
+
+    function saveApiKeyOrVertex() {
+      const name = state.newName.trim();
+      if (!name) return showToast("请输入账号名称");
+      if (state.newMethod === "gemini-api-key") {
+        const key = state.apiKeyInput.trim();
+        if (!key) return showToast("请输入 Gemini API Key");
+        const masked = key.length > 6 ? "••••" + key.slice(-4) : "••••";
+        const newAcc = {
+          id: "acc-" + Date.now(),
+          name,
+          method: "gemini-api-key",
+          hint: state.apiBaseUrl.trim() ? `${masked} · ${state.apiBaseUrl.trim()}` : masked,
+          baseUrl: state.apiBaseUrl.trim() || "https://generativelanguage.googleapis.com",
+          geminiDir: `userData/antigravity-homes/key-${Date.now().toString().slice(-4)}`,
+          createdAt: "刚刚保存",
+          unmetered: true
+        };
+        state.accounts.push(newAcc);
+        state.activeId = newAcc.id;
+        state.selectedId = newAcc.id;
+        renderAll();
+        showToast(`已保存 API Key 账号「${name}」并设为当前使用`);
+      } else {
+        const proj = state.gcpProject.trim();
+        if (!proj) return showToast("请输入 GCP Project ID");
+        const loc = state.gcpLocation.trim() || "global";
+        const newAcc = {
+          id: "acc-" + Date.now(),
+          name,
+          method: "agent-platform",
+          hint: `${proj} (${loc})`,
+          gcpProject: proj,
+          gcpLocation: loc,
+          geminiDir: `userData/antigravity-homes/gcp-${Date.now().toString().slice(-4)}`,
+          createdAt: "刚刚保存",
+          unmetered: true
+        };
+        state.accounts.push(newAcc);
+        state.activeId = newAcc.id;
+        state.selectedId = newAcc.id;
+        renderAll();
+        showToast(`已保存 Vertex AI 账号「${name}」并设为当前使用`);
+      }
+    }
+
+    // ───────── 渲染左侧列表 & 全局激活状态 ─────────
+    function renderAccountList() {
+      const list = document.getElementById("accountList");
+      document.getElementById("geminiAccountCount").textContent = state.accounts.length;
+      document.getElementById("listCountBadge").textContent = state.accounts.length;
+
+      const activeAcc = state.accounts.find(a => a.id === state.activeId) || state.accounts[0];
+      document.getElementById("globalActivePill").innerHTML =
+        `当前激活: <strong>${activeAcc.name} (${methodLabel(activeAcc.method)})</strong>`;
+      document.getElementById("composerActiveAccountChip").textContent =
+        `Gemini 4 Hydrogen · ${activeAcc.name}`;
+
+      list.innerHTML = state.accounts.map(acc => {
+        const selected = state.selectedId === acc.id;
+        const isActive = state.activeId === acc.id;
+        const initial = acc.method === "default" ? "⌂" : acc.name.slice(0, 1).toUpperCase();
+        const quotaTag = acc.unmetered
+          ? "按量计费"
+          : acc.quota
+            ? `5h ${acc.quota.pct5h}%`
+            : "";
+        return `
+          <button class="account-row ${selected ? "selected" : ""}" onclick="selectItem('${acc.id}')">
+            <span class="avatar" style="background:${colorFor(acc.id)};">
+              ${initial}
+              ${isActive ? '<span class="active-dot" title="当前使用"></span>' : ""}
+            </span>
+            <span class="row-main">
+              <span class="row-top">
+                <span class="row-name">${acc.name}</span>
+                <span class="method-badge ${acc.method === "oauth-personal" ? "google" : ""}">${methodLabel(acc.method)}</span>
+              </span>
+              <span class="row-sub">
+                <span style="overflow:hidden;text-overflow:ellipsis;">${acc.hint}</span>
+                ${quotaTag ? `<span style="flex-shrink:0;opacity:0.85;">· ${quotaTag}</span>` : ""}
+              </span>
+            </span>
+          </button>
+        `;
+      }).join("");
+    }
+
+    // ───────── 渲染右侧详情或新建面板 ─────────
+    function renderRightDetailPane() {
+      const pane = document.getElementById("rightDetailPane");
+      if (state.selectedId === "new") {
+        pane.innerHTML = renderNewAccountPane();
+        return;
+      }
+      const acc = state.accounts.find(a => a.id === state.selectedId) || state.accounts[0];
+      const isActive = acc.id === state.activeId;
+
+      let quotaSection = "";
+      if (acc.unmetered) {
+        quotaSection = `
+          <div class="section-block">
+            <div class="section-title"><span>配额与计费状态</span></div>
+            <div class="surface-box" style="display:flex;align-items:center;justify-content:space-between;">
+              <div>
+                <div style="font-size:12.5px;font-weight:600;">按 API / GCP 实际用量计费</div>
+                <div style="font-size:11.5px;color:rgb(var(--content-subtle));margin-top:2px;">无 Antigravity 订阅 5 小时 / 周配额窗口限制</div>
+              </div>
+              <span class="status-pill active">● 凭据已加密保存</span>
+            </div>
+          </div>
+        `;
+      } else if (acc.quota) {
+        const cls5 = acc.quota.pct5h > 40 ? "" : acc.quota.pct5h > 15 ? "warn" : "low";
+        const clsW = acc.quota.pctWeek > 40 ? "" : acc.quota.pctWeek > 15 ? "warn" : "low";
+        quotaSection = `
+          <div class="section-block">
+            <div class="section-title">
+              <span>订阅配额余量（实时同步自 agy /usage）</span>
+              <button class="btn btn-ghost btn-sm" onclick="showToast('已刷新最新配额')">↻ 刷新</button>
+            </div>
+            <div class="quota-grid">
+              <div class="quota-card">
+                <div class="quota-head">
+                  <span style="font-weight:600;">5 小时滑动窗口</span>
+                  <span class="mono" style="font-weight:700;color:rgb(var(--success));">剩余 ${acc.quota.pct5h}%</span>
+                </div>
+                <div class="quota-bar-bg"><div class="quota-bar-fill ${cls5}" style="width:${acc.quota.pct5h}%"></div></div>
+                <div style="font-size:11px;color:rgb(var(--content-subtle));">${acc.quota.reset5h}</div>
+              </div>
+              <div class="quota-card">
+                <div class="quota-head">
+                  <span style="font-weight:600;">每周总额度</span>
+                  <span class="mono" style="font-weight:700;color:rgb(var(--success));">剩余 ${acc.quota.pctWeek}%</span>
+                </div>
+                <div class="quota-bar-bg"><div class="quota-bar-fill ${clsW}" style="width:${acc.quota.pctWeek}%"></div></div>
+                <div style="font-size:11px;color:rgb(var(--content-subtle));">${acc.quota.resetWeek}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      const reauthBanner = acc.method === "oauth-personal" && state.oauthPhase === "waiting" && state.reauthId === acc.id
+        ? `
+          <div class="oauth-waiting">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <div style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:12.5px;">
+                <span class="spinner"></span>
+                <span>正在等待浏览器完成 Google 重新授权…</span>
+              </div>
+              <button class="btn btn-outline btn-sm" onclick="cancelInAppOAuth()">取消</button>
+            </div>
+            <div class="url-box">
+              <span class="url-text mono">${state.oauthUrl}</span>
+              <button class="btn btn-outline btn-sm" onclick="showToast('已复制授权链接到剪贴板')">复制链接</button>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="btn btn-primary btn-sm" onclick="simulateOAuthSuccess()">[演示] 模拟浏览器授权成功</button>
+            </div>
+          </div>
+        ` : "";
+
+      pane.innerHTML = `
+        <div class="detail-header">
+          <div class="detail-title-group">
+            <span class="avatar" style="width:26px;height:26px;font-size:11px;background:${colorFor(acc.id)};">
+              ${acc.method === "default" ? "⌂" : acc.name.slice(0, 1).toUpperCase()}
+            </span>
+            <span class="detail-title">${acc.name}</span>
+            <span class="method-badge ${acc.method === "oauth-personal" ? "google" : ""}">${methodLabel(acc.method)}</span>
+            ${isActive
+              ? '<span class="status-pill active">● 当前使用中</span>'
+              : '<span class="status-pill idle">待机</span>'}
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            ${!isActive ? `<button class="btn btn-primary btn-sm" onclick="setActiveAccount('${acc.id}')">设为当前使用</button>` : ""}
+            ${acc.method === "oauth-personal" ? `<button class="btn btn-outline btn-sm" onclick="triggerInAppOAuth('${acc.id}')">↻ 重新授权登录</button>` : ""}
+            ${acc.method !== "default" ? `<button class="btn btn-danger btn-sm" onclick="deleteAccount('${acc.id}')">删除</button>` : ""}
+          </div>
+        </div>
+
+        <div class="detail-scroll">
+          ${reauthBanner}
+
+          <div class="section-block">
+            <div class="section-title"><span>账号与凭据信息</span></div>
+            <div class="surface-box">
+              <div class="kv-list">
+                <div class="kv-k">显示名称</div>
+                <div class="kv-v" style="font-weight:600;">${acc.name}</div>
+
+                <div class="kv-k">认证方式</div>
+                <div class="kv-v">${
+                  acc.method === "default" ? "宿主机默认上下文（共享用户终端 ~/.gemini）" :
+                  acc.method === "oauth-personal" ? "Google OAuth 个人账号（safeStorage 加密托管）" :
+                  acc.method === "gemini-api-key" ? "Gemini API Key（独立环境变量注入）" :
+                  "Google Cloud Vertex AI（ADC / GCP Project）"
+                }</div>
+
+                <div class="kv-k">账号标识</div>
+                <div class="kv-v mono">${acc.hint}</div>
+
+                <div class="kv-k">隔离数据目录</div>
+                <div class="kv-v mono" style="font-size:11.5px;color:rgb(var(--content-muted));">${acc.geminiDir}</div>
+
+                <div class="kv-k">添加时间</div>
+                <div class="kv-v" style="color:rgb(var(--content-muted));">${acc.createdAt}</div>
+              </div>
+            </div>
+          </div>
+
+          ${quotaSection}
+
+          <div class="section-block">
+            <div class="section-title"><span>隔离与安全机制（参考 stablyai/orca）</span></div>
+            <div class="surface-box" style="font-size:12px;color:rgb(var(--content-muted));line-height:1.65;">
+              ${acc.method === "default"
+                ? "「本机默认」直接沿用终端里的 <code class='mono'>~/.gemini</code> 登录态。当你通过应用内「Google 一键登录」新增账号时，Mcode 会先备份默认凭据再隔离存储，绝不覆盖或丢失你原有的终端登录。"
+                : "该账号已分配独立的 <code class='mono'>--gemini-dir</code> 与 <code class='mono'>settings.json</code>，会话记录、MCP 配置与 Token 彼此完全隔离；在对话下拉框或此处一键切换后，新发消息立即生效。"}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderNewAccountPane() {
+      const m = state.newMethod;
+      let methodForm = "";
+
+      if (m === "oauth-personal") {
+        let oauthBody = "";
+        if (state.oauthPhase === "waiting") {
+          oauthBody = `
+            <div class="oauth-waiting">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                <div style="display:flex;align-items:center;gap:9px;">
+                  <span class="spinner"></span>
+                  <div>
+                    <div style="font-size:13px;font-weight:600;color:rgb(var(--content));">正在等待浏览器完成 Google 授权…</div>
+                    <div style="font-size:11.5px;color:rgb(var(--content-subtle));">请在打开的系统浏览器中选择要登录的 Google 账号并点击「允许」</div>
+                  </div>
+                </div>
+                <button class="btn btn-outline btn-sm" onclick="cancelInAppOAuth()">取消登录</button>
+              </div>
+              <div style="font-size:11px;color:rgb(var(--content-subtle));">如浏览器未自动弹出，可复制下方授权链接手动打开：</div>
+              <div class="url-box">
+                <span class="url-text mono">${state.oauthUrl}</span>
+                <button class="btn btn-outline btn-sm" onclick="showToast('已复制授权链接')">复制链接</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;padding-top:4px;border-top:1px dashed rgb(var(--edge));">
+                <span style="font-size:11px;color:rgb(var(--content-subtle));">交互原型演示操作：</span>
+                <button class="btn btn-primary btn-sm" onclick="simulateOAuthSuccess()">✓ 模拟授权完成</button>
+                <button class="btn btn-danger btn-sm" onclick="simulateOAuthError()">✗ 模拟超时/失败</button>
+              </div>
+            </div>
+          `;
+        } else {
+          oauthBody = `
+            <div class="oauth-hero">
+              <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:14px;">
+                <div>
+                  <div style="font-size:13.5px;font-weight:600;color:rgb(var(--content));">在软件内直接登录 Google 账号</div>
+                  <div style="font-size:12px;color:rgb(var(--content-muted));margin-top:4px;line-height:1.55;">
+                    点击下方按钮后，Mcode 将自动调用 <code class="mono">agy acp --login</code> 拉起浏览器完成授权；授权成功后自动捕获邮箱、加密保存并切换为当前账号，<strong>全程无需打开外部终端</strong>。
+                  </div>
+                </div>
+              </div>
+
+              ${state.oauthPhase === "error" ? `
+                <div style="padding:10px 12px;border-radius:8px;border:1px solid rgb(var(--danger)/0.4);background:rgb(var(--danger)/0.08);font-size:12px;color:rgb(var(--danger));">
+                  ${state.oauthError}
+                </div>
+              ` : ""}
+
+              <div style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end;">
+                <div>
+                  <div style="font-size:11.5px;font-weight:500;color:rgb(var(--content-muted));margin-bottom:5px;">
+                    账号备注名（可选，留空自动使用登录邮箱前缀）
+                  </div>
+                  <input class="input" placeholder="例如：工作号 / 副号 / Alice" value="${state.newName}" oninput="state.newName=this.value" />
+                </div>
+                <button class="btn btn-google btn-lg" onclick="triggerInAppOAuth()">
+                  ${googleLogoSvg(16)}
+                  <span>使用 Google 账号登录</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="surface-box" style="padding:11px 14px;">
+              <button style="display:flex;align-items:center;justify-content:space-between;width:100%;font-size:12px;color:rgb(var(--content-muted));font-weight:500;" onclick="state.showLegacyProbe=!state.showLegacyProbe;renderRightDetailPane()">
+                <span>备选：从本机已登录的终端凭证导入</span>
+                <span>${state.showLegacyProbe ? "▾" : "▸"}</span>
+              </button>
+              ${state.showLegacyProbe ? `
+                <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgb(var(--edge)/0.6);display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;">
+                  <span style="color:rgb(var(--content-subtle));">检测到本机当前存在凭证：<code class="mono">dev.huang@company.com</code></span>
+                  <button class="btn btn-outline btn-sm" onclick="simulateOAuthSuccess()">直接导入并保存</button>
+                </div>
+              ` : ""}
+            </div>
+          `;
+        }
+        methodForm = oauthBody;
+      } else if (m === "gemini-api-key") {
+        methodForm = `
+          <div class="surface-box" style="display:flex;flex-direction:column;gap:12px;">
+            <div>
+              <div style="font-size:11.5px;font-weight:500;color:rgb(var(--content-muted));margin-bottom:5px;">账号名称 *</div>
+              <input class="input" placeholder="例如：AI Studio 主账号" value="${state.newName}" oninput="state.newName=this.value" />
+            </div>
+            <div>
+              <div style="font-size:11.5px;font-weight:500;color:rgb(var(--content-muted));margin-bottom:5px;">Gemini API Key *</div>
+              <div style="display:flex;gap:8px;">
+                <input class="input mono" type="${state.showApiKey ? "text" : "password"}" placeholder="AIzaSy..." value="${state.apiKeyInput}" oninput="state.apiKeyInput=this.value" />
+                <button class="btn btn-outline" onclick="state.showApiKey=!state.showApiKey;renderRightDetailPane()">${state.showApiKey ? "隐藏" : "显示"}</button>
+              </div>
+            </div>
+            <div>
+              <div style="font-size:11.5px;font-weight:500;color:rgb(var(--content-muted));margin-bottom:5px;">自定义 Base URL（可选，用于中转/代理）</div>
+              <input class="input mono" placeholder="https://generativelanguage.googleapis.com" value="${state.apiBaseUrl}" oninput="state.apiBaseUrl=this.value" />
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:6px;">
+              <button class="btn btn-ghost" onclick="selectItem('${state.accounts[0].id}')">取消</button>
+              <button class="btn btn-primary" onclick="saveApiKeyOrVertex()">保存并启用</button>
+            </div>
+          </div>
+        `;
+      } else {
+        methodForm = `
+          <div class="surface-box" style="display:flex;flex-direction:column;gap:12px;">
+            <div>
+              <div style="font-size:11.5px;font-weight:500;color:rgb(var(--content-muted));margin-bottom:5px;">账号名称 *</div>
+              <input class="input" placeholder="例如：公司生产 GCP" value="${state.newName}" oninput="state.newName=this.value" />
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 180px;gap:10px;">
+              <div>
+                <div style="font-size:11.5px;font-weight:500;color:rgb(var(--content-muted));margin-bottom:5px;">GCP Project ID *</div>
+                <input class="input mono" placeholder="my-gcp-project-123" value="${state.gcpProject}" oninput="state.gcpProject=this.value" />
+              </div>
+              <div>
+                <div style="font-size:11.5px;font-weight:500;color:rgb(var(--content-muted));margin-bottom:5px;">Location</div>
+                <input class="input mono" value="${state.gcpLocation}" oninput="state.gcpLocation=this.value" />
+              </div>
+            </div>
+            <div style="font-size:11.5px;color:rgb(var(--content-subtle));">将通过本机 ADC（Application Default Credentials）与指定项目隔离运行。</div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:6px;">
+              <button class="btn btn-ghost" onclick="selectItem('${state.accounts[0].id}')">取消</button>
+              <button class="btn btn-primary" onclick="saveApiKeyOrVertex()">保存并启用</button>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="detail-header">
+          <div class="detail-title-group">
+            <span style="color:rgb(var(--accent));font-weight:700;">+</span>
+            <span class="detail-title">添加 Gemini (Antigravity) 账号</span>
+          </div>
+          <button class="btn btn-ghost btn-sm" onclick="selectItem('${state.accounts[0].id}')">返回列表</button>
+        </div>
+
+        <div class="detail-scroll">
+          <div class="section-block">
+            <div class="section-title"><span>1. 选择认证方式</span></div>
+            <div class="method-grid">
+              <button class="method-card ${m === "oauth-personal" ? "selected" : ""}" onclick="state.newMethod='oauth-personal';state.oauthPhase='idle';renderRightDetailPane()">
+                <div class="method-card-top">
+                  ${googleLogoSvg(18)}
+                  <span class="new-tag">推荐</span>
+                </div>
+                <div class="method-card-title">Google 账号登录</div>
+                <div class="method-card-desc">软件内点击拉起浏览器授权，自动入库切换</div>
+              </button>
+
+              <button class="method-card ${m === "gemini-api-key" ? "selected" : ""}" onclick="state.newMethod='gemini-api-key';renderRightDetailPane()">
+                <div class="method-card-top"><span>🔑</span></div>
+                <div class="method-card-title">Gemini API Key</div>
+                <div class="method-card-desc">使用 AI Studio 密钥，支持自定义中转 Base URL</div>
+              </button>
+
+              <button class="method-card ${m === "agent-platform" ? "selected" : ""}" onclick="state.newMethod='agent-platform';renderRightDetailPane()">
+                <div class="method-card-top"><span>☁</span></div>
+                <div class="method-card-title">Vertex AI (GCP)</div>
+                <div class="method-card-desc">绑定 Google Cloud Project 与区域按量计费</div>
+              </button>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-title"><span>2. 完成登录与配置</span></div>
+            ${methodForm}
+          </div>
+        </div>
+      `;
+    }
+
+    // ───────── 视图 2：聊天快捷切换 & 精简弹窗 ─────────
+    function renderChatSim() {
+      const rowsEl = document.getElementById("popoverAccountRows");
+      rowsEl.innerHTML = state.accounts.map(acc => {
+        const isActive = acc.id === state.activeId;
+        return `
+          <button class="account-row" style="padding:7px 10px;" onclick="setActiveAccount('${acc.id}')">
+            <span class="avatar" style="width:22px;height:22px;font-size:10px;border-radius:6px;background:${colorFor(acc.id)};">
+              ${acc.method === "default" ? "⌂" : acc.name.slice(0, 1).toUpperCase()}
+            </span>
+            <span class="row-main">
+              <span class="row-top">
+                <span class="row-name" style="font-size:12px;">${acc.name}</span>
+                <span class="method-badge ${acc.method === "oauth-personal" ? "google" : ""}">${methodLabel(acc.method)}</span>
+              </span>
+              <span class="row-sub" style="font-size:10.5px;">${acc.hint}</span>
+            </span>
+            ${isActive ? '<span style="color:rgb(var(--accent));font-weight:700;">✓</span>' : ""}
+          </button>
+        `;
+      }).join("");
+
+      const modal = document.getElementById("quickLoginModalBox");
+      let modalBody = "";
+      if (state.modalPhase === "waiting") {
+        modalBody = `
+          <div class="oauth-waiting">
+            <div style="display:flex;align-items:center;gap:9px;">
+              <span class="spinner"></span>
+              <span style="font-size:13px;font-weight:600;">正在浏览器中完成 Google 登录…</span>
+            </div>
+            <div class="url-box">
+              <span class="url-text mono">${state.oauthUrl}</span>
+              <button class="btn btn-outline btn-sm" onclick="showToast('已复制链接')">复制</button>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="btn btn-primary btn-sm" onclick="completeQuickModalLogin()">✓ 模拟授权完成</button>
+              <button class="btn btn-outline btn-sm" onclick="state.modalPhase='idle';renderChatSim()">取消</button>
+            </div>
+          </div>
+        `;
+      } else {
+        modalBody = `
+          <div style="font-size:12.5px;color:rgb(var(--content-muted));line-height:1.6;">
+            点击下方按钮将自动打开系统浏览器进行 Google OAuth 授权，授权完成后自动保存为独立隔离账号并切换到该账号。
+          </div>
+          <div>
+            <div style="font-size:11.5px;font-weight:500;color:rgb(var(--content-muted));margin-bottom:5px;">账号备注名（可选）</div>
+            <input class="input" placeholder="留空自动使用登录邮箱前缀" value="${state.modalName}" oninput="state.modalName=this.value" />
+          </div>
+          <button class="btn btn-google btn-lg btn-full" onclick="state.modalPhase='waiting';renderChatSim()">
+            ${googleLogoSvg(16)}
+            <span>使用 Google 账号登录</span>
+          </button>
+          <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:rgb(var(--content-subtle));padding-top:4px;">
+            <span>需要配置 API Key 或 Vertex AI？</span>
+            <button style="color:rgb(var(--accent-strong));font-weight:600;" onclick="switchSpecView('settings');startAddAccount('gemini-api-key')">前往设置页 →</button>
+          </div>
+        `;
+      }
+
+      modal.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid rgb(var(--edge)/0.7);">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span style="width:32px;height:32px;border-radius:9px;background:rgb(var(--accent)/0.14);color:rgb(var(--accent));display:inline-flex;align-items:center;justify-content:center;">🛡</span>
+            <div>
+              <div style="font-size:13.5px;font-weight:600;">登录并添加 Google 账号</div>
+              <div style="font-size:11.5px;color:rgb(var(--content-subtle));">应用内直连授权 · 自动隔离多账号</div>
+            </div>
+          </div>
+          <span style="color:rgb(var(--content-subtle));font-size:14px;">✕</span>
+        </div>
+        <div style="padding:16px 18px;display:flex;flex-direction:column;gap:13px;">
+          ${modalBody}
+        </div>
+      `;
+    }
+
+    function openQuickLoginModal() {
+      state.modalPhase = "idle";
+      renderChatSim();
+      showToast("右侧已高亮显示精简后的应用内登录弹窗");
+    }
+
+    function completeQuickModalLogin() {
+      const n = state.accounts.filter(a => a.method === "oauth-personal").length + 1;
+      const email = `new.user${n}@gmail.com`;
+      const name = state.modalName.trim() || email.split("@")[0];
+      const newAcc = {
+        id: "acc-" + Date.now(),
+        name,
+        method: "oauth-personal",
+        hint: email,
+        geminiDir: `userData/antigravity-homes/acc-${n}`,
+        createdAt: "刚刚通过快捷弹窗登录",
+        quota: { pct5h: 100, reset5h: "5小时00分后重置", pctWeek: 100, resetWeek: "7天后重置" }
+      };
+      state.accounts.push(newAcc);
+      state.activeId = newAcc.id;
+      state.selectedId = newAcc.id;
+      state.modalPhase = "idle";
+      state.modalName = "";
+      renderAll();
+      showToast(`已在对话中完成登录并切换至「${name}」`);
+    }
+
+    function renderAll() {
+      renderAccountList();
+      renderRightDetailPane();
+      renderChatSim();
+    }
+
+    renderAll();
+  </script>
+</body>
+</html>

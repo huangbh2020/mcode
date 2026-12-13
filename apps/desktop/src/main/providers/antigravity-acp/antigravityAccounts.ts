@@ -11,8 +11,9 @@
  *   conversations, and brain/annotations, keeping `~/.gemini` untouched.
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { app, safeStorage } from "electron";
 import type {
@@ -20,9 +21,13 @@ import type {
   AntigravityAccountPublic,
   AntigravityAuthMethod,
   AntigravityGoogleLoginProbeResult,
+  AntigravityLoginState,
   AntigravitySaveAccountInput,
+  AntigravityStartGoogleLoginInput,
 } from "@contracts/ipc";
 import { SettingRepo } from "@main/store/repositories.js";
+import { assertAntigravityCliUsable } from "@main/lib/antigravityExecutable.js";
+import { killProcessTree } from "@main/lib/procTree.js";
 import { log } from "@main/lib/logger.js";
 import {
   AGY_APP_DATA_DIR_NAME,
@@ -306,6 +311,345 @@ export function saveAntigravityAccount(
   saveStoredAccounts(accounts);
   if (getActiveAntigravityAccountId() === id) bumpRevision();
   return { ok: true, account: meta };
+}
+
+/** Rename any saved non-default Antigravity account. */
+export function renameAntigravityAccount(
+  accountId: string,
+  rawName: string,
+): { ok: boolean; account?: AntigravityAccountPublic; error?: string } {
+  if (accountId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+    return { ok: false, error: "内置默认账号不可重命名" };
+  }
+  const name = rawName.trim();
+  if (!name) return { ok: false, error: "请输入账号名称" };
+  const accounts = loadStoredAccounts();
+  const idx = accounts.findIndex((a) => a.id === accountId);
+  if (idx < 0) return { ok: false, error: "账号不存在" };
+  const updated: StoredAccountMeta = { ...accounts[idx]!, name };
+  accounts[idx] = updated;
+  saveStoredAccounts(accounts);
+  return { ok: true, account: updated };
+}
+
+/** Read cleartext API Key for a saved `gemini-api-key` account (explicit user reveal). */
+export function getAntigravityAccountApiKey(accountId: string): string | null {
+  const account = loadStoredAccounts().find((a) => a.id === accountId);
+  if (!account || account.method !== "gemini-api-key") return null;
+  const secrets = loadSecretMap();
+  const enc = secrets[accountId];
+  return enc ? decryptSecret(enc) : null;
+}
+
+/* ════════════════════════ In-app Google OAuth login ════════════════════════ */
+
+const GOOGLE_AUTH_URL_RE = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/;
+const LOGGED_IN_EMAIL_RE = /(?:Logged in as|Authenticated as)\s+([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/i;
+const LOGIN_TIMEOUT_MS = 5 * 60_000;
+
+interface ActiveGoogleLogin {
+  child: ChildProcess;
+  cancelled: boolean;
+  timedOut: boolean;
+  tempGeminiDir: string;
+  preLoginCredB64: string | null;
+  timeoutHandle: ReturnType<typeof setTimeout>;
+}
+
+let activeGoogleLogin: ActiveGoogleLogin | null = null;
+let currentLoginState: AntigravityLoginState = { active: false, phase: "idle" };
+
+function suggestNameFromEmail(hint: string | undefined): string {
+  if (!hint) return "";
+  const at = hint.indexOf("@");
+  return at > 0 ? hint.slice(0, at) : "";
+}
+
+export function getGoogleAntigravityLoginState(): AntigravityLoginState {
+  return currentLoginState;
+}
+
+async function restorePreLoginWindowsCredential(preLoginCredB64: string | null): Promise<void> {
+  if (process.platform !== "win32" || !preLoginCredB64) return;
+  try {
+    await writeAntigravityWindowsCredentialBase64(preLoginCredB64);
+  } catch (err) {
+    log.warn(`antigravity restore pre-login credential failed: ${(err as Error).message}`);
+  }
+}
+
+/**
+ * Launch `agy acp --login` directly from Mcode so users can sign in with Google
+ * in-app instead of running CLI commands in an external terminal.
+ *
+ * Uses a single-instance mutex (`activeGoogleLogin`) to prevent duplicate browser
+ * tabs, and snapshots/restores the host credential on cancel or failure.
+ */
+export async function startGoogleAntigravityLogin(
+  input: AntigravityStartGoogleLoginInput,
+  callbacks: {
+    onStateChange: (state: AntigravityLoginState) => void;
+    onAccountSaved?: () => void;
+  },
+): Promise<{ ok: boolean; started?: boolean; error?: string }> {
+  if (process.platform !== "win32") {
+    return {
+      ok: false,
+      error: "当前仅支持在 Windows 上进行应用内 Google 登录与多账号凭据隔离",
+    };
+  }
+
+  if (activeGoogleLogin) {
+    callbacks.onStateChange(currentLoginState);
+    return { ok: true, started: false };
+  }
+
+  const reauthId = input.reauthAccountId?.trim() || undefined;
+  if (reauthId) {
+    const target = loadStoredAccounts().find((a) => a.id === reauthId);
+    if (!target || target.method !== "oauth-personal") {
+      return { ok: false, error: "仅支持对 Google OAuth 账号重新授权" };
+    }
+  }
+
+  let exePath: string;
+  try {
+    ({ path: exePath } = await assertAntigravityCliUsable());
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+
+  const prevActiveId = getActiveAntigravityAccountId();
+  await snapshotDefaultWindowsCredentialIfNeeded(loadSecretMap(), prevActiveId);
+  const preLoginCredB64 = await readAntigravityWindowsCredentialBase64().catch(() => null);
+
+  const tempGeminiDir = await mkdtemp(join(tmpdir(), "mcode-agy-login-"));
+  const args = ["acp", "--login", ...buildAgyIsolatedHomeArgs(tempGeminiDir)];
+  const env = buildSanitizedAntigravityEnv(process.env, "oauth-personal");
+
+  const emitState = (next: AntigravityLoginState) => {
+    currentLoginState = next;
+    callbacks.onStateChange(next);
+  };
+
+  emitState({
+    active: true,
+    phase: "starting",
+    ...(reauthId ? { reauthAccountId: reauthId } : {}),
+  });
+
+  const child = spawn(exePath, args, {
+    cwd: tempGeminiDir,
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+
+  const session: ActiveGoogleLogin = {
+    child,
+    cancelled: false,
+    timedOut: false,
+    tempGeminiDir,
+    preLoginCredB64,
+    timeoutHandle: setTimeout(() => {
+      session.timedOut = true;
+      if (child.pid) void killProcessTree(child.pid);
+    }, LOGIN_TIMEOUT_MS),
+  };
+  activeGoogleLogin = session;
+
+  let stdoutHint: string | undefined;
+  let capturedUrl: string | undefined;
+  let stderrTail = "";
+  let lineBuf = "";
+
+  const handleOutputChunk = (chunk: string, isErr: boolean) => {
+    if (isErr) {
+      stderrTail = (stderrTail + chunk).slice(-1200);
+    }
+    lineBuf += chunk;
+    const lines = lineBuf.split(/\r?\n/);
+    lineBuf = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!capturedUrl) {
+        const urlMatch = GOOGLE_AUTH_URL_RE.exec(line);
+        if (urlMatch) {
+          capturedUrl = urlMatch[0];
+          emitState({
+            active: true,
+            phase: "waiting_auth",
+            authUrl: capturedUrl,
+            ...(reauthId ? { reauthAccountId: reauthId } : {}),
+          });
+        }
+      }
+      const emailMatch = LOGGED_IN_EMAIL_RE.exec(line);
+      if (emailMatch?.[1]) {
+        stdoutHint = emailMatch[1].replace(/[.,;]+$/, "");
+      }
+    }
+    // Also check partial buffer in case the URL wasn't followed by a newline yet.
+    if (!capturedUrl) {
+      const urlMatch = GOOGLE_AUTH_URL_RE.exec(lineBuf);
+      if (urlMatch) {
+        capturedUrl = urlMatch[0];
+        emitState({
+          active: true,
+          phase: "waiting_auth",
+          authUrl: capturedUrl,
+          ...(reauthId ? { reauthAccountId: reauthId } : {}),
+        });
+      }
+    }
+  };
+
+  child.stdout?.setEncoding("utf8");
+  child.stderr?.setEncoding("utf8");
+  child.stdout?.on("data", (d: string) => handleOutputChunk(d, false));
+  child.stderr?.on("data", (d: string) => handleOutputChunk(d, true));
+
+  child.on("error", async (err) => {
+    clearTimeout(session.timeoutHandle);
+    if (activeGoogleLogin === session) activeGoogleLogin = null;
+    await rm(tempGeminiDir, { recursive: true, force: true }).catch(() => {});
+    await restorePreLoginWindowsCredential(preLoginCredB64);
+    emitState({
+      active: false,
+      phase: session.cancelled ? "cancelled" : "error",
+      ...(reauthId ? { reauthAccountId: reauthId } : {}),
+      ...(!session.cancelled ? { error: err.message } : {}),
+    });
+  });
+
+  child.on("close", async (code) => {
+    clearTimeout(session.timeoutHandle);
+    if (activeGoogleLogin === session) activeGoogleLogin = null;
+    if (lineBuf.trim()) handleOutputChunk("\n", false);
+    await rm(tempGeminiDir, { recursive: true, force: true }).catch(() => {});
+
+    if (session.cancelled) {
+      await restorePreLoginWindowsCredential(preLoginCredB64);
+      emitState({
+        active: false,
+        phase: "cancelled",
+        ...(reauthId ? { reauthAccountId: reauthId } : {}),
+      });
+      return;
+    }
+
+    if (session.timedOut || code !== 0) {
+      await restorePreLoginWindowsCredential(preLoginCredB64);
+      const errMsg = session.timedOut
+        ? "Google 登录等待超时（5 分钟），请重试。"
+        : stderrTail.trim() || `agy 登录进程退出（code ${code ?? "null"}）`;
+      emitState({
+        active: false,
+        phase: "error",
+        ...(reauthId ? { reauthAccountId: reauthId } : {}),
+        error: errMsg,
+      });
+      return;
+    }
+
+    emitState({
+      active: true,
+      phase: "completing",
+      ...(capturedUrl ? { authUrl: capturedUrl } : {}),
+      ...(reauthId ? { reauthAccountId: reauthId } : {}),
+    });
+
+    let credB64: string | null = null;
+    try {
+      credB64 = await readAntigravityWindowsCredentialBase64();
+    } catch (err) {
+      await restorePreLoginWindowsCredential(preLoginCredB64);
+      emitState({
+        active: false,
+        phase: "error",
+        ...(reauthId ? { reauthAccountId: reauthId } : {}),
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+
+    if (!credB64) {
+      await restorePreLoginWindowsCredential(preLoginCredB64);
+      emitState({
+        active: false,
+        phase: "error",
+        ...(reauthId ? { reauthAccountId: reauthId } : {}),
+        error: "浏览器登录已结束，但未检测到写入的 Google OAuth 凭据。",
+      });
+      return;
+    }
+
+    const emailHint = extractEmailHintFromCredentialBase64(credB64) ?? stdoutHint;
+    const secrets = loadSecretMap();
+    const accounts = loadStoredAccounts();
+    let savedAccount: AntigravityAccountPublic;
+
+    if (reauthId) {
+      const idx = accounts.findIndex((a) => a.id === reauthId);
+      if (idx < 0) {
+        await restorePreLoginWindowsCredential(preLoginCredB64);
+        emitState({ active: false, phase: "error", error: "目标账号已不存在" });
+        return;
+      }
+      secrets[reauthId] = encryptSecret(credB64);
+      saveSecretMap(secrets);
+      const updated: StoredAccountMeta = {
+        ...accounts[idx]!,
+        hint: emailHint ?? accounts[idx]!.hint ?? "Google OAuth",
+      };
+      accounts[idx] = updated;
+      saveStoredAccounts(accounts);
+      savedAccount = updated;
+    } else {
+      const id = randomUUID();
+      const name = input.name?.trim() || suggestNameFromEmail(emailHint) || "Google";
+      secrets[id] = encryptSecret(credB64);
+      saveSecretMap(secrets);
+      const meta: StoredAccountMeta = {
+        id,
+        name,
+        method: "oauth-personal",
+        hint: emailHint ?? "Google OAuth",
+        createdAt: Date.now(),
+      };
+      accounts.push(meta);
+      saveStoredAccounts(accounts);
+      savedAccount = meta;
+    }
+
+    SettingRepo.set(ACTIVE_ACCOUNT_KEY, savedAccount.id);
+    bumpRevision();
+    callbacks.onAccountSaved?.();
+    emitState({
+      active: false,
+      phase: "succeeded",
+      account: savedAccount,
+      ...(reauthId ? { reauthAccountId: reauthId } : {}),
+    });
+  });
+
+  return { ok: true, started: true };
+}
+
+/** Cancel an in-flight in-app Google login and restore the previous credential. */
+export async function cancelGoogleAntigravityLogin(): Promise<{ ok: boolean }> {
+  const session = activeGoogleLogin;
+  if (!session) {
+    currentLoginState = { active: false, phase: "idle" };
+    return { ok: true };
+  }
+  session.cancelled = true;
+  clearTimeout(session.timeoutHandle);
+  if (session.child.pid) {
+    await killProcessTree(session.child.pid).catch(() => {});
+  } else {
+    session.child.kill();
+  }
+  return { ok: true };
 }
 
 /** Read-only probe of the host machine's currently signed-in `agy` Google OAuth
