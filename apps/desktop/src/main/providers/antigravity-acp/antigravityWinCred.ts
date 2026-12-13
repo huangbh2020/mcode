@@ -169,6 +169,14 @@ export async function writeAntigravityWindowsCredentialBase64(b64: string): Prom
 export function extractEmailHintFromCredentialBase64(b64: string): string | undefined {
   try {
     const text = Buffer.from(b64, "base64").toString("utf8");
+    try {
+      const parsed = JSON.parse(text) as { id_token_email?: unknown };
+      if (typeof parsed?.id_token_email === "string" && parsed.id_token_email.includes("@")) {
+        return parsed.id_token_email.trim();
+      }
+    } catch {
+      // Fallback to regex scan below if blob isn't plain JSON.
+    }
     const match = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.exec(text);
     return match?.[0];
   } catch {

@@ -261,6 +261,8 @@ const api = {
       ipcRenderer.invoke(IPC.ANTIGRAVITY_PROBE_GOOGLE_LOGIN)) as RpcMap["antigravity.probeGoogleLogin"],
     startGoogleLogin: ((input) =>
       ipcRenderer.invoke(IPC.ANTIGRAVITY_START_GOOGLE_LOGIN, input)) as RpcMap["antigravity.startGoogleLogin"],
+    submitGoogleLoginCode: ((input) =>
+      ipcRenderer.invoke(IPC.ANTIGRAVITY_SUBMIT_GOOGLE_LOGIN_CODE, input)) as RpcMap["antigravity.submitGoogleLoginCode"],
     cancelGoogleLogin: (() =>
       ipcRenderer.invoke(IPC.ANTIGRAVITY_CANCEL_GOOGLE_LOGIN)) as RpcMap["antigravity.cancelGoogleLogin"],
     getGoogleLoginState: (() =>

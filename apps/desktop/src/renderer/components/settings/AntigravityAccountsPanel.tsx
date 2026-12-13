@@ -152,6 +152,7 @@ export function AntigravityAccountsPanel({
     loginState,
     starting: startingOAuth,
     startLogin,
+    submitCode,
     cancelLogin,
     resetLoginState,
   } = useAntigravityGoogleLogin({
@@ -650,6 +651,7 @@ export function AntigravityAccountsPanel({
                         <GoogleOAuthWaitingCard
                           loginState={loginState}
                           onCancel={() => void cancelLogin()}
+                          onSubmitCode={submitCode}
                         />
                       ) : (
                         <div className="space-y-3.5 rounded-xl border border-accent/35 bg-surface p-4">
@@ -1041,6 +1043,7 @@ export function AntigravityAccountsPanel({
                   <GoogleOAuthWaitingCard
                     loginState={loginState}
                     onCancel={() => void cancelLogin()}
+                    onSubmitCode={submitCode}
                   />
                 )}
                 {loginState.phase === "error" &&

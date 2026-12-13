@@ -14,6 +14,7 @@ const AUTH_KEPT_ENV_KEYS: Partial<Record<AntigravityAuthMethod, ReadonlySet<stri
     "GOOGLE_CLOUD_LOCATION",
     "GOOGLE_CLOUD_QUOTA_PROJECT",
     "CLOUDSDK_CORE_PROJECT",
+    "AGY_ADC_AUTH",
   ]),
 };
 
@@ -47,6 +48,7 @@ export function buildSanitizedAntigravityEnv(
       norm === "GEMINI_API_KEY" ||
       norm === "GCLOUD_PROJECT" ||
       norm === "CLOUDSDK_CORE_PROJECT" ||
+      norm === "AGY_ADC_AUTH" ||
       norm.startsWith("GOOGLE_") ||
       norm.startsWith("AGY_ACP_");
     if (isAuthKey && !kept?.has(norm)) {

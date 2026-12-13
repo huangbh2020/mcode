@@ -96,6 +96,14 @@ export function useAntigravityGoogleLogin(opts?: {
     }
   }, []);
 
+  const submitCode = useCallback(async (codeOrUrl: string): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      return await api.antigravity.submitGoogleLoginCode({ codeOrUrl });
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, []);
+
   const resetLoginState = useCallback(() => {
     lastHandledSuccessIdRef.current = null;
     setLoginState(IDLE_STATE);
@@ -105,6 +113,7 @@ export function useAntigravityGoogleLogin(opts?: {
     loginState,
     starting,
     startLogin,
+    submitCode,
     cancelLogin,
     resetLoginState,
   };

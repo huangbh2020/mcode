@@ -2245,6 +2245,10 @@ export interface AntigravityStartGoogleLoginInput {
   reauthAccountId?: string;
 }
 
+export interface AntigravitySubmitGoogleLoginCodeInput {
+  codeOrUrl: string;
+}
+
 export interface AntigravityRenameAccountInput {
   accountId: string;
   name: string;
@@ -5760,6 +5764,7 @@ export interface RpcMap {
   "antigravity.captureGoogleAccount": (input: { name: string }) => Promise<{ ok: boolean; account?: AntigravityAccountPublic; error?: string }>;
   "antigravity.probeGoogleLogin": () => Promise<AntigravityGoogleLoginProbeResult>;
   "antigravity.startGoogleLogin": (input?: AntigravityStartGoogleLoginInput) => Promise<{ ok: boolean; started?: boolean; error?: string }>;
+  "antigravity.submitGoogleLoginCode": (input: AntigravitySubmitGoogleLoginCodeInput) => Promise<{ ok: boolean; error?: string }>;
   "antigravity.cancelGoogleLogin": () => Promise<{ ok: boolean }>;
   "antigravity.getGoogleLoginState": () => Promise<AntigravityLoginState>;
   "antigravity.renameAccount": (input: AntigravityRenameAccountInput) => Promise<{ ok: boolean; account?: AntigravityAccountPublic; error?: string }>;
@@ -6465,6 +6470,7 @@ export const IPC = {
   ANTIGRAVITY_CAPTURE_GOOGLE_ACCOUNT: "antigravity:captureGoogleAccount",
   ANTIGRAVITY_PROBE_GOOGLE_LOGIN: "antigravity:probeGoogleLogin",
   ANTIGRAVITY_START_GOOGLE_LOGIN: "antigravity:startGoogleLogin",
+  ANTIGRAVITY_SUBMIT_GOOGLE_LOGIN_CODE: "antigravity:submitGoogleLoginCode",
   ANTIGRAVITY_CANCEL_GOOGLE_LOGIN: "antigravity:cancelGoogleLogin",
   ANTIGRAVITY_GET_GOOGLE_LOGIN_STATE: "antigravity:getGoogleLoginState",
   ANTIGRAVITY_RENAME_ACCOUNT: "antigravity:renameAccount",

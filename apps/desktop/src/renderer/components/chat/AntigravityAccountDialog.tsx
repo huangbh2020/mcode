@@ -55,6 +55,7 @@ export function AntigravityAccountDialog({
     loginState,
     starting,
     startLogin,
+    submitCode,
     cancelLogin,
     resetLoginState,
   } = useAntigravityGoogleLogin({
@@ -179,6 +180,7 @@ export function AntigravityAccountDialog({
             <GoogleOAuthWaitingCard
               loginState={loginState}
               onCancel={() => void cancelLogin()}
+              onSubmitCode={submitCode}
             />
           ) : (
             <>

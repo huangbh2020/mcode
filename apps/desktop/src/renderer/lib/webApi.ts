@@ -807,6 +807,7 @@ const antigravity: Api["antigravity"] = {
   captureGoogleAccount: () => webUnsupported("antigravity.captureGoogleAccount"),
   probeGoogleLogin: () => webUnsupported("antigravity.probeGoogleLogin"),
   startGoogleLogin: () => webUnsupported("antigravity.startGoogleLogin"),
+  submitGoogleLoginCode: () => webUnsupported("antigravity.submitGoogleLoginCode"),
   cancelGoogleLogin: () => webUnsupported("antigravity.cancelGoogleLogin"),
   getGoogleLoginState: () => webUnsupported("antigravity.getGoogleLoginState"),
   renameAccount: () => webUnsupported("antigravity.renameAccount"),

@@ -35,6 +35,7 @@ import {
   saveAntigravityAccount,
   selectAntigravityAccount,
   startGoogleAntigravityLogin,
+  submitGoogleAntigravityLoginCode,
 } from "@main/providers/antigravity-acp/antigravityAccounts.js";
 import { sendToRenderer } from "@main/window.js";
 
@@ -44,6 +45,9 @@ const CaptureGoogleSchema = z.object({ name: z.string().min(1) });
 const StartGoogleLoginSchema = z.object({
   name: z.string().optional(),
   reauthAccountId: z.string().min(1).optional(),
+});
+const SubmitGoogleLoginCodeSchema = z.object({
+  codeOrUrl: z.string(),
 });
 const RenameAccountSchema = z.object({
   accountId: z.string().min(1),
@@ -114,6 +118,11 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
         invalidateAntigravityUsageCache();
       },
     });
+  });
+
+  ipcMain.handle(IPC.ANTIGRAVITY_SUBMIT_GOOGLE_LOGIN_CODE, (_evt, raw) => {
+    const { codeOrUrl } = SubmitGoogleLoginCodeSchema.parse(raw);
+    return submitGoogleAntigravityLoginCode(codeOrUrl);
   });
 
   ipcMain.handle(IPC.ANTIGRAVITY_CANCEL_GOOGLE_LOGIN, () => cancelGoogleAntigravityLogin());

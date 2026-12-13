@@ -40,6 +40,11 @@ import {
   readAntigravityWindowsCredentialBase64,
   writeAntigravityWindowsCredentialBase64,
 } from "./antigravityWinCred.js";
+import {
+  formatAgyLoginFailure,
+  parseAgyLoginAnswer,
+  parseAgyLoginLink,
+} from "./antigravityLoginParse.js";
 
 export const DEFAULT_ANTIGRAVITY_ACCOUNT_ID = "default";
 
@@ -343,17 +348,21 @@ export function getAntigravityAccountApiKey(accountId: string): string | null {
 
 /* ════════════════════════ In-app Google OAuth login ════════════════════════ */
 
-const GOOGLE_AUTH_URL_RE = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/;
 const LOGGED_IN_EMAIL_RE = /(?:Logged in as|Authenticated as)\s+([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/i;
 const LOGIN_TIMEOUT_MS = 5 * 60_000;
+const LOGIN_OUTPUT_TAIL_CHARS = 4_000;
 
 interface ActiveGoogleLogin {
   child: ChildProcess;
   cancelled: boolean;
   timedOut: boolean;
+  answered: boolean;
+  reauthAccountId?: string;
+  capturedUrl?: string;
   tempGeminiDir: string;
   preLoginCredB64: string | null;
   timeoutHandle: ReturnType<typeof setTimeout>;
+  emitState: (next: AntigravityLoginState) => void;
 }
 
 let activeGoogleLogin: ActiveGoogleLogin | null = null;
@@ -449,8 +458,11 @@ export async function startGoogleAntigravityLogin(
     child,
     cancelled: false,
     timedOut: false,
+    answered: false,
+    ...(reauthId ? { reauthAccountId: reauthId } : {}),
     tempGeminiDir,
     preLoginCredB64,
+    emitState,
     timeoutHandle: setTimeout(() => {
       session.timedOut = true;
       if (child.pid) void killProcessTree(child.pid);
@@ -460,21 +472,20 @@ export async function startGoogleAntigravityLogin(
 
   let stdoutHint: string | undefined;
   let capturedUrl: string | undefined;
-  let stderrTail = "";
+  let outputTail = "";
   let lineBuf = "";
 
-  const handleOutputChunk = (chunk: string, isErr: boolean) => {
-    if (isErr) {
-      stderrTail = (stderrTail + chunk).slice(-1200);
-    }
+  const handleOutputChunk = (chunk: string) => {
+    outputTail = (outputTail + chunk).slice(-LOGIN_OUTPUT_TAIL_CHARS);
     lineBuf += chunk;
     const lines = lineBuf.split(/\r?\n/);
     lineBuf = lines.pop() ?? "";
     for (const line of lines) {
       if (!capturedUrl) {
-        const urlMatch = GOOGLE_AUTH_URL_RE.exec(line);
-        if (urlMatch) {
-          capturedUrl = urlMatch[0];
+        const link = parseAgyLoginLink(line);
+        if (link) {
+          capturedUrl = link;
+          session.capturedUrl = link;
           emitState({
             active: true,
             phase: "waiting_auth",
@@ -490,9 +501,10 @@ export async function startGoogleAntigravityLogin(
     }
     // Also check partial buffer in case the URL wasn't followed by a newline yet.
     if (!capturedUrl) {
-      const urlMatch = GOOGLE_AUTH_URL_RE.exec(lineBuf);
-      if (urlMatch) {
-        capturedUrl = urlMatch[0];
+      const link = parseAgyLoginLink(lineBuf);
+      if (link) {
+        capturedUrl = link;
+        session.capturedUrl = link;
         emitState({
           active: true,
           phase: "waiting_auth",
@@ -503,10 +515,13 @@ export async function startGoogleAntigravityLogin(
     }
   };
 
+  child.stdin?.on("error", () => {
+    /* ignore broken pipe if agy exits before/during stdin write */
+  });
   child.stdout?.setEncoding("utf8");
   child.stderr?.setEncoding("utf8");
-  child.stdout?.on("data", (d: string) => handleOutputChunk(d, false));
-  child.stderr?.on("data", (d: string) => handleOutputChunk(d, true));
+  child.stdout?.on("data", (d: string) => handleOutputChunk(d));
+  child.stderr?.on("data", (d: string) => handleOutputChunk(d));
 
   child.on("error", async (err) => {
     clearTimeout(session.timeoutHandle);
@@ -524,7 +539,7 @@ export async function startGoogleAntigravityLogin(
   child.on("close", async (code) => {
     clearTimeout(session.timeoutHandle);
     if (activeGoogleLogin === session) activeGoogleLogin = null;
-    if (lineBuf.trim()) handleOutputChunk("\n", false);
+    if (lineBuf.trim()) handleOutputChunk("\n");
     await rm(tempGeminiDir, { recursive: true, force: true }).catch(() => {});
 
     if (session.cancelled) {
@@ -541,7 +556,7 @@ export async function startGoogleAntigravityLogin(
       await restorePreLoginWindowsCredential(preLoginCredB64);
       const errMsg = session.timedOut
         ? "Google 登录等待超时（5 分钟），请重试。"
-        : stderrTail.trim() || `agy 登录进程退出（code ${code ?? "null"}）`;
+        : formatAgyLoginFailure(outputTail, code, { beforeLink: !capturedUrl });
       emitState({
         active: false,
         phase: "error",
@@ -633,6 +648,43 @@ export async function startGoogleAntigravityLogin(
   });
 
   return { ok: true, started: true };
+}
+
+/** Submit the authorization code (or landing callback URL) back to `agy acp --login`. */
+export function submitGoogleAntigravityLoginCode(
+  rawPasted: string,
+): { ok: boolean; error?: string } {
+  const session = activeGoogleLogin;
+  if (!session || session.cancelled || session.timedOut) {
+    return { ok: false, error: "当前没有进行中的 Google 登录流程，请重新发起登录。" };
+  }
+  if (!session.capturedUrl) {
+    return { ok: false, error: "正在等待授权链接生成，请稍后再试。" };
+  }
+  if (session.answered) {
+    return { ok: false, error: "授权码已提交，请等待验证完成。" };
+  }
+  const answer = parseAgyLoginAnswer(rawPasted);
+  if (!answer) {
+    return {
+      ok: false,
+      error: "请粘贴浏览器授权后显示的授权码，或完整的回调页链接（https://antigravity.google/oauth-callback?...）。",
+    };
+  }
+  const stdin = session.child.stdin;
+  if (!stdin || stdin.destroyed || !stdin.writable) {
+    return { ok: false, error: "登录进程输入通道已关闭，请取消后重新登录。" };
+  }
+
+  session.answered = true;
+  stdin.end(`${answer}\n`);
+  session.emitState({
+    active: true,
+    phase: "completing",
+    authUrl: session.capturedUrl,
+    ...(session.reauthAccountId ? { reauthAccountId: session.reauthAccountId } : {}),
+  });
+  return { ok: true };
 }
 
 /** Cancel an in-flight in-app Google login and restore the previous credential. */

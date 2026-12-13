@@ -3,10 +3,10 @@
  * Settings → 模型配置 → Gemini (`AntigravityAccountsPanel`) and the chat quick
  * sign-in modal (`AntigravityAccountDialog`).
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AntigravityLoginState } from "@contracts/ipc";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { Button } from "@renderer/components/ui/index.js";
+import { Button, Input } from "@renderer/components/ui/index.js";
 import {
   IconCheck,
   IconCopy,
@@ -41,12 +41,23 @@ export function GoogleColorIcon({ size = 16 }: { size?: number }) {
 export function GoogleOAuthWaitingCard({
   loginState,
   onCancel,
+  onSubmitCode,
 }: {
   loginState: AntigravityLoginState;
   onCancel: () => void;
+  onSubmitCode?: (codeOrUrl: string) => Promise<{ ok: boolean; error?: string }>;
 }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
+  const [codeDraft, setCodeDraft] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCodeDraft("");
+    setSubmitError(null);
+    setSubmitting(false);
+  }, [loginState.authUrl]);
 
   const title =
     loginState.phase === "starting"
@@ -63,6 +74,23 @@ export function GoogleOAuthWaitingCard({
       setTimeout(() => setCopied(false), 1800);
     } catch {
       // Ignore clipboard failures in restricted environments.
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSubmitCode || submitting) return;
+    const trimmed = codeDraft.trim();
+    if (!trimmed) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const res = await onSubmitCode(trimmed);
+      if (!res.ok) {
+        setSubmitError(res.error ?? "授权码校验失败，请检查后重试。");
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -87,7 +115,44 @@ export function GoogleOAuthWaitingCard({
         )}
       </div>
 
-      {loginState.authUrl && (
+      {loginState.phase === "waiting_auth" && loginState.authUrl && onSubmitCode && (
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-1.5">
+          <div className="flex items-center gap-2">
+            <Input
+              type="text"
+              autoFocus
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={16_384}
+              value={codeDraft}
+              disabled={submitting}
+              onChange={(e) => {
+                setCodeDraft(e.target.value);
+                if (submitError) setSubmitError(null);
+              }}
+              placeholder={t("settings.gemini.pasteCodePlaceholder")}
+              className="flex-1 font-mono text-[0.7857em]"
+            />
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={submitting || !codeDraft.trim()}
+              className="shrink-0 gap-1.5"
+            >
+              {submitting && <IconLoader2 size={12} className="animate-spin" />}
+              <span>{t("settings.gemini.submitCodeBtn")}</span>
+            </Button>
+          </div>
+          {submitError && (
+            <p role="alert" className="text-[0.75em] text-danger">
+              {submitError}
+            </p>
+          )}
+        </form>
+      )}
+
+      {loginState.phase === "waiting_auth" && loginState.authUrl && (
         <div className="space-y-1.5">
           <div className="text-[0.7143em] text-content-subtle">
             {t("settings.gemini.copyUrlHint")}
