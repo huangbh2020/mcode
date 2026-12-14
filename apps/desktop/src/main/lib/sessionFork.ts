@@ -163,6 +163,7 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
         effort: source.effort,
         permissionMode: source.permissionMode,
         customModelId: source.customModelId ?? null,
+        antigravityAccountId: source.antigravityAccountId ?? null,
       });
       const updated = SessionRepo.get(fresh.id) ?? {
         ...fresh,
@@ -193,6 +194,7 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
     effort: source.effort,
     permissionMode: source.permissionMode,
     customModelId: source.customModelId,
+    antigravityAccountId: source.antigravityAccountId ?? null,
     archived: false,
     pinnedAt: null,
     contextSnapshot: isSide ? null : source.contextSnapshot,

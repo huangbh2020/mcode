@@ -946,6 +946,23 @@ export interface TurnFilePreEvent {
   before: string;
 }
 
+/**
+ * Mobile SSE (re)connect replay of a currently-running turn's content events
+ * (user.message + delta-coalesced thinking/text.delta + tool.use/result +
+ * plan/files/compact/media). Sent right after `session.runningSnapshot` and
+ * before live bus subscription so a phone joining mid-turn sees the user
+ * prompt and everything streamed so far without gaps or duplication.
+ */
+export interface SessionTurnReplayEvent {
+  type: "session.turnReplay";
+  sessionId: string;
+  /** Host wall-clock ms when the running turn started (used to anchor
+   *  `turnMeta.startedAt` when replaying the turn). */
+  turnStartedAt: number;
+  /** Ordered, delta-coalesced events emitted so far in this turn. */
+  events: RuntimeEvent[];
+}
+
 /** The union of all runtime events. */
 export type RuntimeEvent =
   | TextDeltaEvent
@@ -979,6 +996,7 @@ export type RuntimeEvent =
   | SessionRevisedEvent
   | RequestResolvedEvent
   | SessionRunningSnapshotEvent
+  | SessionTurnReplayEvent
   | UserMessageEvent
   | UpstreamIssueEvent
   | GitChangedEvent;

@@ -31,9 +31,11 @@ import {
 
 export function AntigravityAccountDialog({
   open,
+  sessionId,
   onClose,
 }: {
   open: boolean;
+  sessionId?: string;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -60,6 +62,7 @@ export function AntigravityAccountDialog({
     resetLoginState,
   } = useAntigravityGoogleLogin({
     enabled: open,
+    sessionId,
     onSucceeded: () => {
       if (!mountedRef.current) return;
       setName("");
@@ -128,7 +131,7 @@ export function AntigravityAccountDialog({
         return;
       }
       await reloadAntigravityAccounts();
-      await selectAntigravityAccount(res.account.id);
+      await selectAntigravityAccount(res.account.id, sessionId);
       setName("");
       onClose();
     } catch (err) {

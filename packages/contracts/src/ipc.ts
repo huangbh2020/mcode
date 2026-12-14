@@ -1098,6 +1098,8 @@ export const StartSessionSchema = z.object({
   permissionMode: z.string().default("default"),
   /** Id of a custom-model config to bind to this session (omit/null = built-in). */
   customModelId: z.string().nullable().optional(),
+  /** Antigravity account profile id bound to this session (omit/null = follow global). */
+  antigravityAccountId: z.string().nullable().optional(),
   /** Session role: "chat" (default, normal left-bar session), "side"
    *  (side-chat Q&A session owned by the right-panel ask tab),
    *  "orch-worker" (orchestration worker sub-session; always creates a fresh
@@ -1177,6 +1179,8 @@ export const SendTurnSchema = z.object({
   /** Override the session's bound custom model for this turn. null = clear
    *  (use built-in credential discovery); a string = bind to that config. */
   customModelId: z.string().nullable().optional(),
+  /** Override the session's bound Antigravity account for this turn. */
+  antigravityAccountId: z.string().nullable().optional(),
   /** Per-turn provider override. Normally the session's providerId is
    *  fixed at creation, but the UI can pass the active providerId here so
    *  the in-memory session is patched before RuntimeManager resolves the
@@ -1408,6 +1412,8 @@ export const UpdateSessionSettingsSchema = z.object({
   effort: z.string().optional(),
   permissionMode: z.string().optional(),
   customModelId: z.string().nullable().optional(),
+  /** Antigravity account profile id bound to this session (null = follow global). */
+  antigravityAccountId: z.string().nullable().optional(),
   /** Provider id (e.g. "claude-sdk"). Only honored while the session has no
    *  messages yet — once a turn has run the provider is fixed at creation, so
    *  the main handler rejects this field for non-empty sessions. */
@@ -2167,6 +2173,8 @@ export interface AntigravityUsageGroup {
 /** Result of `antigravity.usage` IPC query. */
 export interface AntigravityUsageResult {
   ok: boolean;
+  /** Account profile id this quota snapshot belongs to (for strict UI matching). */
+  accountId?: string;
   groups: AntigravityUsageGroup[];
   description?: string;
   fetchedAt: number;
@@ -5750,16 +5758,18 @@ export interface RpcMap {
   // Antigravity (`agy acp`) — model listing & CLI availability probe.
   "antigravity.listModels": (input?: {
     force?: boolean;
+    accountId?: string;
   }) => Promise<{
     installed: boolean;
     models: AntigravityModelOption[];
     loggedIn: boolean;
+    accountId?: string;
     error?: string;
   }>;
   "antigravity.cliStatus": (input?: { force?: boolean }) => Promise<AntigravityCliStatus>;
-  "antigravity.usage": (input?: { force?: boolean }) => Promise<AntigravityUsageResult>;
+  "antigravity.usage": (input?: { force?: boolean; accountId?: string }) => Promise<AntigravityUsageResult>;
   "antigravity.listAccounts": () => Promise<AntigravityAccountListResult>;
-  "antigravity.selectAccount": (input: { accountId: string }) => Promise<{ ok: boolean; activeAccountId: string; error?: string }>;
+  "antigravity.selectAccount": (input: { accountId: string; sessionId?: string }) => Promise<{ ok: boolean; activeAccountId: string; sessionId?: string; error?: string }>;
   "antigravity.saveAccount": (input: AntigravitySaveAccountInput) => Promise<{ ok: boolean; account?: AntigravityAccountPublic; error?: string }>;
   "antigravity.captureGoogleAccount": (input: { name: string }) => Promise<{ ok: boolean; account?: AntigravityAccountPublic; error?: string }>;
   "antigravity.probeGoogleLogin": () => Promise<AntigravityGoogleLoginProbeResult>;

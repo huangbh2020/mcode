@@ -96,14 +96,8 @@ import { CustomModelStore } from "@main/lib/secretStore.js";
 import { CodexModelsStore } from "@main/lib/codexModelsStore.js";
 import { listAvailablePiModels } from "@main/ipc/piModels.js";
 import { listOpenCodeModels, openCodeAuthStatus } from "@main/providers/opencode-sdk/opencodeModels.js";
-import {
-  invalidateAntigravityModelsCache,
-  listAntigravityModels,
-} from "@main/providers/antigravity-acp/antigravityModels.js";
-import {
-  getAntigravityUsage,
-  invalidateAntigravityUsageCache,
-} from "@main/providers/antigravity-acp/antigravityUsage.js";
+import { listAntigravityModels } from "@main/providers/antigravity-acp/antigravityModels.js";
+import { getAntigravityUsage } from "@main/providers/antigravity-acp/antigravityUsage.js";
 import {
   listAntigravityAccounts,
   selectAntigravityAccount,
@@ -125,7 +119,10 @@ import { getCodexCliStatus } from "@main/lib/codexExecutable.js";
 import { listSkillsForProject, readSkillForProject } from "@main/ipc/skills.js";
 import { readFileGuarded, readBinaryGuarded, listDirGuarded, searchFilesGuarded } from "@main/ipc/files.js";
 
-const SelectAntigravityAccountSchema = z.object({ accountId: z.string().min(1) });
+const SelectAntigravityAccountSchema = z.object({
+  accountId: z.string().min(1),
+  sessionId: z.string().min(1).optional(),
+});
 
 /** Identity of the calling device, made available to every handler. */
 export interface DeviceContext {
@@ -270,24 +267,27 @@ const HANDLERS: Record<string, RpcHandler> = {
 
   "antigravity:listModels": async (raw) => {
     const force = Boolean(raw && typeof raw === "object" && (raw as { force?: unknown }).force === true);
-    return listAntigravityModels(force);
+    const accountId =
+      raw && typeof raw === "object" && typeof (raw as { accountId?: unknown }).accountId === "string"
+        ? (raw as { accountId: string }).accountId
+        : undefined;
+    return listAntigravityModels(force, accountId);
   },
 
   "antigravity:usage": async (raw) => {
     const force = Boolean(raw && typeof raw === "object" && (raw as { force?: unknown }).force === true);
-    return getAntigravityUsage(force);
+    const accountId =
+      raw && typeof raw === "object" && typeof (raw as { accountId?: unknown }).accountId === "string"
+        ? (raw as { accountId: string }).accountId
+        : undefined;
+    return getAntigravityUsage(force, accountId);
   },
 
   "antigravity:listAccounts": () => listAntigravityAccounts(),
 
   "antigravity:selectAccount": async (raw) => {
-    const { accountId } = SelectAntigravityAccountSchema.parse(raw);
-    const res = await selectAntigravityAccount(accountId);
-    if (res.ok) {
-      invalidateAntigravityModelsCache();
-      invalidateAntigravityUsageCache();
-    }
-    return res;
+    const { accountId, sessionId } = SelectAntigravityAccountSchema.parse(raw);
+    return selectAntigravityAccount(accountId, sessionId);
   },
 
   "antigravity:cliStatus": async (raw): Promise<AntigravityCliStatus> => {

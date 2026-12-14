@@ -39,7 +39,10 @@ import {
 } from "@main/providers/antigravity-acp/antigravityAccounts.js";
 import { sendToRenderer } from "@main/window.js";
 
-const SelectAccountSchema = z.object({ accountId: z.string().min(1) });
+const SelectAccountSchema = z.object({
+  accountId: z.string().min(1),
+  sessionId: z.string().min(1).optional(),
+});
 const DeleteAccountSchema = z.object({ accountId: z.string().min(1) });
 const CaptureGoogleSchema = z.object({ name: z.string().min(1) });
 const StartGoogleLoginSchema = z.object({
@@ -67,32 +70,35 @@ const SaveAccountSchema = z.object({
 export function registerAntigravityHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.ANTIGRAVITY_LIST_MODELS, async (_evt, raw) => {
     const force = Boolean(raw && typeof raw === "object" && (raw as { force?: unknown }).force === true);
-    return listAntigravityModels(force);
+    const accountId =
+      raw && typeof raw === "object" && typeof (raw as { accountId?: unknown }).accountId === "string"
+        ? (raw as { accountId: string }).accountId
+        : undefined;
+    return listAntigravityModels(force, accountId);
   });
 
   ipcMain.handle(IPC.ANTIGRAVITY_USAGE, async (_evt, raw) => {
     const force = Boolean(raw && typeof raw === "object" && (raw as { force?: unknown }).force === true);
-    return getAntigravityUsage(force);
+    const accountId =
+      raw && typeof raw === "object" && typeof (raw as { accountId?: unknown }).accountId === "string"
+        ? (raw as { accountId: string }).accountId
+        : undefined;
+    return getAntigravityUsage(force, accountId);
   });
 
   ipcMain.handle(IPC.ANTIGRAVITY_LIST_ACCOUNTS, () => listAntigravityAccounts());
 
   ipcMain.handle(IPC.ANTIGRAVITY_SELECT_ACCOUNT, async (_evt, raw) => {
-    const { accountId } = SelectAccountSchema.parse(raw);
-    const res = await selectAntigravityAccount(accountId);
-    if (res.ok) {
-      invalidateAntigravityModelsCache();
-      invalidateAntigravityUsageCache();
-    }
-    return res;
+    const { accountId, sessionId } = SelectAccountSchema.parse(raw);
+    return selectAntigravityAccount(accountId, sessionId);
   });
 
   ipcMain.handle(IPC.ANTIGRAVITY_SAVE_ACCOUNT, (_evt, raw) => {
     const parsed = SaveAccountSchema.parse(raw);
     const res = saveAntigravityAccount(parsed);
-    if (res.ok) {
-      invalidateAntigravityModelsCache();
-      invalidateAntigravityUsageCache();
+    if (res.ok && res.account) {
+      invalidateAntigravityModelsCache(res.account.id);
+      invalidateAntigravityUsageCache(res.account.id);
     }
     return res;
   });
@@ -113,9 +119,9 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
           state,
         });
       },
-      onAccountSaved: () => {
-        invalidateAntigravityModelsCache();
-        invalidateAntigravityUsageCache();
+      onAccountSaved: (accountId) => {
+        invalidateAntigravityModelsCache(accountId);
+        invalidateAntigravityUsageCache(accountId);
       },
     });
   });
@@ -143,8 +149,8 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
     const { accountId } = DeleteAccountSchema.parse(raw);
     const res = await deleteAntigravityAccount(accountId);
     if (res.ok) {
-      invalidateAntigravityModelsCache();
-      invalidateAntigravityUsageCache();
+      invalidateAntigravityModelsCache(accountId);
+      invalidateAntigravityUsageCache(accountId);
     }
     return res;
   });

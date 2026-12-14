@@ -65,26 +65,39 @@ export interface AntigravityModelListResult {
   installed: boolean;
   models: AntigravityModelOption[];
   loggedIn: boolean;
+  accountId?: string;
   error?: string;
 }
 
-let cachedCatalog:
-  | {
-      at: number;
-      result: AntigravityModelListResult;
-      parsed?: ParsedModelCatalog;
-    }
-  | undefined;
+const cachedCatalogByAccount = new Map<
+  string,
+  {
+    at: number;
+    revision: number;
+    result: AntigravityModelListResult;
+    parsed?: ParsedModelCatalog;
+  }
+>();
 
-let inFlightList: Promise<AntigravityModelListResult> | null = null;
+const inFlightByAccount = new Map<string, Promise<AntigravityModelListResult>>();
 
-export function invalidateAntigravityModelsCache(): void {
-  cachedCatalog = undefined;
+export function invalidateAntigravityModelsCache(accountId?: string): void {
+  if (accountId) {
+    cachedCatalogByAccount.delete(accountId);
+    return;
+  }
+  cachedCatalogByAccount.clear();
 }
 
 /** 非侵入式读取已缓存的 Antigravity 模型清单（绝不隐式拉起 agy acp 探测）。 */
-export function getCachedAntigravityModels(): AntigravityModelOption[] {
-  return cachedCatalog?.result.models ?? [];
+export function getCachedAntigravityModels(accountId?: string): AntigravityModelOption[] {
+  if (accountId) {
+    return cachedCatalogByAccount.get(accountId)?.result.models ?? [];
+  }
+  for (const entry of cachedCatalogByAccount.values()) {
+    if (entry.result.models.length > 0) return entry.result.models;
+  }
+  return [];
 }
 
 /** Fold raw `{ modelId, name }` entries into grouped model options + effort map. */
@@ -161,15 +174,18 @@ export function parseAntigravityModelListing(stdout: string): ParsedModelCatalog
 /** Update the cached catalog when a live ACP session returns `availableModels`. */
 export function hydrateAntigravityModelCatalog(
   availableModels: ReadonlyArray<RawAntigravityModelEntry> | undefined,
+  accountId = "default",
+  revision = 1,
 ): void {
   if (!availableModels || availableModels.length === 0) return;
   const parsed = buildAntigravityModelCatalog(availableModels);
   if (parsed.options.length === 0) return;
-  cachedCatalog = {
+  cachedCatalogByAccount.set(accountId, {
     at: Date.now(),
-    result: { installed: true, models: parsed.options, loggedIn: true },
+    revision,
+    result: { installed: true, models: parsed.options, loggedIn: true, accountId },
     parsed,
-  };
+  });
 }
 
 /**
@@ -315,111 +331,162 @@ async function probeModelsViaTempAcpSession(
   }
 }
 
-async function fetchAntigravityModels(force: boolean): Promise<AntigravityModelListResult> {
+async function fetchAntigravityModels(
+  force: boolean,
+  targetAccountId: string,
+): Promise<AntigravityModelListResult> {
   const exePath = resolveAntigravityExecutable();
   if (!exePath) {
-    const result: AntigravityModelListResult = { installed: false, models: [], loggedIn: false };
-    cachedCatalog = { at: Date.now(), result };
-    return result;
+    return { installed: false, models: [], loggedIn: false, accountId: targetAccountId };
   }
 
   const version = await probeAntigravityCliVersion(exePath, 8_000, force);
   if (version && compareVersions(version, MIN_ANTIGRAVITY_CLI_VERSION) < 0) {
-    const result: AntigravityModelListResult = {
-      installed: true,
-      models: [],
-      loggedIn: false,
-      error: `Antigravity CLI 版本过低 (${version})，需 >= ${MIN_ANTIGRAVITY_CLI_VERSION}`,
-    };
-    cachedCatalog = { at: Date.now(), result };
-    return result;
-  }
-
-  const {
-    getAntigravityAccountRevision,
-    resolveActiveAntigravityLaunchContext,
-  } = await import("./antigravityAccounts.js");
-  const launchCtx = await resolveActiveAntigravityLaunchContext();
-
-  // 1. Primary path: short-lived ACP session returns the full availableModels catalog.
-  try {
-    const rawRows = await probeModelsViaTempAcpSession(
-      exePath,
-      launchCtx.cliHomeArgs,
-      launchCtx.env,
-      launchCtx.appDataRoot,
-    );
-    const parsed = buildAntigravityModelCatalog(rawRows);
-    if (parsed.options.length > 0) {
-      const result: AntigravityModelListResult = {
-        installed: true,
-        models: parsed.options,
-        loggedIn: true,
-      };
-      if (getAntigravityAccountRevision() === launchCtx.revision) {
-        cachedCatalog = { at: Date.now(), result, parsed };
-      }
-      return result;
-    }
-  } catch (err) {
-    if (err instanceof AcpAuthRequiredError) {
-      return {
-        installed: true,
-        models: [],
-        loggedIn: false,
-        error: err.message,
-      };
-    }
-    log.warn(
-      `antigravity temp ACP model probe failed, falling back to 'agy models': ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    );
-  }
-
-  // 2. Fallback path: `agy models` CLI output.
-  try {
-    const stdout = await execModels(exePath, launchCtx.env);
-    const parsed = parseAntigravityModelListing(stdout);
-    const result: AntigravityModelListResult = {
-      installed: true,
-      models: parsed.options,
-      loggedIn: parsed.options.length > 0,
-    };
-    if (parsed.options.length > 0 && getAntigravityAccountRevision() === launchCtx.revision) {
-      cachedCatalog = { at: Date.now(), result, parsed };
-    }
-    return result;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    log.warn(`agy models failed: ${message}`);
-    const authIssue = /auth|login|sign\s*in|401|unauthenticated|credential/i.test(message);
     return {
       installed: true,
       models: [],
-      loggedIn: !authIssue,
+      loggedIn: false,
+      accountId: targetAccountId,
+      error: `Antigravity CLI 版本过低 (${version})，需 >= ${MIN_ANTIGRAVITY_CLI_VERSION}`,
+    };
+  }
+
+  const {
+    getAntigravityProfileRevision,
+    runWithAntigravityAccountContext,
+  } = await import("./antigravityAccounts.js");
+
+  try {
+    return await runWithAntigravityAccountContext(targetAccountId, async (launchCtx) => {
+      const profileRev = getAntigravityProfileRevision(launchCtx.accountId);
+
+      // 1. Primary path: short-lived ACP session returns the full availableModels catalog.
+      try {
+        const rawRows = await probeModelsViaTempAcpSession(
+          exePath,
+          launchCtx.cliHomeArgs,
+          launchCtx.env,
+          launchCtx.appDataRoot,
+        );
+        const parsed = buildAntigravityModelCatalog(rawRows);
+        if (parsed.options.length > 0) {
+          const result: AntigravityModelListResult = {
+            installed: true,
+            models: parsed.options,
+            loggedIn: true,
+            accountId: launchCtx.accountId,
+          };
+          if (getAntigravityProfileRevision(launchCtx.accountId) === profileRev) {
+            cachedCatalogByAccount.set(launchCtx.accountId, {
+              at: Date.now(),
+              revision: profileRev,
+              result,
+              parsed,
+            });
+          }
+          return result;
+        }
+      } catch (err) {
+        if (err instanceof AcpAuthRequiredError) {
+          return {
+            installed: true,
+            models: [],
+            loggedIn: false,
+            accountId: launchCtx.accountId,
+            error: err.message,
+          };
+        }
+        log.warn(
+          `antigravity temp ACP model probe failed, falling back to 'agy models': ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+
+      // 2. Fallback path: `agy models` CLI output.
+      try {
+        const stdout = await execModels(exePath, launchCtx.env);
+        const parsed = parseAntigravityModelListing(stdout);
+        const result: AntigravityModelListResult = {
+          installed: true,
+          models: parsed.options,
+          loggedIn: parsed.options.length > 0,
+          accountId: launchCtx.accountId,
+        };
+        if (parsed.options.length > 0 && getAntigravityProfileRevision(launchCtx.accountId) === profileRev) {
+          cachedCatalogByAccount.set(launchCtx.accountId, {
+            at: Date.now(),
+            revision: profileRev,
+            result,
+            parsed,
+          });
+        }
+        return result;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        log.warn(`agy models failed: ${message}`);
+        const authIssue = /auth|login|sign\s*in|401|unauthenticated|credential/i.test(message);
+        return {
+          installed: true,
+          models: [],
+          loggedIn: !authIssue,
+          accountId: launchCtx.accountId,
+          error: message,
+        };
+      }
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      installed: true,
+      models: [],
+      loggedIn: false,
+      accountId: targetAccountId,
       error: message,
     };
   }
 }
 
-export async function listAntigravityModels(force = false): Promise<AntigravityModelListResult> {
-  if (!force && cachedCatalog && Date.now() - cachedCatalog.at < CACHE_MS) {
-    return cachedCatalog.result;
+export async function listAntigravityModels(
+  force = false,
+  requestedAccountId?: string,
+): Promise<AntigravityModelListResult> {
+  const {
+    getAntigravityProfileRevision,
+    resolveAntigravityAccountId,
+  } = await import("./antigravityAccounts.js");
+  const targetAccountId = resolveAntigravityAccountId(requestedAccountId);
+  const currentRev = getAntigravityProfileRevision(targetAccountId);
+  const cached = cachedCatalogByAccount.get(targetAccountId);
+  if (!force && cached && cached.revision === currentRev && Date.now() - cached.at < CACHE_MS) {
+    return cached.result;
   }
-  if (!force && inFlightList) {
-    return inFlightList;
+  const existing = inFlightByAccount.get(targetAccountId);
+  if (!force && existing) {
+    return existing;
   }
-  const task = fetchAntigravityModels(force).finally(() => {
-    if (inFlightList === task) inFlightList = null;
+  const task = fetchAntigravityModels(force, targetAccountId).finally(() => {
+    if (inFlightByAccount.get(targetAccountId) === task) {
+      inFlightByAccount.delete(targetAccountId);
+    }
   });
-  inFlightList = task;
+  inFlightByAccount.set(targetAccountId, task);
   return task;
 }
 
-export async function getCachedAntigravityCatalog(force = false): Promise<ParsedModelCatalog | undefined> {
-  if (force || !cachedCatalog || Date.now() - cachedCatalog.at >= CACHE_MS) {
-    await listAntigravityModels(force);
+export async function getCachedAntigravityCatalog(
+  force = false,
+  requestedAccountId?: string,
+): Promise<ParsedModelCatalog | undefined> {
+  const {
+    getAntigravityProfileRevision,
+    resolveAntigravityAccountId,
+  } = await import("./antigravityAccounts.js");
+  const targetAccountId = resolveAntigravityAccountId(requestedAccountId);
+  const currentRev = getAntigravityProfileRevision(targetAccountId);
+  const cached = cachedCatalogByAccount.get(targetAccountId);
+  if (force || !cached || cached.revision !== currentRev || Date.now() - cached.at >= CACHE_MS) {
+    await listAntigravityModels(force, targetAccountId);
   }
-  return cachedCatalog?.parsed;
+  return cachedCatalogByAccount.get(targetAccountId)?.parsed;
 }

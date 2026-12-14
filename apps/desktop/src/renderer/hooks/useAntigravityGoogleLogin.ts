@@ -16,9 +16,11 @@ const IDLE_STATE: AntigravityLoginState = { active: false, phase: "idle" };
 
 export function useAntigravityGoogleLogin(opts?: {
   enabled?: boolean;
+  sessionId?: string;
   onSucceeded?: (account: AntigravityAccountPublic) => void;
 }) {
   const enabled = opts?.enabled ?? true;
+  const sessionId = opts?.sessionId;
   const syncAntigravityAccountActivated = useSessionStore(
     (s) => s.syncAntigravityAccountActivated,
   );
@@ -26,6 +28,8 @@ export function useAntigravityGoogleLogin(opts?: {
   const [starting, setStarting] = useState(false);
   const onSucceededRef = useRef(opts?.onSucceeded);
   onSucceededRef.current = opts?.onSucceeded;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const lastHandledSuccessIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -47,7 +51,10 @@ export function useAntigravityGoogleLogin(opts?: {
         const key = `${next.account.id}:${next.reauthAccountId ?? "new"}`;
         if (lastHandledSuccessIdRef.current !== key) {
           lastHandledSuccessIdRef.current = key;
-          void syncAntigravityAccountActivated(next.account.id).then(() => {
+          void syncAntigravityAccountActivated(next.account.id, {
+            sessionId: sessionIdRef.current,
+            reauthAccountId: next.reauthAccountId,
+          }).then(() => {
             if (!disposed) onSucceededRef.current?.(next.account!);
           });
         }

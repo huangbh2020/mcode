@@ -86,6 +86,10 @@ interface SessionRuntime {
    *  screenshots with a per-turn directory (`turn-<N>`). In-memory only —
    *  restarts restart the count, matching the per-session runtime lifetime. */
   turnCount: number;
+  /** User message id of the currently dispatching/running turn (from
+   *  `input.userMessage?.id`), excluded from `getPersistedMessages()` so an
+   *  edit-resend's eager DB insert isn't duplicated inside carryover context. */
+  activeUserMessageId?: string;
   /** When the session's config uses the OpenAI protocol, this holds the
    *  customModelId whose bridge we acquired (paired with a release on
    *  dispose). Undefined for anthropic-protocol / no-custom-model sessions. */
@@ -101,6 +105,12 @@ interface SessionRuntime {
    *  running state, so a retry that belongs to another session's request is
    *  harmless noise). Paired with acquire/release above. */
   bridgeStatusUnsubscribe?: () => void;
+  /** Delta-coalesced content events emitted during the currently running turn,
+   *  replayed to mobile SSE clients that (re)connect mid-turn. Cleared on
+   *  sendTurn / turn.done / error / dispose. */
+  activeTurnEvents: RuntimeEvent[];
+  /** Approximate character budget consumed by activeTurnEvents (safety cap). */
+  activeTurnEventChars: number;
 }
 
 const approvalBridge = new ApprovalBridge();
@@ -119,6 +129,12 @@ const TURN_END_SETTLE_GRACE_MS = 4_000;
  *  ordering (any non-delta event flushes that session's queue synchronously). */
 const DELTA_COALESCE_MS = 16;
 const DELTA_COALESCE_MAX_CHARS = 32_768;
+/** Safety caps for the per-session in-flight turn replay buffer. Adjacent
+ *  same-message `text.delta`/`thinking` frames are coalesced in place, so even
+ *  a long turn normally occupies only a handful of entries; the cap guards
+ *  against pathological tool outputs eating unbounded heap. */
+const ACTIVE_TURN_REPLAY_MAX_EVENTS = 2_000;
+const ACTIVE_TURN_REPLAY_MAX_CHARS = 2 * 1024 * 1024;
 
 type StreamDeltaEvent = Extract<RuntimeEvent, { type: "text.delta" | "thinking" }>;
 
@@ -135,7 +151,75 @@ class RuntimeManager {
    *  the NotificationManager's setObserver must not evict the orchestrator. */
   private observers = new Set<(e: RuntimeEvent) => void>();
 
+  private recordActiveTurnEvent(e: RuntimeEvent): void {
+    const rt = this.sessions.get(e.sessionId);
+    if (!rt) return;
+    if (e.type === "turn.done" || e.type === "error") {
+      rt.activeTurnEvents = [];
+      rt.activeTurnEventChars = 0;
+      return;
+    }
+    const buf = rt.activeTurnEvents;
+    if (e.type === "text.delta" || e.type === "thinking") {
+      if (rt.activeTurnEventChars >= ACTIVE_TURN_REPLAY_MAX_CHARS) return;
+      const budget = ACTIVE_TURN_REPLAY_MAX_CHARS - rt.activeTurnEventChars;
+      const chunk = e.text.length > budget ? e.text.slice(0, budget) : e.text;
+      if (!chunk) return;
+      const last = buf[buf.length - 1];
+      if (last && last.type === e.type && last.messageId === e.messageId) {
+        buf[buf.length - 1] = { ...last, text: last.text + chunk };
+      } else {
+        if (buf.length >= ACTIVE_TURN_REPLAY_MAX_EVENTS) return;
+        buf.push({ ...e, text: chunk });
+      }
+      rt.activeTurnEventChars += chunk.length;
+      return;
+    }
+    if (e.type === "tool.use.update") {
+      for (let i = buf.length - 1; i >= 0; i--) {
+        const prev = buf[i];
+        if (prev && prev.type === "tool.use" && prev.toolCallId === e.toolCallId) {
+          buf[i] = {
+            ...prev,
+            ...(e.toolName ? { toolName: e.toolName } : {}),
+            input: e.input,
+          };
+          return;
+        }
+      }
+      if (buf.length < ACTIVE_TURN_REPLAY_MAX_EVENTS) buf.push(e);
+      return;
+    }
+    if (e.type === "plan.update" || e.type === "turn.files") {
+      const idx = buf.findIndex((item) => item.type === e.type);
+      if (idx >= 0) {
+        buf[idx] = e;
+      } else if (buf.length < ACTIVE_TURN_REPLAY_MAX_EVENTS) {
+        buf.push(e);
+      }
+      return;
+    }
+    if (
+      e.type === "user.message" ||
+      e.type === "tool.use" ||
+      e.type === "tool.result" ||
+      e.type === "compact.result" ||
+      e.type === "browser.image" ||
+      e.type === "tool.media"
+    ) {
+      if (buf.length >= ACTIVE_TURN_REPLAY_MAX_EVENTS) return;
+      if (e.type === "tool.result" && rt.activeTurnEventChars >= ACTIVE_TURN_REPLAY_MAX_CHARS) {
+        return;
+      }
+      buf.push(e);
+      if (e.type === "tool.result") {
+        rt.activeTurnEventChars += typeof e.content === "string" ? e.content.length : 256;
+      }
+    }
+  }
+
   private deliverEventToConsumers(e: RuntimeEvent): void {
+    this.recordActiveTurnEvent(e);
     sendToRenderer(IPC.CLAUDE_EVENT, { channel: IPC.CLAUDE_EVENT, sessionId: e.sessionId, event: e });
     // Fan out to mobile clients over SSE. Same fire-and-forget contract — a
     // thrown subscriber is swallowed inside broadcast(). No subscribers ⇒
@@ -284,6 +368,8 @@ class RuntimeManager {
           this.settlePendingTurnEnd(session.id, rt);
         }
       } else if (e.type === "turn.done") {
+        const rtDone = this.sessions.get(session.id);
+        if (rtDone) rtDone.activeUserMessageId = undefined;
         // Persist the per-turn token/cost history. The turn's FINAL snapshot
         // (throughput/cost from result.usage) is published asynchronously by
         // the adapter after turn.done — it must never delay turn.done, as
@@ -444,6 +530,12 @@ class RuntimeManager {
     const ctx: ProviderContext = {
       emit,
       onProviderSessionId,
+      getPersistedMessages: () => {
+        const rt = this.sessions.get(session.id);
+        const excludeId = rt?.activeUserMessageId;
+        const rows = MessageRepo.listBySession(session.id).messages;
+        return excludeId ? rows.filter((m) => m.id !== excludeId) : rows;
+      },
       log,
       requestApproval: approvalBridge.makeApprovalHandler(session.id, emit),
       requestUserInput: approvalBridge.makeUserInputHandler(session.id, emit),
@@ -479,6 +571,8 @@ class RuntimeManager {
       // Bash tasks are process-lifetime only (nothing persisted on the row —
       // the CLI dies with the app), so a fresh bind always starts empty.
       lastBashTasks: [],
+      activeTurnEvents: [],
+      activeTurnEventChars: 0,
     });
   }
 
@@ -492,6 +586,27 @@ class RuntimeManager {
       if (rt.handle?.isRunning()) ids.push(id);
     }
     return ids;
+  }
+
+  /** Snapshot the coalesced in-flight turn events for every currently running
+   *  session. Called by the mobile SSE endpoint right before subscribing to
+   *  live bus events so a phone connecting mid-turn receives the user prompt
+   *  and all streamed content produced so far with no gap and no duplicates. */
+  listActiveTurnReplays(): Array<{ sessionId: string; turnStartedAt: number; events: RuntimeEvent[] }> {
+    const replays: Array<{ sessionId: string; turnStartedAt: number; events: RuntimeEvent[] }> = [];
+    for (const [id, rt] of this.sessions) {
+      if (!rt.handle?.isRunning()) continue;
+      // Flush any buffered 16ms deltas for this session synchronously so they
+      // are folded into activeTurnEvents before we snapshot it.
+      this.flushSessionDeltas(id);
+      if (rt.activeTurnEvents.length === 0) continue;
+      replays.push({
+        sessionId: id,
+        turnStartedAt: rt.turnStartedAt,
+        events: rt.activeTurnEvents.slice(),
+      });
+    }
+    return replays;
   }
 
   /** Reverse lookup for the service scanner: the GUI session id owning the
@@ -604,6 +719,9 @@ class RuntimeManager {
 
     // Record turn start time for per-turn usage history persistence.
     rt.turnStartedAt = Date.now();
+    rt.activeUserMessageId = input.userMessage?.id;
+    rt.activeTurnEvents = [];
+    rt.activeTurnEventChars = 0;
     // 1-based turn counter for per-turn artifacts (browser screenshot dirs).
     rt.turnCount++;
 
@@ -766,7 +884,29 @@ class RuntimeManager {
     // starts so the bubble lands on other clients ahead of the first
     // assistant event. The originator ignores it by id match (see
     // UserMessageEvent); every other client appends it verbatim.
+    // Also persist non-edit user messages eagerly so a client fetching DB
+    // history mid-turn (or after a crash) never misses the user's prompt;
+    // `getPersistedMessages()` already excludes `activeUserMessageId` so
+    // provider carryover context will not duplicate it.
     if (input.userMessage) {
+      if (!input.userMessage.editedMessageId) {
+        try {
+          const content = input.orchestration
+            ? { blocks: input.userMessage.blocks, orchTag: "auto" as const }
+            : input.userMessage.blocks;
+          MessageRepo.upsertMany([
+            {
+              id: input.userMessage.id,
+              sessionId: session.id,
+              role: "user",
+              content,
+              createdAt: input.userMessage.createdAt,
+            },
+          ]);
+        } catch (err) {
+          log.error(`failed to persist user message eagerly: ${(err as Error).message}`);
+        }
+      }
       rt.ctx.emit({
         type: "user.message",
         sessionId: session.id,
@@ -788,6 +928,7 @@ class RuntimeManager {
       permissionMode: session.permissionMode !== "default" ? session.permissionMode : undefined,
       resumeProviderSessionId: rt.providerSessionId,
       apiConfig,
+      antigravityAccountId: session.antigravityAccountId ?? null,
       skills: input.skills,
       // User-attached images (base64 content blocks) — forwarded verbatim to
       // the provider; each adapter maps them onto its SDK's image shape.

@@ -26,11 +26,18 @@ import {
   createAntigravityUsageCoordinator,
   parseAntigravityUsageStdout,
 } from "@main/providers/antigravity-acp/antigravityUsage.js";
+import { withAntigravityCredentialLock } from "@main/providers/antigravity-acp/antigravityAccounts.js";
 import {
   buildAgyHomeSettingsJson,
   buildAgyIsolatedHomeArgs,
   buildSanitizedAntigravityEnv,
 } from "@main/providers/antigravity-acp/antigravityEnv.js";
+import {
+  buildAntigravityCarryoverPrompt,
+  detectAntigravitySessionMissReason,
+  formatAntigravityCarryoverNotice,
+  formatMessageRecordForCarryover,
+} from "@main/providers/antigravity-acp/antigravityHistoryCarryover.js";
 import { AcpTransport } from "@main/providers/antigravity-acp/acpTransport.js";
 import {
   AntigravityMessageAdapter,
@@ -368,6 +375,28 @@ async function run(): Promise<void> {
     pending.shift()!.resolve(99, 92_000);
     const postRes = await postSwitch;
     assert.equal(postRes.groups[0]?.buckets[0]?.remainingPercent, 99);
+  }
+
+  // 6c. Verify credential lock serializes concurrent per-account work without interleaving
+  {
+    const trace: string[] = [];
+    await Promise.all([
+      withAntigravityCredentialLock(async () => {
+        trace.push("accA:enter");
+        await new Promise((r) => setTimeout(r, 20));
+        trace.push("accA:exit");
+      }),
+      withAntigravityCredentialLock(async () => {
+        trace.push("accB:enter");
+        await new Promise((r) => setTimeout(r, 5));
+        trace.push("accB:exit");
+      }),
+    ]);
+    assert.deepEqual(
+      trace,
+      ["accA:enter", "accA:exit", "accB:enter", "accB:exit"],
+      "credential mutex must serialize concurrent account operations",
+    );
   }
 
   // 7. Verify host MCP read-only browser & orch_submit_plan tools are auto-approved in default mode
@@ -1099,6 +1128,102 @@ async function run(): Promise<void> {
     await turn2Adapter.finalize("end_turn");
   } finally {
     rmSync(subAppData, { recursive: true, force: true });
+  }
+
+  // 9. Verify history carryover & cross-account session-miss detection
+  const carryRoot = mkdtempSync(join(tmpdir(), "agy-carryover-smoke-"));
+  try {
+    const defaultHome = join(carryRoot, "default-home", "antigravity-cli");
+    const altHome = join(carryRoot, "alt-home", "antigravity-cli");
+    const missingSessId = "bb74eac9-b6fc-4f9d-9f28-f40eab24a08e";
+    mkdirSync(join(defaultHome, "conversations"), { recursive: true });
+    mkdirSync(join(altHome, "conversations"), { recursive: true });
+    writeFileSync(join(defaultHome, "conversations", `${missingSessId}.db`), "stub");
+
+    assert.equal(
+      detectAntigravitySessionMissReason(missingSessId, altHome, [defaultHome, altHome]),
+      "account-switched",
+      "must detect session stored in another account's home",
+    );
+    assert.equal(
+      detectAntigravitySessionMissReason("00000000-0000-0000-0000-000000000000", altHome, [defaultHome, altHome]),
+      "session-missing",
+    );
+    assert.ok(formatAntigravityCarryoverNotice("account-switched").includes("账号"));
+    assert.ok(formatAntigravityCarryoverNotice("session-missing").includes("历史上下文"));
+
+    assert.equal(
+      buildAntigravityCarryoverPrompt([], "hello", { reason: "session-missing" }),
+      null,
+      "empty persisted history must return null so prompt stays untouched",
+    );
+
+    const sampleMessages = [
+      {
+        id: "u1",
+        sessionId: "s-carry",
+        role: "user" as const,
+        content: [{ kind: "text", text: "开始制作上海陆家嘴的视频，图片使用gflow制作" }],
+        createdAt: 1000,
+      },
+      {
+        id: "a1",
+        sessionId: "s-carry",
+        role: "assistant" as const,
+        content: {
+          blocks: [
+            { kind: "thinking", text: "Internal reasoning should be omitted" },
+            { kind: "tool_use", toolCallId: "t1", toolName: "Bash", input: { cmd: "gflow" }, status: "done", result: "Total: 16" },
+            { kind: "text", text: "已生成 16 张贴图。" },
+            { kind: "error", message: "Individual quota reached." },
+          ],
+          turnMeta: { startedAt: 1000, endedAt: 2000 },
+        },
+        createdAt: 1500,
+      },
+    ];
+    const formattedA1 = formatMessageRecordForCarryover(sampleMessages[1]!);
+    assert.ok(!formattedA1.includes("Internal reasoning"), "thinking must be omitted");
+    assert.ok(formattedA1.includes("Tool Bash (done)"), "tool_use summary must be kept");
+    assert.ok(formattedA1.includes("已生成 16 张贴图"), "assistant blocks wrapped in { blocks, turnMeta } must unwrap");
+    assert.ok(formattedA1.includes("Individual quota reached"), "trailing error must be preserved");
+
+    const wrapped = buildAntigravityCarryoverPrompt(sampleMessages, "继续任务", {
+      reason: "account-switched",
+    });
+    assert.ok(wrapped !== null);
+    assert.ok(wrapped.includes("<restored_conversation_context>"));
+    assert.ok(wrapped.includes("switched Antigravity accounts"));
+    assert.ok(wrapped.includes("开始制作上海陆家嘴的视频"));
+    assert.ok(wrapped.includes("<current_user_message>\n继续任务\n</current_user_message>"));
+
+    // Budget truncation keeps initial user request anchor + newest turns
+    const manyMessages = [
+      {
+        id: "u-init",
+        sessionId: "s-carry",
+        role: "user" as const,
+        content: [{ kind: "text", text: "INITIAL_GOAL_ANCHOR: build Lujiazui 3D scene" }],
+        createdAt: 100,
+      },
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        id: `m-${idx}`,
+        sessionId: "s-carry",
+        role: (idx % 2 === 0 ? "assistant" : "user") as "assistant" | "user",
+        content: [{ kind: "text", text: `TURN_${idx}_` + "x".repeat(400) }],
+        createdAt: 200 + idx,
+      })),
+    ];
+    const truncated = buildAntigravityCarryoverPrompt(manyMessages, "继续", {
+      reason: "session-missing",
+      maxChars: 1200,
+    });
+    assert.ok(truncated !== null);
+    assert.ok(truncated.includes("INITIAL_GOAL_ANCHOR"), "must retain initial user goal when older turns are trimmed");
+    assert.ok(truncated.includes("TURN_11_"), "must retain newest turn");
+    assert.ok(truncated.includes("earlier turns omitted"));
+  } finally {
+    rmSync(carryRoot, { recursive: true, force: true });
   }
 
   console.log("antigravity-acp-smoke: ALL ASSERTIONS PASSED");

@@ -110,8 +110,7 @@ export function AntigravityAccountsPanel({
   const reloadAccounts = useSessionStore((s) => s.reloadAntigravityAccounts);
   const selectAccount = useSessionStore((s) => s.selectAntigravityAccount);
   const deleteAccount = useSessionStore((s) => s.deleteAntigravityAccount);
-  const usage = useAntigravityUsageStore((s) => s.usage);
-  const usageLoading = useAntigravityUsageStore((s) => s.loading);
+  const byAccountUsage = useAntigravityUsageStore((s) => s.byAccount);
   const refreshUsage = useAntigravityUsageStore((s) => s.refresh);
 
   const [selection, setSelection] = useState<DetailSelection>(
@@ -179,16 +178,27 @@ export function AntigravityAccountsPanel({
     }
   }, [accounts, activeAccountId, selection]);
 
-  // Fetch quota once when inspecting the active OAuth/default account.
+  const selectedAccount = useMemo(
+    () => (selection === "new" ? null : accounts.find((a) => a.id === selection) ?? accounts[0] ?? null),
+    [selection, accounts],
+  );
+  const selectedUsageEntry = selectedAccount ? byAccountUsage[selectedAccount.id] : undefined;
+  const usage =
+    selectedAccount &&
+    selectedUsageEntry?.usage &&
+    (!selectedUsageEntry.usage.accountId || selectedUsageEntry.usage.accountId === selectedAccount.id)
+      ? selectedUsageEntry.usage
+      : null;
+  const usageLoading = selectedUsageEntry?.loading ?? false;
+
+  // Fetch quota once when inspecting an OAuth/default account.
   useEffect(() => {
-    if (selection === "new") return;
-    const acc = accounts.find((a) => a.id === selection);
-    if (!acc || acc.id !== activeAccountId) return;
-    if (acc.method === "gemini-api-key" || acc.method === "agent-platform") return;
+    if (!selectedAccount) return;
+    if (selectedAccount.method === "gemini-api-key" || selectedAccount.method === "agent-platform") return;
     if (!usage && !usageLoading) {
-      void refreshUsage();
+      void refreshUsage(selectedAccount.id);
     }
-  }, [selection, activeAccountId, accounts, usage, usageLoading, refreshUsage]);
+  }, [selectedAccount, usage, usageLoading, refreshUsage]);
 
   const startNew = useCallback(
     (method: NewAuthMethod = "oauth-personal") => {
@@ -215,11 +225,6 @@ export function AntigravityAccountsPanel({
       startNew("oauth-personal");
     }
   }, [externalTriggerAddSeq, startNew]);
-
-  const selectedAccount = useMemo(
-    () => (selection === "new" ? null : accounts.find((a) => a.id === selection) ?? accounts[0] ?? null),
-    [selection, accounts],
-  );
 
   const methodBadge = (method: AntigravityAuthMethod): string => {
     switch (method) {
@@ -1213,15 +1218,14 @@ export function AntigravityAccountsPanel({
                     <h4 className="text-[0.8571em] font-semibold text-content">
                       {t("settings.gemini.sectionQuota")}
                     </h4>
-                    {selectedAccount.id === activeAccountId &&
-                      selectedAccount.method !== "gemini-api-key" &&
+                    {selectedAccount.method !== "gemini-api-key" &&
                       selectedAccount.method !== "agent-platform" && (
                         <Button
                           type="button"
                           variant="ghost"
                           size="sm"
                           disabled={usageLoading}
-                          onClick={() => void refreshUsage({ force: true })}
+                          onClick={() => void refreshUsage(selectedAccount.id, { force: true })}
                           className="gap-1"
                         >
                           <IconRefresh
@@ -1242,20 +1246,6 @@ export function AntigravityAccountsPanel({
                       <p className="mt-0.5 text-[0.75em] text-content-subtle">
                         {t("settings.gemini.quotaUnmeteredDesc")}
                       </p>
-                    </div>
-                  ) : selectedAccount.id !== activeAccountId ? (
-                    <div className="flex items-center justify-between gap-3 rounded-lg border border-edge bg-surface p-3.5">
-                      <span className="text-[0.7857em] text-content-subtle">
-                        {t("settings.gemini.quotaSwitchHint")}
-                      </span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void handleActivate(selectedAccount.id)}
-                      >
-                        {t("settings.gemini.setActiveBtn")}
-                      </Button>
                     </div>
                   ) : usageLoading && !usage ? (
                     <div className="flex items-center gap-2 rounded-lg border border-edge bg-surface p-3.5 text-[0.7857em] text-content-muted">

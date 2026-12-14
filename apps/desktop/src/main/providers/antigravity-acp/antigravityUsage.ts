@@ -96,10 +96,16 @@ export function createAntigravityUsageCoordinator(deps: {
   };
 }
 
-let defaultCoordinator: AntigravityUsageCoordinator | null = null;
+const coordinators = new Map<string, AntigravityUsageCoordinator>();
 
-export function invalidateAntigravityUsageCache(): void {
-  defaultCoordinator?.invalidate();
+export function invalidateAntigravityUsageCache(accountId?: string): void {
+  if (accountId) {
+    coordinators.get(accountId)?.invalidate();
+    return;
+  }
+  for (const coord of coordinators.values()) {
+    coord.invalidate();
+  }
 }
 
 function isRecord(val: unknown): val is Record<string, unknown> {
@@ -235,112 +241,144 @@ function execUsage(
 
 async function fetchAntigravityUsage(
   force: boolean,
-  resolveActiveAntigravityLaunchContext: () => Promise<{
-    method: string;
-    revision: number;
-    env: NodeJS.ProcessEnv;
-  }>,
+  targetAccountId: string,
 ): Promise<{ revision: number; result: AntigravityUsageResult }> {
   const now = Date.now();
-  const launchCtx = await resolveActiveAntigravityLaunchContext();
-  if (launchCtx.method === "gemini-api-key" || launchCtx.method === "agent-platform") {
-    return {
-      revision: launchCtx.revision,
-      result: {
-        ok: true,
-        groups: [],
-        fetchedAt: now,
-        unmetered: true,
-      },
-    };
-  }
-
-  if (usageCommandLatchedOff) {
-    return {
-      revision: launchCtx.revision,
-      result: {
-        ok: false,
-        groups: [],
-        fetchedAt: now,
-        error: "当前 agy CLI 版本将 /usage 视为普通对话，已停止自动查询以保护配额，请升级 agy。",
-      },
-    };
-  }
-
-  const exePath = resolveAntigravityExecutable();
-  if (!exePath) {
-    return {
-      revision: launchCtx.revision,
-      result: { ok: false, groups: [], fetchedAt: now, error: "未检测到 Antigravity CLI (agy)" },
-    };
-  }
-
-  const version = await probeAntigravityCliVersion(exePath, 8_000, force);
-  if (version && compareVersions(version, MIN_ANTIGRAVITY_CLI_VERSION) < 0) {
-    return {
-      revision: launchCtx.revision,
-      result: {
-        ok: false,
-        groups: [],
-        fetchedAt: now,
-        error: `Antigravity CLI 版本过低 (${version})，需 >= ${MIN_ANTIGRAVITY_CLI_VERSION}`,
-      },
-    };
-  }
+  const {
+    getAntigravityProfileRevision,
+    runWithAntigravityAccountContext,
+  } = await import("./antigravityAccounts.js");
 
   try {
-    const { stdout, stderr } = await execUsage(exePath, launchCtx.env);
-    const { parsed, error, ranModelTurn } = parseAntigravityUsageStdout(stdout);
-    if (ranModelTurn) {
-      usageCommandLatchedOff = true;
-      log.warn("antigravity /usage triggered a model turn — latching off usage polling");
+    return await runWithAntigravityAccountContext(targetAccountId, async (launchCtx) => {
+      const profileRev = getAntigravityProfileRevision(launchCtx.accountId);
+      if (launchCtx.method === "gemini-api-key" || launchCtx.method === "agent-platform") {
+        return {
+          revision: profileRev,
+          result: {
+            ok: true,
+            accountId: launchCtx.accountId,
+            groups: [],
+            fetchedAt: now,
+            unmetered: true,
+          },
+        };
+      }
+
+      if (usageCommandLatchedOff) {
+        return {
+          revision: profileRev,
+          result: {
+            ok: false,
+            accountId: launchCtx.accountId,
+            groups: [],
+            fetchedAt: now,
+            error: "当前 agy CLI 版本将 /usage 视为普通对话，已停止自动查询以保护配额，请升级 agy。",
+          },
+        };
+      }
+
+      const exePath = resolveAntigravityExecutable();
+      if (!exePath) {
+        return {
+          revision: profileRev,
+          result: {
+            ok: false,
+            accountId: launchCtx.accountId,
+            groups: [],
+            fetchedAt: now,
+            error: "未检测到 Antigravity CLI (agy)",
+          },
+        };
+      }
+
+      const version = await probeAntigravityCliVersion(exePath, 8_000, force);
+      if (version && compareVersions(version, MIN_ANTIGRAVITY_CLI_VERSION) < 0) {
+        return {
+          revision: profileRev,
+          result: {
+            ok: false,
+            accountId: launchCtx.accountId,
+            groups: [],
+            fetchedAt: now,
+            error: `Antigravity CLI 版本过低 (${version})，需 >= ${MIN_ANTIGRAVITY_CLI_VERSION}`,
+          },
+        };
+      }
+
+      const { stdout, stderr } = await execUsage(exePath, launchCtx.env);
+      const { parsed, error, ranModelTurn } = parseAntigravityUsageStdout(stdout);
+      if (ranModelTurn) {
+        usageCommandLatchedOff = true;
+        log.warn("antigravity /usage triggered a model turn — latching off usage polling");
+        return {
+          revision: profileRev,
+          result: {
+            ok: false,
+            accountId: launchCtx.accountId,
+            groups: [],
+            fetchedAt: Date.now(),
+            error: "当前 agy CLI 版本将 /usage 视为普通对话，已停止自动查询以保护配额，请升级 agy。",
+          },
+        };
+      }
+      if (parsed) {
+        return {
+          revision: profileRev,
+          result: {
+            ok: true,
+            accountId: launchCtx.accountId,
+            groups: parsed.groups,
+            ...(parsed.description ? { description: parsed.description } : {}),
+            fetchedAt: Date.now(),
+          },
+        };
+      }
+      const msg = error || stderr.trim() || "未能解析 Antigravity 配额响应";
+      log.warn(`antigravity /usage parse failed: ${msg}`);
       return {
-        revision: launchCtx.revision,
+        revision: profileRev,
         result: {
           ok: false,
+          accountId: launchCtx.accountId,
           groups: [],
           fetchedAt: Date.now(),
-          error: "当前 agy CLI 版本将 /usage 视为普通对话，已停止自动查询以保护配额，请升级 agy。",
+          error: msg,
         },
       };
-    }
-    if (parsed) {
-      return {
-        revision: launchCtx.revision,
-        result: {
-          ok: true,
-          groups: parsed.groups,
-          ...(parsed.description ? { description: parsed.description } : {}),
-          fetchedAt: Date.now(),
-        },
-      };
-    }
-    const msg = error || stderr.trim() || "未能解析 Antigravity 配额响应";
-    log.warn(`antigravity /usage parse failed: ${msg}`);
-    return {
-      revision: launchCtx.revision,
-      result: { ok: false, groups: [], fetchedAt: Date.now(), error: msg },
-    };
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log.warn(`antigravity /usage failed: ${msg}`);
     return {
-      revision: launchCtx.revision,
-      result: { ok: false, groups: [], fetchedAt: Date.now(), error: msg },
+      revision: getAntigravityProfileRevision(targetAccountId),
+      result: {
+        ok: false,
+        accountId: targetAccountId,
+        groups: [],
+        fetchedAt: Date.now(),
+        error: msg,
+      },
     };
   }
 }
 
-export async function getAntigravityUsage(force = false): Promise<AntigravityUsageResult> {
-  if (!defaultCoordinator) {
-    const {
-      getAntigravityAccountRevision,
-      resolveActiveAntigravityLaunchContext,
-    } = await import("./antigravityAccounts.js");
-    defaultCoordinator ??= createAntigravityUsageCoordinator({
-      getRevision: getAntigravityAccountRevision,
-      fetch: (f) => fetchAntigravityUsage(f, resolveActiveAntigravityLaunchContext),
+export async function getAntigravityUsage(
+  force = false,
+  requestedAccountId?: string,
+): Promise<AntigravityUsageResult> {
+  const {
+    getAntigravityProfileRevision,
+    resolveAntigravityAccountId,
+  } = await import("./antigravityAccounts.js");
+  const targetAccountId = resolveAntigravityAccountId(requestedAccountId);
+  let coord = coordinators.get(targetAccountId);
+  if (!coord) {
+    coord = createAntigravityUsageCoordinator({
+      getRevision: () => getAntigravityProfileRevision(targetAccountId),
+      fetch: (f) => fetchAntigravityUsage(f, targetAccountId),
     });
+    coordinators.set(targetAccountId, coord);
   }
-  return defaultCoordinator.get(force);
+  return coord.get(force);
 }

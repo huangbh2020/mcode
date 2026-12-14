@@ -81,6 +81,7 @@ export function createOrReuseSession(
           effort: input.effort,
           permissionMode: input.permissionMode,
           customModelId: input.customModelId ?? null,
+          antigravityAccountId: input.antigravityAccountId ?? null,
         });
         const session = SessionRepo.get(fresh.id) ?? fresh;
         runtimeManager.bindSession(session);
@@ -105,6 +106,7 @@ export function createOrReuseSession(
       effort: input.effort,
       permissionMode: input.permissionMode,
       customModelId: input.customModelId ?? null,
+      antigravityAccountId: input.antigravityAccountId ?? null,
       archived: false,
       pinnedAt: null,
       contextSnapshot: null,
@@ -146,6 +148,7 @@ export function createOrReuseSession(
       effort: input.effort,
       permissionMode: input.permissionMode,
       customModelId: input.customModelId ?? null,
+      antigravityAccountId: input.antigravityAccountId ?? null,
       archived: false,
       pinnedAt: null,
       contextSnapshot: null,
@@ -195,6 +198,7 @@ export function createOrReuseSession(
       effort: input.effort,
       permissionMode: input.permissionMode,
       customModelId: input.customModelId ?? null,
+      antigravityAccountId: input.antigravityAccountId ?? null,
       archived: false,
       pinnedAt: null,
       contextSnapshot: null,
@@ -253,6 +257,7 @@ export function createOrReuseSession(
       effort: input.effort,
       permissionMode: input.permissionMode,
       customModelId: input.customModelId ?? null,
+      antigravityAccountId: input.antigravityAccountId ?? null,
       archived: false,
       pinnedAt: null,
       contextSnapshot: null,
@@ -295,6 +300,7 @@ export function createOrReuseSession(
         effort: input.effort,
         permissionMode: input.permissionMode,
         customModelId: input.customModelId ?? null,
+        antigravityAccountId: input.antigravityAccountId ?? null,
         envMode,
         // Worktree-form intent rides along with the environment flip; local
         // rows carry NULL so no stale intent survives a re-aim.
@@ -329,6 +335,7 @@ export function createOrReuseSession(
     effort: input.effort,
     permissionMode: input.permissionMode,
     customModelId: input.customModelId ?? null,
+    antigravityAccountId: input.antigravityAccountId ?? null,
     // Isolated-environment intent; the worktree materializes on first turn.
     // Coerced to local for non-repo projects (see coerceEnvMode).
     envMode,

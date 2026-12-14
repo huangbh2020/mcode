@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { cn } from "@renderer/lib/cn.js";
@@ -40,9 +40,17 @@ interface SortableTabProps {
    *  wider cluster gap and a dedicated cross-project separator. */
   groupDividerAfter?: boolean;
   /** Project badge style: "avatar" (colored initial square on the first tab of
-   *  a contiguous project cluster) or "dot" (compact color dot on subsequent
-   *  same-project tabs to reduce visual clutter). */
-  projectBadgeMode?: "avatar" | "dot";
+   *  a contiguous project cluster), "dot" (compact color dot on subsequent
+   *  same-project tabs), or "none" (omitted when every open tab belongs to the
+   *  same project already shown in the titlebar's ActiveProjectChip). */
+  projectBadgeMode?: "avatar" | "dot" | "none";
+  /** True when only 1–2 tabs are open — lifts the max-width cap so short-list
+   *  tabs expand cleanly into the free titlebar space instead of truncating. */
+  fewTabs?: boolean;
+  /** Hover preview callbacks (handled at the strip level so sweeping across
+   *  adjacent tabs switches the preview card with zero delay). */
+  onHoverEnter?: (node: HTMLDivElement) => void;
+  onHoverLeave?: () => void;
   running: boolean;
   /** Background work running past the turn's end — amber pulsing dot on the
    *  chip (deliberately not a spinner: the turn isn't active). */
@@ -75,6 +83,9 @@ export function SortableSessionTab({
   showDivider = false,
   groupDividerAfter = false,
   projectBadgeMode = "avatar",
+  fewTabs = false,
+  onHoverEnter,
+  onHoverLeave,
   running,
   backgroundActive,
   unreadCount,
@@ -104,14 +115,34 @@ export function SortableSessionTab({
   // the single-row merge so the chip still says what kind of session it is.
   const { Icon: ProviderIcon, color: providerColor } = getProviderIcon(session?.providerId);
 
-  // Merge the dnd-kit node ref with our registry ref.
+  const nodeRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLSpanElement | null>(null);
+  const [titleOverflow, setTitleOverflow] = useState(false);
+
+  // Merge the dnd-kit node ref with our registry ref and local ref.
   const setRefs = useCallback(
     (node: HTMLDivElement | null) => {
+      nodeRef.current = node;
       setNodeRef(node);
       registerNode(node);
     },
     [setNodeRef, registerNode],
   );
+
+  // Only apply the right-edge fade mask when the title actually overflows so
+  // short titles stay crisp at their right edge.
+  useLayoutEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = el.scrollWidth > el.clientWidth + 1;
+      setTitleOverflow((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [title, isActive, fewTabs, projectBadgeMode, running]);
 
   // The sortable transform reorders visually during a drag; while dragging
   // the source tab is dimmed and lifted slightly. no-drag: the chip sits in
@@ -162,16 +193,29 @@ export function SortableSessionTab({
         onActivate();
       }}
       onMouseDown={onMouseDown}
+      onMouseEnter={() => {
+        if (nodeRef.current && onHoverEnter) onHoverEnter(nodeRef.current);
+      }}
+      onMouseLeave={() => {
+        onHoverLeave?.();
+      }}
       onContextMenu={onContextMenu}
       role="tab"
       aria-selected={isActive}
-      title={project ? `${project.name} / ${title}` : title}
+      title={onHoverEnter ? undefined : project ? `${project.name} / ${title}` : title}
       className={cn(
         "group relative flex cursor-pointer select-none items-center gap-1.5 min-w-0",
         isFloating
           ? cn(
-              // 方案 A 悬浮胶囊：弹性收缩 (112px ~ 186px)，在雾灰顶栏上以微阴影白卡片浮起。
-              "h-[30px] min-w-[112px] max-w-[186px] flex-[1_1_164px] rounded-lg px-2 text-[11.5px] transition-colors",
+              // 方案 A 悬浮胶囊：激活态优先弹性宽度；1~2 个 Tab 时自动展开吃满空闲空间。
+              "h-[30px] rounded-lg px-2 text-[11.5px] transition-colors",
+              isActive
+                ? fewTabs
+                  ? "min-w-[184px] max-w-[380px] flex-[0_1_auto]"
+                  : "min-w-[184px] max-w-[310px] flex-[1.8_0.35_280px]"
+                : fewTabs
+                  ? "min-w-[116px] max-w-[280px] flex-[0_1_auto]"
+                  : "min-w-[116px] max-w-[224px] flex-[1_1_184px]",
               groupDividerAfter && "mr-2.5",
               isActive
                 ? "z-10 border border-edge/90 bg-surface font-medium text-content shadow-[0_1px_2px_rgb(15_23_42/0.08)] dark:shadow-[0_1px_3px_rgb(0_0_0/0.3)]"
@@ -205,11 +249,13 @@ export function SortableSessionTab({
         />
       )}
       {!isFloating && isActive && <TabInverseCorners showLeft={!isFirst} />}
-      {/* Project identity leads the tab: the first tab of a contiguous project
-          cluster shows the colored initial badge; immediately following tabs of
-          the same project collapse to a subtle project-color dot so multi-tab
-          clusters read cleanly while preserving project identity when scrolled. */}
+      {/* Project identity leads the tab: hidden when every open tab belongs to
+          the same project already shown in ActiveProjectChip ("none"); in
+          multi-project strips the first tab of a contiguous cluster shows the
+          colored initial badge and subsequent same-project tabs collapse to a
+          compact color dot. */}
       {project &&
+        projectBadgeMode !== "none" &&
         (projectBadgeMode === "dot" ? (
           <span
             aria-hidden
@@ -222,18 +268,33 @@ export function SortableSessionTab({
             color={projectDisplayColor(project, projectColors)}
           />
         ))}
-      {/* Provider icon — which agent drives the session. */}
-      <ProviderIcon size={12} className={cn("shrink-0", providerColor)} />
-      {/* Running spinner — the only in-flight indicator on the tab. */}
+      {/* Provider / running slot — running spinner replaces the provider icon
+          in-place so starting a turn never shrinks the title by another 18px.
+          Background-only work adds a tiny corner dot over the provider icon. */}
       {running ? (
         <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
-      ) : backgroundActive ? (
-        <span className="apple-live-dot bg-warning shrink-0" />
-      ) : null}
-      {/* Title fills every free pixel of the chip (flex-1) — on inactive
-          tabs the close button leaves the layout entirely until hover, so
-          the title owns the full tab width. */}
-      <span className="min-w-0 flex-1 truncate">{title}</span>
+      ) : (
+        <span className="relative inline-flex shrink-0 items-center justify-center">
+          <ProviderIcon size={12} className={cn("shrink-0", providerColor)} />
+          {backgroundActive && (
+            <span
+              aria-hidden
+              className="apple-live-dot absolute -bottom-0.5 -right-0.5 !h-1.5 !w-1.5 bg-warning ring-1 ring-surface"
+            />
+          )}
+        </span>
+      )}
+      {/* Title fills every free pixel of the chip (flex-1). Uses a soft right
+          fade mask when overflowing instead of "..." to reclaim ~12px. */}
+      <span
+        ref={titleRef}
+        className={cn(
+          "min-w-0 flex-1 overflow-hidden whitespace-nowrap",
+          isFloating ? titleOverflow && "tab-title-fade" : "truncate",
+        )}
+      >
+        {title}
+      </span>
       {/* Split-pane count — the tab hosts N sessions (per-tab split grid).
           Always visible (unlike the unread badge); ≤1 renders nothing. */}
       {sessionCount != null && sessionCount >= 2 && (
@@ -254,29 +315,49 @@ export function SortableSessionTab({
           {unreadCount > 9 ? "9+" : unreadCount}
         </span>
       )}
-      {/* Close button - ALWAYS in flow (opacity swap, never display swap):
-          a hover-appearing button shifts the title on every hover — the
-          "hover jump" the chip used to have. The slot is reserved on every
-          tab and the glyph fades in on hover (always visible on the active
-          tab). The invisible state also opts out of clicks so it can't
-          swallow a tap meant for the tab body. Explicit stopPropagation so
-          it never starts a drag and never activates the tab. */}
-      <button
-        type="button"
-        aria-label={t("layout.closeTab")}
-        onClick={handleClose}
-        onPointerDown={(e) => e.stopPropagation()}
-        onMouseDown={(e) => e.stopPropagation()}
-        onContextMenu={(e) => e.stopPropagation()}
-        className={cn(
-          "ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-all hover:bg-black/10 dark:hover:bg-white/15 hover:text-content",
-          isActive
-            ? "opacity-100"
-            : "opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100",
-        )}
-      >
-        <IconX size={11} />
-      </button>
+      {/* Close button:
+          - Active floating tab & attached tab: inline in flow (always visible).
+          - Inactive floating tab: overlaid on the right edge with a soft
+            background gradient on hover — zero layout cost when idle (+22px
+            for the title) and zero hover jump when revealed. */}
+      {isFloating && !isActive ? (
+        <span
+          className={cn(
+            "pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 flex h-[22px] items-center rounded-r-md pl-3 pr-0.5 opacity-0 transition-opacity",
+            "bg-gradient-to-r from-transparent via-surface-hover/90 to-surface-hover",
+            "group-hover:pointer-events-auto group-hover:opacity-100",
+          )}
+        >
+          <button
+            type="button"
+            aria-label={t("layout.closeTab")}
+            onClick={handleClose}
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.stopPropagation()}
+            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-colors hover:bg-black/10 dark:hover:bg-white/15 hover:text-content"
+          >
+            <IconX size={11} />
+          </button>
+        </span>
+      ) : (
+        <button
+          type="button"
+          aria-label={t("layout.closeTab")}
+          onClick={handleClose}
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.stopPropagation()}
+          className={cn(
+            "ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-all hover:bg-black/10 dark:hover:bg-white/15 hover:text-content",
+            isActive
+              ? "opacity-100"
+              : "opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100",
+          )}
+        >
+          <IconX size={11} />
+        </button>
+      )}
     </div>
   );
 }

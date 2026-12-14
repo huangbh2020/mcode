@@ -1701,11 +1701,19 @@ export interface SessionState {
   antigravityModelVariants: Record<string, string[]>;
   antigravityModelsLoading: boolean;
   antigravityModelsError: string | null;
-  /** Saved Antigravity (`agy acp`) account profiles & currently selected id. */
+  /** Account profile id that `antigravityAvailableModels` currently reflects. */
+  antigravityModelsAccountId: string | null;
+  /** Per-account cached Antigravity model lists so switching between sessions
+   *  bound to different accounts doesn't flash stale or empty lists. */
+  antigravityModelsByAccount: Record<
+    string,
+    { models: AntigravityModelOption[]; variants: Record<string, string[]>; error: string | null }
+  >;
+  /** Saved Antigravity (`agy acp`) account profiles & global fallback id. */
   antigravityAccounts: AntigravityAccountPublic[];
+  antigravityAccountsLoaded: boolean;
   antigravityActiveAccountId: string;
-  /** Monotonic counter bumped whenever the active Antigravity account changes
-   *  (triggers AntigravityUsageBar to re-fetch quota). */
+  /** Monotonic counter bumped whenever an Antigravity account switch occurs. */
   antigravityAccountVersion: number;
   /** Whether each composer config list has landed (initDeferred reloads run
    *  concurrently). validateComposerSelection stays hands-off until ALL are
@@ -2697,17 +2705,20 @@ export interface SessionState {
    *  after settings-panel login/logout, and on manual refresh. */
   reloadOpencodeAvailableModels: () => Promise<void>;
   /** Re-fetch Antigravity models via `agy acp` / `agy models` and fold effort families. */
-  reloadAntigravityAvailableModels: (force?: boolean) => Promise<void>;
+  reloadAntigravityAvailableModels: (force?: boolean, accountId?: string) => Promise<void>;
   /** Load a provider's model list on demand (the first time that provider is
    *  selected). Each non-Claude provider needs a heavyweight runtime to
    *  enumerate its models, so boot no longer starts all four. */
-  ensureProviderModelsLoaded: (providerId: string) => Promise<void>;
+  ensureProviderModelsLoaded: (providerId: string, accountId?: string) => Promise<void>;
   /** Load saved Antigravity account profiles + activeAccountId. */
   reloadAntigravityAccounts: () => Promise<void>;
-  /** Switch active Antigravity account, refreshing models & usage. */
-  selectAntigravityAccount: (accountId: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Switch Antigravity account (bound to `sessionId` when given, or global default). */
+  selectAntigravityAccount: (accountId: string, sessionId?: string) => Promise<{ ok: boolean; error?: string }>;
   /** Sync store state after main already activated an Antigravity account (e.g. in-app OAuth login). */
-  syncAntigravityAccountActivated: (accountId: string) => Promise<void>;
+  syncAntigravityAccountActivated: (
+    accountId: string,
+    opts?: { sessionId?: string; reauthAccountId?: string },
+  ) => Promise<void>;
   /** Delete a saved Antigravity account and refresh lists. */
   deleteAntigravityAccount: (accountId: string) => Promise<{ ok: boolean; error?: string }>;
   setModel: (model: string) => void;
@@ -3512,7 +3523,7 @@ export const EMPTY_PLAN: PlanDraft = { plan: "", phase: "cleared" };
 let piModelsLoad: Promise<void> | null = null;
 let codexModelsLoad: Promise<void> | null = null;
 let opencodeModelsLoad: Promise<void> | null = null;
-let antigravityModelsLoad: Promise<void> | null = null;
+const antigravityModelsLoadByAccount = new Map<string, Promise<void>>();
 
 /* ─── upstream-issue hint decay ──────────────────────────────────────
  * The bridge's retry statuses are transient by nature, but the happy-path
@@ -4144,6 +4155,119 @@ export function orchRunningAnchors(runsBySession: Record<string, OrchestrationRu
     if (earliest !== null) out[sid] = earliest;
   }
   return out;
+}
+
+function findAnySessionById(
+  s: Pick<
+    SessionState,
+    | "sessionsByProject"
+    | "archivedSessionsByProject"
+    | "pinnedSessions"
+    | "streamSessions"
+    | "orchWorkersById"
+    | "sideChatsByParent"
+  >,
+  sessionId: string,
+): Session | undefined {
+  const main = findSession(
+    s.sessionsByProject,
+    s.archivedSessionsByProject,
+    s.pinnedSessions,
+    s.streamSessions,
+    sessionId,
+    s.orchWorkersById,
+  );
+  if (main) return main;
+  for (const list of Object.values(s.sideChatsByParent)) {
+    const hit = list?.find((x) => x.id === sessionId);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/** Resolve the Antigravity account id bound to `sessionId`, falling back to the
+ *  global active Antigravity account when the session has no explicit binding. */
+export function resolveSessionAntigravityAccountId(
+  s: Pick<
+    SessionState,
+    | "antigravityActiveAccountId"
+    | "sessionsByProject"
+    | "archivedSessionsByProject"
+    | "pinnedSessions"
+    | "streamSessions"
+    | "orchWorkersById"
+    | "sideChatsByParent"
+  >,
+  sessionId?: string | null,
+): string {
+  if (sessionId) {
+    const row = findAnySessionById(s, sessionId);
+    if (row?.antigravityAccountId) return row.antigravityAccountId;
+  }
+  return s.antigravityActiveAccountId || "default";
+}
+
+function patchSessionAntigravityAccount(
+  partialSet: (patch: (s: SessionState) => Partial<SessionState>) => void,
+  sessionId: string,
+  accountId: string,
+): void {
+  partialSet((s) => {
+    const row = findAnySessionById(s, sessionId);
+    if (!row || row.antigravityAccountId === accountId) return {};
+    const updated: Session = { ...row, antigravityAccountId: accountId };
+    const swap = (list: Session[] | undefined): Session[] | undefined =>
+      list && list.some((x) => x.id === sessionId)
+        ? list.map((x) => (x.id === sessionId ? updated : x))
+        : list;
+    const patch: Partial<SessionState> = {};
+    const sessionsByProject: Record<string, Session[]> = {};
+    let touchedProj = false;
+    for (const [pid, list] of Object.entries(s.sessionsByProject)) {
+      const next = swap(list);
+      if (next && next !== list) {
+        sessionsByProject[pid] = next;
+        touchedProj = true;
+      }
+    }
+    if (touchedProj) {
+      patch.sessionsByProject = { ...s.sessionsByProject, ...sessionsByProject };
+      const activeList = patch.sessionsByProject[s.activeProjectId ?? ""];
+      if (activeList) patch.sessions = activeList;
+    }
+    const archivedByProject: Record<string, Session[]> = {};
+    let touchedArch = false;
+    for (const [pid, list] of Object.entries(s.archivedSessionsByProject)) {
+      const next = swap(list);
+      if (next && next !== list) {
+        archivedByProject[pid] = next;
+        touchedArch = true;
+      }
+    }
+    if (touchedArch) {
+      patch.archivedSessionsByProject = { ...s.archivedSessionsByProject, ...archivedByProject };
+    }
+    const nextPinned = swap(s.pinnedSessions);
+    if (nextPinned && nextPinned !== s.pinnedSessions) patch.pinnedSessions = nextPinned;
+    const nextStream = swap(s.streamSessions);
+    if (nextStream && nextStream !== s.streamSessions) patch.streamSessions = nextStream;
+    if (s.orchWorkersById[sessionId]) {
+      patch.orchWorkersById = { ...s.orchWorkersById, [sessionId]: updated };
+    }
+    const sideNext: Record<string, Session[]> = {};
+    let touchedSide = false;
+    for (const [parent, list] of Object.entries(s.sideChatsByParent)) {
+      const next = swap(list);
+      if (next && next !== list) {
+        sideNext[parent] = next;
+        touchedSide = true;
+      }
+    }
+    if (touchedSide) {
+      patch.sideChatsByParent = { ...s.sideChatsByParent, ...sideNext };
+    }
+    return patch;
+  });
 }
 
 function findSession(
@@ -5014,7 +5138,11 @@ function syncConfigFromSession(
   // is loaded on demand (see ensureProviderModelsLoaded), so make sure it is
   // on its way; otherwise the composer would show an empty model list for a
   // thread that is perfectly usable.
-  void get().ensureProviderModelsLoaded(sess.providerId);
+  const targetAgyAccountId =
+    sess.providerId === "antigravity-acp"
+      ? (sess.antigravityAccountId ?? get().antigravityActiveAccountId)
+      : undefined;
+  void get().ensureProviderModelsLoaded(sess.providerId, targetAgyAccountId);
   return true;
 }
 
@@ -7372,7 +7500,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
   antigravityModelsLoading: false,
   antigravityModelsError: null,
+  antigravityModelsAccountId: null,
+  antigravityModelsByAccount: {},
   antigravityAccounts: EMPTY_ANTIGRAVITY_ACCOUNTS,
+  antigravityAccountsLoaded: false,
   antigravityActiveAccountId: "default",
   antigravityAccountVersion: 0,
   providersLoaded: false,
@@ -8893,14 +9024,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const effort = coercedStart?.effort ?? s0.effort;
     const permissionMode =
       overrides?.permissionMode ?? coercedStart?.permissionMode ?? s0.permissionMode;
+    const effectiveProviderId = overrides?.providerId ?? s0.providerId;
     const { session } = await api.claude.startSession({
       projectId,
       kind: "chat",
-      providerId: overrides?.providerId ?? s0.providerId,
+      providerId: effectiveProviderId,
       model: model !== "default" ? model : undefined,
       effort,
       title: overrides?.title,
       permissionMode,
+      ...(effectiveProviderId === "antigravity-acp"
+        ? { antigravityAccountId: s0.antigravityActiveAccountId }
+        : {}),
       // Working-environment intent from the composer chip — materialized on
       // the first turn (see sendTurn's resolveSessionCwd), never here. An
       // explicit worktreePath (LeftBar "在此工作树中新建会话") BINDS the new
@@ -10439,6 +10574,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             providerId: nonActiveRow.providerId,
           }
         : { effort: g.effort, permissionMode: g.permissionMode, providerId: g.providerId };
+      const antigravityAccountId =
+        providerId === "antigravity-acp"
+          ? resolveSessionAntigravityAccountId(g, sessionId)
+          : undefined;
       let updated;
       try {
         ({ session: updated } = await api.claude.sendTurn({
@@ -10448,6 +10587,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           effort,
           permissionMode,
           customModelId: resolvedModel.customModelId,
+          ...(antigravityAccountId ? { antigravityAccountId } : {}),
           // Per-turn provider override — lets the active provider drive
           // which backend handles this turn without persisting the change
           // to the session row. Combined with the per-turn overrides above
@@ -10683,6 +10823,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             providerId: nonActiveRow.providerId,
           }
         : { effort: g.effort, permissionMode: g.permissionMode, providerId: g.providerId };
+      const antigravityAccountId =
+        providerId === "antigravity-acp"
+          ? resolveSessionAntigravityAccountId(g, sessionId)
+          : undefined;
       let updated;
       try {
         ({ session: updated } = await api.claude.sendTurn({
@@ -10694,6 +10838,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           effort,
           permissionMode,
           customModelId: resolvedModel.customModelId,
+          ...(antigravityAccountId ? { antigravityAccountId } : {}),
           providerId,
           skills: skillsUsed && skillsUsed.length > 0 ? skillsUsed : undefined,
           // Preserved user-attached images from the pre-edit message.
@@ -11095,6 +11240,61 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // This frame rides every SSE (re)connect — catch up threads whose turns
       // finished while we were disconnected (see refreshLoadedTailsOnReconnect).
       void refreshLoadedTailsOnReconnect(set, get);
+      return;
+    }
+
+    // session.turnReplay — mobile SSE (re)connect replay of a currently-running
+    // turn's content events (user.message + coalesced thinking/text.delta +
+    // tool.use/result + plan/files/compact/media). Idempotent: drops any local
+    // partial tail for the in-flight turn first so a reconnect never duplicates
+    // text/blocks, then replays the ordered events synchronously through this
+    // same ingest pipeline.
+    if (e.type === "session.turnReplay") {
+      clearSessionDeltas(sid);
+      const replayUserEvent = e.events.find((ev) => ev.type === "user.message");
+      const replayUserMsgId = replayUserEvent?.type === "user.message" ? replayUserEvent.messageId : null;
+      const replayFirstMsgId = (() => {
+        for (const ev of e.events) {
+          if ((ev.type === "text.delta" || ev.type === "thinking") && ev.messageId) return ev.messageId;
+          if (ev.type === "tool.use") return ev.messageId ?? `a_${ev.toolCallId}`;
+        }
+        return null;
+      })();
+      set((s) => {
+        const list = s.messagesBySession[sid] ?? EMPTY_MESSAGES;
+        let cutIdx = -1;
+        if (replayUserMsgId) {
+          cutIdx = list.findIndex((m) => m.id === replayUserMsgId);
+        }
+        if (cutIdx === -1) {
+          for (let i = list.length - 1; i >= 0; i--) {
+            const m = list[i];
+            if (m && m.role === "assistant" && m.turnMeta && m.turnMeta.endedAt === undefined) {
+              cutIdx = i;
+              break;
+            }
+          }
+        }
+        if (cutIdx === -1 && replayFirstMsgId) {
+          cutIdx = list.findIndex((m) => m.id === replayFirstMsgId);
+        }
+        const trimmed = cutIdx >= 0 ? list.slice(0, cutIdx) : list;
+        return {
+          runningBySession: { ...s.runningBySession, [sid]: true },
+          interruptedBySession: { ...s.interruptedBySession, [sid]: false },
+          runningTurnStartedAt:
+            e.turnStartedAt > 0
+              ? { ...s.runningTurnStartedAt, [sid]: e.turnStartedAt }
+              : s.runningTurnStartedAt,
+          messagesBySession:
+            trimmed === list ? s.messagesBySession : { ...s.messagesBySession, [sid]: trimmed },
+        };
+      });
+      for (const ev of e.events) {
+        if (ev.type === "session.turnReplay") continue;
+        get().ingestEvent(ev);
+      }
+      forceDeltaFlush(sid);
       return;
     }
 
@@ -12045,7 +12245,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             // now if the anchor is missing (resumed/legacy turn).
             const startedAt = (isNewTurn && s.runningTurnStartedAt[sid]) || Date.now();
             lastAssistant = {
-              id: `a_${Date.now()}`,
+              id: `a_${e.toolCallId}`,
               sessionId: sid,
               role: "assistant",
               blocks: [],
@@ -12442,23 +12642,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // when the queue is empty.
       get().drainPromptQueueIfIdle(sid);
 
-      // Refresh the shared Antigravity quota snapshot after any Antigravity
-      // session finishes a turn (foreground, background tab, split pane, or
-      // side chat) so every open session stays in sync.
+      // Refresh the finished Antigravity session's bound account quota bucket
+      // so parallel sessions on different accounts stay isolated and accurate.
       if (e.type === "error" || e.reason !== "tool_use") {
         const st = get();
-        let finishedProviderId = st.getSessionById(sid)?.providerId;
-        if (!finishedProviderId) {
-          for (const list of Object.values(st.sideChatsByParent)) {
-            const found = list.find((x) => x.id === sid);
-            if (found) {
-              finishedProviderId = found.providerId;
-              break;
-            }
-          }
-        }
-        if (finishedProviderId === "antigravity-acp") {
-          useAntigravityUsageStore.getState().scheduleRefresh();
+        const finishedSess = findAnySessionById(st, sid);
+        if (finishedSess?.providerId === "antigravity-acp") {
+          const finishedAccountId = resolveSessionAntigravityAccountId(st, sid);
+          useAntigravityUsageStore.getState().scheduleRefresh(finishedAccountId);
         }
       }
     }
@@ -14471,6 +14662,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const sess = findSession(get().sessionsByProject, get().archivedSessionsByProject, get().pinnedSessions, get().streamSessions, sid);
     if (!sess || sess.providerId === id) return;
     const projectId = sess.projectId;
+    const boundAgyAccountId =
+      id === "antigravity-acp"
+        ? (sess.antigravityAccountId ?? get().antigravityActiveAccountId)
+        : undefined;
 
     set((s) => {
       const patchRow = (list: Session[]): Session[] =>
@@ -14481,6 +14676,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
                 providerId: id,
                 model: restored.model,
                 customModelId: restored.customModelId,
+                ...(boundAgyAccountId !== undefined ? { antigravityAccountId: boundAgyAccountId } : {}),
                 // Persist the SAME slots the composer now shows (possibly
                 // coerced above) so a later syncConfigFromSession doesn't
                 // resurrect a stale cross-provider value from the row.
@@ -14530,6 +14726,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               providerId: id,
               model: restored.model,
               customModelId: restored.customModelId,
+              ...(boundAgyAccountId !== undefined ? { antigravityAccountId: boundAgyAccountId } : {}),
               effort: get().effort,
               permissionMode: get().permissionMode,
             }
@@ -14541,22 +14738,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
     // The target provider's model list is loaded on demand (see the init
     // comment) — the first switch to it pays the runtime's start-up cost.
-    void get().ensureProviderModelsLoaded(id);
+    void get().ensureProviderModelsLoaded(id, boundAgyAccountId);
   },
 
-  /** Load the model list of a provider the first time it is needed.
-   *
-   *  Each non-Claude provider needs a heavyweight runtime to enumerate its
-   *  models (the Pi SDK import is +60 MB / ~1.4 s; the embedded `opencode
-   *  serve` is a ~300 MB child process). Boot no longer pays for all four
-   *  up front — the list is fetched when the user first selects the
-   *  provider (or opens its settings). A list that is "not loaded yet" stays
-   *  distinguishable from "loaded and empty" through the `*ModelsLoaded`
-   *  flags, so the send guard and the remembered-model validator don't treat
-   *  a pending list as an empty one.
-   *
-   *  Concurrent calls for the same provider share one in-flight load. */
-  ensureProviderModelsLoaded: async (providerId: string) => {
+  ensureProviderModelsLoaded: async (providerId: string, accountId?: string) => {
     const s = get();
     switch (providerId) {
       case "pi-sdk":
@@ -14580,13 +14765,24 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           opencodeModelsLoad = null;
         });
         return opencodeModelsLoad;
-      case "antigravity-acp":
-        if (s.antigravityModelsLoaded) return;
-        if (antigravityModelsLoad) return antigravityModelsLoad;
-        antigravityModelsLoad = get().reloadAntigravityAvailableModels().finally(() => {
-          antigravityModelsLoad = null;
-        });
-        return antigravityModelsLoad;
+      case "antigravity-acp": {
+        const targetAccountId =
+          accountId ?? resolveSessionAntigravityAccountId(s, s.activeSessionId);
+        if (s.antigravityModelsLoaded && s.antigravityModelsAccountId === targetAccountId) {
+          return;
+        }
+        const existing = antigravityModelsLoadByAccount.get(targetAccountId);
+        if (existing) return existing;
+        const p = get()
+          .reloadAntigravityAvailableModels(false, targetAccountId)
+          .finally(() => {
+            if (antigravityModelsLoadByAccount.get(targetAccountId) === p) {
+              antigravityModelsLoadByAccount.delete(targetAccountId);
+            }
+          });
+        antigravityModelsLoadByAccount.set(targetAccountId, p);
+        return p;
+      }
       default:
         // claude-sdk and any custom provider enumerate their models from the
         // settings/config lists, which are always loaded.
@@ -14695,35 +14891,76 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
   },
 
-  reloadAntigravityAvailableModels: async (force = false) => {
+  reloadAntigravityAvailableModels: async (force = false, requestedAccountId?: string) => {
+    const targetAccountId =
+      requestedAccountId ?? resolveSessionAntigravityAccountId(get(), get().activeSessionId);
+    const cached = !force ? get().antigravityModelsByAccount[targetAccountId] : undefined;
+    if (cached) {
+      set({
+        antigravityAvailableModels: cached.models,
+        antigravityModelVariants: cached.variants,
+        antigravityModelsLoaded: true,
+        antigravityModelsLoading: false,
+        antigravityModelsError: cached.error,
+        antigravityModelsAccountId: targetAccountId,
+      });
+      validateComposerSelection(set, get);
+      return;
+    }
+
     const seq = ++antigravityModelsReqSeq;
-    set({ antigravityModelsLoading: true, antigravityModelsError: null });
+    const activeAtStart = resolveSessionAntigravityAccountId(get(), get().activeSessionId);
+    if (activeAtStart === targetAccountId) {
+      set({
+        antigravityModelsLoading: true,
+        antigravityModelsError: null,
+        antigravityModelsAccountId: targetAccountId,
+      });
+    }
     try {
-      const res = await api.antigravity.listModels(force ? { force: true } : {});
-      if (seq !== antigravityModelsReqSeq) return;
+      const res = await api.antigravity.listModels({ force, accountId: targetAccountId });
+      const resolvedAccountId = res.accountId ?? targetAccountId;
       const models = res.models;
       const variants: Record<string, string[]> = {};
       for (const m of models) {
         if (m.variants && m.variants.length > 0) variants[m.id] = m.variants;
       }
-      set({
-        antigravityAvailableModels: models,
-        antigravityModelVariants: variants,
-        antigravityModelsLoaded: true,
-        antigravityModelsLoading: false,
-        antigravityModelsError: res.error ?? null,
+      const entry = { models, variants, error: res.error ?? null };
+      set((s) => {
+        const nextByAccount = { ...s.antigravityModelsByAccount, [resolvedAccountId]: entry };
+        const currentActiveAccount = resolveSessionAntigravityAccountId(s, s.activeSessionId);
+        if (seq !== antigravityModelsReqSeq && currentActiveAccount !== resolvedAccountId) {
+          return { antigravityModelsByAccount: nextByAccount };
+        }
+        if (currentActiveAccount !== resolvedAccountId) {
+          return { antigravityModelsByAccount: nextByAccount };
+        }
+        return {
+          antigravityModelsByAccount: nextByAccount,
+          antigravityAvailableModels: models,
+          antigravityModelVariants: variants,
+          antigravityModelsLoaded: true,
+          antigravityModelsLoading: false,
+          antigravityModelsError: res.error ?? null,
+          antigravityModelsAccountId: resolvedAccountId,
+        };
       });
-      validateComposerSelection(set, get);
+      if (resolveSessionAntigravityAccountId(get(), get().activeSessionId) === resolvedAccountId) {
+        validateComposerSelection(set, get);
+      }
     } catch (err) {
       if (seq !== antigravityModelsReqSeq) return;
       console.error("reloadAntigravityAvailableModels failed:", err);
-      set({
-        antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
-        antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
-        antigravityModelsLoaded: true,
-        antigravityModelsLoading: false,
-        antigravityModelsError: err instanceof Error ? err.message : String(err),
-      });
+      if (resolveSessionAntigravityAccountId(get(), get().activeSessionId) === targetAccountId) {
+        set({
+          antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
+          antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
+          antigravityModelsLoaded: true,
+          antigravityModelsLoading: false,
+          antigravityModelsError: err instanceof Error ? err.message : String(err),
+          antigravityModelsAccountId: targetAccountId,
+        });
+      }
     }
   },
 
@@ -14733,80 +14970,172 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       set({
         antigravityAccounts: accounts,
         antigravityActiveAccountId: activeAccountId,
+        antigravityAccountsLoaded: true,
       });
     } catch (err) {
       console.error("reloadAntigravityAccounts failed:", err);
+      set({ antigravityAccountsLoaded: true });
     }
   },
 
-  selectAntigravityAccount: async (accountId: string) => {
+  selectAntigravityAccount: async (accountId: string, sessionId?: string) => {
     try {
-      const prevAccountId = get().antigravityActiveAccountId;
-      const res = await api.antigravity.selectAccount({ accountId });
+      const prevGlobalId = get().antigravityActiveAccountId;
+      const prevSessionAccountId = sessionId
+        ? resolveSessionAntigravityAccountId(get(), sessionId)
+        : prevGlobalId;
+      const res = await api.antigravity.selectAccount({ accountId, ...(sessionId ? { sessionId } : {}) });
       if (!res.ok) return { ok: false, error: res.error };
-      const accountChanged = res.activeAccountId !== prevAccountId;
-      const shouldReload = accountChanged || get().antigravityAvailableModels.length === 0;
+
+      if (sessionId) {
+        patchSessionAntigravityAccount(set, sessionId, res.activeAccountId);
+        const isActiveSession = get().activeSessionId === sessionId;
+        const accountChanged = res.activeAccountId !== prevSessionAccountId;
+        const cached = get().antigravityModelsByAccount[res.activeAccountId];
+        set((s) => ({
+          antigravityAccountVersion: s.antigravityAccountVersion + 1,
+          ...(isActiveSession && cached
+            ? {
+                antigravityAvailableModels: cached.models,
+                antigravityModelVariants: cached.variants,
+                antigravityModelsLoaded: true,
+                antigravityModelsLoading: false,
+                antigravityModelsError: cached.error,
+                antigravityModelsAccountId: res.activeAccountId,
+              }
+            : isActiveSession && (accountChanged || s.antigravityAvailableModels.length === 0)
+              ? {
+                  antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
+                  antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
+                  antigravityModelsLoaded: false,
+                  antigravityModelsLoading: true,
+                  antigravityModelsError: null,
+                  antigravityModelsAccountId: res.activeAccountId,
+                }
+              : {}),
+        }));
+        if (isActiveSession && !cached && (accountChanged || get().antigravityAvailableModels.length === 0)) {
+          void get().reloadAntigravityAvailableModels(true, res.activeAccountId);
+        }
+        return { ok: true };
+      }
+
+      const accountChanged = res.activeAccountId !== prevGlobalId;
+      const activeSess = get().activeSessionId ? findAnySessionById(get(), get().activeSessionId!) : undefined;
+      const activeUsesGlobal = !activeSess?.antigravityAccountId;
+      const cached = get().antigravityModelsByAccount[res.activeAccountId];
+      const shouldReload = activeUsesGlobal && (accountChanged || get().antigravityAvailableModels.length === 0);
       set((s) => ({
         antigravityActiveAccountId: res.activeAccountId,
         antigravityAccountVersion: s.antigravityAccountVersion + 1,
-        ...(shouldReload
+        ...(activeUsesGlobal && cached
           ? {
-              antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
-              antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
-              antigravityModelsLoaded: false,
-              antigravityModelsLoading: true,
-              antigravityModelsError: null,
+              antigravityAvailableModels: cached.models,
+              antigravityModelVariants: cached.variants,
+              antigravityModelsLoaded: true,
+              antigravityModelsLoading: false,
+              antigravityModelsError: cached.error,
+              antigravityModelsAccountId: res.activeAccountId,
             }
-          : {}),
+          : shouldReload
+            ? {
+                antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
+                antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
+                antigravityModelsLoaded: false,
+                antigravityModelsLoading: true,
+                antigravityModelsError: null,
+                antigravityModelsAccountId: res.activeAccountId,
+              }
+            : {}),
       }));
-      if (shouldReload) {
-        void get().reloadAntigravityAvailableModels(true);
+      if (shouldReload && !cached) {
+        void get().reloadAntigravityAvailableModels(true, res.activeAccountId);
       }
-      useAntigravityUsageStore.getState().onAccountChanged();
+      useAntigravityUsageStore.getState().onAccountChanged(res.activeAccountId);
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   },
 
-  syncAntigravityAccountActivated: async (accountId: string) => {
+  syncAntigravityAccountActivated: async (
+    accountId: string,
+    opts?: { sessionId?: string; reauthAccountId?: string },
+  ) => {
     await get().reloadAntigravityAccounts();
-    set((s) => ({
-      antigravityActiveAccountId: accountId,
-      antigravityAccountVersion: s.antigravityAccountVersion + 1,
-      antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
-      antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
-      antigravityModelsLoaded: false,
-      antigravityModelsLoading: true,
-      antigravityModelsError: null,
-    }));
-    void get().reloadAntigravityAvailableModels(true);
-    useAntigravityUsageStore.getState().onAccountChanged();
+    const targetAccountId = opts?.reauthAccountId ?? accountId;
+    set((s) => {
+      const nextByAccount = { ...s.antigravityModelsByAccount };
+      delete nextByAccount[targetAccountId];
+      return {
+        antigravityModelsByAccount: nextByAccount,
+        antigravityAccountVersion: s.antigravityAccountVersion + 1,
+      };
+    });
+
+    if (opts?.sessionId && !opts.reauthAccountId) {
+      await get().selectAntigravityAccount(accountId, opts.sessionId);
+    }
+
+    useAntigravityUsageStore.getState().onAccountChanged(targetAccountId);
+    const activeAccount = resolveSessionAntigravityAccountId(get(), get().activeSessionId);
+    if (activeAccount === targetAccountId) {
+      set({
+        antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
+        antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
+        antigravityModelsLoaded: false,
+        antigravityModelsLoading: true,
+        antigravityModelsError: null,
+        antigravityModelsAccountId: targetAccountId,
+      });
+      void get().reloadAntigravityAvailableModels(true, targetAccountId);
+    }
   },
 
   deleteAntigravityAccount: async (accountId: string) => {
     try {
-      const prevAccountId = get().antigravityActiveAccountId;
+      const prevGlobalId = get().antigravityActiveAccountId;
       const res = await api.antigravity.deleteAccount({ accountId });
       if (!res.ok) return { ok: false, error: res.error };
       await get().reloadAntigravityAccounts();
-      const accountChanged = res.activeAccountId !== prevAccountId;
-      set((s) => ({
-        antigravityActiveAccountId: res.activeAccountId,
-        ...(accountChanged
-          ? {
-              antigravityAccountVersion: s.antigravityAccountVersion + 1,
-              antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
-              antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
-              antigravityModelsLoaded: false,
-              antigravityModelsLoading: true,
-              antigravityModelsError: null,
-            }
-          : {}),
-      }));
-      if (accountChanged) {
-        void get().reloadAntigravityAvailableModels(true);
-        useAntigravityUsageStore.getState().onAccountChanged();
+      const globalChanged = res.activeAccountId !== prevGlobalId;
+      // Clear any in-memory session rows still pointing at the deleted profile.
+      set((s) => {
+        const nextByAccount = { ...s.antigravityModelsByAccount };
+        delete nextByAccount[accountId];
+        const clearList = (list: Session[]) =>
+          list.some((x) => x.antigravityAccountId === accountId)
+            ? list.map((x) => (x.antigravityAccountId === accountId ? { ...x, antigravityAccountId: null } : x))
+            : list;
+        const sessionsByProject: Record<string, Session[]> = {};
+        for (const [pid, list] of Object.entries(s.sessionsByProject)) {
+          sessionsByProject[pid] = clearList(list);
+        }
+        const archivedSessionsByProject: Record<string, Session[]> = {};
+        for (const [pid, list] of Object.entries(s.archivedSessionsByProject)) {
+          archivedSessionsByProject[pid] = clearList(list);
+        }
+        const sideChatsByParent: Record<string, Session[]> = {};
+        for (const [parent, list] of Object.entries(s.sideChatsByParent)) {
+          sideChatsByParent[parent] = clearList(list);
+        }
+        const activeList = s.activeProjectId ? sessionsByProject[s.activeProjectId] : undefined;
+        return {
+          antigravityActiveAccountId: res.activeAccountId,
+          antigravityModelsByAccount: nextByAccount,
+          antigravityAccountVersion: s.antigravityAccountVersion + 1,
+          sessionsByProject,
+          archivedSessionsByProject,
+          pinnedSessions: clearList(s.pinnedSessions),
+          streamSessions: clearList(s.streamSessions),
+          sideChatsByParent,
+          ...(activeList ? { sessions: activeList } : {}),
+        };
+      });
+      useAntigravityUsageStore.getState().onAccountChanged(accountId);
+      if (globalChanged || get().antigravityModelsAccountId === accountId) {
+        const activeAccount = resolveSessionAntigravityAccountId(get(), get().activeSessionId);
+        void get().reloadAntigravityAvailableModels(true, activeAccount);
       }
       return { ok: true };
     } catch (err) {

@@ -98,7 +98,7 @@ export function ComposerToolbar({
   if (layout === "row") {
     return (
       <div className="flex w-72 flex-col items-stretch gap-0.5">
-        <ModelDropdown layout="row" />
+        <ModelDropdown layout="row" sessionId={sessionId} />
         <PermissionChip layout="row" />
         {isElectron && (
           <button
@@ -151,7 +151,7 @@ export function ComposerToolbar({
           <span className="composer-minipill-mid" aria-hidden />
         </>
       )}
-      <ModelDropdown layout="pill" />
+      <ModelDropdown layout="pill" sessionId={sessionId} />
       {hasPerm && (
         <>
           <span className="composer-minipill-mid" aria-hidden />

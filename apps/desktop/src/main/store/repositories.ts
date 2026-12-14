@@ -231,6 +231,7 @@ interface SessionRow {
   effort: string;
   permission_mode: string;
   custom_model_id: string | null;
+  antigravity_account_id?: string | null;
   archived: number;
   pinned_at: number | null;
   context_snapshot: string | null;
@@ -277,6 +278,7 @@ function rowToSession(r: SessionRow): Session {
     effort: r.effort as Session["effort"],
     permissionMode: r.permission_mode as Session["permissionMode"],
     customModelId: r.custom_model_id ?? null,
+    antigravityAccountId: r.antigravity_account_id ?? null,
     archived: !!r.archived,
     pinnedAt: r.pinned_at ?? null,
     contextSnapshot: (r.context_snapshot ? safeJson(r.context_snapshot) : null) as ContextSnapshot | null,
@@ -302,8 +304,8 @@ export const SessionRepo = {
   create(s: Session): void {
     run(
       `INSERT INTO sessions
-       (id, project_id, provider_id, claude_session_id, kind, parent_session_id, has_parent_context, title, status, model, effort, permission_mode, custom_model_id, archived, pinned_at, context_snapshot, todos, subagents, plan_draft, turn_files, usage_history, bookmarks, subagent_transcripts, orch_meta, env_mode, worktree_path, wt_style, automation_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, project_id, provider_id, claude_session_id, kind, parent_session_id, has_parent_context, title, status, model, effort, permission_mode, custom_model_id, antigravity_account_id, archived, pinned_at, context_snapshot, todos, subagents, plan_draft, turn_files, usage_history, bookmarks, subagent_transcripts, orch_meta, env_mode, worktree_path, wt_style, automation_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       v(s.id),
       v(s.projectId),
       v(s.providerId),
@@ -317,6 +319,7 @@ export const SessionRepo = {
       v(s.effort),
       v(s.permissionMode),
       v(s.customModelId),
+      v(s.antigravityAccountId ?? null),
       v(s.archived ? 1 : 0),
       v(s.pinnedAt),
       v(s.contextSnapshot ? JSON.stringify(s.contextSnapshot) : null),
@@ -1039,7 +1042,7 @@ export const SessionRepo = {
    *  customModelId, providerId, project re-aim). */
   updateSettings(
     id: string,
-    patch: { model?: string; effort?: string; permissionMode?: string; customModelId?: string | null; providerId?: string; envMode?: string; wtStyle?: string | null; worktreePath?: string | null; projectId?: string },
+    patch: { model?: string; effort?: string; permissionMode?: string; customModelId?: string | null; antigravityAccountId?: string | null; providerId?: string; envMode?: string; wtStyle?: string | null; worktreePath?: string | null; projectId?: string },
   ): void {
     const sets: string[] = [];
     const vals: BindValue[] = [];
@@ -1047,6 +1050,7 @@ export const SessionRepo = {
     if (patch.effort !== undefined) { sets.push("effort = ?"); vals.push(v(patch.effort)); }
     if (patch.permissionMode !== undefined) { sets.push("permission_mode = ?"); vals.push(v(patch.permissionMode)); }
     if (patch.customModelId !== undefined) { sets.push("custom_model_id = ?"); vals.push(v(patch.customModelId)); }
+    if (patch.antigravityAccountId !== undefined) { sets.push("antigravity_account_id = ?"); vals.push(v(patch.antigravityAccountId)); }
     if (patch.providerId !== undefined) { sets.push("provider_id = ?"); vals.push(v(patch.providerId)); }
     // Directory re-aim (new-session panel's switcher). The FRESH-ONLY guard
     // lives in the IPC handler; this is just the write.
@@ -1065,6 +1069,22 @@ export const SessionRepo = {
     vals.push(v(Date.now()), v(id));
     run(`UPDATE sessions SET ${sets.join(", ")} WHERE id = ?`, ...vals);
     persist();
+  },
+
+  /** Clear `antigravity_account_id` back to NULL on every session that
+   *  referenced a deleted Antigravity account profile, returning affected ids. */
+  clearAntigravityAccountId(accountId: string): string[] {
+    const rows = getDb()
+      .prepare("SELECT id FROM sessions WHERE antigravity_account_id = ?")
+      .all(v(accountId)) as unknown as Array<{ id: string }>;
+    if (rows.length === 0) return [];
+    run(
+      "UPDATE sessions SET antigravity_account_id = NULL, updated_at = ? WHERE antigravity_account_id = ?",
+      v(Date.now()),
+      v(accountId),
+    );
+    persist();
+    return rows.map((r) => r.id);
   },
 };
 

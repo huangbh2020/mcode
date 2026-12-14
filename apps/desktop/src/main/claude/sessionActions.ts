@@ -62,6 +62,7 @@ export async function executeSendTurn(
   if (input.effort !== undefined) updated = { ...updated, effort: input.effort };
   if (input.permissionMode !== undefined) updated = { ...updated, permissionMode: input.permissionMode };
   if (input.customModelId !== undefined) updated = { ...updated, customModelId: input.customModelId };
+  if (input.antigravityAccountId !== undefined) updated = { ...updated, antigravityAccountId: input.antigravityAccountId };
   if (input.providerId !== undefined) updated = { ...updated, providerId: input.providerId };
 
   SessionRepo.updateStatus(session.id, "running");
@@ -205,6 +206,7 @@ export function executeUpdateSessionSettings(raw: unknown): void {
     effort: input.effort,
     permissionMode: input.permissionMode,
     customModelId: input.customModelId,
+    antigravityAccountId: input.antigravityAccountId,
     providerId: input.providerId,
     envMode: input.envMode,
     wtStyle: input.wtStyle,

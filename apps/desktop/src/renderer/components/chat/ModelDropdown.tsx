@@ -16,7 +16,10 @@ import {
   IconTrash,
   IconUser,
 } from "@renderer/lib/icons.js";
-import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import {
+  resolveSessionAntigravityAccountId,
+  useSessionStore,
+} from "@renderer/stores/sessionStore.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import { useNarrowViewport } from "@renderer/hooks/useNarrowViewport.js";
 import { resolveEffortLevels } from "@renderer/lib/thinkingLevels.js";
@@ -419,10 +422,13 @@ function EffortSection({
 
 export function ModelDropdown({
   layout = "pill",
+  sessionId,
   controller,
 }: {
   /** Presentation: pill segment ("pill") vs settings row ("row"). */
   layout?: "pill" | "row";
+  /** Session id for per-session Antigravity account scoping. */
+  sessionId?: string;
   /** Controlled override (定时任务编辑弹窗): bind the picker to a LOCAL draft
    *  instead of the global composer slots — same popup, model values
    *  round-trip through `onPick` (customModelId, modelId). The effort slider
@@ -480,7 +486,10 @@ export function ModelDropdown({
   const antigravityAvailableModels = useSessionStore((s) => s.antigravityAvailableModels);
   const reloadAntigravityAvailableModels = useSessionStore((s) => s.reloadAntigravityAvailableModels);
   const antigravityAccounts = useSessionStore((s) => s.antigravityAccounts);
-  const antigravityActiveAccountId = useSessionStore((s) => s.antigravityActiveAccountId);
+  const antigravityActiveAccountId = useSessionStore((s) =>
+    resolveSessionAntigravityAccountId(s, sessionId),
+  );
+  const antigravityModelsAccountId = useSessionStore((s) => s.antigravityModelsAccountId);
   const reloadAntigravityAccounts = useSessionStore((s) => s.reloadAntigravityAccounts);
   const selectAntigravityAccount = useSessionStore((s) => s.selectAntigravityAccount);
   const deleteAntigravityAccount = useSessionStore((s) => s.deleteAntigravityAccount);
@@ -657,8 +666,12 @@ export function ModelDropdown({
       setView(!hasGroups || listGroup || groups.length === 0 ? "models" : "configs");
       if (isAntigravity) {
         void reloadAntigravityAccounts();
-        if (antigravityAvailableModels.length === 0 && !antigravityModelsLoading) {
-          void reloadAntigravityAvailableModels(true);
+        if (
+          (antigravityAvailableModels.length === 0 ||
+            antigravityModelsAccountId !== antigravityActiveAccountId) &&
+          !antigravityModelsLoading
+        ) {
+          void reloadAntigravityAvailableModels(true, antigravityActiveAccountId);
         }
       }
     }
@@ -689,6 +702,7 @@ export function ModelDropdown({
     if (
       accountId === antigravityActiveAccountId &&
       antigravityAvailableModels.length > 0 &&
+      antigravityModelsAccountId === accountId &&
       !antigravityModelsLoading
     ) {
       setView("models");
@@ -697,7 +711,7 @@ export function ModelDropdown({
     setAccountError(null);
     setSwitchingAccountId(accountId);
     try {
-      const res = await selectAntigravityAccount(accountId);
+      const res = await selectAntigravityAccount(accountId, sessionId);
       if (!res.ok) {
         setAccountError(res.error ?? "Switch failed");
         return;
@@ -1217,7 +1231,7 @@ export function ModelDropdown({
                         </div>
                         <button
                           type="button"
-                          onClick={() => void reloadAntigravityAvailableModels(true)}
+                          onClick={() => void reloadAntigravityAvailableModels(true, antigravityActiveAccountId)}
                           className="inline-flex items-center gap-1.5 rounded-md border border-edge bg-surface-muted/60 px-2.5 py-1 text-xs font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
                         >
                           <IconRefresh size={12} />
@@ -1461,6 +1475,7 @@ export function ModelDropdown({
       {isAntigravity && (
         <AntigravityAccountDialog
           open={accountDialogOpen}
+          sessionId={sessionId}
           onClose={() => setAccountDialogOpen(false)}
         />
       )}

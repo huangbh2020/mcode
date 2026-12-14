@@ -1,11 +1,11 @@
 /**
- * Global Antigravity (`agy`) quota/usage store shared by every mounted
- * `AntigravityUsageBar` across keep-alive tabs, split panes, and side chats.
+ * Per-account Antigravity (`agy`) quota/usage store shared by every mounted
+ * `AntigravityUsageBar` across keep-alive tabs, split panes, side chats, and
+ * Settings.
  *
- * Quota belongs to the active Antigravity account rather than an individual
- * conversation. Keeping a single source of truth here guarantees every open
- * session renders the exact same remaining percentages as turns consume quota,
- * while coalescing concurrent refreshes and avoiding per-pane polling storms.
+ * Keying state by `accountId` ensures that different sessions bound to
+ * different Antigravity accounts never overwrite each other's displayed quota,
+ * and every committed response is verified against `res.accountId === accountId`.
  */
 import { create } from "zustand";
 import type { AntigravityUsageResult } from "@contracts/ipc";
@@ -20,40 +20,53 @@ const MAX_RESET_TIMER_MS = 6 * 60 * 60_000;
 /** Small grace buffer past `resetsAt` so upstream has rolled the window over. */
 const RESET_GRACE_MS = 2_000;
 
+export interface AntigravityUsageEntry {
+  usage: AntigravityUsageResult | null;
+  loading: boolean;
+}
+
 interface RefreshOptions {
   force?: boolean;
   clearFirst?: boolean;
 }
 
 interface AntigravityUsageState {
-  usage: AntigravityUsageResult | null;
-  loading: boolean;
-  /** Fetch quota (deduplicated + monotonic). */
-  refresh: (opts?: RefreshOptions) => Promise<void>;
-  /** Debounced forced refresh triggered after any Antigravity turn finishes. */
-  scheduleRefresh: (delayMs?: number) => void;
-  /** Reset/refresh quota when the active Antigravity account changes. */
-  onAccountChanged: () => void;
+  byAccount: Record<string, AntigravityUsageEntry>;
+  /** Fetch quota for `accountId` (deduplicated + monotonic + account-verified). */
+  refresh: (accountId: string, opts?: RefreshOptions) => Promise<void>;
+  /** Debounced forced refresh triggered after an Antigravity turn finishes. */
+  scheduleRefresh: (accountId: string, delayMs?: number) => void;
+  /** Reset/refresh quota when an Antigravity account profile changes or is deleted. */
+  onAccountChanged: (accountId?: string) => void;
   /**
-   * Register a mounted `AntigravityUsageBar`. Returns its cleanup callback.
-   * Manages initial fetch, single window-focus/visibility refresh listener, and
-   * reset-boundary auto-refresh across all mounted bars.
+   * Register a mounted UI consumer for `accountId`. Returns its cleanup callback.
+   * Coordinates initial fetch, single window-focus/visibility refresh listener,
+   * and per-account reset-boundary auto-refresh across all mounted bars.
    */
-  registerBar: () => () => void;
+  registerBar: (accountId: string) => () => void;
 }
 
-let reqSeq = 0;
-let accountEpoch = 0;
-let subscriberCount = 0;
-let inFlight: {
-  promise: Promise<void>;
-  forced: boolean;
-  epoch: number;
-  seq: number;
-} | null = null;
-let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-let resetTimer: ReturnType<typeof setTimeout> | null = null;
+const reqSeqByAccount = new Map<string, number>();
+const epochByAccount = new Map<string, number>();
+const subscribersByAccount = new Map<string, number>();
+const inFlightByAccount = new Map<
+  string,
+  {
+    promise: Promise<void>;
+    forced: boolean;
+    epoch: number;
+    seq: number;
+  }
+>();
+const debounceTimerByAccount = new Map<string, ReturnType<typeof setTimeout>>();
+const resetTimerByAccount = new Map<string, ReturnType<typeof setTimeout>>();
 let listenersBound = false;
+
+function totalSubscribers(): number {
+  let sum = 0;
+  for (const n of subscribersByAccount.values()) sum += n;
+  return sum;
+}
 
 function hasExpiredReset(usage: AntigravityUsageResult | null, now = Date.now()): boolean {
   if (!usage?.ok) return false;
@@ -83,17 +96,19 @@ function findNextResetDelayMs(usage: AntigravityUsageResult | null, now = Date.n
   return delay <= MAX_RESET_TIMER_MS ? Math.max(RESET_GRACE_MS, delay) : null;
 }
 
-function clearDebounceTimer(): void {
-  if (debounceTimer !== null) {
-    clearTimeout(debounceTimer);
-    debounceTimer = null;
+function clearDebounceTimer(accountId: string): void {
+  const timer = debounceTimerByAccount.get(accountId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    debounceTimerByAccount.delete(accountId);
   }
 }
 
-function clearResetTimer(): void {
-  if (resetTimer !== null) {
-    clearTimeout(resetTimer);
-    resetTimer = null;
+function clearResetTimer(accountId: string): void {
+  const timer = resetTimerByAccount.get(accountId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    resetTimerByAccount.delete(accountId);
   }
 }
 
@@ -101,26 +116,31 @@ function isPageVisible(): boolean {
   return typeof document === "undefined" || document.visibilityState === "visible";
 }
 
-function armResetTimer(usage: AntigravityUsageResult | null): void {
-  clearResetTimer();
-  if (subscriberCount === 0) return;
+function armResetTimer(accountId: string, usage: AntigravityUsageResult | null): void {
+  clearResetTimer(accountId);
+  if ((subscribersByAccount.get(accountId) ?? 0) === 0) return;
   const delay = findNextResetDelayMs(usage);
   if (delay === null) return;
-  resetTimer = setTimeout(() => {
-    resetTimer = null;
-    if (subscriberCount > 0 && isPageVisible()) {
-      void useAntigravityUsageStore.getState().refresh({ force: true });
+  const timer = setTimeout(() => {
+    resetTimerByAccount.delete(accountId);
+    if ((subscribersByAccount.get(accountId) ?? 0) > 0 && isPageVisible()) {
+      void useAntigravityUsageStore.getState().refresh(accountId, { force: true });
     }
   }, delay);
+  resetTimerByAccount.set(accountId, timer);
 }
 
 function handleWindowResume(): void {
-  if (subscriberCount === 0 || !isPageVisible()) return;
-  const { usage } = useAntigravityUsageStore.getState();
+  if (totalSubscribers() === 0 || !isPageVisible()) return;
+  const store = useAntigravityUsageStore.getState();
   const now = Date.now();
-  const expiredReset = hasExpiredReset(usage, now);
-  if (!usage || expiredReset || now - usage.fetchedAt >= STALE_MS) {
-    void useAntigravityUsageStore.getState().refresh({ force: expiredReset });
+  for (const [accountId, count] of subscribersByAccount) {
+    if (count <= 0) continue;
+    const usage = store.byAccount[accountId]?.usage ?? null;
+    const expiredReset = hasExpiredReset(usage, now);
+    if (!usage || expiredReset || now - usage.fetchedAt >= STALE_MS) {
+      void store.refresh(accountId, { force: expiredReset });
+    }
   }
 }
 
@@ -142,100 +162,144 @@ function unbindGlobalListeners(): void {
   }
 }
 
-export const useAntigravityUsageStore = create<AntigravityUsageState>((set, get) => ({
-  usage: null,
-  loading: false,
+function patchEntry(
+  set: (fn: (s: AntigravityUsageState) => Partial<AntigravityUsageState>) => void,
+  accountId: string,
+  patch: Partial<AntigravityUsageEntry>,
+): void {
+  set((s) => {
+    const prev = s.byAccount[accountId] ?? { usage: null, loading: false };
+    return {
+      byAccount: {
+        ...s.byAccount,
+        [accountId]: { ...prev, ...patch },
+      },
+    };
+  });
+}
 
-  refresh: async (opts) => {
+export const useAntigravityUsageStore = create<AntigravityUsageState>((set, get) => ({
+  byAccount: {},
+
+  refresh: async (accountId, opts) => {
+    const targetId = accountId || "default";
     const force = opts?.force === true;
     const clearFirst = opts?.clearFirst === true;
+    const currentEpoch = epochByAccount.get(targetId) ?? 0;
 
     if (clearFirst) {
-      clearDebounceTimer();
-      clearResetTimer();
-      inFlight = null;
-      set({ usage: null });
-    } else if (
-      inFlight &&
-      inFlight.epoch === accountEpoch &&
-      (!force || inFlight.forced)
-    ) {
-      return inFlight.promise;
+      clearDebounceTimer(targetId);
+      clearResetTimer(targetId);
+      inFlightByAccount.delete(targetId);
+      patchEntry(set, targetId, { usage: null });
+    } else {
+      const existing = inFlightByAccount.get(targetId);
+      if (existing && existing.epoch === currentEpoch && (!force || existing.forced)) {
+        return existing.promise;
+      }
     }
 
     if (force) {
-      clearDebounceTimer();
+      clearDebounceTimer(targetId);
     }
 
-    const seq = ++reqSeq;
-    const epoch = accountEpoch;
-    set({ loading: true });
+    const seq = (reqSeqByAccount.get(targetId) ?? 0) + 1;
+    reqSeqByAccount.set(targetId, seq);
+    patchEntry(set, targetId, { loading: true });
 
     const promise = (async () => {
       try {
-        const res = await api.antigravity.usage({ force });
-        if (seq === reqSeq && epoch === accountEpoch) {
-          set({ usage: res, loading: false });
-          armResetTimer(res);
+        const res = await api.antigravity.usage({ force, accountId: targetId });
+        const latestSeq = reqSeqByAccount.get(targetId) ?? 0;
+        const latestEpoch = epochByAccount.get(targetId) ?? 0;
+        if (seq === latestSeq && currentEpoch === latestEpoch) {
+          // Strict guard: never store a response under a mismatched accountId.
+          if (!res.accountId || res.accountId === targetId) {
+            patchEntry(set, targetId, { usage: res, loading: false });
+            armResetTimer(targetId, res);
+          } else {
+            patchEntry(set, targetId, { loading: false });
+          }
         }
       } catch {
         // Ignore transient/unsupported web transport errors.
-        if (seq === reqSeq) {
-          set({ loading: false });
+        if (seq === (reqSeqByAccount.get(targetId) ?? 0)) {
+          patchEntry(set, targetId, { loading: false });
         }
       } finally {
-        if (inFlight?.seq === seq) {
-          inFlight = null;
+        if (inFlightByAccount.get(targetId)?.seq === seq) {
+          inFlightByAccount.delete(targetId);
         }
       }
     })();
-    inFlight = { forced: force, epoch, seq, promise };
+
+    inFlightByAccount.set(targetId, {
+      forced: force,
+      epoch: currentEpoch,
+      seq,
+      promise,
+    });
     return promise;
   },
 
-  scheduleRefresh: (delayMs = TURN_REFRESH_DEBOUNCE_MS) => {
-    clearDebounceTimer();
-    debounceTimer = setTimeout(() => {
-      debounceTimer = null;
-      void get().refresh({ force: true });
+  scheduleRefresh: (accountId, delayMs = TURN_REFRESH_DEBOUNCE_MS) => {
+    const targetId = accountId || "default";
+    clearDebounceTimer(targetId);
+    const timer = setTimeout(() => {
+      debounceTimerByAccount.delete(targetId);
+      void get().refresh(targetId, { force: true });
     }, delayMs);
+    debounceTimerByAccount.set(targetId, timer);
   },
 
-  onAccountChanged: () => {
-    accountEpoch += 1;
-    clearDebounceTimer();
-    clearResetTimer();
-    if (subscriberCount > 0) {
-      void get().refresh({ force: true, clearFirst: true });
-    } else {
-      reqSeq += 1;
-      inFlight = null;
-      set({ usage: null, loading: false });
+  onAccountChanged: (accountId) => {
+    const targets = accountId
+      ? [accountId]
+      : Array.from(new Set([...Object.keys(get().byAccount), ...subscribersByAccount.keys()]));
+
+    for (const id of targets) {
+      epochByAccount.set(id, (epochByAccount.get(id) ?? 0) + 1);
+      clearDebounceTimer(id);
+      clearResetTimer(id);
+      inFlightByAccount.delete(id);
+      if ((subscribersByAccount.get(id) ?? 0) > 0) {
+        void get().refresh(id, { force: true, clearFirst: true });
+      } else {
+        reqSeqByAccount.set(id, (reqSeqByAccount.get(id) ?? 0) + 1);
+        patchEntry(set, id, { usage: null, loading: false });
+      }
     }
   },
 
-  registerBar: () => {
-    subscriberCount += 1;
-    if (subscriberCount === 1) {
+  registerBar: (accountId) => {
+    const targetId = accountId || "default";
+    const prevTotal = totalSubscribers();
+    subscribersByAccount.set(targetId, (subscribersByAccount.get(targetId) ?? 0) + 1);
+    if (prevTotal === 0) {
       bindGlobalListeners();
-      armResetTimer(get().usage);
     }
 
-    const current = get().usage;
+    const current = get().byAccount[targetId]?.usage ?? null;
+    armResetTimer(targetId, current);
     const now = Date.now();
     const expiredReset = hasExpiredReset(current, now);
     if (!current || expiredReset || now - current.fetchedAt >= STALE_MS) {
-      void get().refresh({ force: expiredReset });
+      void get().refresh(targetId, { force: expiredReset });
     }
 
     let cleanedUp = false;
     return () => {
       if (cleanedUp) return;
       cleanedUp = true;
-      subscriberCount = Math.max(0, subscriberCount - 1);
-      if (subscriberCount === 0) {
+      const nextCount = Math.max(0, (subscribersByAccount.get(targetId) ?? 0) - 1);
+      if (nextCount === 0) {
+        subscribersByAccount.delete(targetId);
+        clearResetTimer(targetId);
+      } else {
+        subscribersByAccount.set(targetId, nextCount);
+      }
+      if (totalSubscribers() === 0) {
         unbindGlobalListeners();
-        clearResetTimer();
       }
     };
   },

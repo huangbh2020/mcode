@@ -122,6 +122,10 @@ export interface Session {
    *  built-in credential discovery). Set when the user picks a custom model
    *  in the composer; persisted so a resumed session keeps its endpoint. */
   customModelId: string | null;
+  /** Antigravity account profile id bound to this session (null/undefined =
+   *  follow the global active Antigravity account). Persisted so different
+   *  sessions can stay on different Antigravity accounts independently. */
+  antigravityAccountId?: string | null;
   /** Soft-delete flag: archived sessions are hidden from the main tree and
    *  live in the "archived" section; they can be restored or hard-deleted. */
   archived: boolean;

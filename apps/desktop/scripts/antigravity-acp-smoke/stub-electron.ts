@@ -14,3 +14,30 @@ export const safeStorage = {
   encryptString: (s: string) => Buffer.from(s, "utf8"),
   decryptString: (b: Buffer) => b.toString("utf8"),
 };
+
+export const nativeTheme = {
+  shouldUseDarkColors: false,
+  on: () => undefined,
+  off: () => undefined,
+};
+
+export const BrowserWindow = class {
+  static fromWebContents() {
+    return null;
+  }
+  static getAllWindows() {
+    return [];
+  }
+};
+
+export const dialog = {
+  showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+  showSaveDialog: async () => ({ canceled: true }),
+  showMessageBox: async () => ({ response: 0 }),
+};
+
+export const session = {
+  defaultSession: {},
+  fromPartition: () => ({}),
+  fromPath: () => ({}),
+};

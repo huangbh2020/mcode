@@ -11,6 +11,7 @@
  *   - Translates ACP notifications & incoming requests (`session/request_permission`,
  *     `elicitation/create`) into Mcode's `RuntimeEvent`s via `AntigravityMessageAdapter`.
  */
+import { randomUUID } from "node:crypto";
 import type {
   AgentProvider,
   ProviderCapabilities,
@@ -72,9 +73,19 @@ import {
   resolveAntigravityWireModel,
 } from "./antigravityModels.js";
 import {
-  resolveActiveAntigravityLaunchContext,
+  ensureAntigravityAccountCredential,
+  getAntigravityProfileRevision,
+  listAntigravityAppDataRoots,
+  resolveAntigravityLaunchContext,
+  runWithAntigravityAccountContext,
   type AntigravityLaunchContext,
 } from "./antigravityAccounts.js";
+import {
+  buildAntigravityCarryoverPrompt,
+  detectAntigravitySessionMissReason,
+  formatAntigravityCarryoverNotice,
+  type AntigravitySessionMissReason,
+} from "./antigravityHistoryCarryover.js";
 
 export const ANTIGRAVITY_PROVIDER_ID = "antigravity-acp";
 
@@ -107,6 +118,10 @@ interface LiveAcpHost {
   activeAdapter: AntigravityMessageAdapter | null;
   turnNumberBox: { n?: number };
   hostMcpServers: HostMcpServer[];
+  pendingCarryover: {
+    reason: AntigravitySessionMissReason | "fork-or-fresh";
+    notice: string | null;
+  } | null;
 }
 
 interface AcpHttpMcpServerEntry {
@@ -149,6 +164,7 @@ function isSessionLostError(err: unknown, acpSessionId: string): boolean {
   return (
     detail === `Session not found: ${acpSessionId}` ||
     detail.includes("Session not found") ||
+    detail.includes("Failed to read session") ||
     detail.includes("Failed to rebuild agent:")
   );
 }
@@ -225,7 +241,7 @@ export class AntigravityAcpProvider implements AgentProvider {
     const [customPromptRaw, mcpState, launchCtx] = await Promise.all([
       getCustomPromptSetting(),
       getMcpManagement(),
-      resolveActiveAntigravityLaunchContext(),
+      resolveAntigravityLaunchContext(req.antigravityAccountId),
     ]);
     const customPrompt = customPromptRaw?.trim() || "";
     const browserMcpEnabled = !mcpState.browserDisabled;
@@ -233,7 +249,8 @@ export class AntigravityAcpProvider implements AgentProvider {
     const orchEnabled = Boolean(req.orchestration);
     const orchNudge = orchEnabled ? await buildOrchPlanNudge(req.sessionId, ORCH_PLAN_TOOL_NAME) : "";
     const combinedPrompt = joinPromptSections(customPrompt, orchNudge);
-    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${orchEnabled ? "1" : "0"}\0${launchCtx.accountId}:${launchCtx.revision}\0${combinedPrompt}`;
+    const profileRev = getAntigravityProfileRevision(launchCtx.accountId);
+    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${orchEnabled ? "1" : "0"}\0${launchCtx.accountId}:${profileRev}\0${combinedPrompt}`;
 
     const ac = new AbortController();
     let finished = false;
@@ -249,20 +266,26 @@ export class AntigravityAcpProvider implements AgentProvider {
       let reason: TurnDoneReason = "end_turn";
 
       try {
+        const reusedExistingHost = Boolean(host);
         const liveHost =
           host ??
-          (await this.openHost(
-            exePath,
-            req,
-            ctx,
-            bypass,
-            combinedPrompt,
-            browserMcpEnabled,
-            orchEnabled,
-            launchCtx,
-            fingerprint,
-            ac.signal,
+          (await runWithAntigravityAccountContext(launchCtx.accountId, (lockedCtx) =>
+            this.openHost(
+              exePath,
+              req,
+              ctx,
+              bypass,
+              combinedPrompt,
+              browserMcpEnabled,
+              orchEnabled,
+              lockedCtx,
+              fingerprint,
+              ac.signal,
+            ),
           ));
+        if (reusedExistingHost) {
+          await ensureAntigravityAccountCredential(launchCtx.accountId);
+        }
         host = liveHost;
         liveHost.turnNumberBox.n = req.turnNumber;
         if (desktopMcpEnabled) {
@@ -277,7 +300,7 @@ export class AntigravityAcpProvider implements AgentProvider {
         }
 
         // Sync model + effort if the user selected one in the composer.
-        const catalog = await getCachedAntigravityCatalog();
+        const catalog = await getCachedAntigravityCatalog(false, launchCtx.accountId);
         const wireModel = resolveAntigravityWireModel(req.model, req.effort, catalog);
         let modelSetFailed = false;
         if (wireModel && wireModel !== liveHost.currentModel) {
@@ -317,9 +340,39 @@ export class AntigravityAcpProvider implements AgentProvider {
         });
         liveHost.activeAdapter = adapter;
 
+        let effectivePrompt = req.prompt;
+        const carryover = liveHost.pendingCarryover;
+        if (carryover) {
+          liveHost.pendingCarryover = null;
+          const persisted = ctx.getPersistedMessages?.() ?? [];
+          const wrapped = buildAntigravityCarryoverPrompt(persisted, req.prompt, {
+            reason: carryover.reason,
+          });
+          if (wrapped) {
+            effectivePrompt = wrapped;
+            ctx.log.info(
+              `antigravity-acp: carrying over ${persisted.length} persisted message(s) into new session ${liveHost.acpSessionId} (reason=${carryover.reason})`,
+            );
+            if (carryover.notice) {
+              const noticeMsgId = `agy-carryover-${randomUUID()}`;
+              ctx.emit({
+                type: "text.delta",
+                sessionId: req.sessionId,
+                messageId: noticeMsgId,
+                text: `> ${carryover.notice}\n\n`,
+              });
+              ctx.emit({
+                type: "message.complete",
+                sessionId: req.sessionId,
+                messageId: noticeMsgId,
+              });
+            }
+          }
+        }
+
         const promptBlocks: AcpPromptContentBlock[] = [];
-        if (req.prompt.length > 0 || !req.images?.length) {
-          promptBlocks.push({ type: "text", text: req.prompt });
+        if (effectivePrompt.length > 0 || !req.images?.length) {
+          promptBlocks.push({ type: "text", text: effectivePrompt });
         }
         for (const img of req.images ?? []) {
           promptBlocks.push({ type: "image", data: img.data, mimeType: img.mimeType });
@@ -537,6 +590,7 @@ export class AntigravityAcpProvider implements AgentProvider {
 
       let sessionRes: ReturnType<typeof AcpSessionResponseSchema.parse> | null = null;
       const resumeId = req.resumeProviderSessionId;
+      let resumedExisting = false;
 
       if (resumeId) {
         const canResume = initialized.agentCapabilities?.sessionCapabilities?.resume != null;
@@ -549,6 +603,7 @@ export class AntigravityAcpProvider implements AgentProvider {
               { timeoutMs: 20_000, signal },
             );
             sessionRes = AcpSessionResponseSchema.parse(raw);
+            resumedExisting = true;
           } catch (err) {
             if (!isSessionLostError(err, resumeId) && !canLoad) throw err;
             ctx.log.warn(`antigravity-acp: session/resume(${resumeId}) failed: ${(err as Error).message}`);
@@ -562,6 +617,7 @@ export class AntigravityAcpProvider implements AgentProvider {
               { timeoutMs: 25_000, signal },
             );
             sessionRes = AcpSessionResponseSchema.parse(raw);
+            resumedExisting = true;
           } catch (err) {
             if (!isSessionLostError(err, resumeId)) throw err;
             ctx.log.warn(`antigravity-acp: session/load(${resumeId}) failed: ${(err as Error).message}`);
@@ -569,6 +625,7 @@ export class AntigravityAcpProvider implements AgentProvider {
         }
       }
 
+      let pendingCarryover: LiveAcpHost["pendingCarryover"] = null;
       if (!sessionRes) {
         const raw = await transport.request(
           "session/new",
@@ -576,9 +633,26 @@ export class AntigravityAcpProvider implements AgentProvider {
           { timeoutMs: 25_000, signal },
         );
         sessionRes = AcpSessionResponseSchema.parse(raw);
+        if (resumeId) {
+          const missReason = detectAntigravitySessionMissReason(
+            resumeId,
+            launchCtx.appDataRoot,
+            listAntigravityAppDataRoots(),
+          );
+          pendingCarryover = {
+            reason: missReason,
+            notice: formatAntigravityCarryoverNotice(missReason),
+          };
+        } else {
+          pendingCarryover = { reason: "fork-or-fresh", notice: null };
+        }
       }
 
-      hydrateAntigravityModelCatalog(sessionRes.models?.availableModels);
+      hydrateAntigravityModelCatalog(
+        sessionRes.models?.availableModels,
+        launchCtx.accountId,
+        getAntigravityProfileRevision(launchCtx.accountId),
+      );
       ctx.onProviderSessionId?.(sessionRes.sessionId);
 
       const liveHost: LiveAcpHost = {
@@ -592,6 +666,7 @@ export class AntigravityAcpProvider implements AgentProvider {
         activeAdapter: null,
         turnNumberBox,
         hostMcpServers: startedMcp,
+        pendingCarryover: resumedExisting ? null : pendingCarryover,
       };
       hostRef.current = liveHost;
       this.hosts.set(req.sessionId, liveHost);

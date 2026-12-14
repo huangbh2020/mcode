@@ -18,7 +18,7 @@
  */
 import type { RuntimeEvent, PermissionMode, EffortLevel, AskUserQuestionItem } from "./runtime.js";
 import type { ApiConfig } from "./customModel.js";
-import type { SessionTodoItem } from "./session.js";
+import type { MessageRecord, SessionTodoItem } from "./session.js";
 
 /** What a provider can do — used by the UI to enable/disable features. */
 export interface ProviderCapabilities {
@@ -106,13 +106,12 @@ export interface StartTurnRequest {
   /** Provider's own conversation id, used to resume a prior conversation.
    * null = first turn of a new conversation. */
   resumeProviderSessionId?: string | null;
-  /** When set, the provider injects the custom endpoint's env vars
-   *  (ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY /
-   *  alias mappings / etc.) into the SDK subprocess so the turn runs against
-   *  the user's endpoint instead of the default credential discovery.
-   *  Main-process only — never crosses the IPC boundary (the cleartext token
+  /** Main-process only — never crosses the IPC boundary (the cleartext token
    *  is decrypted in main right before the turn starts). */
   apiConfig?: ApiConfig;
+  /** Session-bound Antigravity account id (null/undefined = fall back to global
+   *  active Antigravity account). */
+  antigravityAccountId?: string | null;
   /** Skill names the user picked in the composer (without the leading "/").
    *  When non-empty the provider passes them as the SDK `Options.skills`
    *  allowlist so the model's `Skill` tool can actually reach them. This is
@@ -283,6 +282,11 @@ export interface ProviderContext {
   /** The provider calls this once per conversation with its own session id,
    * so the host can persist it and the next turn can resume. */
   onProviderSessionId?(id: string): void;
+
+  /** Read persisted prior messages for this session (excluding any in-flight
+   *  user turn). Used by providers as a context-carryover fallback when
+   *  resuming a backend session fails and falls back to a fresh session. */
+  getPersistedMessages?(): MessageRecord[];
 
   /** Logger (writes to file + stderr). */
   log: {

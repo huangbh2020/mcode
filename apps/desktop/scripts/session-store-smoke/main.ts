@@ -604,6 +604,158 @@ console.log("\n[8] session.revised splices the revised range, idempotently");
   check("retracting the first message empties the thread", ids().length === 0, ids());
 }
 
+// ── 9. `session.turnReplay` — mobile mid-turn connect & idempotent reconnect ─
+console.log("\n[9] session.turnReplay restores user prompt + streamed progress idempotently");
+{
+  const sid = "replay1";
+  const histUser: ChatMessage = {
+    id: "u_hist",
+    sessionId: sid,
+    role: "user",
+    blocks: [{ kind: "text", text: "old prompt" }],
+    createdAt: 1000,
+  };
+  const histAsst: ChatMessage = {
+    id: "a_hist",
+    sessionId: sid,
+    role: "assistant",
+    blocks: [{ kind: "text", text: "old reply" }],
+    createdAt: 1100,
+    turnMeta: { startedAt: 1000, endedAt: 1200 },
+  };
+
+  // (a) Fresh mid-turn connect: empty bucket receives full turn replay.
+  useSessionStore.setState({
+    messagesBySession: { ...useSessionStore.getState().messagesBySession, [sid]: [] },
+    runningBySession: { ...useSessionStore.getState().runningBySession, [sid]: false },
+  });
+  useSessionStore.getState().ingestEvent({
+    type: "session.turnReplay",
+    sessionId: sid,
+    turnStartedAt: 2000,
+    events: [
+      {
+        type: "user.message",
+        sessionId: sid,
+        messageId: "u_cur",
+        createdAt: 2000,
+        blocks: [{ kind: "text", text: "current user question" }],
+      },
+      { type: "thinking", sessionId: sid, messageId: "m_1", text: "thinking..." },
+      { type: "text.delta", sessionId: sid, messageId: "m_1", text: "Part 1 " },
+      {
+        type: "tool.use",
+        sessionId: sid,
+        toolCallId: "tc_1",
+        toolName: "Read",
+        input: { path: "a.ts" },
+        requiresApproval: false,
+        messageId: "m_1",
+      },
+      {
+        type: "tool.result",
+        sessionId: sid,
+        toolCallId: "tc_1",
+        isError: false,
+        content: "file content",
+      },
+      { type: "text.delta", sessionId: sid, messageId: "m_1", text: "Part 2" },
+    ],
+  });
+  const afterFresh = useSessionStore.getState().messagesBySession[sid] ?? [];
+  check("fresh replay restores user + assistant messages", afterFresh.length === 2, afterFresh.map((m) => m.id));
+  check("fresh replay keeps user message first", afterFresh[0]?.id === "u_cur" && afterFresh[0]?.role === "user");
+  check("fresh replay sets runningBySession true", useSessionStore.getState().runningBySession[sid] === true);
+  check("fresh replay anchors turnStartedAt", useSessionStore.getState().runningTurnStartedAt[sid] === 2000);
+  const blocksFresh = afterFresh[1]?.blocks ?? [];
+  check(
+    "fresh replay preserves thinking -> text -> tool_use(done) -> text order",
+    blocksFresh.length === 4 &&
+      blocksFresh[0]?.kind === "thinking" &&
+      blocksFresh[1]?.kind === "text" &&
+      blocksFresh[1].text === "Part 1 " &&
+      blocksFresh[2]?.kind === "tool_use" &&
+      blocksFresh[2].status === "done" &&
+      blocksFresh[3]?.kind === "text" &&
+      blocksFresh[3].text === "Part 2",
+    blocksFresh,
+  );
+
+  // (b) Reconnect with prior history + partial in-flight tail: history stays intact,
+  //     in-flight turn is replaced without duplicating text or user bubble.
+  useSessionStore.setState({
+    messagesBySession: {
+      ...useSessionStore.getState().messagesBySession,
+      [sid]: [histUser, histAsst, ...afterFresh],
+    },
+  });
+  useSessionStore.getState().ingestEvent({
+    type: "session.turnReplay",
+    sessionId: sid,
+    turnStartedAt: 2000,
+    events: [
+      {
+        type: "user.message",
+        sessionId: sid,
+        messageId: "u_cur",
+        createdAt: 2000,
+        blocks: [{ kind: "text", text: "current user question" }],
+      },
+      { type: "thinking", sessionId: sid, messageId: "m_1", text: "thinking..." },
+      { type: "text.delta", sessionId: sid, messageId: "m_1", text: "Part 1 " },
+      {
+        type: "tool.use",
+        sessionId: sid,
+        toolCallId: "tc_1",
+        toolName: "Read",
+        input: { path: "a.ts" },
+        requiresApproval: false,
+        messageId: "m_1",
+      },
+      {
+        type: "tool.result",
+        sessionId: sid,
+        toolCallId: "tc_1",
+        isError: false,
+        content: "file content",
+      },
+      { type: "text.delta", sessionId: sid, messageId: "m_1", text: "Part 2 + Part 3" },
+    ],
+  });
+  const afterReconnect = useSessionStore.getState().messagesBySession[sid] ?? [];
+  check(
+    "reconnect keeps history and replaces in-flight tail without duplication",
+    JSON.stringify(afterReconnect.map((m) => m.id)) === JSON.stringify(["u_hist", "a_hist", "u_cur", "m_1"]),
+    afterReconnect.map((m) => m.id),
+  );
+  const lastText = afterReconnect[3]?.blocks[3];
+  check(
+    "reconnect updates tail text cleanly without doubling",
+    lastText?.kind === "text" && lastText.text === "Part 2 + Part 3",
+    lastText,
+  );
+
+  // (c) Fallback tool.use without messageId uses deterministic a_<toolCallId>.
+  const sid2 = "replay_tool_id";
+  useSessionStore.setState({
+    messagesBySession: { ...useSessionStore.getState().messagesBySession, [sid2]: [] },
+  });
+  useSessionStore.getState().ingestEvent({
+    type: "tool.use",
+    sessionId: sid2,
+    toolCallId: "call_xyz",
+    toolName: "Bash",
+    input: { command: "ls" },
+    requiresApproval: false,
+  });
+  const toolOnlyMsgs = useSessionStore.getState().messagesBySession[sid2] ?? [];
+  check(
+    "tool.use without messageId uses deterministic a_<toolCallId> id",
+    toolOnlyMsgs[0]?.id === "a_call_xyz",
+    toolOnlyMsgs[0]?.id,
+  );
+}
+
 console.log(`\n${checks - failures}/${checks} checks passed`);
 if (failures > 0) {
   console.error(`${failures} check(s) failed`);

@@ -3816,6 +3816,13 @@ html.sketch.dark body::after {
   animation: ide-empty-fade-in 160ms var(--chat-ease-out) both;
 }
 
+/* Soft right-edge fade mask for overflowing titlebar session tab titles:
+ * reclaims the ~12px that text-ellipsis "..." consumes on compact chips. */
+.tab-title-fade {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .center-file-subbar-shell,
   .center-file-subbar-shell[data-open="true"],

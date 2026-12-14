@@ -13,7 +13,10 @@ import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { IconChevronDown, IconChevronUp, IconRefresh } from "@renderer/lib/icons.js";
 import { useAntigravityUsageStore } from "@renderer/stores/antigravityUsageStore.js";
-import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import {
+  resolveSessionAntigravityAccountId,
+  useSessionStore,
+} from "@renderer/stores/sessionStore.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 
 function quotaBarColor(remainingPct: number): string {
@@ -71,10 +74,12 @@ function windowShortLabel(
 
 function UsagePopover({
   usage,
+  accountLabel,
   anchorRect,
   onClose,
 }: {
   usage: AntigravityUsageResult;
+  accountLabel?: string;
   anchorRect: DOMRect;
   onClose: () => void;
 }) {
@@ -114,9 +119,14 @@ function UsagePopover({
         }
         className="fixed z-50 w-[320px] max-w-[calc(100vw-16px)] rounded-xl border border-edge bg-surface p-3 shadow-2xl"
       >
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-xs font-medium text-content">{t("chat.agyUsage.title")}</span>
-          <span className="text-[11px] text-content-subtle">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="truncate text-xs font-medium text-content">
+            {t("chat.agyUsage.title")}
+            {accountLabel ? (
+              <span className="ml-1.5 font-normal text-content-subtle">· {accountLabel}</span>
+            ) : null}
+          </span>
+          <span className="shrink-0 text-[11px] text-content-subtle">
             {new Date(usage.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
           </span>
         </div>
@@ -175,26 +185,43 @@ export function AntigravityUsageBar({
       ? s.model
       : sessionModel,
   );
+  const accountId = useSessionStore((s) => resolveSessionAntigravityAccountId(s, sessionId));
+  const accountsLoaded = useSessionStore((s) => s.antigravityAccountsLoaded);
+  const antigravityAccounts = useSessionStore((s) => s.antigravityAccounts);
   const accountVersion = useSessionStore((s) => s.antigravityAccountVersion);
-  const usage = useAntigravityUsageStore((s) => s.usage);
-  const loading = useAntigravityUsageStore((s) => s.loading);
+  const entry = useAntigravityUsageStore((s) => s.byAccount[accountId]);
   const refresh = useAntigravityUsageStore((s) => s.refresh);
   const [popoverRect, setPopoverRect] = useState<DOMRect | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const prevAccountVersionRef = useRef(accountVersion);
+  const prevAccountKeyRef = useRef(`${accountId}:${accountVersion}`);
 
-  // Subscribe to the shared global quota store (initial fetch, focus/visibility
-  // refresh, and reset-boundary auto-refresh are coordinated once globally).
-  useEffect(() => useAntigravityUsageStore.getState().registerBar(), []);
+  const accountProfile = antigravityAccounts.find((a) => a.id === accountId);
+  const accountLabel = accountProfile
+    ? accountProfile.method === "default"
+      ? t("chat.agyAccount.defaultName")
+      : accountProfile.name
+    : undefined;
+  // Strict account check: never render a snapshot belonging to another account.
+  const usage =
+    entry?.usage && (!entry.usage.accountId || entry.usage.accountId === accountId)
+      ? entry.usage
+      : null;
+  const loading = entry?.loading ?? false;
 
-  // Dismiss any open popover when the active Antigravity account switches;
-  // the quota re-fetch itself is triggered once globally in sessionStore.
+  // Subscribe to this session's resolved account bucket once account list has hydrated.
   useEffect(() => {
-    if (prevAccountVersionRef.current !== accountVersion) {
-      prevAccountVersionRef.current = accountVersion;
+    if (!accountsLoaded) return undefined;
+    return useAntigravityUsageStore.getState().registerBar(accountId);
+  }, [accountId, accountsLoaded]);
+
+  // Dismiss any open popover when this session's Antigravity account switches.
+  useEffect(() => {
+    const key = `${accountId}:${accountVersion}`;
+    if (prevAccountKeyRef.current !== key) {
+      prevAccountKeyRef.current = key;
       setPopoverRect(null);
     }
-  }, [accountVersion]);
+  }, [accountId, accountVersion]);
 
   const primaryGroup = usage?.ok ? pickPrimaryGroup(usage.groups, activeModel) : null;
   const fiveHour = primaryGroup?.buckets.find((b) => b.window === "5h");
@@ -261,7 +288,7 @@ export function AntigravityUsageBar({
 
       <button
         type="button"
-        onClick={() => void refresh({ force: true })}
+        onClick={() => void refresh(accountId, { force: true })}
         disabled={loading}
         title={t("chat.agyUsage.refresh")}
         aria-label={t("chat.agyUsage.refresh")}
@@ -271,7 +298,12 @@ export function AntigravityUsageBar({
       </button>
 
       {popoverRect && usage?.ok && (
-        <UsagePopover usage={usage} anchorRect={popoverRect} onClose={() => setPopoverRect(null)} />
+        <UsagePopover
+          usage={usage}
+          accountLabel={accountLabel}
+          anchorRect={popoverRect}
+          onClose={() => setPopoverRect(null)}
+        />
       )}
     </div>
   );

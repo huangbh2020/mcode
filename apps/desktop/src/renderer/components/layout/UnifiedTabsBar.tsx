@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   DndContext,
   PointerSensor,
@@ -139,6 +140,78 @@ export function UnifiedTabsBar() {
   const tabNodes = useRef<Map<string, HTMLDivElement>>(new Map());
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
+
+  // Instant hover preview card controller:
+  // - First hover waits 150ms so casual pointer crossings don't flash.
+  // - While already open, moving to a sibling tab swaps immediately (0ms).
+  // - Leaving waits 120ms so crossing the 3px gap between tabs stays seamless.
+  const [hoverPreview, setHoverPreview] = useState<{
+    id: string;
+    left: number;
+    top: number;
+  } | null>(null);
+  const hoverOpenRef = useRef(false);
+  const hoverShowTimer = useRef<number | null>(null);
+  const hoverHideTimer = useRef<number | null>(null);
+
+  const clearHoverTimers = useCallback(() => {
+    if (hoverShowTimer.current != null) {
+      window.clearTimeout(hoverShowTimer.current);
+      hoverShowTimer.current = null;
+    }
+    if (hoverHideTimer.current != null) {
+      window.clearTimeout(hoverHideTimer.current);
+      hoverHideTimer.current = null;
+    }
+  }, []);
+
+  const hideHoverImmediate = useCallback(() => {
+    clearHoverTimers();
+    hoverOpenRef.current = false;
+    setHoverPreview(null);
+  }, [clearHoverTimers]);
+
+  const handleTabHoverEnter = useCallback(
+    (id: string, node: HTMLDivElement) => {
+      if (hoverHideTimer.current != null) {
+        window.clearTimeout(hoverHideTimer.current);
+        hoverHideTimer.current = null;
+      }
+      const openNow = () => {
+        const rect = node.getBoundingClientRect();
+        const cardWidth = 304;
+        const left = Math.min(window.innerWidth - cardWidth - 12, Math.max(12, rect.left));
+        hoverOpenRef.current = true;
+        setHoverPreview({ id, left, top: rect.bottom + 8 });
+      };
+      if (hoverShowTimer.current != null) {
+        window.clearTimeout(hoverShowTimer.current);
+        hoverShowTimer.current = null;
+      }
+      if (hoverOpenRef.current) {
+        openNow();
+      } else {
+        hoverShowTimer.current = window.setTimeout(openNow, 150);
+      }
+    },
+    [],
+  );
+
+  const handleTabHoverLeave = useCallback(() => {
+    if (hoverShowTimer.current != null) {
+      window.clearTimeout(hoverShowTimer.current);
+      hoverShowTimer.current = null;
+    }
+    hoverHideTimer.current = window.setTimeout(() => {
+      hoverOpenRef.current = false;
+      setHoverPreview(null);
+    }, 120);
+  }, []);
+
+  useEffect(() => () => clearHoverTimers(), [clearHoverTimers]);
+  useEffect(() => {
+    if (sessionCtx) hideHoverImmediate();
+  }, [sessionCtx, hideHoverImmediate]);
 
   const recomputeScrollState = useCallback(() => {
     const el = scrollRef.current;
@@ -330,6 +403,24 @@ export function UnifiedTabsBar() {
     [tabs, isTabActive],
   );
 
+  // When every open tab belongs to the same project, ActiveProjectChip on the
+  // left already identifies that project — omit the redundant per-tab badge to
+  // reclaim ~20px for the session title. Multi-project strips restore it.
+  const isSingleProjectStrip = useMemo(() => {
+    const projectIds = new Set<string>();
+    for (const r of resolvedTabs) {
+      if (r.projectId) projectIds.add(r.projectId);
+    }
+    return projectIds.size <= 1;
+  }, [resolvedTabs]);
+
+  const fewTabs = tabs.length <= 2;
+
+  const hoveredEntry = useMemo(
+    () => (hoverPreview ? resolvedTabs.find((r) => r.id === hoverPreview.id) ?? null : null),
+    [hoverPreview, resolvedTabs],
+  );
+
   return (
     <div
       role="tablist"
@@ -355,6 +446,7 @@ export function UnifiedTabsBar() {
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
+            onDragStart={hideHoverImmediate}
             onDragEnd={onDragEnd}
           >
             <SortableContext items={tabs} strategy={horizontalListSortingStrategy}>
@@ -379,7 +471,12 @@ export function UnifiedTabsBar() {
                     variant="floating"
                     showDivider={showDivider}
                     groupDividerAfter={groupDividerAfter}
-                    projectBadgeMode={sameAsPrev ? "dot" : "avatar"}
+                    projectBadgeMode={
+                      isSingleProjectStrip ? "none" : sameAsPrev ? "dot" : "avatar"
+                    }
+                    fewTabs={fewTabs}
+                    onHoverEnter={(node) => handleTabHoverEnter(id, node)}
+                    onHoverLeave={handleTabHoverLeave}
                     session={sess}
                     sessionId={id}
                     isActive={active}
@@ -396,9 +493,13 @@ export function UnifiedTabsBar() {
                       else tabNodes.current.delete(id);
                     }}
                     onActivate={() => activateSessionTab(id)}
-                    onClose={() => closeTab(id)}
+                    onClose={() => {
+                      hideHoverImmediate();
+                      void closeTab(id);
+                    }}
                     onContextMenu={(e) => {
                       e.preventDefault();
+                      hideHoverImmediate();
                       setSessionCtx({ id, x: e.clientX, y: e.clientY });
                     }}
                   />
@@ -458,7 +559,106 @@ export function UnifiedTabsBar() {
         sameProjectCount={ctxMeta.sameProjectCount}
         hasOtherProjects={ctxMeta.hasOtherProjects}
       />
+
+      {hoverPreview && hoveredEntry && (
+        <TabHoverPreviewCard
+          left={hoverPreview.left}
+          top={hoverPreview.top}
+          title={hoveredEntry.sess?.title?.trim() || t("layout.tabUnknownSession")}
+          projectId={hoveredEntry.projectId}
+          providerId={hoveredEntry.sess?.providerId}
+          running={
+            !!runningBySession[hoveredEntry.displayId] ||
+            orchAnchors[hoveredEntry.displayId] != null
+          }
+          backgroundActive={
+            !runningBySession[hoveredEntry.displayId] &&
+            orchAnchors[hoveredEntry.displayId] == null &&
+            backgroundActiveSet.has(hoveredEntry.displayId)
+          }
+        />
+      )}
     </div>
+  );
+}
+
+function TabHoverPreviewCard({
+  left,
+  top,
+  title,
+  projectId,
+  providerId,
+  running,
+  backgroundActive,
+}: {
+  left: number;
+  top: number;
+  title: string;
+  projectId: string | undefined;
+  providerId: string | undefined;
+  running: boolean;
+  backgroundActive: boolean;
+}) {
+  const { t } = useI18n();
+  const projects = useSessionStore((s) => s.projects);
+  const projectColors = useSessionStore((s) => s.projectColors);
+  const project = projectId ? projects.find((p) => p.id === projectId) : undefined;
+  const { Icon: ProviderIcon, color: providerColor, label: providerLabel } =
+    getProviderIcon(providerId);
+
+  return createPortal(
+    <div
+      role="tooltip"
+      style={{ left, top }}
+      className="pointer-events-none fixed z-[70] w-[304px] rounded-xl border border-edge bg-surface px-3 py-2.5 shadow-2xl"
+    >
+      <div className="break-words text-xs font-medium leading-snug text-content">{title}</div>
+      <div className="mt-2 flex items-center justify-between gap-2 border-t border-edge/60 pt-1.5 text-[11px] text-content-subtle">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {project && (
+            <>
+              <ProjectAvatar
+                name={project.name}
+                color={projectDisplayColor(project, projectColors)}
+              />
+              <span className="truncate">{project.name}</span>
+            </>
+          )}
+          {project && providerLabel && <span aria-hidden>·</span>}
+          {providerLabel && (
+            <span className="inline-flex shrink-0 items-center gap-1">
+              <ProviderIcon size={11} className={cn("shrink-0", providerColor)} />
+              <span>{providerLabel}</span>
+            </span>
+          )}
+        </div>
+        <span
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium",
+            running
+              ? "bg-accent/15 text-accent"
+              : backgroundActive
+                ? "bg-warning/15 text-warning"
+                : "bg-surface-hover/70 text-content-subtle",
+          )}
+        >
+          {running ? (
+            <>
+              <SpinnerIcon size={10} className="shrink-0 animate-spin" />
+              {t("layout.tabStatusRunning")}
+            </>
+          ) : backgroundActive ? (
+            <>
+              <span className="apple-live-dot !h-1.5 !w-1.5 shrink-0 bg-warning" />
+              {t("layout.tabStatusBackground")}
+            </>
+          ) : (
+            t("layout.tabStatusIdle")
+          )}
+        </span>
+      </div>
+    </div>,
+    document.body,
   );
 }
 

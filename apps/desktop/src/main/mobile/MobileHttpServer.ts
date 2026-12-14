@@ -341,7 +341,24 @@ function handleEvents(req: IncomingMessage, res: ServerResponse, device: PairedD
     })}\n\n`,
   );
 
-  // 2. Replay all currently-pending approval / question / plan-approval
+  // 2. Replay coalesced content events for every currently-running turn BEFORE
+  //    subscribing to live bus events so a phone connecting mid-turn sees the
+  //    user prompt and everything streamed so far with no gap and no duplicates.
+  for (const replay of runtimeManager.listActiveTurnReplays()) {
+    writeFrame(
+      `data: ${JSON.stringify({
+        sessionId: replay.sessionId,
+        event: {
+          type: "session.turnReplay",
+          sessionId: replay.sessionId,
+          turnStartedAt: replay.turnStartedAt,
+          events: replay.events,
+        },
+      })}\n\n`,
+    );
+  }
+
+  // 3. Replay all currently-pending approval / question / plan-approval
   //    prompts so a phone waking from sleep or reconnecting over a flaky link
   //    never deadlocks on a missed prompt.
   for (const pendingEvent of runtimeManager.listPendingEvents()) {

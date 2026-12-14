@@ -133,7 +133,8 @@ function migrate(database: Database.Database): void {
       model             TEXT NOT NULL,
       effort            TEXT NOT NULL DEFAULT 'default',
       permission_mode   TEXT NOT NULL,
-      custom_model_id   TEXT,
+      custom_model_id       TEXT,
+      antigravity_account_id TEXT,
       archived          INTEGER NOT NULL DEFAULT 0,
       pinned_at         INTEGER,
       created_at        INTEGER NOT NULL,
@@ -197,6 +198,8 @@ function migrate(database: Database.Database): void {
   addColumnIfMissing(database, "sessions", "subagents", "TEXT");
   addColumnIfMissing(database, "sessions", "plan_draft", "TEXT");
   addColumnIfMissing(database, "sessions", "custom_model_id", "TEXT");
+  // Per-session Antigravity account profile id (NULL = follow global active).
+  addColumnIfMissing(database, "sessions", "antigravity_account_id", "TEXT");
   addColumnIfMissing(database, "sessions", "archived", "INTEGER NOT NULL DEFAULT 0");
   // Pin timestamp for project-scoped session pinning (NULL = not pinned).
   // Nullable so unpinned rows carry no value; listByProject orders by it DESC

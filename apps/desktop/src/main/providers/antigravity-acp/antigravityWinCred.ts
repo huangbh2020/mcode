@@ -106,6 +106,26 @@ public static class McodeWinCredWrite {
 [McodeWinCredWrite]::WriteBase64('${TARGET_NAME}', $b64)
 `;
 
+const DELETE_PS = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class McodeWinCredDelete {
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  public static extern bool CredDeleteW(string target, uint type, uint flags);
+  public static void Delete(string target) {
+    if (!CredDeleteW(target, 1, 0)) {
+      int err = Marshal.GetLastWin32Error();
+      if (err == 1168) return;
+      throw new Exception("CredDeleteW failed with win32 error " + err);
+    }
+  }
+}
+"@
+[McodeWinCredDelete]::Delete('${TARGET_NAME}')
+`;
+
 function runPowerShell(script: string, stdinData?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(
@@ -163,6 +183,14 @@ export async function writeAntigravityWindowsCredentialBase64(b64: string): Prom
     throw new Error("当前仅支持在 Windows 上切换 Google OAuth 凭据快照");
   }
   await runPowerShell(WRITE_PS, b64);
+}
+
+/** Delete the `gemini:antigravity` entry from Windows Credential Manager (no-op if absent). */
+export async function deleteAntigravityWindowsCredential(): Promise<void> {
+  if (process.platform !== "win32") {
+    return;
+  }
+  await runPowerShell(DELETE_PS);
 }
 
 /** Best-effort extract an email hint from a UTF-8 JSON credential payload. */
