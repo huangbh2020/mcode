@@ -403,9 +403,9 @@ function scoreContextMatch(
   return score;
 }
 
-function findBestMatchRange(
+export function findBestMatchRange(
   fullText: string,
-  ann: MdAnnotation,
+  ann: Pick<MdAnnotation, "selectedText" | "prefix" | "suffix">,
 ): { start: number; end: number } | null {
   const query = ann.selectedText;
   if (!query.trim()) return null;
@@ -460,7 +460,7 @@ function findBestMatchRange(
   return { start: candidates[0].start, end: candidates[0].end };
 }
 
-function markClassForStatus(status: MdAnnotationStatus): string {
+export function markClassForStatus(status: MdAnnotationStatus): string {
   const base =
     "cursor-pointer rounded-xs px-0.5 transition-colors underline decoration-2 underline-offset-2";
   if (status === "submitted") {
@@ -472,7 +472,7 @@ function markClassForStatus(status: MdAnnotationStatus): string {
   return `${base} bg-amber-400/25 text-inherit decoration-amber-500/80 hover:bg-amber-400/40`;
 }
 
-function supClassForStatus(status: MdAnnotationStatus): string {
+export function supClassForStatus(status: MdAnnotationStatus): string {
   const base =
     "ml-0.5 inline-flex h-[15px] min-w-[15px] select-none items-center justify-center rounded-full px-1 align-super text-[9.5px] font-bold leading-none";
   if (status === "submitted") {
@@ -589,9 +589,10 @@ export function setDomAnnotationHighlightState(
   }
 }
 
-/** Scroll to and briefly pulse-highlight the `<mark>` for a given annotation id. */
+/** Scroll to and briefly pulse-highlight the annotation highlight element
+ *  (either a `<mark>` or a ProseMirror decoration `<span>`) for `annotationId`. */
 export function scrollToAnnotationMark(container: HTMLElement, annotationId: string): boolean {
-  const mark = container.querySelector<HTMLElement>(`mark[${MARK_ATTR}="${CSS.escape(annotationId)}"]`);
+  const mark = container.querySelector<HTMLElement>(`[${MARK_ATTR}="${CSS.escape(annotationId)}"]`);
   if (!mark) return false;
   mark.scrollIntoView({ behavior: "smooth", block: "center" });
   mark.classList.add("ring-2", "ring-accent", "ring-offset-1");
@@ -599,6 +600,65 @@ export function scrollToAnnotationMark(container: HTMLElement, annotationId: str
     mark.classList.remove("ring-2", "ring-accent", "ring-offset-1");
   }, 1500);
   return true;
+}
+
+/** Locate the 1-based source line range in raw Markdown for a rendered text
+ *  selection. First tries exact/whitespace-tolerant matching via
+ *  `findBestMatchRange`, then falls back to matching tokens across inline
+ *  Markdown punctuation (`*`, `_`, `` ` ``, `~`, `[`, `]`, `(...)`). */
+export function findSourceLineRangeInMarkdown(
+  markdown: string,
+  selectedText: string,
+  prefix: string,
+  suffix: string,
+): { start?: number; end?: number } {
+  if (!markdown || !selectedText.trim()) return {};
+
+  const offsetToLine = (offset: number): number => {
+    let line = 1;
+    const clamped = Math.min(Math.max(0, offset), markdown.length);
+    for (let i = 0; i < clamped; i++) {
+      if (markdown.charCodeAt(i) === 10) line++;
+    }
+    return line;
+  };
+
+  let hit = findBestMatchRange(markdown, { selectedText, prefix, suffix });
+  if (!hit) {
+    // Strip markdown formatting delimiters between tokens so a selection
+    // spanning `**bold**` or `[link](url)` still maps to its source lines.
+    const tokens = selectedText
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 16);
+    if (tokens.length > 0) {
+      const escaped = tokens.map((tk) => tk.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+      // Allow up to 40 chars of markdown syntax / whitespace between adjacent words.
+      const pattern = escaped.join("[\\s*_~`\\[\\]()#>\\-:|]{1,40}");
+      try {
+        const re = new RegExp(pattern, "g");
+        let best: { start: number; end: number; score: number } | null = null;
+        let m: RegExpExecArray | null;
+        let guard = 0;
+        while ((m = re.exec(markdown)) !== null && guard++ < 30) {
+          const start = m.index;
+          const end = m.index + m[0].length;
+          const score = scoreContextMatch(markdown, start, end, prefix, suffix);
+          if (!best || score > best.score) best = { start, end, score };
+          if (m[0].length === 0) break;
+        }
+        if (best) hit = { start: best.start, end: best.end };
+      } catch {
+        // Ignore regex failure
+      }
+    }
+  }
+
+  if (!hit) return {};
+  const start = offsetToLine(hit.start);
+  const end = offsetToLine(Math.max(hit.start, hit.end - 1));
+  return { start, end };
 }
 
 /** Format one or more files' annotations into a structured, unambiguous prompt

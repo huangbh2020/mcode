@@ -71,6 +71,7 @@ import { log } from "@main/lib/logger.js";
 import { SettingRepo } from "@main/store/repositories.js";
 import { buildPickerInjectScript, PICKER_REMOVE_SCRIPT } from "./pickerScript.js";
 import { SNAPSHOT_SCRIPT, buildClickScript, buildCheckFileInputScript, buildElementCenterScript, buildTypeScript, buildEvaluateAsyncScript, buildScrollScript, buildWaitScript, buildSelectScript, buildFindScript } from "./snapshotScript.js";
+import { parseKeyCombo } from "./cdpKeyMap.js";
 import { AddressHistory } from "./addressHistory.js";
 
 /** Normalize a URL to its origin (scheme://host[:port]). Returns "" for URLs
@@ -102,81 +103,6 @@ export interface BrowserInfo {
   projectPath: string;
   url: string;
   title: string;
-}
-
-/** Normalize a model-supplied key name to Electron's accelerator key codes for
- *  `sendInputEvent`. Accepts KeyboardEvent.key-style names (ArrowUp, Escape…)
- *  as well as the accelerator names themselves (Up, Esc…). Single characters
- *  pass through lowercased (shift comes in as an explicit modifier). */
-function normalizeKeyName(raw: string): string | null {
-  const key = raw.trim();
-  if (!key) return null;
-  const named: Record<string, string> = {
-    enter: "Enter",
-    return: "Enter",
-    tab: "Tab",
-    esc: "Esc",
-    escape: "Esc",
-    space: "Space",
-    spacebar: "Space",
-    backspace: "Backspace",
-    delete: "Del",
-    del: "Del",
-    up: "Up",
-    arrowup: "Up",
-    down: "Down",
-    arrowdown: "Down",
-    left: "Left",
-    arrowleft: "Left",
-    right: "Right",
-    arrowright: "Right",
-    pageup: "PageUp",
-    pagedown: "PageDown",
-    home: "Home",
-    end: "End",
-    insert: "Ins",
-    ins: "Ins",
-  };
-  const lower = key.toLowerCase();
-  if (named[lower]) return named[lower];
-  if (/^f([1-9]|1\d|2[0-4])$/.test(lower)) return key.toUpperCase();
-  if (key.length === 1) return key.toLowerCase();
-  return null;
-}
-
-/** Parse a key combo like "Control+Shift+Enter" into sendInputEvent modifiers
- *  + a key code. CmdOrCtrl maps to Meta on macOS / Control elsewhere (the
- *  usual convention). Exactly one non-modifier key per combo. */
-function parseKeyCombo(
-  combo: string,
-): { modifiers: Array<"control" | "shift" | "alt" | "meta">; key: string } | { error: string } {
-  const parts = combo
-    .split("+")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length === 0) return { error: "按键为空" };
-  const modifiers: Array<"control" | "shift" | "alt" | "meta"> = [];
-  let key: string | null = null;
-  for (const part of parts) {
-    const lower = part.toLowerCase();
-    if (lower === "control" || lower === "ctrl" || lower === "cmdorctrl") {
-      modifiers.push(process.platform === "darwin" ? "meta" : "control");
-    } else if (lower === "meta" || lower === "cmd" || lower === "command" || lower === "super" || lower === "win") {
-      modifiers.push("meta");
-    } else if (lower === "alt" || lower === "option") {
-      modifiers.push("alt");
-    } else if (lower === "shift") {
-      modifiers.push("shift");
-    } else if (key === null) {
-      const norm = normalizeKeyName(part);
-      if (!norm) return { error: `无法识别的按键 "${part}"(支持 Enter/Escape/Tab/Arrow*/PageUp/F1-F12/单字符等)` };
-      key = norm;
-    } else {
-      return { error: `一次只能按一个主键:"${combo}"` };
-    }
-  }
-  if (key === null) return { error: `组合键缺少主键:"${combo}"` };
-  return { modifiers, key };
 }
 
 /** Result of a `snapshot()` — the structured page data handed to the agent. */
@@ -2090,69 +2016,43 @@ class BrowserManagerImpl {
     const wc = live.view.webContents;
     if (wc.isDestroyed()) return { ok: false, error: "浏览器已销毁" };
 
-    // Real input lands through Electron's input pipeline when the user is
-    // watching (view visible). When the view is HIDDEN (agent browsing in the
-    // background), do not surface it over the user's workspace — the same
-    // real mouse pair is dispatched through the CDP debugger instead (synthetic
-    // Input events land in the page without an onscreen surface; same
-    // mechanism as clickAt). If the debugger slot is busy (DevTools open),
-    // degrade to the programmatic el.click() script below (works offscreen).
-    if (live.visible) {
-      try {
-        const center = (await wc.executeJavaScript(buildElementCenterScript(selector), true)) as {
-          ok?: boolean;
-          error?: string;
-          fallback?: boolean;
-          x?: number;
-          y?: number;
-          obscured?: { tag: string; text: string };
-        };
-        if (center && center.error) return { ok: false, error: center.error };
-        if (center && center.ok && typeof center.x === "number" && typeof center.y === "number") {
-          wc.focus();
-          const base = { x: center.x, y: center.y, button: "left" as const, clickCount: 1 };
-          wc.sendInputEvent({ type: "mouseDown", ...base });
-          wc.sendInputEvent({ type: "mouseUp", ...base });
+    // Always prefer CDP `Input.dispatchMouseEvent` regardless of whether the
+    // panel is visible or hidden: it delivers trusted browser mouse events
+    // (hover / mousedown / mouseup / click) WITHOUT calling `wc.focus()` or
+    // touching Electron's foreground/cursor state, so the user can keep typing
+    // in chat/editor undisturbed even while watching the browser panel. If the
+    // debugger slot is busy (DevTools open), degrade to the programmatic
+    // `el.click()` script below (also focus-free).
+    try {
+      const center = (await wc.executeJavaScript(buildElementCenterScript(selector), true)) as {
+        ok?: boolean;
+        error?: string;
+        fallback?: boolean;
+        x?: number;
+        y?: number;
+        obscured?: { tag: string; text: string };
+      };
+      if (center && center.error) return { ok: false, error: center.error };
+      if (center && center.ok && typeof center.x === "number" && typeof center.y === "number") {
+        const cx = Math.round(center.x);
+        const cy = Math.round(center.y);
+        const cdp = await this.withDebugger(id, async (dbg) => {
+          const base = { x: cx, y: cy, button: "left", clickCount: 1 };
+          await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: cx, y: cy });
+          await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", ...base });
+          await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", ...base });
+          return true;
+        });
+        if (cdp.ok) {
           // Give page handlers/navigation a beat to react before we report state.
           await new Promise((r) => setTimeout(r, 250));
           return { ok: true, url: wc.getURL(), title: wc.getTitle(), obscured: center.obscured ?? undefined };
         }
-        // center.fallback (no layout box) or a thrown/injected-script failure →
-        // fall through to the programmatic click below.
-      } catch {
-        /* CSP-strict pages can reject executeJavaScript — fall back below */
+        log.warn(`browser click CDP unavailable, degrading to programmatic click: ${id}`);
       }
-    } else {
-      try {
-        const center = (await wc.executeJavaScript(buildElementCenterScript(selector), true)) as {
-          ok?: boolean;
-          error?: string;
-          fallback?: boolean;
-          x?: number;
-          y?: number;
-          obscured?: { tag: string; text: string };
-        };
-        if (center && center.error) return { ok: false, error: center.error };
-        if (center && center.ok && typeof center.x === "number" && typeof center.y === "number") {
-          const cx = Math.round(center.x);
-          const cy = Math.round(center.y);
-          const cdp = await this.withDebugger(id, async (dbg) => {
-            const base = { x: cx, y: cy, button: "left", clickCount: 1 };
-            await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", ...base });
-            await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", ...base });
-            return true;
-          });
-          if (cdp.ok) {
-            // Give page handlers/navigation a beat to react before we report state.
-            await new Promise((r) => setTimeout(r, 250));
-            return { ok: true, url: wc.getURL(), title: wc.getTitle(), obscured: center.obscured ?? undefined };
-          }
-          log.warn(`browser click CDP unavailable on hidden view, degrading to programmatic click: ${id}`);
-        }
-        // center.fallback (no layout box) → programmatic click below.
-      } catch {
-        /* CSP-strict pages can reject executeJavaScript — fall back below */
-      }
+      // center.fallback (no layout box) or CDP unavailable → programmatic click below.
+    } catch {
+      /* CSP-strict pages can reject executeJavaScript — fall back below */
     }
 
     try {
@@ -2183,33 +2083,34 @@ class BrowserManagerImpl {
     }
     const wc = live.view.webContents;
     if (wc.isDestroyed()) return { ok: false, error: "浏览器已销毁" };
-    // Hidden view (agent browsing in the background): dispatch the click
-    // through the CDP debugger — synthetic Input events land in the page
-    // without an onscreen surface. NEVER force-show: surfacing the view over
-    // whatever the user is reading is the bug this replaces (the old
-    // force-show existed because the panel was always switched, so the click
-    // "landed in" the user's own browser view). No programmatic fallback
-    // exists for raw coordinates, so if the debugger slot is busy (DevTools
-    // open) fail the call with actionable guidance instead.
+    // Always prefer CDP `Input.dispatchMouseEvent` for both visible and hidden
+    // views — trusted pointer events land without calling `wc.focus()` or
+    // stealing focus/cursor state. Only when the debugger slot is busy
+    // (DevTools open) and the view is visible do we fall back to sendInputEvent
+    // (still without calling wc.focus()). Hidden views fail cleanly rather than
+    // forcing the view onscreen.
+    const cx = Math.round(x);
+    const cy = Math.round(y);
+    const cdp = await this.withDebugger(id, async (dbg) => {
+      const base = { x: cx, y: cy, button: "left", clickCount: 1 };
+      await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: cx, y: cy });
+      await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", ...base });
+      await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", ...base });
+      return true;
+    });
+    if (cdp.ok) {
+      await new Promise((r) => setTimeout(r, 250));
+      return { ok: true, url: wc.getURL(), title: wc.getTitle() };
+    }
     if (!live.visible) {
-      const cdp = await this.withDebugger(id, async (dbg) => {
-        const base = { x: Math.round(x), y: Math.round(y), button: "left", clickCount: 1 };
-        await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", ...base });
-        await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", ...base });
-        return true;
-      });
-      if (cdp.ok) {
-        await new Promise((r) => setTimeout(r, 250));
-        return { ok: true, url: wc.getURL(), title: wc.getTitle() };
-      }
       log.warn(`browser clickAt CDP unavailable on hidden view: ${id}`);
       return {
         ok: false,
-        error: "浏览器视图处于后台,无法投递坐标点击(CDP 调试器不可用,可能 DevTools 已打开)。可改用 browser_click 按 selector 点击,或打开浏览器面板后重试。",
+        error: "浏览器视图处于后台,无法投递坐标点击(CDP 调试器不可用,可能 DevTools 已打开)。可改用 browser_click 按 selector 点击,或关闭 DevTools 后重试。",
       };
     }
-    wc.focus();
-    const base = { x: Math.round(x), y: Math.round(y), button: "left" as const, clickCount: 1 };
+    log.warn(`browser clickAt CDP unavailable on visible view, falling back to sendInputEvent: ${id}`);
+    const base = { x: cx, y: cy, button: "left" as const, clickCount: 1 };
     wc.sendInputEvent({ type: "mouseDown", ...base });
     wc.sendInputEvent({ type: "mouseUp", ...base });
     await new Promise((r) => setTimeout(r, 250));
@@ -2319,10 +2220,12 @@ class BrowserManagerImpl {
   }
 
   /** Press a key or shortcut combo (e.g. "Enter", "Escape", "Control+a") via
-   *  `sendInputEvent` — goes through Chromium's real input pipeline, so form
-   *  default submissions (Enter), focus movement (Tab) and page keyboard
-   *  shortcuts all behave like a user pressing the key. The currently focused
-   *  element receives the event. NOT for entering text — use type() for that. */
+   *  CDP `Input.dispatchKeyEvent` — goes through Chromium's real input pipeline
+   *  so form default submissions (Enter), focus movement (Tab) and page
+   *  keyboard shortcuts all work WITHOUT calling `wc.focus()` or stealing
+   *  input focus from the user's editor/chat box (works on hidden views too).
+   *  Falls back to `sendInputEvent` only when the debugger slot is held by
+   *  DevTools and the view is visible. NOT for entering text — use type(). */
   async sendKeys(id: string, keys: string): Promise<BrowserClickResult> {
     const live = this.get(id);
     if (!live) return { ok: false, error: "浏览器不存在或已关闭" };
@@ -2331,11 +2234,28 @@ class BrowserManagerImpl {
     if ("error" in parsed) return { ok: false, error: parsed.error };
     const wc = live.view.webContents;
     if (wc.isDestroyed()) return { ok: false, error: "浏览器已销毁" };
+
+    const cdp = await this.withDebugger(id, async (dbg) => {
+      await dbg.sendCommand("Input.dispatchKeyEvent", parsed.cdpKeyDown);
+      await dbg.sendCommand("Input.dispatchKeyEvent", parsed.cdpKeyUp);
+      return true;
+    });
+    if (cdp.ok) {
+      await new Promise((r) => setTimeout(r, 200));
+      return { ok: true, url: wc.getURL(), title: wc.getTitle() };
+    }
+    if (!live.visible) {
+      log.warn(`browser sendKeys CDP unavailable on hidden view: ${id}`);
+      return {
+        ok: false,
+        error: "浏览器视图处于后台且 CDP 调试器不可用(可能 DevTools 已打开),无法静默发送按键。请关闭 DevTools 后重试。",
+      };
+    }
+    log.warn(`browser sendKeys CDP unavailable on visible view, falling back to sendInputEvent: ${id}`);
     try {
-      wc.focus();
       const mods = parsed.modifiers.length ? parsed.modifiers : undefined;
-      wc.sendInputEvent({ type: "keyDown", keyCode: parsed.key, modifiers: mods });
-      wc.sendInputEvent({ type: "keyUp", keyCode: parsed.key, modifiers: mods });
+      wc.sendInputEvent({ type: "keyDown", keyCode: parsed.electronKey, modifiers: mods });
+      wc.sendInputEvent({ type: "keyUp", keyCode: parsed.electronKey, modifiers: mods });
     } catch (err) {
       return { ok: false, error: `按键失败: ${err instanceof Error ? err.message : String(err)}` };
     }

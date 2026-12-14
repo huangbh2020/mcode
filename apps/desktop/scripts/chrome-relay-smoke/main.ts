@@ -33,6 +33,7 @@ import {
   chromeRelayCommand,
   setChromeRelayEnabled,
 } from "@main/browser/chromeRelay.js";
+import { parseKeyCombo } from "@main/browser/cdpKeyMap.js";
 import { settingsMap, pushedStatuses } from "./stubs.js";
 
 let pass = 0;
@@ -96,8 +97,28 @@ async function main(): Promise<void> {
   check("Runtime.evaluate allowed", isAllowedChromeRelayCommand("Runtime.evaluate"));
   check("Page.captureScreenshot allowed", isAllowedChromeRelayCommand("Page.captureScreenshot"));
   check("Target.createTarget allowed", isAllowedChromeRelayCommand("Target.createTarget"));
+  check("Input.dispatchMouseEvent allowed", isAllowedChromeRelayCommand("Input.dispatchMouseEvent"));
+  check("Input.dispatchKeyEvent allowed", isAllowedChromeRelayCommand("Input.dispatchKeyEvent"));
+  check("Input.insertText allowed", isAllowedChromeRelayCommand("Input.insertText"));
   check("Network.setRequestInterception denied", !isAllowedChromeRelayCommand("Network.setRequestInterception"));
   check("Browser.close denied", !isAllowedChromeRelayCommand("Browser.close"));
+
+  console.log("B2. cdpKeyMap");
+  const enterCombo = parseKeyCombo("Enter", "win32");
+  check(
+    "Enter maps to CDP keyDown with \\r text and vk=13",
+    !("error" in enterCombo) && enterCombo.cdpKeyDown.type === "keyDown" && enterCombo.cdpKeyDown.text === "\r" && enterCombo.cdpKeyDown.windowsVirtualKeyCode === 13,
+  );
+  const ctrlA = parseKeyCombo("Control+a", "win32");
+  check(
+    "Control+a maps to rawKeyDown with modifiers=2 and code=KeyA",
+    !("error" in ctrlA) && ctrlA.cdpKeyDown.type === "rawKeyDown" && ctrlA.cdpKeyDown.modifiers === 2 && ctrlA.cdpKeyDown.code === "KeyA" && ctrlA.cdpKeyDown.text === undefined,
+  );
+  const shiftEnter = parseKeyCombo("Shift+Enter", "win32");
+  check(
+    "Shift+Enter preserves modifiers=8 and text=\\r",
+    !("error" in shiftEnter) && shiftEnter.cdpKeyDown.modifiers === 8 && shiftEnter.cdpKeyDown.text === "\r",
+  );
 
   console.log("C. token");
   settingsMap.set("browser.chromeRelayToken", "smoke-token-123");
@@ -145,6 +166,12 @@ async function main(): Promise<void> {
 
   const echo = await chromeRelayCommand("Runtime.evaluate", { hello: 1 }, { targetId: "42" });
   check("evaluate echoes params through the fake", echo.ok && JSON.stringify((echo.result as { result: { value: unknown } }).result.value) === JSON.stringify({ hello: 1 }));
+
+  const clickEv = await chromeRelayCommand("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 20, button: "left", clickCount: 1 }, { targetId: "42" });
+  check("Input.dispatchMouseEvent round-trips", clickEv.ok && ext.frames.some((f) => f.type === "cmd" && f.method === "Input.dispatchMouseEvent"));
+
+  const keyEv = await chromeRelayCommand("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }, { targetId: "42" });
+  check("Input.dispatchKeyEvent round-trips", keyEv.ok && ext.frames.some((f) => f.type === "cmd" && f.method === "Input.dispatchKeyEvent"));
 
   console.log("E. lifecycle");
   const stopped = setChromeRelayEnabled(false);

@@ -1067,6 +1067,7 @@ function buildDynamicTools(browserToolsEnabled: boolean): Array<Record<string, u
         coordinateX: { type: "number", description: "视口坐标点击的 X(canvas 等无 selector 元素用)" },
         coordinateY: { type: "number", description: "视口坐标点击的 Y" },
         browserId: optId,
+        backend: { type: "string", enum: ["chrome"], description: '"chrome"=在已连接的真实 Chrome 标签页后台点击(不抢占鼠标)' },
       }),
     },
     {
@@ -1079,6 +1080,7 @@ function buildDynamicTools(browserToolsEnabled: boolean): Array<Record<string, u
         text: { type: "string", description: "要输入的文本内容;空串=清空字段" },
         clear: { type: "boolean", description: "true(默认)=清空后输入;false=追加" },
         browserId: optId,
+        backend: { type: "string", enum: ["chrome"], description: '"chrome"=在已连接的真实 Chrome 标签页后台输入' },
       }, ["text"]),
     },
     {
@@ -1088,6 +1090,7 @@ function buildDynamicTools(browserToolsEnabled: boolean): Array<Record<string, u
       inputSchema: schema({
         keys: { type: "string", description: '按键或组合键,如 "Enter" / "Escape" / "Control+a" / "Shift+Enter"' },
         browserId: optId,
+        backend: { type: "string", enum: ["chrome"], description: '"chrome"=向已连接的真实 Chrome 标签页后台发送按键' },
       }, ["keys"]),
     },
     {
@@ -1099,6 +1102,7 @@ function buildDynamicTools(browserToolsEnabled: boolean): Array<Record<string, u
         pages: { type: "number", description: "滚动量(单位=视口高,默认 1;10≈滚到底)" },
         selector: { type: "string", description: "改为滚动该元素内部的滚动区" },
         browserId: optId,
+        backend: { type: "string", enum: ["chrome"], description: '"chrome"=在已连接的真实 Chrome 标签页后台滚动' },
       }, ["direction"]),
     },
     {
@@ -1369,6 +1373,7 @@ async function invokeDynamicTool(p: Record<string, unknown>, deps: RequestDeps):
               coordinateX: typeof args.coordinateX === "number" ? args.coordinateX : undefined,
               coordinateY: typeof args.coordinateY === "number" ? args.coordinateY : undefined,
               browserId: optStr(args.browserId),
+              backend: args.backend === "chrome" ? "chrome" : undefined,
             },
             resolveSessionProjectRoot(req.sessionId, req.cwd),
           ),
@@ -1382,6 +1387,7 @@ async function invokeDynamicTool(p: Record<string, unknown>, deps: RequestDeps):
               text: typeof args.text === "string" ? args.text : "",
               clear: args.clear !== false,
               browserId: optStr(args.browserId),
+              backend: args.backend === "chrome" ? "chrome" : undefined,
             },
             resolveSessionProjectRoot(req.sessionId, req.cwd),
           ),
@@ -1389,7 +1395,11 @@ async function invokeDynamicTool(p: Record<string, unknown>, deps: RequestDeps):
       case "browser_keys":
         return toContent(
           await browserKeys(
-            { keys: String(args.keys ?? ""), browserId: optStr(args.browserId) },
+            {
+              keys: String(args.keys ?? ""),
+              browserId: optStr(args.browserId),
+              backend: args.backend === "chrome" ? "chrome" : undefined,
+            },
             resolveSessionProjectRoot(req.sessionId, req.cwd),
           ),
         );
@@ -1401,6 +1411,7 @@ async function invokeDynamicTool(p: Record<string, unknown>, deps: RequestDeps):
               pages: typeof args.pages === "number" ? args.pages : undefined,
               selector: optStr(args.selector),
               browserId: optStr(args.browserId),
+              backend: args.backend === "chrome" ? "chrome" : undefined,
             },
             resolveSessionProjectRoot(req.sessionId, req.cwd),
           ),

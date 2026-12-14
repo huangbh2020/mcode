@@ -21,6 +21,7 @@ import { DESKTOP_TRUSTED_APPS_SETTING_KEY } from "@contracts/ipc";
 import { log } from "@main/lib/logger.js";
 import { SettingRepo } from "@main/store/repositories.js";
 import {
+  isForegroundTakeoverAction,
   normalizeDesktopAppName,
   type DesktopToolRisk,
   type ResolvedDesktopTarget,
@@ -158,8 +159,10 @@ export async function gateDesktopAction(
   const summaryTarget = displayApp
     ? `${displayApp}${target.windowTitle ? ` (${target.windowTitle})` : ""}`
     : target.windowTitle || "desktop";
-  const description =
-    risk === "high_risk"
+  const foregroundTakeover = isForegroundTakeoverAction(toolName, args);
+  const description = foregroundTakeover
+    ? `前台桌面操作(将抢占鼠标/焦点) ${toolName} → ${summaryTarget}`
+    : risk === "high_risk"
       ? `高危桌面操作 ${toolName} → ${summaryTarget}`
       : `桌面操作 ${toolName} → ${summaryTarget}`;
 

@@ -41,7 +41,7 @@ import {
 } from "@renderer/lib/browserAnnotations.js";
 import { isValidSnapshot } from "@renderer/lib/contextWindow.js";
 import { getLastCursor, type NavEntry } from "@renderer/lib/editorNav.js";
-import { disposeModel, getDisplayedPath, getModelEntry, updateBaseline } from "@renderer/lib/editorModelCache.js";
+import { disposeModel, getDisplayedPath, getLatestContent, updateBaseline } from "@renderer/lib/editorModelCache.js";
 import type { ClaudeMenuRoleKey, CustomModelPublic } from "@contracts/customModel";
 import type { PiThinkingLevelMap } from "@contracts/piModel";
 import { resolveEffortLevels, coerceEffortValue } from "@renderer/lib/thinkingLevels.js";
@@ -2054,6 +2054,11 @@ export interface SessionState {
    *  inert. Not persisted. */
   ideTreeReveal: { filePath: string; nonce: number } | null;
 
+  /** Last file path copied from the file tree ("复制"). Held in the store so
+   *  it survives tree refreshes and project switches (cross-project paste).
+   *  Ephemeral — not persisted across app restarts. */
+  ideCopiedFile: string | null;
+
   /** Pending goto-definition reveal target. When non-null, the EditPane for
    *  `filePath` should scroll to (line, column) and place the caret there on
    *  mount/nonce-bump, then clear this. Driven by `openFileInIde` line/col.
@@ -2853,6 +2858,7 @@ export interface SessionState {
    *  subsequent FileTree remounts (tab switch / refresh) from re-scrolling to
    *  a stale target. */
   clearIdeTreeReveal: (nonce: number) => void;
+  setIdeCopiedFile: (filePath: string | null) => void;
   refreshClaudeHealth: () => Promise<void>;
 
   /** Enqueue a file path to be added to the active session's composer as a
@@ -7332,9 +7338,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   // Stream-tail quick-reply bar config (enabled + custom phrases or null for
   // locale defaults). Hydrated in deferred getMany.
   quickRepliesConfig: DEFAULT_QUICK_REPLIES_CONFIG,
-  // Left-bar view: classic project tree is the default; init() overwrites
-  // from the persisted ui.leftBarMode preference.
-  leftBarMode: "tree",
+  // Left-bar view: session-first stream ("动态") is the default; init()
+  // overwrites from the persisted ui.leftBarMode preference.
+  leftBarMode: "stream",
   // UI theme style (orthogonal to light/dark). Default "classic"; init()
   // overwrites from the persisted ui.themeStyle preference.
   themeStyle: "classic",
@@ -7595,6 +7601,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   collapsedGitRepos: {} as Record<string, boolean>,
   ideFocusNonce: 0,
   ideTreeReveal: null,
+  ideCopiedFile: null,
   idePendingReveal: null,
   ideRevealNonce: 0,
   navBackByProject: {},
@@ -15640,6 +15647,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((s) => (s.ideTreeReveal?.nonce === nonce ? { ideTreeReveal: null } : {}));
   },
 
+  setIdeCopiedFile: (filePath) => {
+    set({ ideCopiedFile: filePath });
+  },
+
   refreshClaudeHealth: async () => {
     const health = await api.claudeHealthCheck();
     set({ claudeInstalled: health.installed });
@@ -15919,7 +15930,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const nonce = Date.now() + Math.random();
     set({ pendingAnnotationJump: { filePath, annotationId, nonce } });
     get().openFileInIde(filePath);
-    get().setIdeFileViewMode(filePath, "preview");
+    get().setIdeFileViewMode(filePath, "wysiwyg");
   },
 
   clearPendingAnnotationJump: (nonce) => {
@@ -16843,7 +16854,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       !(canonicalPath in prevViewMode) &&
       (isMarkdownPath(canonicalPath) || isImagePath(canonicalPath) || isVideoPath(canonicalPath) || isPdfPath(canonicalPath) || isUnsupportedPath(canonicalPath))
     ) {
-      viewMode[canonicalPath] = "preview";
+      viewMode[canonicalPath] = isMarkdownPath(canonicalPath) ? "wysiwyg" : "preview";
     }
     // A before-snapshot passed by a turn-files card (works for HISTORICAL
     // turns whose snapshot is gone from turnFilesByProject). Stashed
@@ -17498,9 +17509,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   saveIdeFilesFromModels: async (filePaths) => {
     const saved: string[] = [];
     for (const filePath of filePaths) {
-      // A dirty file always has a cached model (only FileEditor's onChange
-      // sets the flag) — the guard is just belt-and-braces.
-      const value = getModelEntry(filePath)?.model.getValue();
+      const value = getLatestContent(filePath);
       if (value === undefined) continue;
       const ok = await get().saveFileContent(filePath, value);
       if (ok) {

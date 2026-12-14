@@ -111,22 +111,6 @@ export function LeftBarTopHeader({ onAddProject }: { onAddProject: () => void })
         <button
           type="button"
           role="tab"
-          aria-selected={mode === "tree"}
-          onClick={() => void setLeftBarMode("tree")}
-          title={t("layout.stream.switchToTree")}
-          className={cn(
-            "flex flex-1 items-center justify-center gap-1.5 rounded-[6px] py-1 font-medium transition-all",
-            mode === "tree"
-              ? "bg-surface text-content shadow-sm"
-              : "text-content-subtle hover:text-content",
-          )}
-        >
-          <IconListTree size={13} className="shrink-0" />
-          <span className="truncate">{t("layout.projects")}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
           aria-selected={mode === "stream"}
           onClick={() => void setLeftBarMode("stream")}
           title={t("layout.stream.switchToStream")}
@@ -152,6 +136,22 @@ export function LeftBarTopHeader({ onAddProject }: { onAddProject: () => void })
             </span>
           )}
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "tree"}
+          onClick={() => void setLeftBarMode("tree")}
+          title={t("layout.stream.switchToTree")}
+          className={cn(
+            "flex flex-1 items-center justify-center gap-1.5 rounded-[6px] py-1 font-medium transition-all",
+            mode === "tree"
+              ? "bg-surface text-content shadow-sm"
+              : "text-content-subtle hover:text-content",
+          )}
+        >
+          <IconListTree size={13} className="shrink-0" />
+          <span className="truncate">{t("layout.projects")}</span>
+        </button>
       </div>
       <button
         type="button"
@@ -171,7 +171,7 @@ export function LeftBarTopHeader({ onAddProject }: { onAddProject: () => void })
 
 type StreamStatus =
   | { kind: "working"; startedAt: number }
-  | { kind: "background"; startedAt: number }
+  | { kind: "background" }
   | { kind: "input" }
   | { kind: "failed" }
   | { kind: "done" }
@@ -186,9 +186,9 @@ interface StreamStatusSignals {
   pendingQuestionBySession: Record<string, unknown>;
   turnErrorBySession: Record<string, boolean>;
   unreadBySession: Record<string, number>;
-  /** 回合已结束但仍有后台任务在跑(后台命令/子代理,provider 中立名单)。
+  /** 回合已结束但仍有后台任务/服务在跑(provider 中立名单)。
    *  字符串签名 "<bash><sub>"(backgroundActivityKey),选中行再展开 Set。 */
-  backgroundActiveAt: Record<string, number>;
+  backgroundActive: Set<string>;
 }
 
 function statusOf(s: Session, sig: StreamStatusSignals): StreamStatus {
@@ -198,13 +198,25 @@ function statusOf(s: Session, sig: StreamStatusSignals): StreamStatus {
   if (sig.orchRunningAt[s.id] != null) {
     return { kind: "working", startedAt: sig.orchRunningAt[s.id] };
   }
-  if (sig.backgroundActiveAt[s.id] != null) {
-    return { kind: "background", startedAt: sig.backgroundActiveAt[s.id]! };
+  if (sig.backgroundActive.has(s.id)) {
+    return { kind: "background" };
   }
   if (sig.pendingQuestionBySession[s.id] != null) return { kind: "input" };
   if (sig.turnErrorBySession[s.id]) return { kind: "failed" };
   if ((sig.unreadBySession[s.id] ?? 0) > 0) return { kind: "done" };
   return { kind: "time" };
+}
+
+/** "进行中" = 当前被打开的会话（或仍在后台运行/待处理中的会话）；未打开的历史会话归入历史抽屉。 */
+function isInProgressSession(s: Session, st: StreamStatus, openSet: Set<string>): boolean {
+  if (openSet.has(s.id)) return true;
+  return (
+    st.kind === "working" ||
+    st.kind === "background" ||
+    st.kind === "input" ||
+    st.kind === "failed" ||
+    st.kind === "done"
+  );
 }
 
 /* ── The sidebar ── */
@@ -247,6 +259,7 @@ function StreamSidebarBase() {
   const pinnedSessions = useSessionStore((s) => s.pinnedSessions);
   const streamSessions = useSessionStore((s) => s.streamSessions);
   const sessionsByProject = useSessionStore((s) => s.sessionsByProject);
+  const sessionsHasMoreByProject = useSessionStore((s) => s.sessionsHasMoreByProject);
   const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
   const streamDirty = useSessionStore((s) => s.streamDirty);
   const archivedSessionsByProject = useSessionStore((s) => s.archivedSessionsByProject);
@@ -267,6 +280,7 @@ function StreamSidebarBase() {
   const archivedViewOpen = useSessionStore((s) => s.archivedViewOpen);
 
   const loadStreamSessions = useSessionStore((s) => s.loadStreamSessions);
+  const loadMoreSessions = useSessionStore((s) => s.loadMoreSessions);
   const ensureWorktreeInfo = useSessionStore((s) => s.ensureWorktreeInfo);
   // Split-view aware session open (member focus / focused-slot takeover /
   // plain openTab outside split view) — same entry semantics as the tree
@@ -528,39 +542,51 @@ function StreamSidebarBase() {
     };
   }, [openSessionIds, sessionById]);
 
-  const allOpenTabSessions = useMemo(
-    () =>
-      openSessionIds
-        .map((id) => sessionById.get(id))
-        .filter((s): s is Session => s != null && isChat(s)),
-    [openSessionIds, sessionById],
-  );
-  const openTabSessions = useMemo(
-    () => allOpenTabSessions.filter((s) => scopeMatches(s)),
-    [allOpenTabSessions, scopeMatches],
-  );
-  // Auto-heal stale persisted scope on entering the stream view: if an old
-  // persisted project/worktree filter hides every currently open tab, reset
-  // to "all projects" once so switching to 动态 immediately shows open tabs.
-  const didAutoHealScopeRef = useRef(false);
-  useEffect(() => {
-    if (didAutoHealScopeRef.current) return;
-    if (allOpenTabSessions.length === 0) return;
-    didAutoHealScopeRef.current = true;
-    if (scope != null && openTabSessions.length === 0) {
-      setScope(null);
-    }
-  }, [scope, allOpenTabSessions.length, openTabSessions.length, setScope]);
-  const isGroupedByProject = scope == null || scope.startsWith("g:");
-
-  // Order sessions within a project (or flat single-project view): pinned
-  // threads first (most recently pinned), then unpinned threads by latest
-  // activity (`updatedAt` desc), using `openSessionIds` index as tie-breaker.
+  const openSessionSet = useMemo(() => new Set(openSessionIds), [openSessionIds]);
   const openOrderById = useMemo(() => {
     const map = new Map<string, number>();
     openSessionIds.forEach((id, idx) => map.set(id, idx));
     return map;
   }, [openSessionIds]);
+
+  // Aggregate all non-archived chat/terminal sessions across open tabs,
+  // per-project pages, pinned list, and the cross-project stream cache.
+  const allStreamPool = useMemo(() => {
+    const map = new Map<string, Session>();
+    const upsert = (s: Session | undefined) => {
+      if (!s || s.archived || !isChat(s)) return;
+      const proj = projectById.get(s.projectId);
+      if (proj?.archived) return;
+      const prev = map.get(s.id);
+      if (!prev || s.updatedAt > prev.updatedAt) map.set(s.id, s);
+    };
+    for (const id of openSessionIds) upsert(sessionById.get(id));
+    for (const s of pinnedSessions) upsert(s);
+    for (const list of Object.values(sessionsByProject)) {
+      if (list) for (const s of list) upsert(s);
+    }
+    for (const s of streamSessions) upsert(s);
+    for (const s of sessions) upsert(s);
+    return Array.from(map.values());
+  }, [openSessionIds, sessionById, pinnedSessions, sessionsByProject, streamSessions, sessions, projectById]);
+
+  const scopedSessions = useMemo(
+    () => allStreamPool.filter((s) => scopeMatches(s)),
+    [allStreamPool, scopeMatches],
+  );
+
+  // Auto-heal stale persisted scope on entering the stream view: if an old
+  // persisted project/worktree filter hides every session, reset to "all
+  // projects" once so switching to 动态 immediately shows content.
+  const didAutoHealScopeRef = useRef(false);
+  useEffect(() => {
+    if (didAutoHealScopeRef.current) return;
+    if (allStreamPool.length === 0) return;
+    didAutoHealScopeRef.current = true;
+    if (scope != null && scopedSessions.length === 0 && scopedProjectId == null) {
+      setScope(null);
+    }
+  }, [scope, allStreamPool.length, scopedSessions.length, scopedProjectId, setScope]);
 
   const sortWithinProject = useCallback(
     (list: Session[]): Session[] =>
@@ -577,61 +603,12 @@ function StreamSidebarBase() {
     [openOrderById],
   );
 
-  const pinnedList = useMemo(
-    () =>
-      openTabSessions
-        .filter((s) => s.pinnedAt != null)
-        .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0)),
-    [openTabSessions],
+  // ── Live duration ticker: only ticks while a turn or orchestration is actively
+  //  running (background services alone stay calm and don't spin a timer).
+  const anyBackground = useBackgroundActiveTick(scopedSessions, runningBySession);
+  const anyRunning = scopedSessions.some(
+    (s) => runningBySession[s.id] || orchRunningAt[s.id] != null,
   );
-  const liveSessions = useMemo(
-    () =>
-      openTabSessions
-        .filter((s) => s.pinnedAt == null)
-        .sort((a, b) => {
-          if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
-          return (openOrderById.get(a.id) ?? 0) - (openOrderById.get(b.id) ?? 0);
-        }),
-    [openTabSessions, openOrderById],
-  );
-
-  // Project sections for "全部项目" / group scopes: clusters open sessions by
-  // owning project and orders projects by most recent activity (`updatedAt` desc)
-  // so multi-project streams never interleave across projects.
-  const projectSections = useMemo(() => {
-    if (!isGroupedByProject) return [];
-    const buckets = new Map<string, { projectId: string; sessions: Session[]; maxUpdatedAt: number; firstIdx: number }>();
-    openTabSessions.forEach((s, idx) => {
-      let bucket = buckets.get(s.projectId);
-      if (!bucket) {
-        bucket = { projectId: s.projectId, sessions: [], maxUpdatedAt: s.updatedAt, firstIdx: idx };
-        buckets.set(s.projectId, bucket);
-      }
-      bucket.sessions.push(s);
-      if (s.updatedAt > bucket.maxUpdatedAt) bucket.maxUpdatedAt = s.updatedAt;
-    });
-    return Array.from(buckets.values())
-      .map((b) => ({
-        projectId: b.projectId,
-        project: projectById.get(b.projectId) ?? null,
-        sessions: sortWithinProject(b.sessions),
-        maxUpdatedAt: b.maxUpdatedAt,
-        firstIdx: b.firstIdx,
-      }))
-      .sort((a, b) => {
-        if (a.maxUpdatedAt !== b.maxUpdatedAt) return b.maxUpdatedAt - a.maxUpdatedAt;
-        return a.firstIdx - b.firstIdx;
-      });
-  }, [isGroupedByProject, openTabSessions, projectById, sortWithinProject]);
-
-  // ── Live duration ticker: only ticks while something is running (turn,
-  //  orchestration, OR background work — the background status row carries a
-  //  duration too).
-  const anyBackground = useBackgroundActiveTick(openTabSessions, runningBySession);
-  const anyRunning =
-    liveSessions.some((s) => runningBySession[s.id] || orchRunningAt[s.id] != null) ||
-    pinnedList.some((s) => runningBySession[s.id] || orchRunningAt[s.id] != null) ||
-    anyBackground.size > 0;
   const [nowTick, setNowTick] = useState(() => Date.now());
   useEffect(() => {
     if (!anyRunning) return;
@@ -639,26 +616,115 @@ function StreamSidebarBase() {
     return () => clearInterval(id);
   }, [anyRunning]);
 
-  // Background-activity anchors (stable across renders: derived from string
-  // signatures, recomputed only when a roster actually flips).
-  const backgroundActiveAt = useMemo(() => {
-    const out: Record<string, number> = {};
-    if (anyBackground.size === 0) return out;
-    for (const s of openTabSessions) {
-      if (anyBackground.has(s.id)) out[s.id] = s.updatedAt;
-    }
-    return out;
-  }, [anyBackground, openTabSessions]);
+  const statusSignals: StreamStatusSignals = useMemo(
+    () => ({
+      runningBySession,
+      runningTurnStartedAt,
+      orchRunningAt,
+      backgroundActive: anyBackground,
+      pendingQuestionBySession,
+      turnErrorBySession,
+      unreadBySession,
+    }),
+    [
+      runningBySession,
+      runningTurnStartedAt,
+      orchRunningAt,
+      anyBackground,
+      pendingQuestionBySession,
+      turnErrorBySession,
+      unreadBySession,
+    ],
+  );
 
-  const statusSignals: StreamStatusSignals = {
-    runningBySession,
-    runningTurnStartedAt,
-    orchRunningAt,
-    backgroundActiveAt,
-    pendingQuestionBySession,
-    turnErrorBySession,
-    unreadBySession,
-  };
+  // Group sessions by project and split each project into "进行中" and
+  // "已完成（历史会话）". Projects with active in-progress work sort above
+  // history-only projects, then by most recent activity (`updatedAt` desc).
+  const projectSections = useMemo(() => {
+    const buckets = new Map<
+      string,
+      {
+        projectId: string;
+        inProgress: Session[];
+        completed: Session[];
+        maxInProgressAt: number;
+        maxUpdatedAt: number;
+        firstIdx: number;
+      }
+    >();
+    scopedSessions.forEach((s, idx) => {
+      let bucket = buckets.get(s.projectId);
+      if (!bucket) {
+        bucket = {
+          projectId: s.projectId,
+          inProgress: [],
+          completed: [],
+          maxInProgressAt: 0,
+          maxUpdatedAt: s.updatedAt,
+          firstIdx: idx,
+        };
+        buckets.set(s.projectId, bucket);
+      }
+      const st = statusOf(s, statusSignals);
+      if (isInProgressSession(s, st, openSessionSet)) {
+        bucket.inProgress.push(s);
+        if (s.updatedAt > bucket.maxInProgressAt) bucket.maxInProgressAt = s.updatedAt;
+      } else {
+        bucket.completed.push(s);
+      }
+      if (s.updatedAt > bucket.maxUpdatedAt) bucket.maxUpdatedAt = s.updatedAt;
+    });
+    if (scopedProjectId && !buckets.has(scopedProjectId) && projectById.get(scopedProjectId)) {
+      buckets.set(scopedProjectId, {
+        projectId: scopedProjectId,
+        inProgress: [],
+        completed: [],
+        maxInProgressAt: 0,
+        maxUpdatedAt: 0,
+        firstIdx: 0,
+      });
+    }
+    return Array.from(buckets.values())
+      .map((b) => ({
+        projectId: b.projectId,
+        project: projectById.get(b.projectId) ?? null,
+        inProgress: sortWithinProject(b.inProgress),
+        completed: sortWithinProject(b.completed),
+        maxInProgressAt: b.maxInProgressAt,
+        maxUpdatedAt: b.maxUpdatedAt,
+        firstIdx: b.firstIdx,
+      }))
+      .sort((a, b) => {
+        const aHasLive = a.inProgress.length > 0;
+        const bHasLive = b.inProgress.length > 0;
+        if (aHasLive !== bHasLive) return aHasLive ? -1 : 1;
+        if (aHasLive && bHasLive && a.maxInProgressAt !== b.maxInProgressAt) {
+          return b.maxInProgressAt - a.maxInProgressAt;
+        }
+        if (a.maxUpdatedAt !== b.maxUpdatedAt) return b.maxUpdatedAt - a.maxUpdatedAt;
+        return a.firstIdx - b.firstIdx;
+      });
+  }, [scopedSessions, scopedProjectId, projectById, statusSignals, openSessionSet, sortWithinProject]);
+
+  // Scheme A: active focus cards (inProgress > 0) sit on top with a collapsed
+  // footer history drawer; dormant projects (inProgress === 0) collapse into
+  // compact 1-line rows below so old history never swamps the activity view.
+  const activeSections = useMemo(
+    () => projectSections.filter((s) => s.inProgress.length > 0),
+    [projectSections],
+  );
+  const dormantSections = useMemo(
+    () => projectSections.filter((s) => s.inProgress.length === 0),
+    [projectSections],
+  );
+  const [historyDrawerOpenById, setHistoryDrawerOpenById] = useState<Record<string, boolean>>({});
+  const toggleHistoryDrawer = useCallback((projectId: string) => {
+    setHistoryDrawerOpenById((prev) => ({ ...prev, [projectId]: !prev[projectId] }));
+  }, []);
+  const [dormantExpandedById, setDormantExpandedById] = useState<Record<string, boolean>>({});
+  const toggleDormantExpanded = useCallback((projectId: string) => {
+    setDormantExpandedById((prev) => ({ ...prev, [projectId]: !prev[projectId] }));
+  }, []);
 
   // ── Archive shelf content: archived projects + archived sessions
   // (flattened across projects, newest first), matching the tree's bin.
@@ -737,7 +803,7 @@ function StreamSidebarBase() {
       if (tryScroll()) return;
       const st = useSessionStore.getState();
       const activeSess = sessionById.get(id);
-      if (isGroupedByProject && activeSess && st.streamCollapsedProjects[activeSess.projectId]) {
+      if (activeSess && st.streamCollapsedProjects[activeSess.projectId]) {
         setStreamProjectCollapsed(activeSess.projectId, false);
         await new Promise((r) => requestAnimationFrame(() => r(null)));
         await new Promise((r) => requestAnimationFrame(() => r(null)));
@@ -757,7 +823,7 @@ function StreamSidebarBase() {
         if (tryScroll()) break;
       }
     })();
-  }, [isGroupedByProject, sessionById, setStreamProjectCollapsed, setArchivedViewOpen]);
+  }, [sessionById, setStreamProjectCollapsed, setArchivedViewOpen]);
 
   const prevActiveSessionIdRef = useRef<string | null>(activeSessionId);
   useEffect(() => {
@@ -766,14 +832,14 @@ function StreamSidebarBase() {
     if (!activeSessionId) return;
     // Expand a collapsed project section only when the active session switches
     // to a session inside it — manual collapse of the current project stays folded.
-    if (prev !== activeSessionId && isGroupedByProject) {
+    if (prev !== activeSessionId) {
       const activeSess = sessionById.get(activeSessionId);
       if (activeSess && useSessionStore.getState().streamCollapsedProjects[activeSess.projectId]) {
         setStreamProjectCollapsed(activeSess.projectId, false);
       }
     }
     locateActiveSession();
-  }, [activeSessionId, isGroupedByProject, sessionById, setStreamProjectCollapsed, locateActiveSession]);
+  }, [activeSessionId, sessionById, setStreamProjectCollapsed, locateActiveSession]);
 
   // Close a session from the stream view (drops from openTabs or its split
   // grid without archiving/deleting the session itself).
@@ -792,8 +858,7 @@ function StreamSidebarBase() {
     }
   }, []);
 
-  // ── Shared card renderer (project-grouped sections + single-project flat list).
-  const showCardProjectIdentity = !!scope?.startsWith("wt:");
+  // ── Shared card renderer inside project sections.
   const renderCard = useCallback(
     (s: Session, opts: { pinned: boolean }) => {
       const proj = projectById.get(s.projectId);
@@ -806,7 +871,8 @@ function StreamSidebarBase() {
           session={s}
           projectName={proj?.name ?? "?"}
           projectColor={proj ? projectDisplayColor(proj, projectColors) : "#71717a"}
-          showProjectIdentity={showCardProjectIdentity}
+          showProjectIdentity={false}
+          canCloseTab={openSessionSet.has(s.id)}
           status={status}
           now={nowTick}
           active={s.id === activeSessionId}
@@ -837,7 +903,7 @@ function StreamSidebarBase() {
     // statusSignals fields are read inside; they're all store slices this
     // component subscribes to already, so the callback refreshes with them.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectById, projectColors, showCardProjectIdentity, nowTick, activeSessionId, runningBySession, runningTurnStartedAt,
+    [projectById, projectColors, openSessionSet, nowTick, activeSessionId, runningBySession, runningTurnStartedAt,
       orchRunningAt, pendingQuestionBySession, turnErrorBySession, unreadBySession, worktreeOf,
       localBranchOf, openSession, startSession, setSessionPinned, archiveSession, deleteSession, closeSessionFromStream, registerNode],
   );
@@ -1008,13 +1074,13 @@ function StreamSidebarBase() {
         </div>
       </div>
 
-      {/* Open tabs only — grouped by project under "全部项目" / group scopes,
-          or flat pinned ─ hairline ─ live when scoped to a single project/worktree. */}
+      {/* Scheme A: active focus cards on top (with collapsible footer history
+          drawer) + dormant projects collapsed to compact single rows below. */}
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {openTabSessions.length === 0 ? (
+        {projectSections.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-content-subtle [font-size:var(--rp-fs-sm)]">
             <span>
-              {scope != null && allOpenTabSessions.length > 0
+              {scope != null && allStreamPool.length > 0
                 ? t("layout.stream.emptyInScope")
                 : t("layout.stream.empty")}
             </span>
@@ -1028,118 +1094,266 @@ function StreamSidebarBase() {
                 {t("layout.newSessionHere")}
               </button>
             )}
-            {scope != null && allOpenTabSessions.length > 0 && (
+            {scope != null && allStreamPool.length > 0 && (
               <button
                 type="button"
                 onClick={() => setScope(null)}
                 className="rounded-md bg-surface-muted px-2.5 py-1 text-xs font-medium text-accent transition-colors hover:bg-surface-hover"
               >
-                {t("layout.stream.showAllOpen", { n: allOpenTabSessions.length })}
+                {t("layout.stream.showAllOpen", { n: allStreamPool.length })}
               </button>
             )}
           </div>
-        ) : isGroupedByProject ? (
-          <div className="space-y-2">
-            {projectSections.map(({ projectId, project, sessions: groupSessions }) => {
-              const collapsed = !!streamCollapsedProjects[projectId];
-              const projectName = project?.name ?? "?";
-              const projectColor = project ? projectDisplayColor(project, projectColors) : "#71717a";
-              // Surface highest-priority attention dot when the project section is collapsed.
-              let collapsedDot: { cls: string; title: string } | null = null;
-              if (collapsed) {
-                let rank = 0;
-                for (const s of groupSessions) {
-                  const st = statusOf(s, statusSignals);
-                  if (st.kind === "input" && rank < 5) {
-                    rank = 5;
-                    collapsedDot = { cls: "bg-[#d97706] dark:bg-[#f59e0b]", title: t("layout.stream.statusInput") };
-                  } else if (st.kind === "failed" && rank < 4) {
-                    rank = 4;
-                    collapsedDot = { cls: "bg-danger", title: t("layout.stream.statusFailed") };
-                  } else if (st.kind === "working" && rank < 3) {
-                    rank = 3;
-                    collapsedDot = {
-                      cls: "apple-live-dot bg-[#0369a1] dark:bg-[#38bdf8]",
-                      title: t("layout.stream.statusWorking", { dur: "" }).trim(),
-                    };
-                  } else if (st.kind === "background" && rank < 2) {
-                    rank = 2;
-                    collapsedDot = {
-                      cls: "apple-live-dot bg-warning",
-                      title: t("layout.stream.statusBackground", { dur: "" }).trim(),
-                    };
-                  } else if (st.kind === "done" && rank < 1) {
-                    rank = 1;
-                    collapsedDot = { cls: "bg-accent", title: t("layout.stream.statusDone") };
-                  }
-                }
-              }
-              return (
-                <section
-                  key={projectId}
-                  className="min-w-0 overflow-hidden rounded-xl border border-edge/75 bg-surface-card/65 shadow-[0_1px_2px_rgb(var(--content)/0.04)]"
-                >
-                  <div
-                    className={cn(
-                      "group flex items-center gap-1.5 bg-surface-card-header/90 px-2 py-1.5 text-xs transition-colors hover:bg-surface-hover/55",
-                      !collapsed && "border-b border-edge/55",
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => toggleStreamProjectCollapsed(projectId)}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                      title={collapsed ? t("layout.expand") : t("layout.collapse")}
-                      aria-expanded={!collapsed}
-                    >
-                      <IconChevronRight
-                        size={11}
-                        className={cn("shrink-0 text-content-subtle transition-transform", !collapsed && "rotate-90")}
-                      />
-                      <ProjectAvatar name={projectName} color={projectColor} />
-                      <span className="min-w-0 flex-1 truncate font-semibold text-content">{projectName}</span>
-                    </button>
-                    {collapsedDot && (
-                      <span
-                        className={cn("h-1.5 w-1.5 shrink-0 rounded-full group-hover:hidden", collapsedDot.cls)}
-                        title={collapsedDot.title}
-                      />
-                    )}
-                    <span className="shrink-0 rounded-full border border-edge/60 bg-surface/90 px-1.5 py-[1px] text-[10px] font-medium leading-tight tabular-nums text-content-subtle group-hover:hidden">
-                      {groupSessions.length}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void startSession(projectId);
-                      }}
-                      className="hidden h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-colors group-hover:flex hover:bg-surface-hover hover:text-accent"
-                      title={t("layout.newSessionHere")}
-                      aria-label={t("layout.newSessionHere")}
-                    >
-                      <IconPlus size={12} />
-                    </button>
-                  </div>
-                  {!collapsed && (
-                    <ul className="space-y-0.5 p-1">
-                      {groupSessions.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
-                    </ul>
-                  )}
-                </section>
-              );
-            })}
-          </div>
         ) : (
-          <ul className="space-y-0.5">
-            {pinnedList.map((s) => renderCard(s, { pinned: true }))}
-            {pinnedList.length > 0 && liveSessions.length > 0 && (
-              <div className="mx-2.5 my-1.5 h-px bg-edge/60" aria-hidden />
-            )}
-            {liveSessions.map((s) => renderCard(s, { pinned: false }))}
-          </ul>
-        )}
+          <div className="space-y-2.5">
+            {activeSections.length > 0 ? (
+              <div className="space-y-2">
+                {activeSections.map(({ projectId, project, inProgress, completed }) => {
+                  const collapsed = !!streamCollapsedProjects[projectId];
+                  const projectName = project?.name ?? "?";
+                  const projectColor = project ? projectDisplayColor(project, projectColors) : "#71717a";
+                  const hasMoreHistory = !!sessionsHasMoreByProject[projectId];
+                  const hasHistory = completed.length > 0 || hasMoreHistory;
+                  const histOpen = !!historyDrawerOpenById[projectId];
+                  const historyCountLabel = `${completed.length}${hasMoreHistory ? "+" : ""}`;
 
+                  // Surface highest-priority attention dot when the project section is collapsed.
+                  let collapsedDot: { cls: string; title: string } | null = null;
+                  if (collapsed) {
+                    let rank = 0;
+                    for (const s of inProgress) {
+                      const st = statusOf(s, statusSignals);
+                      if (st.kind === "input" && rank < 5) {
+                        rank = 5;
+                        collapsedDot = { cls: "bg-[#d97706] dark:bg-[#f59e0b]", title: t("layout.stream.statusInput") };
+                      } else if (st.kind === "failed" && rank < 4) {
+                        rank = 4;
+                        collapsedDot = { cls: "bg-danger", title: t("layout.stream.statusFailed") };
+                      } else if (st.kind === "working" && rank < 3) {
+                        rank = 3;
+                        collapsedDot = {
+                          cls: "apple-live-dot bg-[#0369a1] dark:bg-[#38bdf8]",
+                          title: t("layout.stream.statusWorking", { dur: "" }).trim(),
+                        };
+                      } else if (st.kind === "background" && rank < 2) {
+                        rank = 2;
+                        collapsedDot = {
+                          cls: "bg-warning/80",
+                          title: t("layout.stream.statusBackground"),
+                        };
+                      } else if (st.kind === "done" && rank < 1) {
+                        rank = 1;
+                        collapsedDot = { cls: "bg-accent", title: t("layout.stream.statusDone") };
+                      }
+                    }
+                  }
+
+                  return (
+                    <section
+                      key={projectId}
+                      className="min-w-0 overflow-hidden rounded-xl border border-edge/80 bg-surface-card/70 shadow-[0_1px_2px_rgb(var(--content)/0.04)]"
+                    >
+                      <div
+                        className={cn(
+                          "group flex items-center gap-1.5 bg-surface-card-header/90 px-2 py-1.5 text-xs transition-colors hover:bg-surface-hover/55",
+                          !collapsed && "border-b border-edge/55",
+                        )}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleStreamProjectCollapsed(projectId)}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                          title={collapsed ? t("layout.expand") : t("layout.collapse")}
+                          aria-expanded={!collapsed}
+                        >
+                          <IconChevronRight
+                            size={11}
+                            className={cn("shrink-0 text-content-subtle transition-transform", !collapsed && "rotate-90")}
+                          />
+                          <ProjectAvatar name={projectName} color={projectColor} />
+                          <span className="min-w-0 flex-1 truncate font-semibold text-content">{projectName}</span>
+                        </button>
+
+                        {collapsedDot && (
+                          <span
+                            className={cn("h-1.5 w-1.5 shrink-0 rounded-full", collapsedDot.cls)}
+                            title={collapsedDot.title}
+                          />
+                        )}
+
+                        <span className="shrink-0 rounded-full bg-accent/12 px-1.5 py-[1px] text-[10px] font-semibold leading-tight tabular-nums text-accent">
+                          {t("layout.stream.inProgressBadge", { n: inProgress.length })}
+                        </span>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (collapsed) setStreamProjectCollapsed(projectId, false);
+                            void startSession(projectId);
+                          }}
+                          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle opacity-65 transition-opacity hover:bg-surface-hover hover:text-accent group-hover:opacity-100"
+                          title={t("layout.newSessionHere")}
+                          aria-label={t("layout.newSessionHere")}
+                        >
+                          <IconPlus size={12} />
+                        </button>
+                      </div>
+
+                      {!collapsed && (
+                        <>
+                          <ul className="space-y-0.5 p-1">
+                            {inProgress.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
+                          </ul>
+
+                          {hasHistory && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => toggleHistoryDrawer(projectId)}
+                                aria-expanded={histOpen}
+                                className="flex w-full items-center gap-1.5 border-t border-dashed border-edge/75 px-2.5 py-1.5 text-[11px] text-content-subtle transition-colors hover:bg-surface-hover/55 hover:text-content"
+                              >
+                                <IconClock size={11} className="shrink-0 opacity-80" />
+                                <span>{t("layout.stream.historyDrawer", { n: historyCountLabel })}</span>
+                                <span className="ml-auto inline-flex items-center gap-0.5 text-[10.5px]">
+                                  {histOpen ? t("layout.collapse") : t("layout.expand")}
+                                  <IconChevronDown
+                                    size={11}
+                                    className={cn("transition-transform", histOpen && "rotate-180")}
+                                  />
+                                </span>
+                              </button>
+
+                              {histOpen && (
+                                <div className="bg-surface-card-well/65 px-1 pb-1.5 pt-1">
+                                  <ul className="space-y-0.5">
+                                    {completed.map((s) => (
+                                      <HistorySessionRow
+                                        key={s.id}
+                                        session={s}
+                                        onSelect={() => void openSession(s.id)}
+                                        onContext={(x, y) => setCtxMenu({ session: s, x, y })}
+                                      />
+                                    ))}
+                                  </ul>
+                                  {hasMoreHistory && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void loadMoreSessions(projectId)}
+                                      className="mt-0.5 w-full rounded-md py-1 text-center text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-accent"
+                                    >
+                                      {t("layout.loadMore")}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-edge/75 px-3 py-4 text-center text-xs text-content-subtle">
+                {t("layout.stream.emptyInProgress")}
+              </div>
+            )}
+
+            {dormantSections.length > 0 && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between px-1 text-[10.5px] font-medium text-content-subtle">
+                  <span>{t("layout.stream.otherProjects")}</span>
+                  <span className="tabular-nums">{dormantSections.length}</span>
+                </div>
+                <div className="divide-y divide-edge/55 overflow-hidden rounded-xl border border-edge/70 bg-surface/90">
+                  {dormantSections.map(({ projectId, project, completed }) => {
+                    const projectName = project?.name ?? "?";
+                    const projectColor = project ? projectDisplayColor(project, projectColors) : "#71717a";
+                    const hasMoreHistory = !!sessionsHasMoreByProject[projectId];
+                    const historyCountLabel = `${completed.length}${hasMoreHistory ? "+" : ""}`;
+                    const expanded =
+                      dormantExpandedById[projectId] ?? (scopedProjectId === projectId);
+
+                    return (
+                      <div key={projectId} className="min-w-0">
+                        <div className="group flex items-center gap-1.5 px-2 py-1.5 text-xs transition-colors hover:bg-surface-card">
+                          <button
+                            type="button"
+                            onClick={() => toggleDormantExpanded(projectId)}
+                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                            aria-expanded={expanded}
+                            title={expanded ? t("layout.collapse") : t("layout.expand")}
+                          >
+                            <IconChevronRight
+                              size={11}
+                              className={cn("shrink-0 text-content-subtle transition-transform", expanded && "rotate-90")}
+                            />
+                            <ProjectAvatar name={projectName} color={projectColor} />
+                            <span className="min-w-0 flex-1 truncate font-medium text-content-muted group-hover:text-content">
+                              {projectName}
+                            </span>
+                            {completed.length > 0 && (
+                              <span className="shrink-0 text-[10.5px] tabular-nums text-content-subtle">
+                                {t("layout.stream.historyCountShort", { n: historyCountLabel })}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void startSession(projectId);
+                            }}
+                            className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle opacity-60 transition-opacity hover:bg-surface-hover hover:text-accent group-hover:opacity-100"
+                            title={t("layout.newSessionHere")}
+                            aria-label={t("layout.newSessionHere")}
+                          >
+                            <IconPlus size={12} />
+                          </button>
+                        </div>
+
+                        {expanded && (
+                          <div className="border-t border-edge/45 bg-surface-card-well/65 px-1 pb-1.5 pt-1">
+                            {completed.length === 0 ? (
+                              <div className="py-2 text-center text-[11px] text-content-subtle">
+                                {t("layout.stream.emptyCompleted")}
+                              </div>
+                            ) : (
+                              <>
+                                <ul className="space-y-0.5">
+                                  {completed.map((s) => (
+                                    <HistorySessionRow
+                                      key={s.id}
+                                      session={s}
+                                      onSelect={() => void openSession(s.id)}
+                                      onContext={(x, y) => setCtxMenu({ session: s, x, y })}
+                                    />
+                                  ))}
+                                </ul>
+                                {hasMoreHistory && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void loadMoreSessions(projectId)}
+                                    className="mt-0.5 w-full rounded-md py-1 text-center text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-accent"
+                                  >
+                                    {t("layout.loadMore")}
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Footer — same dock as the tree view. */}
@@ -1305,7 +1519,7 @@ export const StreamSidebar = memo(StreamSidebarBase);
 /* ── One rich card (3 lines: project identity+status / title / branch+provider) ── */
 
 function StreamCard({
-  session, projectName, projectColor, showProjectIdentity = true, status, now, active, pinned,
+  session, projectName, projectColor, showProjectIdentity = true, canCloseTab = true, status, now, active, pinned,
   worktreeBranch, worktreeUnmerged, localBranch, onSelect, onNewSession, onTogglePin, onArchive, onDelete,
   onCloseTab, onContext, registerNode,
 }: {
@@ -1315,6 +1529,7 @@ function StreamCard({
   /** False when the enclosing project section header (or single-project scope)
    *  already displays the project identity — collapses the card to 2 lines. */
   showProjectIdentity?: boolean;
+  canCloseTab?: boolean;
   status: StreamStatus;
   /** Ticker snapshot for the running duration; only advances while running. */
   now: number;
@@ -1380,9 +1595,9 @@ function StreamCard({
     }
     if (status.kind === "background") {
       return (
-        <span className="flex items-center gap-1 font-semibold text-warning">
-          <span className="apple-live-dot bg-warning" />
-          {t("layout.stream.statusBackground", { dur: formatRunningDuration(now - status.startedAt) })}
+        <span className="flex items-center gap-1 font-medium text-warning">
+          <span className="h-1.5 w-1.5 rounded-full bg-warning/80" />
+          {t("layout.stream.statusBackground")}
         </span>
       );
     }
@@ -1498,25 +1713,25 @@ function StreamCard({
     )
   ) : null;
 
-  // Dedicated top-right close button: always isolated from secondary/destructive
-  // actions on row 2 so closing frequent tabs is one clean click with zero
-  // risk of misclicking Delete. Softly visible on the active card, full on hover.
-  const closeButton = pendingConfirm === null && (hovered || active) && (
+  // Dedicated top-right finish button: completes & moves the session from
+  // "进行中" into the project's history drawer (closes tab without deleting).
+  const closeButton = canCloseTab && pendingConfirm === null && (hovered || active) && (
     <button
       type="button"
       onClick={(e) => {
         e.stopPropagation();
         onCloseTab();
       }}
-      title={t("layout.closeTab")}
-      aria-label={t("layout.closeTab")}
+      title={t("layout.stream.finishSession")}
+      aria-label={t("layout.stream.finishSession")}
       className={cn(
-        "flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle transition-colors",
-        "hover:bg-black/10 hover:text-content dark:hover:bg-white/15",
-        !hovered && active && "opacity-55",
+        "inline-flex h-[18px] shrink-0 items-center gap-0.5 rounded px-1 text-[10.5px] font-medium text-content-subtle transition-colors",
+        "hover:bg-success/12 hover:text-success",
+        !hovered && active && "opacity-60",
       )}
     >
-      <IconX size={12} />
+      <IconCheck size={11} />
+      <span>{t("layout.stream.finishShort")}</span>
     </button>
   );
 
@@ -1626,6 +1841,49 @@ function StreamCard({
           </span>
         </div>
       )}
+    </li>
+  );
+}
+
+/** Compact single-line history row inside Scheme A's collapsed project drawer. */
+function HistorySessionRow({
+  session,
+  onSelect,
+  onContext,
+}: {
+  session: Session;
+  onSelect: () => void;
+  onContext: (x: number, y: number) => void;
+}) {
+  const { t } = useI18n();
+  const { Icon: ProviderIcon, color: providerColor, label: providerLabel, dot: providerDot } =
+    getProviderIcon(session.providerId);
+
+  return (
+    <li
+      draggable
+      onDragStart={(e) => beginSessionDrag(e, session, providerDot)}
+      onClick={onSelect}
+      onMouseEnter={() => {
+        void useSessionStore.getState().prefetchSessionMessages(session.id);
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onContext(e.clientX, e.clientY);
+      }}
+      title={`${session.title}\n${formatFullTime(session.updatedAt)}`}
+      className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] text-content-muted transition-colors hover:bg-surface-hover/80 hover:text-content"
+    >
+      <span className="flex shrink-0 items-center" title={providerLabel || undefined}>
+        <ProviderIcon size={11} className={cn("shrink-0", providerColor)} />
+      </span>
+      {session.pinnedAt != null && (
+        <IconPinnedFilled size={9} className="shrink-0 text-accent/70" aria-label={t("layout.pinned")} />
+      )}
+      <span className="min-w-0 flex-1 truncate">{session.title}</span>
+      <span className="shrink-0 text-[10px] tabular-nums text-content-subtle">
+        {formatRelativeTime(session.updatedAt)}
+      </span>
     </li>
   );
 }

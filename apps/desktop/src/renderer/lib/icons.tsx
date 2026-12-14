@@ -271,6 +271,32 @@ export {
   IconTarget,
   // "None / not supported" state (e.g. "no model selected" dropdown items)
   IconCircleOff,
+  // Markdown WYSIWYG editor formatting & structure icons
+  IconBold,
+  IconItalic,
+  IconStrikethrough,
+  IconHighlight,
+  IconH1,
+  IconH2,
+  IconH3,
+  IconListNumbers,
+  IconBlockquote,
+  IconTable,
+  IconSeparatorHorizontal,
+  IconMathFunction,
+  IconSitemap,
+  IconArrowForwardUp,
+  IconRowInsertBottom,
+  IconRowInsertTop,
+  IconColumnInsertLeft,
+  IconColumnInsertRight,
+  IconRowRemove,
+  IconColumnRemove,
+  IconTableOff,
+  IconPilcrow,
+  IconCodeDots,
+  IconSourceCode,
+  IconBook2,
 } from "@tabler/icons-react";
 
 /* ───────── Shorthand aliases (commonly used) ───────── */

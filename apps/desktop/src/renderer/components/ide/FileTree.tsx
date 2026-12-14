@@ -90,17 +90,27 @@ const NewInParentContext = createContext<StartNewInParent | null>(null);
  *  falls back to server-side rejection. */
 const SiblingNamesContext = createContext<Set<string> | null>(null);
 
-/** Tree-scoped clipboard for the file "复制/粘贴" pair. The FileTree root owns
- *  the copied path; file rows call `copyFile` from their right-click menu,
- *  while file rows, directory rows and the blank-area menu read `copiedFile`
- *  to surface a 粘贴 item (hidden when nothing is stashed). Scoped to one tree
- *  instance, so the clipboard never leaks across projects. Null when rendered
- *  outside a FileTree — the copy item is then hidden and paste never applies. */
+/** Shared clipboard for the file "复制/粘贴" pair. Backed by the session
+ *  store (`ideCopiedFile`) so copied files survive tree refreshes and project
+ *  switches, AND synced with the OS clipboard (`clipboard:writeFile` /
+ *  `clipboard:hasFiles` / `file:pasteFromClipboard`) so users can paste files
+ *  into Explorer/Finder/external apps/ChatComposer, or paste external files
+ *  into the file tree. Null when rendered outside a FileTree. */
 interface FileClipboardValue {
   copiedFile: string | null;
+  canPaste: boolean;
   copyFile: (path: string) => void;
+  pasteInto: (destDir: string) => Promise<boolean>;
+  refreshOsHasFiles: () => void;
 }
 const FileClipboardContext = createContext<FileClipboardValue | null>(null);
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
 
 /* ───────────────────────── context menu ───────────────────────── */
 
@@ -568,25 +578,79 @@ export function FileTree({ projectPath }: { projectPath: string }) {
     [bumpReload, creating, openFileInIde],
   );
 
-  // Tree-scoped clipboard for the 复制/粘贴 pair (see FileClipboardContext).
-  const [copiedFile, setCopiedFile] = useState<string | null>(null);
-  const fileClipboard = useMemo(
-    () => ({ copiedFile, copyFile: setCopiedFile }),
-    [copiedFile],
+  // Shared clipboard for the 复制/粘贴 pair (see FileClipboardContext).
+  const copiedFile = useSessionStore((s) => s.ideCopiedFile);
+  const setIdeCopiedFile = useSessionStore((s) => s.setIdeCopiedFile);
+  const [osHasFiles, setOsHasFiles] = useState(false);
+  const refreshOsHasFiles = useCallback(() => {
+    void api.clipboardFile
+      .hasFiles()
+      .then(({ hasFiles }) => setOsHasFiles(hasFiles))
+      .catch(() => setOsHasFiles(false));
+  }, []);
+  useEffect(() => {
+    refreshOsHasFiles();
+    window.addEventListener("focus", refreshOsHasFiles);
+    return () => window.removeEventListener("focus", refreshOsHasFiles);
+  }, [refreshOsHasFiles]);
+  const copyFile = useCallback(
+    (filePath: string) => {
+      setIdeCopiedFile(filePath);
+      void api.clipboardFile.writeFile({ filePath }).then((res) => {
+        if (res.ok) {
+          setOsHasFiles(true);
+        } else {
+          console.warn("clipboardFile.writeFile failed:", res.error);
+        }
+      }).catch((err) => {
+        console.warn("clipboardFile.writeFile failed:", err);
+      });
+    },
+    [setIdeCopiedFile],
+  );
+  const pasteInto = useCallback(
+    async (destDir: string): Promise<boolean> => {
+      const suffix = t("ide.tree.copyNameSuffix");
+      const { hasFiles } = await api.clipboardFile
+        .hasFiles()
+        .catch(() => ({ hasFiles: false }));
+      if (hasFiles) {
+        const res = await api.file.pasteFromClipboard({ destDir, suffix });
+        if (res.ok) {
+          bumpReload();
+          return true;
+        }
+        return false;
+      }
+      if (!copiedFile) return false;
+      const result = await api.file.copy({
+        srcPath: copiedFile,
+        destDir,
+        suffix,
+      });
+      if (!result.ok) return false;
+      bumpReload();
+      return true;
+    },
+    [copiedFile, bumpReload, t],
+  );
+  const fileClipboard = useMemo<FileClipboardValue>(
+    () => ({
+      copiedFile,
+      canPaste: Boolean(copiedFile) || osHasFiles,
+      copyFile,
+      pasteInto,
+      refreshOsHasFiles,
+    }),
+    [copiedFile, osHasFiles, copyFile, pasteInto, refreshOsHasFiles],
   );
   const { reportPasteFailed, toast: pasteFailedToast } = usePasteFailure();
-  // Paste the stashed file into the project root. Name clashes are resolved
-  // main-side ("name 副本.ext", never overwrites); failure pins a danger toast.
+  // Paste into the project root. Name clashes are resolved main-side
+  // ("name 副本.ext", never overwrites); failure pins a danger toast.
   const handlePasteRoot = useCallback(async () => {
-    if (!copiedFile) return;
-    const result = await api.file.copy({
-      srcPath: copiedFile,
-      destDir: projectPath,
-      suffix: t("ide.tree.copyNameSuffix"),
-    });
-    if (result.ok) bumpReload();
-    else reportPasteFailed();
-  }, [copiedFile, projectPath, bumpReload, reportPasteFailed, t]);
+    const ok = await pasteInto(projectPath);
+    if (!ok) reportPasteFailed();
+  }, [pasteInto, projectPath, reportPasteFailed]);
 
   // Registry of mounted file-node buttons, used by the reveal effect below.
   // useRef (not state) so register/unregister never triggers a re-render; the
@@ -715,7 +779,17 @@ export function FileTree({ projectPath }: { projectPath: string }) {
   // project can still create its first entry via right-click. The body is
   // `relative` so the paste-failure toast can pin to its top-right.
   const treeBody = (
-    <div className="relative min-h-full py-1 [font-size:var(--right-panel-font-size)]">
+    <div
+      className="relative min-h-full py-1 [font-size:var(--right-panel-font-size)]"
+      onKeyDown={(e) => {
+        if (isEditableTarget(e.target)) return;
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "v") {
+          if (!fileClipboard.canPaste) return;
+          e.preventDefault();
+          void handlePasteRoot();
+        }
+      }}
+    >
       {pasteFailedToast}
       {creating && (
         <InlineNewEntryRow
@@ -749,7 +823,11 @@ export function FileTree({ projectPath }: { projectPath: string }) {
               container IS the project root forwards "新建" here, opening the
               root-level inline row. Deeper DirNodes override this provider. */}
           <NewInParentContext.Provider value={startCreating}>
-            <ContextMenu.Root>
+            <ContextMenu.Root
+              onOpenChange={(open) => {
+                if (open) refreshOsHasFiles();
+              }}
+            >
               <ContextMenu.Trigger
                 render={<div className="min-h-full" />}
               >
@@ -759,7 +837,7 @@ export function FileTree({ projectPath }: { projectPath: string }) {
                 <ContextMenu.Positioner>
                   <ContextMenu.Popup className={MENU_POPUP_CLASS}>
                     <NewEntryMenuItems onStart={startCreating} />
-                    {copiedFile && (
+                    {fileClipboard.canPaste && (
                       <>
                         <MenuSeparator />
                         <MenuItem
@@ -1046,20 +1124,14 @@ function DirNode({
   // destination uses `endPath` so a compact-folders row pastes into the real
   // (deepest) dir it displays.
   const handlePaste = useCallback(async () => {
-    const src = fileClipboard?.copiedFile;
-    if (!src) return;
-    const result = await api.file.copy({
-      srcPath: src,
-      destDir: endPath,
-      suffix: t("ide.tree.copyNameSuffix"),
-    });
-    if (!result.ok) {
+    if (!fileClipboard) return;
+    const ok = await fileClipboard.pasteInto(endPath);
+    if (!ok) {
       reportPasteFailed();
       return;
     }
     setDirExpanded(entry.path, true);
-    actions?.bumpReload();
-  }, [fileClipboard, endPath, entry.path, setDirExpanded, actions, reportPasteFailed, t]);
+  }, [fileClipboard, endPath, entry.path, setDirExpanded, reportPasteFailed]);
 
   // Lowercased child names for the inline row's clash check (stable per load).
   const childNames = useMemo(() => {
@@ -1093,12 +1165,24 @@ function DirNode({
             onRenamed={handleRenamed}
           />
         ) : (
-        <ContextMenu.Root>
+        <ContextMenu.Root
+          onOpenChange={(open) => {
+            if (open) fileClipboard?.refreshOsHasFiles();
+          }}
+        >
           <ContextMenu.Trigger
             render={
               <button
                 type="button"
                 onClick={onToggle}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "v") {
+                    if (!fileClipboard?.canPaste) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void handlePaste();
+                  }
+                }}
                 className={cn(
                   "flex w-full items-center gap-1.5 py-[3px] pr-2 text-left transition-colors hover:bg-surface-hover/50",
                 )}
@@ -1140,7 +1224,7 @@ function DirNode({
                   label={t("ide.tree.copyRelPath")}
                   onClick={() => copyWithFeedback(relativePath(endPath, projectPath))}
                 />
-                {fileClipboard?.copiedFile && (
+                {fileClipboard?.canPaste && (
                   <MenuItem
                     icon={<IconClipboardText size={12} />}
                     label={t("ide.tree.paste")}
@@ -1276,6 +1360,8 @@ function FileNodeRow({
     const result = await api.file.delete({ targetPath: path });
     deletingRef.current = false;
     if (!result.ok) return;
+    const store = useSessionStore.getState();
+    if (store.ideCopiedFile === path) store.setIdeCopiedFile(null);
     actions?.bumpReload();
     closeFileInIde(path);
   }, [actions, path, closeFileInIde]);
@@ -1285,19 +1371,10 @@ function FileNodeRow({
   // expanded — this row is rendered inside it — so the pasted entry appears as
   // soon as the tree re-scans; failure pins a danger toast to the row.
   const handlePaste = useCallback(async () => {
-    const src = fileClipboard?.copiedFile;
-    if (!src) return;
-    const result = await api.file.copy({
-      srcPath: src,
-      destDir: dirname(path),
-      suffix: t("ide.tree.copyNameSuffix"),
-    });
-    if (!result.ok) {
-      reportPasteFailed();
-      return;
-    }
-    actions?.bumpReload();
-  }, [fileClipboard, path, actions, reportPasteFailed, t]);
+    if (!fileClipboard) return;
+    const ok = await fileClipboard.pasteInto(dirname(path));
+    if (!ok) reportPasteFailed();
+  }, [fileClipboard, path, reportPasteFailed]);
 
   return (
     <div className="relative">
@@ -1313,7 +1390,11 @@ function FileNodeRow({
           onRenamed={handleRenamed}
         />
       ) : (
-      <ContextMenu.Root>
+      <ContextMenu.Root
+        onOpenChange={(open) => {
+          if (open) fileClipboard?.refreshOsHasFiles();
+        }}
+      >
         <ContextMenu.Trigger
           render={
             <button
@@ -1328,6 +1409,22 @@ function FileNodeRow({
                 e.dataTransfer.effectAllowed = "copy";
               }}
               onClick={onClick}
+              onKeyDown={(e) => {
+                if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+                const k = e.key.toLowerCase();
+                if (k === "c") {
+                  if (window.getSelection()?.toString() || !fileClipboard) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  fileClipboard.copyFile(path);
+                  flashCopied();
+                } else if (k === "v") {
+                  if (!fileClipboard?.canPaste) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void handlePaste();
+                }
+              }}
               className={cn(
                 "flex w-full items-center gap-1.5 py-[3px] pr-2 text-left transition-colors",
                 active ? "bg-accent/15 text-content" : "text-content-muted hover:bg-surface-hover/50",
@@ -1380,13 +1477,11 @@ function FileNodeRow({
                   label={t("ide.tree.copyFile")}
                   onClick={() => {
                     fileClipboard.copyFile(path);
-                    // Same inline confirmation as the path copies — the file
-                    // itself goes to the tree's clipboard, not the OS one.
                     flashCopied();
                   }}
                 />
               )}
-              {fileClipboard?.copiedFile && (
+              {fileClipboard?.canPaste && (
                 <MenuItem
                   icon={<IconClipboardText size={12} />}
                   label={t("ide.tree.paste")}

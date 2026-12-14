@@ -10,6 +10,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useMonacoTheme } from "@renderer/lib/monacoHelpers.js";
+import { isEditableTarget } from "@renderer/lib/shortcuts.js";
 import {
   IconClipboard,
   IconPencil,
@@ -17,44 +18,29 @@ import {
   IconX,
   IconDeviceFloppy,
   IconEye,
+  IconBook2,
+  IconSourceCode,
 } from "@renderer/lib/icons.js";
 import { Markdown } from "./Markdown.js";
+import { WysiwygMarkdownEditor } from "../ide/markdown/WysiwygMarkdownEditor.js";
 
 /**
  * Plan content viewer rendered in the center-pane editor column (replacing
  * FileEditor when a plan is being viewed). Shows the full plan markdown in a
  * scrollable reading view with a header bar containing the title + actions.
  *
- * Two modes:
- *  - Read (default): renders the plan markdown via <Markdown>.
- *  - Edit: renders a Monaco editor (markdown language) so the user can edit
- *    the plan text. Saving (Ctrl+S or the 保存 button) writes the edited text
- *    back:
- *      * If a plan approval is pending (isApprovalPending), the draft is staged
- *        into planApprovalDraftBySession - PlanApprovalPrompt picks it up and
- *        the user still confirms via 批准并执行. Editing never auto-approves.
- *      * Otherwise (viewing a historical/frozen plan), the local view text is
- *        updated (planDrawerPlanBySession) so the reading view reflects edits.
+ * Modes:
+ *  - "read" (default): renders the plan markdown via <Markdown>.
+ *  - "wysiwyg": Typora/Feishu-style WYSIWYG Markdown editor.
+ *  - "source": raw Monaco Markdown editor.
  *
- * Triggered when the user clicks a plan card in the message stream, a plan
- * title in the activity popover, or the "编辑计划" action in the approval
- * prompt - all of which call openPlanDrawer, storing the plan text in
- * planDrawerPlanBySession. EditorColumn renders this component instead of
- * FileEditor when planTabActive is true and that field is non-null.
- *
- * Closing (X button or Escape in read mode) clears the plan view, falling
- * back to the file editor (if a file was previously active) or hiding the
- * editor column. In edit mode, Escape cancels the edit first (mirrors the
- * FileEditor / dialog convention).
- *
- * Theme: neutral surface matching the editor column. The Markdown body uses
- * `prose-plan` styling, consistent with the inline PlanStreamBlock preview.
+ * Switching between "wysiwyg" and "source" shares the in-memory `draft` string
+ * without losing edits. Saving (Ctrl+S or 保存) writes back to the plan store.
  */
 
-/** Unique Monaco model path for the plan editor. Using a stable path keeps a
- *  single model so undo history persists across read/edit toggles within one
- *  open. The .md extension sets the language to markdown. */
 const PLAN_EDITOR_PATH = "__plan__.md";
+
+type PlanViewMode = "read" | "wysiwyg" | "source";
 
 export function PlanViewer({
   plan,
@@ -71,10 +57,15 @@ export function PlanViewer({
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const [editing, setEditing] = useState(false);
+  const [mode, setMode] = useState<PlanViewMode>("read");
+  const editing = mode !== "read";
+  // Bumped whenever entering WYSIWYG mode so the editor hydrates from `draft`.
+  const [wysiwygMountKey, setWysiwygMountKey] = useState(0);
   // The in-progress edit text. Re-seeded from `plan` whenever editing opens or
-  // the upstream plan text changes (e.g. a new approval_request supersedes).
+  // the upstream plan text changes while in read mode.
   const [draft, setDraft] = useState(plan);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
@@ -82,10 +73,6 @@ export function PlanViewer({
   const updatePlanDrawerPlan = useSessionStore((s) => s.updatePlanDrawerPlan);
   const setPlanApprovalDraft = useSessionStore((s) => s.setPlanApprovalDraft);
 
-  // Project root for the session owning this plan (so file paths mentioned in
-  // the plan markdown resolve to the right project). Resolved via sessionId ->
-  // projectId -> projects[].path, mirroring ChatPane's session-keyed lookup.
-  // Pinned sessions live in the global pinned bucket, scanned as a fallback.
   const projectPath = useSessionStore((s) => {
     let pid: string | undefined;
     for (const list of Object.values(s.sessionsByProject)) {
@@ -102,79 +89,83 @@ export function PlanViewer({
 
   const theme = useMonacoTheme();
 
-  // Keep the draft in sync with the upstream plan while NOT editing - so a
-  // new plan.update / approval_request is reflected in the read view and the
-  // edit seed is fresh when the user enters edit mode. While editing, the
-  // draft is the source of truth (user edits win).
+  // Keep the draft in sync with upstream plan while NOT editing.
   useEffect(() => {
     if (!editing) setDraft(plan);
   }, [plan, editing]);
 
   const dirty = editing && draft !== plan;
 
-  const handleSave = useCallback(() => {
-    if (!editing) return;
-    setSaveState("saving");
-    try {
-      // Always update the local view text so the read mode reflects edits.
-      updatePlanDrawerPlan(sessionId, draft);
-      // Stage into the approval draft so PlanApprovalPrompt picks it up. Do
-      // this unconditionally (not only when isApprovalPending) - the draft is
-      // harmless if no approval is pending, and if an approval arrives later
-      // in the same view session the staged edit would be the user's intent.
-      // But to avoid leaving a stale draft around for a historical plan, only
-      // stage when an approval is actually pending.
-      if (isApprovalPending) {
-        setPlanApprovalDraft(sessionId, draft);
+  const commitSave = useCallback(
+    (nextText?: string) => {
+      const value = nextText ?? draftRef.current;
+      if (nextText !== undefined) {
+        setDraft(nextText);
+        draftRef.current = nextText;
       }
-      setSaveState("saved");
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = setTimeout(() => setSaveState("idle"), 1500);
-    } catch {
-      setSaveState("error");
-    }
-  }, [editing, sessionId, draft, isApprovalPending, updatePlanDrawerPlan, setPlanApprovalDraft]);
+      setSaveState("saving");
+      try {
+        updatePlanDrawerPlan(sessionId, value);
+        if (isApprovalPending) {
+          setPlanApprovalDraft(sessionId, value);
+        }
+        setSaveState("saved");
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = setTimeout(() => setSaveState("idle"), 1500);
+      } catch {
+        setSaveState("error");
+      }
+    },
+    [sessionId, isApprovalPending, updatePlanDrawerPlan, setPlanApprovalDraft],
+  );
+  const commitSaveRef = useRef(commitSave);
+  commitSaveRef.current = commitSave;
 
-  // Wire Ctrl+S / Cmd+S to save. Monaco passes its monaco namespace into
-  // onMount, which is where we register the keybinding.
   const handleEditorMount = useCallback(
     (editor_: editor.IStandaloneCodeEditor, monaco: typeof import("monaco-editor")) => {
       editorRef.current = editor_;
       editor_.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-        void handleSave();
+        commitSaveRef.current();
       });
     },
-    [handleSave],
+    [],
   );
 
-  // Enter edit mode: seed the draft from the current plan text.
   const enterEdit = useCallback(() => {
     setDraft(plan);
-    setEditing(true);
+    draftRef.current = plan;
+    setWysiwygMountKey((k) => k + 1);
+    setMode("wysiwyg");
   }, [plan]);
 
-  // Cancel edit: discard the draft and drop back to read mode.
   const cancelEdit = useCallback(() => {
     setDraft(plan);
-    setEditing(false);
+    draftRef.current = plan;
+    setMode("read");
   }, [plan]);
 
-  // Esc closes the plan view in read mode; in edit mode it cancels the edit
-  // first (matches the dialog / drawer convention).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (editing) cancelEdit();
-        else onClose();
-      }
-    };
-    document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
-  }, [editing, cancelEdit, onClose]);
+  const switchEditSubMode = useCallback((next: "wysiwyg" | "source") => {
+    if (next === "wysiwyg") setWysiwygMountKey((k) => k + 1);
+    setMode(next);
+  }, []);
 
-  // Clear the saved-indicator timer on unmount.
+  // Esc closes the plan view ONLY in read mode when no editable target,
+  // dialog, or menu owns focus. Never hijack Esc while editing — pressing Esc
+  // to dismiss a slash menu, link popover, or Monaco Ctrl+F must NEVER
+  // silently discard unsaved edits.
+  useEffect(() => {
+    if (editing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (isEditableTarget(e.target)) return;
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return;
+      e.preventDefault();
+      onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [editing, onClose]);
+
   useEffect(() => {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -195,6 +186,37 @@ export function PlanViewer({
         <div className="ml-auto flex items-center gap-1">
           {editing ? (
             <>
+              {/* WYSIWYG / Source switcher sharing live draft */}
+              <div className="mr-1 inline-flex h-6 items-center rounded-md border border-edge/80 bg-surface p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => switchEditSubMode("wysiwyg")}
+                  title={t("ide.mdWysiwyg.modeWysiwygHint")}
+                  className={cn(
+                    "inline-flex h-5 items-center gap-1 rounded px-1.5 transition-colors",
+                    mode === "wysiwyg"
+                      ? "bg-surface-muted font-medium text-content shadow-2xs"
+                      : "text-content-subtle hover:text-content",
+                  )}
+                >
+                  <IconBook2 size={12} />
+                  <span>{t("ide.mdWysiwyg.modeWysiwyg")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchEditSubMode("source")}
+                  title={t("ide.mdWysiwyg.modeSourceHint")}
+                  className={cn(
+                    "inline-flex h-5 items-center gap-1 rounded px-1.5 transition-colors",
+                    mode === "source"
+                      ? "bg-surface-muted font-medium text-content shadow-2xs"
+                      : "text-content-subtle hover:text-content",
+                  )}
+                >
+                  <IconSourceCode size={12} />
+                  <span>{t("ide.mdWysiwyg.modeSource")}</span>
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={cancelEdit}
@@ -210,7 +232,7 @@ export function PlanViewer({
               </button>
               <button
                 type="button"
-                onClick={handleSave}
+                onClick={() => commitSave()}
                 disabled={!dirty}
                 title={dirty ? t("chat.planViewer.saveTitle") : t("chat.planViewer.noChanges")}
                 aria-label={t("common.save")}
@@ -227,10 +249,8 @@ export function PlanViewer({
               <button
                 type="button"
                 onClick={() => {
-                  // Save before switching back to read mode so unsaved edits
-                  // aren't silently dropped.
-                  if (dirty) handleSave();
-                  setEditing(false);
+                  if (dirty) commitSave();
+                  setMode("read");
                 }}
                 title={t("chat.planViewer.finishTitle")}
                 aria-label={t("chat.planViewer.finish")}
@@ -271,16 +291,34 @@ export function PlanViewer({
           </button>
         </div>
       </div>
-      {/* Body - editor (edit mode) or rendered markdown (read mode). */}
+      {/* Body - WYSIWYG editor, Monaco source editor, or rendered read view. */}
       <div className="relative min-h-0 flex-1">
-        {editing ? (
+        {mode === "wysiwyg" ? (
+          <WysiwygMarkdownEditor
+            key={`plan-wysiwyg:${sessionId}:${wysiwygMountKey}`}
+            initialContent={draft}
+            projectPath={projectPath}
+            dirty={dirty}
+            saveState={saveState}
+            compact
+            onChange={(md) => {
+              setDraft(md);
+              draftRef.current = md;
+            }}
+            onSave={(md) => commitSave(md)}
+          />
+        ) : mode === "source" ? (
           <Editor
             height="100%"
             path={PLAN_EDITOR_PATH}
             language="markdown"
             value={draft}
             theme={theme}
-            onChange={(value) => setDraft(value ?? "")}
+            onChange={(value) => {
+              const next = value ?? "";
+              setDraft(next);
+              draftRef.current = next;
+            }}
             onMount={handleEditorMount}
             loading={<div className="text-[11px] text-content-subtle">{t("chat.planViewer.loading")}</div>}
             options={{
@@ -302,8 +340,8 @@ export function PlanViewer({
             </div>
           </div>
         )}
-        {/* Save status toast - bottom-right, non-blocking. Mirrors FileEditor. */}
-        {saveState !== "idle" && (
+        {/* Save status toast for source mode (WYSIWYG has its own footer indicator). */}
+        {mode !== "wysiwyg" && saveState !== "idle" && (
           <div
             className={cn(
               "pointer-events-none absolute bottom-3 right-3 flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] shadow-sm",

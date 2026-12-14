@@ -279,7 +279,7 @@ export function SortableSessionTab({
           {backgroundActive && (
             <span
               aria-hidden
-              className="apple-live-dot absolute -bottom-0.5 -right-0.5 !h-1.5 !w-1.5 bg-warning ring-1 ring-surface"
+              className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-warning ring-1 ring-surface"
             />
           )}
         </span>

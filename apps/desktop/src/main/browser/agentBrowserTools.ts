@@ -32,7 +32,15 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
 import { app } from "electron";
 import { BrowserManager, type BrowserDownloadEntry } from "@main/browser/BrowserManager.js";
-import { SNAPSHOT_DISPLAY_CAP, SNAPSHOT_SCRIPT } from "./snapshotScript.js";
+import {
+  SNAPSHOT_DISPLAY_CAP,
+  SNAPSHOT_SCRIPT,
+  buildClickScript,
+  buildElementCenterScript,
+  buildScrollScript,
+  buildTypeScript,
+} from "./snapshotScript.js";
+import { parseKeyCombo } from "./cdpKeyMap.js";
 import { isBrowserNavigationPreapproved } from "./domainGate.js";
 import { chromeRelayCommand, chromeRelayStatus } from "@main/browser/chromeRelay.js";
 import { log } from "@main/lib/logger.js";
@@ -353,6 +361,9 @@ export function browserList(projectPath?: string): ToolResult {
  *  backend's "active view", mirroring activeBrowserId for embedded views.
  *  Module state like the rest of the tool surface. */
 let chromeTabId: string | null = null;
+/** Last snapshot's index→selector map for the real-Chrome tab, kept separate
+ *  from `snapshotIndexMaps` so `pruneDeadBrowserState` never evicts it. */
+let chromeSnapshotIndexMap = new Map<number, string>();
 
 /** Live relay status snapshot for tool-result messaging. */
 function chromeBackendConnected(): boolean {
@@ -371,12 +382,51 @@ async function chromeEnsureTab(): Promise<{ ok: true; targetId: string } | { ok:
   return { ok: true, targetId };
 }
 
+/** Resolve the active real-Chrome tab for interactive commands (requires a
+ *  prior `browser_navigate({ url, backend: "chrome" })`). */
+function chromeRequireActiveTab(): { ok: true; targetId: string } | { ok: false; error: string } {
+  if (!chromeBackendConnected()) {
+    return { ok: false, error: "真实 Chrome 未连接(设置 → 浏览器 → 真实 Chrome)。" };
+  }
+  if (!chromeTabId) {
+    return {
+      ok: false,
+      error: '当前没有已打开的真实 Chrome 标签页。请先调用 browser_navigate({ url, backend: "chrome" })。',
+    };
+  }
+  return { ok: true, targetId: chromeTabId };
+}
+
+/** Resolve an element handle (`index` or `selector`) against the real-Chrome
+ *  snapshot index map. */
+function resolveChromeSelector(
+  handle: { index?: unknown; selector?: unknown },
+): { ok: true; selector: string } | { ok: false; error: string } {
+  if (typeof handle.index === "number" && Number.isFinite(handle.index) && handle.index > 0) {
+    const sel = chromeSnapshotIndexMap.get(handle.index);
+    if (!sel) {
+      return {
+        ok: false,
+        error: `元素索引 ${handle.index} 不在当前真实 Chrome 快照中(页面可能已变化或尚未 snapshot)。请重新调用 browser_snapshot({ backend: "chrome" }) 获取最新索引。`,
+      };
+    }
+    return { ok: true, selector: sel };
+  }
+  const sel = typeof handle.selector === "string" ? handle.selector.trim() : "";
+  if (sel) return { ok: true, selector: sel };
+  return {
+    ok: false,
+    error: '需要 index(来自最近一次 browser_snapshot({ backend: "chrome" }))或 selector 参数之一',
+  };
+}
+
 /** Runtime.evaluate on the chrome tab with returnByValue + awaitPromise —
  *  the same contract as the embedded executeJavaScript paths. */
 async function chromeEval<T>(
   expression: string,
+  targetId?: string,
 ): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
-  const tab = await chromeEnsureTab();
+  const tab = targetId ? { ok: true as const, targetId } : await chromeEnsureTab();
   if (!tab.ok) return tab;
   const res = await chromeRelayCommand(
     "Runtime.evaluate",
@@ -389,6 +439,15 @@ async function chromeEval<T>(
     return { ok: false, error: "页面脚本未返回值" };
   }
   return { ok: true, value: value as T };
+}
+
+/** Read current `{ url, title }` from the real-Chrome tab (best-effort). */
+async function chromePageMeta(targetId: string): Promise<{ url?: string; title?: string }> {
+  const meta = await chromeEval<{ url?: string; title?: string }>(
+    "({ url: location.href, title: document.title })",
+    targetId,
+  );
+  return meta.ok ? meta.value : {};
 }
 
 /** browser_navigate on the REAL Chrome (backend:"chrome"). Domain gate is
@@ -420,36 +479,199 @@ async function chromeNavigateCore(
   if (!tab.ok) return errorResult(tab.error);
   const nav = await chromeRelayCommand("Page.navigate", { url }, { targetId: tab.targetId });
   if (!nav.ok) return errorResult(nav.error);
+  chromeSnapshotIndexMap = new Map<number, string>();
   // Wait for the load to settle (poll document.readyState, cap ~8s) so a
   // follow-up snapshot sees real content — mirroring waitForLoad's role.
   const deadline = Date.now() + 8000;
   for (;;) {
-    const st = await chromeEval<string>("document.readyState");
+    const st = await chromeEval<string>("document.readyState", tab.targetId);
     if (!st.ok) break;
     if (st.value === "complete" || st.value === "interactive") break;
     if (Date.now() > deadline) break;
     await new Promise((r) => setTimeout(r, 250));
   }
   return text(
-    `已在真实 Chrome 中导航到 ${url}(标签页 id=${tab.targetId}，登录态为你的本机 Chrome)。可调用 browser_snapshot(backend:"chrome") 读取内容。`,
+    `已在真实 Chrome 中导航到 ${url}(标签页 id=${tab.targetId}，登录态为你的本机 Chrome，后台运行不抢占鼠标)。可调用 browser_snapshot({ backend: "chrome" }) 读取内容。`,
   );
 }
 
 /** browser_snapshot on the real Chrome: inject SNAPSHOT_SCRIPT via
- *  Runtime.evaluate and render with the shared snapshot formatter. The
- *  chrome backend is read-only in this iteration — the snapshot text says so
- *  (click/type/keys must use the embedded backend). */
+ *  Runtime.evaluate and populate `chromeSnapshotIndexMap` so follow-up
+ *  click/type/keys/scroll calls with `backend:"chrome"` can address elements
+ *  by index in the background over CDP. */
 async function chromeSnapshotCore(): Promise<ToolResult> {
   if (!chromeBackendConnected()) {
     return errorResult("真实 Chrome 未连接(设置 → 浏览器 → 真实 Chrome)。");
   }
   const tab = await chromeEnsureTab();
   if (!tab.ok) return errorResult(tab.error);
-  const ev = await chromeEval<Parameters<typeof renderSnapshotText>[0]>(SNAPSHOT_SCRIPT);
+  const ev = await chromeEval<Parameters<typeof renderSnapshotText>[0]>(SNAPSHOT_SCRIPT, tab.targetId);
   if (!ev.ok) return errorResult(ev.error);
+  const map = new Map<number, string>();
+  for (const el of ev.value.interactive) map.set(el.index, el.selector);
+  chromeSnapshotIndexMap = map;
   return text(
     renderSnapshotText(ev.value, `真实 Chrome 标签页 ${tab.targetId}`) +
-      "\n\n(注:真实 Chrome 后端当前为只读——点击/输入请使用应用内浏览器)",
+      '\n\n(提示:对该标签页交互时请继续传 backend:"chrome"，全程经 CDP 后台执行，不抢占鼠标或窗口焦点)',
+  );
+}
+
+/** browser_click on the real Chrome via background CDP Input.dispatchMouseEvent. */
+async function chromeClickCore(args: {
+  index?: number;
+  selector?: string;
+  coordinateX?: number;
+  coordinateY?: number;
+}): Promise<ToolResult> {
+  const tab = chromeRequireActiveTab();
+  if (!tab.ok) return errorResult(tab.error);
+
+  const hasCoords =
+    typeof args.coordinateX === "number" &&
+    typeof args.coordinateY === "number" &&
+    Number.isFinite(args.coordinateX) &&
+    Number.isFinite(args.coordinateY);
+
+  let handleDesc: string;
+  let obscured: { tag: string; text: string } | undefined;
+
+  if (hasCoords) {
+    const cx = Math.round(args.coordinateX as number);
+    const cy = Math.round(args.coordinateY as number);
+    if (cx < 0 || cy < 0) return errorResult(`坐标无效: (${args.coordinateX}, ${args.coordinateY})`);
+    const base = { x: cx, y: cy, button: "left", clickCount: 1 };
+    const mv = await chromeRelayCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: cx, y: cy }, { targetId: tab.targetId });
+    if (!mv.ok) return errorResult(`真实 Chrome 鼠标移动失败: ${mv.error}`);
+    const down = await chromeRelayCommand("Input.dispatchMouseEvent", { type: "mousePressed", ...base }, { targetId: tab.targetId });
+    if (!down.ok) return errorResult(`真实 Chrome 点击失败: ${down.error}`);
+    const up = await chromeRelayCommand("Input.dispatchMouseEvent", { type: "mouseReleased", ...base }, { targetId: tab.targetId });
+    if (!up.ok) return errorResult(`真实 Chrome 点击释放失败: ${up.error}`);
+    handleDesc = `坐标(${cx}, ${cy})`;
+  } else {
+    const sel = resolveChromeSelector(args);
+    if (!sel.ok) return errorResult(sel.error);
+    handleDesc = args.index != null ? `元素 [${args.index}]` : `"${sel.selector}"`;
+    const centerEv = await chromeEval<{
+      ok?: boolean;
+      error?: string;
+      fallback?: boolean;
+      x?: number;
+      y?: number;
+      obscured?: { tag: string; text: string } | null;
+    }>(buildElementCenterScript(sel.selector), tab.targetId);
+    if (!centerEv.ok) return errorResult(`定位元素失败: ${centerEv.error}`);
+    if (centerEv.value.error) return errorResult(centerEv.value.error);
+
+    if (centerEv.value.ok && typeof centerEv.value.x === "number" && typeof centerEv.value.y === "number") {
+      const cx = Math.round(centerEv.value.x);
+      const cy = Math.round(centerEv.value.y);
+      const base = { x: cx, y: cy, button: "left", clickCount: 1 };
+      const mv = await chromeRelayCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: cx, y: cy }, { targetId: tab.targetId });
+      if (!mv.ok) return errorResult(`真实 Chrome 鼠标移动失败: ${mv.error}`);
+      const down = await chromeRelayCommand("Input.dispatchMouseEvent", { type: "mousePressed", ...base }, { targetId: tab.targetId });
+      if (!down.ok) return errorResult(`真实 Chrome 点击失败: ${down.error}`);
+      const up = await chromeRelayCommand("Input.dispatchMouseEvent", { type: "mouseReleased", ...base }, { targetId: tab.targetId });
+      if (!up.ok) return errorResult(`真实 Chrome 点击释放失败: ${up.error}`);
+      obscured = centerEv.value.obscured ?? undefined;
+    } else {
+      // No layout box → programmatic DOM click fallback (still background-safe).
+      const prog = await chromeEval<{ ok?: boolean; error?: string }>(buildClickScript(sel.selector), tab.targetId);
+      if (!prog.ok) return errorResult(`真实 Chrome 点击失败: ${prog.error}`);
+      if (prog.value.error) return errorResult(prog.value.error);
+    }
+  }
+
+  await new Promise((r) => setTimeout(r, 250));
+  const meta = await chromePageMeta(tab.targetId);
+  const obscuredNote = obscured
+    ? `\n⚠️ 目标中心被 <${obscured.tag}> "${obscured.text}" 覆盖,实际点击到的是它——如非预期,先滚动或关闭遮挡层再重试。`
+    : "";
+  return text(
+    `已在真实 Chrome 点击 ${handleDesc}(标签页 ${tab.targetId}，后台 CDP 无抢占)。当前 URL: ${meta.url ?? "(未知)"}${
+      meta.title ? `\n标题: ${meta.title}` : ""
+    }${obscuredNote}`,
+  );
+}
+
+/** browser_type on the real Chrome via Runtime.evaluate (native value setter +
+ *  input/change events — works in background without stealing OS focus). */
+async function chromeTypeCore(args: {
+  index?: number;
+  selector?: string;
+  text: string;
+  clear?: boolean;
+}): Promise<ToolResult> {
+  const tab = chromeRequireActiveTab();
+  if (!tab.ok) return errorResult(tab.error);
+  const sel = resolveChromeSelector(args);
+  if (!sel.ok) return errorResult(sel.error);
+  const value = (args.text ?? "").toString();
+  const clear = args.clear !== false;
+  const ev = await chromeEval<{ ok?: boolean; error?: string; url?: string; title?: string }>(
+    buildTypeScript(sel.selector, value, clear),
+    tab.targetId,
+  );
+  if (!ev.ok) return errorResult(`真实 Chrome 输入失败: ${ev.error}`);
+  if (ev.value.error) return errorResult(ev.value.error);
+  const handleDesc = args.index != null ? `元素 [${args.index}]` : `"${sel.selector}"`;
+  return text(
+    `已在真实 Chrome 向 ${handleDesc} ${clear ? "输入" : "追加"} "${value}"(标签页 ${tab.targetId}，后台无抢占)。当前 URL: ${ev.value.url ?? "(未知)"}${
+      ev.value.title ? `\n标题: ${ev.value.title}` : ""
+    }\n(输入框已聚焦,可用 browser_keys({ keys: "Enter", backend: "chrome" }) 提交表单)`,
+  );
+}
+
+/** browser_keys on the real Chrome via background CDP Input.dispatchKeyEvent. */
+async function chromeKeysCore(args: { keys: string }): Promise<ToolResult> {
+  const tab = chromeRequireActiveTab();
+  if (!tab.ok) return errorResult(tab.error);
+  const keys = (args.keys ?? "").trim();
+  if (!keys) return errorResult('keys 不能为空,如 "Enter" / "Escape" / "Control+a"');
+  const parsed = parseKeyCombo(keys);
+  if ("error" in parsed) return errorResult(parsed.error);
+
+  const down = await chromeRelayCommand("Input.dispatchKeyEvent", parsed.cdpKeyDown, { targetId: tab.targetId });
+  if (!down.ok) return errorResult(`真实 Chrome 按键失败: ${down.error}`);
+  const up = await chromeRelayCommand("Input.dispatchKeyEvent", parsed.cdpKeyUp, { targetId: tab.targetId });
+  if (!up.ok) return errorResult(`真实 Chrome 按键释放失败: ${up.error}`);
+
+  await new Promise((r) => setTimeout(r, 200));
+  const meta = await chromePageMeta(tab.targetId);
+  return text(
+    `已在真实 Chrome 按下 ${keys}(标签页 ${tab.targetId}，后台 CDP 无抢占)。当前 URL: ${meta.url ?? "(未知)"}${
+      meta.title ? `\n标题: ${meta.title}` : ""
+    }`,
+  );
+}
+
+/** browser_scroll on the real Chrome via Runtime.evaluate. */
+async function chromeScrollCore(args: {
+  direction: "up" | "down";
+  pages?: number;
+  selector?: string;
+}): Promise<ToolResult> {
+  const tab = chromeRequireActiveTab();
+  if (!tab.ok) return errorResult(tab.error);
+  const direction = args.direction === "up" ? "up" : "down";
+  const pages =
+    typeof args.pages === "number" && Number.isFinite(args.pages) && args.pages > 0
+      ? Math.min(args.pages, 10)
+      : 1;
+  const selector = (args.selector ?? "").trim() || undefined;
+  const ev = await chromeEval<{
+    ok?: boolean;
+    error?: string;
+    scrollY?: number;
+    scrollHeight?: number;
+    viewport?: number;
+  }>(buildScrollScript({ selector, direction, pages }), tab.targetId);
+  if (!ev.ok) return errorResult(`真实 Chrome 滚动失败: ${ev.error}`);
+  if (ev.value.error) return errorResult(ev.value.error);
+  const remaining = Math.max(0, (ev.value.scrollHeight ?? 0) - (ev.value.scrollY ?? 0) - (ev.value.viewport ?? 0));
+  return text(
+    `已在真实 Chrome 向${direction === "down" ? "下" : "上"}滚动 ${pages} 页${selector ? `(元素内 ${selector})` : ""}(标签页 ${tab.targetId})。` +
+      `scrollY=${ev.value.scrollY}/${ev.value.scrollHeight}(视口 ${ev.value.viewport}px)${direction === "down" ? `,距底部还剩 ${remaining}px` : ""}。` +
+      `${remaining > 0 && direction === "down" ? "下方还有内容,可继续滚动。" : "已到达边界。"}`,
   );
 }
 
@@ -662,9 +884,11 @@ export async function browserClick(
     coordinateX?: number;
     coordinateY?: number;
     browserId?: string;
+    backend?: "chrome";
   },
   projectPath?: string,
 ): Promise<ToolResult> {
+  if (args.backend === "chrome") return chromeClickCore(args);
   const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
     return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
@@ -710,9 +934,11 @@ export async function browserType(
     text: string;
     clear?: boolean;
     browserId?: string;
+    backend?: "chrome";
   },
   projectPath?: string,
 ): Promise<ToolResult> {
+  if (args.backend === "chrome") return chromeTypeCore(args);
   const value = (args.text ?? "").toString();
   const resolved = resolveBrowserId(args.browserId, projectPath);
   if (!resolved.ok) {
@@ -735,9 +961,10 @@ export async function browserType(
  *  input pipeline, so Enter submits forms and Tab moves focus. One combo per
  *  call. Side-effecting (Enter can submit) → approval flow. */
 export async function browserKeys(
-  args: { keys: string; browserId?: string },
+  args: { keys: string; browserId?: string; backend?: "chrome" },
   projectPath?: string,
 ): Promise<ToolResult> {
+  if (args.backend === "chrome") return chromeKeysCore(args);
   const keys = (args.keys ?? "").trim();
   if (!keys) return errorResult("keys 不能为空,如 \"Enter\" / \"Escape\" / \"Control+a\"");
   const resolved = resolveBrowserId(args.browserId, projectPath);
@@ -762,9 +989,11 @@ export async function browserScroll(
     pages?: number;
     selector?: string;
     browserId?: string;
+    backend?: "chrome";
   },
   projectPath?: string,
 ): Promise<ToolResult> {
+  if (args.backend === "chrome") return chromeScrollCore(args);
   const direction = args.direction === "up" ? "up" : "down";
   const pages = typeof args.pages === "number" && Number.isFinite(args.pages) && args.pages > 0 ? Math.min(args.pages, 10) : 1;
   const resolved = resolveBrowserId(args.browserId, projectPath);
@@ -1289,18 +1518,22 @@ export async function browserScript(
       return scriptError(lines, i, steps.length, `总超时(${SCRIPT_TOTAL_TIMEOUT_MS / 1000}s)`);
     }
     let res: ToolResult;
+    let stepTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       res = await Promise.race([
         runStep(step),
         new Promise<ToolResult>((resolve) => {
-          setTimeout(
+          stepTimer = setTimeout(
             () => resolve({ content: [{ type: "text", text: `❌ 步骤超时(总预算 ${SCRIPT_TOTAL_TIMEOUT_MS / 1000}s 已用尽)` }] }),
             remaining,
           );
+          stepTimer.unref?.();
         }),
       ]);
     } catch (err) {
       return scriptError(lines, i, steps.length, (err as Error).message);
+    } finally {
+      if (stepTimer !== undefined) clearTimeout(stepTimer);
     }
     const stepText =
       res.content.find((b): b is TextBlock => b.type === "text")?.text ?? "";
@@ -1380,29 +1613,29 @@ export const BROWSER_TOOL_SPECS: Record<string, BrowserToolSpec> = {
     name: "browser_click",
     description:
       "点击页面元素:优先传 index(来自最近一次 browser_snapshot 的 [n] 索引),也可传 CSS selector 或 coordinateX/coordinateY 视口坐标。" +
-      "以真实鼠标事件点击(自动滚动元素到视口内),悬停菜单/焦点行为与用户点击一致;若目标被遮挡层覆盖会提示实际点到的是什么。返回点击后的 URL/标题,可判断是否触发了导航。有副作用。",
-    promptSnippet: "browser_click({index|selector|coordinateX+Y, browserId?}): 点击元素",
+      "经 CDP 在后台派发可信鼠标事件(自动滚动元素到视口内),不抢占物理鼠标或输入焦点;若目标被遮挡层覆盖会提示实际点到的是什么。backend:\"chrome\" 可选,用于点击已连接的真实 Chrome 标签页。返回点击后的 URL/标题,可判断是否触发了导航。有副作用。",
+    promptSnippet: "browser_click({index|selector|coordinateX+Y, browserId?, backend?}): 点击元素(后台 CDP 无抢占)",
   },
   browser_type: {
     name: "browser_type",
     description:
       "向页面输入框填文本(index 或 selector 定位 input/textarea/contenteditable)。对 React/Vue 受控输入框也生效;clear=false 追加而非清空重填,text 传空串可清空字段。" +
-      "输入后元素保持聚焦,可接 browser_keys({keys:\"Enter\"}) 提交表单。有副作用。",
-    promptSnippet: "browser_type({index|selector, text, clear?, browserId?}): 向输入框填文本",
+      "backend:\"chrome\" 可选,用于在真实 Chrome 标签页后台输入。输入后元素保持页内聚焦,可接 browser_keys({keys:\"Enter\"}) 提交表单。有副作用。",
+    promptSnippet: "browser_type({index|selector, text, clear?, browserId?, backend?}): 向输入框填文本",
   },
   browser_keys: {
     name: "browser_keys",
     description:
       "向页面发送一次按键或组合键:Enter / Escape / Tab / ArrowDown / PageDown / Home / End / Backspace / F1-F12 / 单字符,可加修饰键如 Control+a、Shift+Enter、Alt+ArrowLeft。" +
-      "走真实输入管线,Enter 能提交表单、Tab 能移动焦点。作用于当前聚焦元素(先 browser_type 聚焦输入框)。一次一个组合键;输入文本请用 browser_type。有副作用。",
-    promptSnippet: "browser_keys({keys, browserId?}): 发送按键/组合键(Enter/Escape/Control+a…)",
+      "经 CDP 后台派发,Enter 能提交表单、Tab 能移动焦点,不抢占用户窗口焦点。backend:\"chrome\" 可选。作用于当前聚焦元素(先 browser_type 聚焦输入框)。一次一个组合键;输入文本请用 browser_type。有副作用。",
+    promptSnippet: "browser_keys({keys, browserId?, backend?}): 发送按键/组合键(Enter/Escape/Control+a…)",
   },
   browser_scroll: {
     name: "browser_scroll",
     description:
-      "滚动页面:direction=up/down,pages 为滚动量(单位=视口高,默认 1,可为 0.5 或 10=到底部);selector 可选,改为滚动某个元素内部的滚动区。" +
+      "滚动页面:direction=up/down,pages 为滚动量(单位=视口高,默认 1,可为 0.5 或 10=到底部);selector 可选,改为滚动某个元素内部的滚动区;backend:\"chrome\" 可选。" +
       "返回滚动后的位置与剩余距离。长页面读取超出快照正文上限的内容时用它。只读。",
-    promptSnippet: "browser_scroll({direction, pages?, selector?, browserId?}): 滚动页面(只读)",
+    promptSnippet: "browser_scroll({direction, pages?, selector?, browserId?, backend?}): 滚动页面(只读)",
   },
   browser_wait: {
     name: "browser_wait",

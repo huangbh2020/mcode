@@ -35,8 +35,14 @@ const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const SERVER_INSTRUCTIONS =
   "Mcode desktop computer-use proxy (backed by cua-driver). " +
-  "Inspect apps/windows via read-only tools first (list_windows, get_window_state) " +
-  "before mutating actions; prefer element_token/window_id targets over raw screen coordinates. " +
+  "NEVER steal the user's physical mouse or foreground focus unnecessarily: " +
+  "(1) For web browsing / page automation, prefer Mcode's built-in `browser` MCP tools " +
+  "(including `backend:\"chrome\"` when mcode-connector is paired), which run purely via CDP without moving the mouse. " +
+  "(2) When automating an external Chrome/Edge window via mcode-desktop, ALWAYS use the background CDP browser tools first " +
+  "(`get_browser_state` → `browser_prepare` if needed → `browser_navigate` / `browser_click` / `browser_type` / `browser_pointer`) " +
+  "instead of `get_window_state` pixel clicks, `Ctrl+L`, or `delivery_mode:\"foreground\"`. " +
+  "(3) For native desktop apps, inspect via `list_windows`/`get_window_state`, act by `element_token` with default `delivery_mode:\"background\"`, " +
+  "and ONLY escalate to `delivery_mode:\"foreground\"`, `bring_to_front`, or `scope:\"desktop\"` after a real `background_unavailable` refusal. " +
   "Never attempt to automate Mcode's own window.";
 
 export interface DesktopSessionBinding {
@@ -362,11 +368,15 @@ export class DesktopMcpHost {
           typeof params.protocolVersion === "string"
             ? params.protocolVersion
             : DEFAULT_PROTOCOL_VERSION;
+        const upstreamInstructions = this.deps.client.getCachedInstructions();
+        const instructions = upstreamInstructions
+          ? `${SERVER_INSTRUCTIONS}\n\n${upstreamInstructions}`
+          : SERVER_INSTRUCTIONS;
         return {
           protocolVersion: clientVersion,
           capabilities: { tools: {} },
           serverInfo: { name: "mcode-desktop", version: "1.0.0" },
-          instructions: SERVER_INSTRUCTIONS,
+          instructions,
         };
       }
       case "ping":

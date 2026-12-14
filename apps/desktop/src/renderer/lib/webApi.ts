@@ -839,10 +839,13 @@ const file: Api["file"] = {
   search: (input) => rpc("file:search", input),
   grep: () => webUnsupported("file.grep"),
   writeFile: () => webUnsupported("file.writeFile"),
+  writeBinary: () => webUnsupported("file.writeBinary"),
   mkdir: () => webUnsupported("file.mkdir"),
   delete: () => webUnsupported("file.delete"),
   rename: () => webUnsupported("file.rename"),
   copy: () => webUnsupported("file.copy"),
+  pasteFromClipboard: () => webUnsupported("file.pasteFromClipboard"),
+  pasteImagesFromClipboard: () => webUnsupported("file.pasteImagesFromClipboard"),
   // Browsers never expose real paths for dragged files (always ""), so the
   // composer's external-drop handler falls back to its paste pipeline.
   getPathForFile: () => "",
@@ -931,6 +934,8 @@ const clipboardFile: Api["clipboardFile"] = {
     error: translate(uiLocale(), "lib.web.pasteUnsupported"),
   }),
   writeImage: (input) => writeImageWeb(input),
+  writeFile: () => webUnsupported("clipboard.writeFile"),
+  hasFiles: () => Promise.resolve({ hasFiles: false }),
 };
 
 /** Push-event surface. `claudeEvent` rides the SSE stream; every other

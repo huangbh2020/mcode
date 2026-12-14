@@ -8,8 +8,9 @@
  *
  *   - Target.* commands are translated to chrome.tabs API calls (extensions
  *     cannot attach the debugger to the browser-level target).
- *   - Page.navigate / Runtime.evaluate / Page.captureScreenshot run through
- *     chrome.debugger on the given tab ("targetId" == chrome.tabs tab id).
+ *   - Page.navigate / Runtime.evaluate / Page.captureScreenshot / Input.* run
+ *     through chrome.debugger on the given tab ("targetId" == chrome.tabs tab
+ *     id), keeping interactions in the background without stealing the cursor.
  *
  * Reconnects with capped backoff. MV3 service-worker suspension is held off
  * by the WebSocket itself on Chrome ≥116 (an active WS counts as an

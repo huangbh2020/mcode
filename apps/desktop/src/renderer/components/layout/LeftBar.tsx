@@ -2047,10 +2047,10 @@ function SessionRow({
           className="shrink-0 animate-spin text-accent"
         />
       ) : backgroundActive ? (
-        // Background work running past the turn's end — an amber pulse
-        // (deliberately NOT a spinner: the turn isn't active; something it
-        // started still is).
-        <span className="apple-live-dot bg-warning shrink-0" title={t("layout.stream.statusBackground", { dur: "" })} />
+        // Background work running past the turn's end — a calm static dot
+        // (deliberately NOT a spinner or pulse: the turn is idle; a service it
+        // started is still alive).
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning/80" title={t("layout.stream.statusBackground")} />
       ) : null}
     </li>
   );

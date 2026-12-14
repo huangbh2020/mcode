@@ -4,6 +4,7 @@ import { basename, relativePath } from "@renderer/lib/path.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { ideDirtyTracker } from "./OpenTabsBar.js";
 import {
   getAnnotationOrderMap,
   sortFileAnnotations,
@@ -57,6 +58,19 @@ function useProjectAnnotations() {
         title: t("ide.mdAnnotate.noSessionToast"),
       });
       return;
+    }
+    // Best-effort flush unsaved edits on annotated files so the AI reads
+    // the exact disk content matching the user's inline annotations.
+    const dirtyPaths = [...new Set(drafts.map((d) => d.filePath))].filter((p) =>
+      ideDirtyTracker.has(p),
+    );
+    if (dirtyPaths.length > 0) {
+      void useSessionStore
+        .getState()
+        .saveIdeFilesFromModels(dirtyPaths)
+        .then((saved) => {
+          saved.forEach((p) => ideDirtyTracker.set(p, false));
+        });
     }
     enqueueChatAnnotations(drafts);
     markMdAnnotationsStatus(

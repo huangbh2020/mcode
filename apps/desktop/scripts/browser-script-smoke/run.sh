@@ -20,6 +20,7 @@ if [[ -z "$ESBUILD" ]]; then ESBUILD="npx esbuild"; fi
   --alias:@main/store/repositories.js=./scripts/browser-script-smoke/stub-settings.ts \
   --alias:@main/lib/logger.js=./scripts/browser-script-smoke/stub-logger.ts \
   --alias:@main/lib/imageArtifacts.js=./scripts/browser-script-smoke/stub-imageartifacts.ts \
+  --alias:@main/lib/externalArtifacts.js=./scripts/browser-script-smoke/stub-imageartifacts.ts \
   --alias:@main/browser/chromeRelay.js=./scripts/browser-script-smoke/stub-chromerelay.ts \
   --outfile="$OUT/smoke.mjs" --log-level=error
 

@@ -11,9 +11,14 @@ import {
   IconLayoutSidebarRightExpand,
   IconSearch,
   IconTerminal2,
+  SpinnerIcon,
 } from "@renderer/lib/icons.js";
 import { EditorPlacementMenu } from "@renderer/components/layout/EditorPlacementMenu.js";
-import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import {
+  useSessionStore,
+  orchRunningAnchors,
+  backgroundActivityKey,
+} from "@renderer/stores/sessionStore.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import { findSession } from "@renderer/components/layout/SessionTabs.js";
 import { UnifiedTabsBar } from "@renderer/components/layout/UnifiedTabsBar.js";
@@ -23,6 +28,7 @@ import { WorktreeMergeToolbarButton } from "@renderer/components/chat/WorktreeMe
 import { BrandLogo } from "@renderer/components/layout/BrandLogo.js";
 import { ProjectAvatar } from "@renderer/components/layout/ProjectAvatar.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
+import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { resolveShortcut, acceleratorToDisplayString } from "@renderer/lib/shortcuts.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 
@@ -67,6 +73,7 @@ export function Titlebar({
   const bottomTerminalOpen = useSessionStore((s) => s.bottomTerminalOpen);
   const setBottomTerminalOpen = useSessionStore((s) => s.setBottomTerminalOpen);
   const setCommandPaletteOpen = useSessionStore((s) => s.setCommandPaletteOpen);
+  const leftBarMode = useSessionStore((s) => s.leftBarMode);
 
   const overrides = useSessionStore((s) => s.shortcutOverrides);
   const hintFor = (commandId: string): string => {
@@ -172,7 +179,7 @@ export function Titlebar({
               )}
             </div>
 
-            {/* 中部：顶部通栏会话 Tab 栏（含右侧最小 44px 拖拽留白区） */}
+            {/* 中部：动态模式下仅显示当前打开的会话名称；项目模式下显示顶部通栏会话 Tab 栏 */}
             {!isBrowserOverlay ? (
               <>
                 <span
@@ -182,7 +189,7 @@ export function Titlebar({
                   )}
                   aria-hidden
                 />
-                <UnifiedTabsBar />
+                {leftBarMode === "stream" ? <StreamActiveSessionBar /> : <UnifiedTabsBar />}
               </>
             ) : (
               <div className="flex-1" />
@@ -263,6 +270,86 @@ export function Titlebar({
   );
 }
 
+function useActiveSession() {
+  return useSessionStore((s) => {
+    if (!s.activeSessionId) return null;
+    const hit =
+      s.sessions.find((x) => x.id === s.activeSessionId) ??
+      findSession(
+        s.sessionsByProject,
+        s.pinnedSessions,
+        s.streamSessions,
+        s.activeSessionId,
+        s.orchWorkersById,
+      );
+    if (hit) return hit;
+    for (const list of Object.values(s.archivedSessionsByProject)) {
+      const archived = list?.find((x) => x.id === s.activeSessionId);
+      if (archived) return archived;
+    }
+    return null;
+  });
+}
+
+/** 动态模式下顶部中央区域：不显示多会话 Tab 条，仅展示当前打开的会话名称与轻量运行态。 */
+function StreamActiveSessionBar() {
+  const { t } = useI18n();
+  const activeSession = useActiveSession();
+  const activeId = activeSession?.id ?? null;
+  const isRunning = useSessionStore((s) => (activeId ? !!s.runningBySession[activeId] : false));
+  const orchRunsBySession = useSessionStore((s) => s.orchRunsBySession);
+  const orchAnchors = useMemo(() => orchRunningAnchors(orchRunsBySession), [orchRunsBySession]);
+  const isOrchRunning = activeId != null && orchAnchors[activeId] != null;
+  const hasBackground = useSessionStore((s) =>
+    activeId ? backgroundActivityKey(s, activeId) !== "00" : false,
+  );
+  const hasPendingInput = useSessionStore((s) =>
+    activeId ? s.pendingQuestionBySession[activeId] != null : false,
+  );
+
+  if (!activeSession) {
+    return <div className="h-full min-w-[44px] flex-1" aria-hidden />;
+  }
+
+  const { Icon: ProviderIcon, color: providerColor, label: providerLabel } = getProviderIcon(
+    activeSession.providerId,
+  );
+  const title = activeSession.title?.trim() || t("layout.tabUnknownSession");
+  const running = isRunning || isOrchRunning;
+
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden px-0.5">
+      <div
+        className="inline-flex h-7 min-w-0 max-w-[520px] items-center gap-1.5 rounded-lg border border-edge/70 bg-surface/85 px-2.5 shadow-sm"
+        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+        title={title}
+      >
+        <span className="flex shrink-0 items-center" title={providerLabel || undefined}>
+          <ProviderIcon size={13} className={cn("shrink-0", providerColor)} />
+        </span>
+        <span className="min-w-0 truncate text-xs font-medium text-content">{title}</span>
+      </div>
+      {running ? (
+        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#0369a1] dark:text-[#38bdf8]">
+          <SpinnerIcon size={11} />
+          <span>{t("layout.tabStatusRunning")}</span>
+        </span>
+      ) : hasPendingInput ? (
+        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#b45309] dark:text-[#fbbf24]">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#d97706] dark:bg-[#f59e0b]" aria-hidden />
+          <span>{t("layout.stream.statusInput")}</span>
+        </span>
+      ) : hasBackground ? (
+        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-warning">
+          <span className="h-1.5 w-1.5 rounded-full bg-warning/80" aria-hidden />
+          <span>{t("layout.tabStatusBackground")}</span>
+        </span>
+      ) : null}
+      <div className="h-full min-w-[44px] flex-1" aria-hidden />
+    </div>
+  );
+}
+
 /** 顶栏左侧「当前所处项目」快捷切换胶囊：
  *  随当前激活会话自动同步所属项目，点击弹出项目列表快捷切换。
  *  切换项目时优先复用/打开该项目会话，不清空用户已在其他项目打开的并行会话 Tab。 */
@@ -281,20 +368,7 @@ function ActiveProjectChip({ aligned = false }: { aligned?: boolean }) {
   const streamSessions = useSessionStore((s) => s.streamSessions);
   const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
 
-  const activeSession = useSessionStore((s) => {
-    if (!s.activeSessionId) return null;
-    return (
-      s.sessions.find((x) => x.id === s.activeSessionId) ??
-      findSession(
-        s.sessionsByProject,
-        s.pinnedSessions,
-        s.streamSessions,
-        s.activeSessionId,
-        s.orchWorkersById,
-      ) ??
-      null
-    );
-  });
+  const activeSession = useActiveSession();
 
   const activeProjects = useMemo(
     () => projects.filter((p) => !p.archived),

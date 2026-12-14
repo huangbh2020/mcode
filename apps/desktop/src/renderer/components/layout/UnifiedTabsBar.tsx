@@ -12,24 +12,28 @@ import {
 import {
   SortableContext,
   horizontalListSortingStrategy,
+  rectSortingStrategy,
 } from "@dnd-kit/sortable";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconArrowBackUp,
+  IconCheck,
   IconChevronDown,
   IconChevronRight,
   IconClipboard,
   IconLayoutColumns,
   IconLayoutGrid,
+  IconList,
   IconPlus,
   IconSearch,
   IconStack2,
   IconX,
   SpinnerIcon,
 } from "@renderer/lib/icons.js";
-import { EditorPlacementMenu } from "./EditorPlacementMenu.js";
+import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
+import { basename, dirname, relativePath } from "@renderer/lib/path.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
@@ -649,7 +653,7 @@ function TabHoverPreviewCard({
             </>
           ) : backgroundActive ? (
             <>
-              <span className="apple-live-dot !h-1.5 !w-1.5 shrink-0 bg-warning" />
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning/80" />
               {t("layout.tabStatusBackground")}
             </>
           ) : (
@@ -954,6 +958,239 @@ function AllSessionTabsPopover({
 
 /* ───────────────────────── 中栏按需浮现：轻量文件 / Plan 上下文条 ───────────────────────── */
 
+interface AllFileTabsPopoverProps {
+  openFiles: string[];
+  activeFile: string | null;
+  editorFocused: boolean;
+  showPlanTab: boolean;
+  planTabActive: boolean;
+  dirtySet: Set<string>;
+  projectRoot: string | null;
+  multiRow: boolean;
+  onToggleMultiRow: (on: boolean) => void;
+  onSelectFile: (path: string) => void;
+  onSelectPlan: () => void;
+  onCloseFile: (path: string) => void;
+}
+
+/** Quick-jump + search + multi-row popover for CenterFileSubbar when multiple
+ *  files are open or overflowing horizontally. */
+function AllFileTabsPopover({
+  openFiles,
+  activeFile,
+  editorFocused,
+  showPlanTab,
+  planTabActive,
+  dirtySet,
+  projectRoot,
+  multiRow,
+  onToggleMultiRow,
+  onSelectFile,
+  onSelectPlan,
+  onCloseFile,
+}: AllFileTabsPopoverProps) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+  useSuppressBrowserView(open, popupRef);
+
+  const totalCount = openFiles.length + (showPlanTab ? 1 : 0);
+
+  const items = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = openFiles.map((path) => {
+      const name = basename(path);
+      const rawDir = dirname(path);
+      const dir = projectRoot ? relativePath(rawDir, projectRoot) : rawDir;
+      return {
+        key: path,
+        kind: "file" as const,
+        name,
+        dir: dir === "." ? "" : dir,
+        title: path,
+        active: editorFocused && path === activeFile && !planTabActive,
+        dirty: dirtySet.has(path),
+      };
+    });
+    if (showPlanTab) {
+      list.push({
+        key: PLAN_TAB_KEY,
+        kind: "file" as const,
+        name: t("ide.editor.planTab"),
+        dir: "",
+        title: t("ide.editor.viewPlan"),
+        active: editorFocused && planTabActive,
+        dirty: false,
+      });
+    }
+    if (!q) return list;
+    return list.filter(
+      (item) => item.name.toLowerCase().includes(q) || item.dir.toLowerCase().includes(q),
+    );
+  }, [openFiles, activeFile, editorFocused, showPlanTab, planTabActive, dirtySet, projectRoot, query, t]);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
+    return () => clearTimeout(timer);
+  }, [open]);
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
+        type="button"
+        title={t("layout.showAllTabs")}
+        aria-label={t("layout.showAllTabs")}
+        className={cn(
+          "inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium tabular-nums transition-colors outline-none",
+          open
+            ? "border-accent/45 bg-surface text-content shadow-sm"
+            : "border-edge/70 bg-surface/65 text-content-muted hover:bg-surface-hover hover:text-content",
+        )}
+      >
+        <IconList size={12} className="shrink-0" />
+        <span className="text-accent-strong dark:text-accent">{totalCount}</span>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="end" sideOffset={6} className="z-[60]">
+          <Popover.Popup
+            ref={popupRef}
+            className="flex w-[296px] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl outline-none"
+          >
+            <div className="flex items-center gap-1.5 border-b border-edge px-2.5 py-2">
+              <IconSearch size={13} className="shrink-0 text-content-subtle" />
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  const first = items[0];
+                  if (e.key === "Enter" && first) {
+                    e.preventDefault();
+                    if (first.key === PLAN_TAB_KEY) onSelectPlan();
+                    else onSelectFile(first.key);
+                    setOpen(false);
+                  } else if (e.key === "Escape") {
+                    setOpen(false);
+                  }
+                }}
+                placeholder={t("ide.editor.searchOpenFiles")}
+                className="min-w-0 flex-1 bg-transparent text-xs text-content placeholder:text-content-subtle focus:outline-none"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  className="rounded p-0.5 text-content-subtle hover:bg-surface-hover hover:text-content"
+                >
+                  <IconX size={11} />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onToggleMultiRow(!multiRow)}
+              className={cn(
+                "flex w-full items-center justify-between border-b border-edge/70 px-3 py-1.5 text-left text-[11.5px] transition-colors hover:bg-surface-muted",
+                multiRow ? "font-medium text-accent-strong dark:text-accent" : "text-content-muted",
+              )}
+            >
+              <span>{t("ide.editor.multiRowTabs")}</span>
+              <span
+                className={cn(
+                  "inline-flex h-4 w-4 items-center justify-center rounded border",
+                  multiRow
+                    ? "border-accent bg-accent text-white"
+                    : "border-edge bg-surface-muted text-transparent",
+                )}
+              >
+                <IconCheck size={11} stroke={2.5} />
+              </span>
+            </button>
+
+            <div className="max-h-[min(55vh,300px)] overflow-y-auto p-1">
+              {items.length === 0 ? (
+                <div className="px-3 py-5 text-center text-xs text-content-subtle">
+                  {t("ide.editor.noMatchingFiles")}
+                </div>
+              ) : (
+                items.map((item) => {
+                  const isPlan = item.key === PLAN_TAB_KEY;
+                  return (
+                    <div
+                      key={item.key}
+                      role="button"
+                      tabIndex={0}
+                      title={item.title}
+                      onClick={() => {
+                        if (isPlan) onSelectPlan();
+                        else onSelectFile(item.key);
+                        setOpen(false);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          if (isPlan) onSelectPlan();
+                          else onSelectFile(item.key);
+                          setOpen(false);
+                        }
+                      }}
+                      className={cn(
+                        "group flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors",
+                        item.active
+                          ? "bg-accent/12 font-medium text-accent-strong dark:text-accent"
+                          : "text-content-muted hover:bg-surface-muted hover:text-content",
+                      )}
+                    >
+                      {isPlan ? (
+                        <IconClipboard size={14} className="shrink-0 text-emerald-500" />
+                      ) : (
+                        <FileTypeIcon path={item.key} size={14} className="shrink-0" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate">{item.name}</div>
+                        {item.dir && (
+                          <div className="truncate text-[10px] font-normal text-content-subtle">
+                            {item.dir}
+                          </div>
+                        )}
+                      </div>
+                      {item.dirty && (
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent animate-pulse"
+                          title={t("ide.editor.unsaved")}
+                        />
+                      )}
+                      {!isPlan && (
+                        <button
+                          type="button"
+                          aria-label={t("ide.editor.closeTabAria")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCloseFile(item.key);
+                          }}
+                          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle opacity-0 transition-opacity hover:bg-black/10 hover:text-content group-hover:opacity-100 dark:hover:bg-white/15"
+                        >
+                          <IconX size={11} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
 interface CenterFileSubbarSnapshot {
   openFiles: string[];
   activeFile: string | null;
@@ -977,6 +1214,7 @@ export function CenterFileSubbar() {
   const widePanelOpen = useSessionStore((s) => s.widePanelOpen);
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
   const pid = useSessionStore((s) => s.activeProjectId);
+  const projects = useSessionStore((s) => s.projects);
   const activeId = useSessionStore((s) => s.activeSessionId);
   const openFiles = useSessionStore((s) => {
     if (s.tabsFilePreviewPlacement !== "center" || s.widePanelOpen) return EMPTY_OPEN_FILES;
@@ -992,6 +1230,8 @@ export function CenterFileSubbar() {
   const enqueueChatFile = useSessionStore((s) => s.enqueueChatFile);
   const centerTabFocus = useSessionStore((s) => s.centerTabFocus);
   const setCenterTabFocus = useSessionStore((s) => s.setCenterTabFocus);
+  const multiRow = useSessionStore((s) => s.tabBarMultiRow);
+  const setTabBarMultiRow = useSessionStore((s) => s.setTabBarMultiRow);
   const planText = useSessionStore((s) =>
     activeId ? s.planDrawerPlanBySession[activeId] ?? null : null,
   );
@@ -1001,11 +1241,19 @@ export function CenterFileSubbar() {
   const setPlanTabActive = useSessionStore((s) => s.setPlanTabActive);
   const closePlanDrawer = useSessionStore((s) => s.closePlanDrawer);
 
+  const projectRoot = useMemo(
+    () => (pid ? projects.find((p) => p.id === pid)?.path ?? null : null),
+    [pid, projects],
+  );
+
   const dirtySet = useDirtyFiles();
   const closeGuard = useIdeCloseGuard();
   const [ctxMenu, setCtxMenu] = useState<{ path: string; x: number; y: number } | null>(null);
   const tabNodes = useRef<Map<string, HTMLDivElement>>(new Map());
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+  const [scrollThumb, setScrollThumb] = useState<{ leftPct: number; widthPct: number } | null>(null);
 
   // In `center-split`, both file tabs and the plan tab live inside the split
   // right column's own OpenTabsBar so the left chat pane stays zero-chrome.
@@ -1066,6 +1314,85 @@ export function CenterFileSubbar() {
   const displayPlanTabActive = visible ? planTabActive : snapshot.planTabActive;
   const displayEditorFocused = visible ? editorFocused : snapshot.editorFocused;
 
+  const recomputeScrollState = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || multiRow) {
+      setCanScrollLeft(false);
+      setCanScrollRight(false);
+      setScrollThumb(null);
+      return;
+    }
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    setCanScrollLeft(el.scrollLeft > 1);
+    setCanScrollRight(el.scrollLeft < maxScroll - 1);
+    if (maxScroll > 4 && el.scrollWidth > 0) {
+      const widthPct = Math.max(12, (el.clientWidth / el.scrollWidth) * 100);
+      const leftPct = (el.scrollLeft / el.scrollWidth) * 100;
+      setScrollThumb({ leftPct, widthPct });
+    } else {
+      setScrollThumb(null);
+    }
+  }, [multiRow]);
+
+  useEffect(() => {
+    recomputeScrollState();
+    const el = scrollRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => recomputeScrollState());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [displayOpenFiles.length, displayShowPlanTab, displayEditorFocused, multiRow, recomputeScrollState]);
+
+  const activeTabKey = displayEditorFocused
+    ? displayPlanTabActive
+      ? PLAN_TAB_KEY
+      : displayActiveFile
+    : null;
+  useEffect(() => {
+    if (!activeTabKey) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    let timer = 0;
+    const scrollTabFullyIntoView = () => {
+      const node = tabNodes.current.get(activeTabKey);
+      const el = scrollRef.current;
+      if (!node || !el) return;
+      if (multiRow) {
+        node.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+        return;
+      }
+      const nodeRect = node.getBoundingClientRect();
+      const viewRect = el.getBoundingClientRect();
+      const BUFFER = 12;
+      if (nodeRect.left < viewRect.left + 1) {
+        el.scrollBy({ left: nodeRect.left - viewRect.left - 2, behavior: "smooth" });
+      } else if (nodeRect.right > viewRect.right - BUFFER) {
+        el.scrollBy({ left: nodeRect.right - viewRect.right + BUFFER, behavior: "smooth" });
+      }
+    };
+    const doScroll = () => {
+      scrollTabFullyIntoView();
+      timer = window.setTimeout(() => {
+        scrollTabFullyIntoView();
+        recomputeScrollState();
+      }, 280);
+    };
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(doScroll);
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      if (timer) clearTimeout(timer);
+    };
+  }, [activeTabKey, displayOpenFiles.length, displayShowPlanTab, multiRow, recomputeScrollState]);
+
+  const scrollByPage = useCallback((dir: 1 | -1) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(160, el.clientWidth * 0.75), behavior: "smooth" });
+  }, []);
+
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 120, tolerance: 8 } }),
@@ -1082,13 +1409,17 @@ export function CenterFileSubbar() {
     [openFiles, reorderIdeFile],
   );
 
-  const onWheel = useCallback((e: React.WheelEvent) => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (e.deltaY !== 0 && e.deltaX === 0) {
-      el.scrollLeft += e.deltaY;
-    }
-  }, []);
+  const onWheel = useCallback(
+    (e: React.WheelEvent) => {
+      if (multiRow) return;
+      const el = scrollRef.current;
+      if (!el) return;
+      if (e.deltaY !== 0 && e.deltaX === 0) {
+        el.scrollLeft += e.deltaY;
+      }
+    },
+    [multiRow],
+  );
 
   const onShellTransitionEnd = useCallback(
     (e: React.TransitionEvent<HTMLDivElement>) => {
@@ -1098,116 +1429,208 @@ export function CenterFileSubbar() {
     [visible],
   );
 
+  const totalTabCount = displayOpenFiles.length + (displayShowPlanTab ? 1 : 0);
+  const showAllTabsBtn = totalTabCount >= 2 || canScrollLeft || canScrollRight || multiRow;
+  const sortStrategy = multiRow ? rectSortingStrategy : horizontalListSortingStrategy;
+
   return (
     <>
       <div
         className="center-file-subbar-shell"
         data-open={visible ? "true" : "false"}
+        data-multirow={multiRow ? "true" : undefined}
         aria-hidden={!visible || undefined}
         onTransitionEnd={onShellTransitionEnd}
       >
         {shouldMountInner && (
           <div
             inert={!visible || undefined}
-            className="center-file-subbar-inner flex h-8 shrink-0 items-center gap-1.5 border-b border-edge/80 bg-surface-card px-2 text-[11.5px]"
+            className={cn(
+              "center-file-subbar-inner flex shrink-0 items-stretch border-b border-edge/80 bg-surface-muted/65 text-[11.5px] dark:bg-surface-muted/85",
+              multiRow ? "min-h-[33px]" : "h-[33px]",
+            )}
           >
+            {/* 左侧独立返回底座（方案 A：强调色胶囊按钮，与文件标签形成形状+色彩双区隔） */}
             {displayEditorFocused && (
-              <>
-                {/* 返回当前对话胶囊 */}
+              <div className="flex h-8 shrink-0 items-center self-start border-r border-edge bg-surface-card/90 px-2">
                 <button
                   type="button"
                   onClick={() => {
                     if (activeId && planTabActive) setPlanTabActive(activeId, false);
                     setCenterTabFocus("chat");
                   }}
-                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border border-transparent px-2 font-medium text-content-muted transition-colors hover:bg-surface-hover/65 hover:text-content"
+                  title={t("layout.backToChat")}
+                  aria-label={t("layout.backToChat")}
+                  className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-accent/35 bg-accent/15 px-2.5 text-[11.5px] font-semibold text-accent-strong transition-all hover:border-accent/55 hover:bg-accent/25 dark:text-accent"
                 >
-                  <IconArrowBackUp size={12} stroke={2} className="shrink-0 text-accent" />
-                  <span>{t("layout.backToChat")}</span>
+                  <IconArrowBackUp size={13} stroke={2.2} className="shrink-0" />
+                  <span>{t("layout.backToChatShort")}</span>
                 </button>
-
-                <span className="h-3.5 w-px shrink-0 bg-edge/80" aria-hidden />
-              </>
+              </div>
             )}
 
-            {/* 可滚动的文件 + Plan 标签轨 */}
-            <div
-              ref={scrollRef}
-              onWheel={onWheel}
-              className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
-            >
-              <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-                <SortableContext items={displayOpenFiles} strategy={horizontalListSortingStrategy}>
-                  {displayOpenFiles.map((path) => (
-                    <SortableFileTab
-                      key={path}
-                      path={path}
-                      variant="vscode"
-                      isActive={path === displayActiveFile && displayEditorFocused && !displayPlanTabActive}
-                      dirty={dirtySet.has(path)}
-                      registerNode={(node) => {
-                        if (node) tabNodes.current.set(path, node);
-                        else tabNodes.current.delete(path);
+            {/* 中间可滚动的文件 + Plan 标签轨（含左右箭头、边缘渐隐、底部进度条） */}
+            <div className="group/tabs relative flex min-w-0 flex-1 items-stretch">
+              {!multiRow && canScrollLeft && (
+                <div className="flex h-8 shrink-0 items-center bg-surface-muted/80 px-0.5">
+                  <TabBarChevronButton
+                    dir="left"
+                    onClick={() => scrollByPage(-1)}
+                    title={t("ide.editor.scrollTabsLeft")}
+                  />
+                </div>
+              )}
+
+              <div className="relative min-w-0 flex-1 self-stretch">
+                <div
+                  ref={scrollRef}
+                  onScroll={recomputeScrollState}
+                  onWheel={onWheel}
+                  className={cn(
+                    "no-scrollbar flex items-stretch",
+                    multiRow
+                      ? "max-h-[108px] flex-wrap content-start overflow-y-auto"
+                      : "h-8 overflow-x-auto",
+                  )}
+                >
+                  <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+                    <SortableContext items={displayOpenFiles} strategy={sortStrategy}>
+                      {displayOpenFiles.map((path) => (
+                        <SortableFileTab
+                          key={path}
+                          path={path}
+                          variant="vscode"
+                          multiRow={multiRow}
+                          isActive={path === displayActiveFile && displayEditorFocused && !displayPlanTabActive}
+                          dirty={dirtySet.has(path)}
+                          registerNode={(node) => {
+                            if (node) tabNodes.current.set(path, node);
+                            else tabNodes.current.delete(path);
+                          }}
+                          onActivate={() => {
+                            setActiveFile(path);
+                            if (activeId && planTabActive) {
+                              setPlanTabActive(activeId, false);
+                            }
+                          }}
+                          onClose={() => closeGuard.requestClose({ kind: "one", path })}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setCtxMenu({ path, x: e.clientX, y: e.clientY });
+                          }}
+                        />
+                      ))}
+                    </SortableContext>
+                  </DndContext>
+
+                  {displayShowPlanTab && (
+                    <div
+                      ref={(node) => {
+                        if (node) tabNodes.current.set(PLAN_TAB_KEY, node);
+                        else tabNodes.current.delete(PLAN_TAB_KEY);
                       }}
-                      onActivate={() => {
-                        setActiveFile(path);
-                        if (activeId && planTabActive) {
-                          setPlanTabActive(activeId, false);
+                      role="tab"
+                      aria-selected={displayPlanTabActive && displayEditorFocused}
+                      title={t("ide.editor.viewPlan")}
+                      onClick={() => {
+                        if (activeId) {
+                          clearIdeActiveFile();
+                          setPlanTabActive(activeId, true);
                         }
                       }}
-                      onClose={() => closeGuard.requestClose({ kind: "one", path })}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setCtxMenu({ path, x: e.clientX, y: e.clientY });
-                      }}
-                    />
-                  ))}
-                </SortableContext>
-              </DndContext>
+                      className={cn(
+                        "group relative flex h-8 cursor-pointer select-none items-center gap-1.5 border-r border-edge/60 px-2.5 text-[12px] transition-colors",
+                        multiRow
+                          ? "min-w-[120px] flex-1 border-b border-edge/60"
+                          : "max-w-[150px] shrink-0",
+                        displayPlanTabActive && displayEditorFocused
+                          ? "bg-surface font-medium text-content"
+                          : "bg-transparent text-content-muted hover:bg-surface/60 hover:text-content",
+                      )}
+                    >
+                      {displayPlanTabActive && displayEditorFocused && (
+                        <span
+                          aria-hidden
+                          className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-accent"
+                        />
+                      )}
+                      <IconClipboard size={12} className="shrink-0 text-emerald-500" />
+                      <span className="min-w-0 flex-1 truncate">{t("ide.editor.planTab")}</span>
+                      <button
+                        type="button"
+                        aria-label={t("ide.editor.closePlanTabAria")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (activeId) closePlanDrawer(activeId);
+                        }}
+                        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle hover:bg-black/10 hover:text-content dark:hover:bg-white/15"
+                        title={t("common.close")}
+                      >
+                        <IconX size={10} />
+                      </button>
+                    </div>
+                  )}
+                </div>
 
-              {displayShowPlanTab && (
-                <div
-                  ref={(node) => {
-                    if (node) tabNodes.current.set(PLAN_TAB_KEY, node);
-                    else tabNodes.current.delete(PLAN_TAB_KEY);
+                {!multiRow && canScrollLeft && (
+                  <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r from-surface-muted to-transparent" />
+                )}
+                {!multiRow && canScrollRight && (
+                  <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-surface-muted to-transparent" />
+                )}
+
+                {!multiRow && scrollThumb && (
+                  <div
+                    aria-hidden
+                    className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[2px] opacity-60 transition-opacity group-hover/tabs:opacity-100"
+                  >
+                    <div
+                      className="h-full rounded-full bg-accent/70"
+                      style={{ marginLeft: `${scrollThumb.leftPct}%`, width: `${scrollThumb.widthPct}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {!multiRow && canScrollRight && (
+                <div className="flex h-8 shrink-0 items-center bg-surface-muted/80 px-0.5">
+                  <TabBarChevronButton
+                    dir="right"
+                    onClick={() => scrollByPage(1)}
+                    title={t("ide.editor.scrollTabsRight")}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* 右侧固定操作区：全部文件快速跳转（+ 多行开关） */}
+            {showAllTabsBtn && (
+              <div className="flex h-8 shrink-0 self-start items-center border-l border-edge bg-surface-card/90 px-1.5">
+                <AllFileTabsPopover
+                  openFiles={displayOpenFiles}
+                  activeFile={displayActiveFile}
+                  editorFocused={displayEditorFocused}
+                  showPlanTab={displayShowPlanTab}
+                  planTabActive={displayPlanTabActive}
+                  dirtySet={dirtySet}
+                  projectRoot={projectRoot}
+                  multiRow={multiRow}
+                  onToggleMultiRow={setTabBarMultiRow}
+                  onSelectFile={(path) => {
+                    setActiveFile(path);
+                    if (activeId && planTabActive) {
+                      setPlanTabActive(activeId, false);
+                    }
                   }}
-                  role="tab"
-                  aria-selected={displayPlanTabActive && displayEditorFocused}
-                  title={t("ide.editor.viewPlan")}
-                  onClick={() => {
+                  onSelectPlan={() => {
                     if (activeId) {
                       clearIdeActiveFile();
                       setPlanTabActive(activeId, true);
                     }
                   }}
-                  className={cn(
-                    "group flex h-6 max-w-[150px] shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2 text-[11.5px] transition-colors",
-                    displayPlanTabActive && displayEditorFocused
-                      ? "border-edge bg-surface font-medium text-content shadow-sm"
-                      : "border-transparent text-content-muted hover:bg-surface-hover/65 hover:text-content",
-                  )}
-                >
-                  <IconClipboard size={12} className="shrink-0 text-emerald-500" />
-                  <span className="min-w-0 flex-1 truncate">{t("ide.editor.planTab")}</span>
-                  <button
-                    type="button"
-                    aria-label={t("ide.editor.closePlanTabAria")}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (activeId) closePlanDrawer(activeId);
-                    }}
-                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle hover:bg-black/10 hover:text-content dark:hover:bg-white/15"
-                    title={t("common.close")}
-                  >
-                    <IconX size={10} />
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* 编辑器显示位置快速切换（中栏独占 / 中栏分屏 / 右侧边栏） */}
-            {(displayOpenFiles.length > 0 || displayShowPlanTab) && (
-              <EditorPlacementMenu variant="subbar" />
+                  onCloseFile={(path) => closeGuard.requestClose({ kind: "one", path })}
+                />
+              </div>
             )}
           </div>
         )}

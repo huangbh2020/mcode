@@ -1,0 +1,1967 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mcode 动态页面重设计 · HTML 设计稿</title>
+<style>
+  /* ══════════════════════════════════════════════════════════════════════
+     Mcode 配色系统（对齐 apps/desktop/src/renderer/styles.css 2026-11-27 通透雾灰）
+     ══════════════════════════════════════════════════════════════════════ */
+  :root {
+    --surface: #2a2e37;
+    --surface-muted: #20232a;
+    --surface-hover: #3f4552;
+    --surface-card: #333843;
+    --surface-card-header: #393f4b;
+    --surface-card-well: #242830;
+    --surface-card-item: #3b414e;
+    --content: #f4f6fa;
+    --content-muted: #ccd1db;
+    --content-subtle: #9ca3b2;
+    --edge: #4b5262;
+    --input-edge: #5d6578;
+    --accent: #38bdf8;
+    --success: #10b981;
+    --warning: #fbbf24;
+    --danger: #f87171;
+    --info: #a78bfa;
+    --page-bg: #16191f;
+    --shadow-app: 0 22px 60px rgba(0, 0, 0, 0.55);
+    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.24), 0 1px 2px rgba(0, 0, 0, 0.16);
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  body.light {
+    --surface: #ffffff;
+    --surface-muted: #eef0f5;
+    --surface-hover: #e1e5ed;
+    --surface-card: #f8f9fc;
+    --surface-card-header: #f1f3f8;
+    --surface-card-well: #eceff5;
+    --surface-card-item: #ffffff;
+    --content: #09090b;
+    --content-muted: #3f3f46;
+    --content-subtle: #71717a;
+    --edge: #d4d8e2;
+    --input-edge: #c4c9d6;
+    --accent: #0284c7;
+    --success: #047857;
+    --warning: #b45309;
+    --danger: #dc2626;
+    --info: #7c3aed;
+    --page-bg: #e2e6ee;
+    --shadow-app: 0 18px 48px rgba(15, 23, 42, 0.14);
+    --shadow-card: 0 1px 4px rgba(15, 23, 42, 0.06);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--page-bg);
+    color: var(--content);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    font-size: 13px;
+    transition: background 0.2s, color 0.2s;
+  }
+
+  .ic {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .ic.xs { width: 11px; height: 11px; }
+  .ic.sm { width: 12px; height: 12px; }
+  .ic.lg { width: 16px; height: 16px; }
+  .mono { font-family: var(--mono); }
+
+  /* ── 顶部展示控制台 ── */
+  .showcase-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--edge);
+    background: var(--surface-muted);
+    flex-wrap: wrap;
+  }
+  .showcase-title {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .showcase-title h1 {
+    font-size: 14px;
+    font-weight: 650;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .showcase-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+    color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  }
+  .showcase-title p {
+    font-size: 11.5px;
+    color: var(--content-subtle);
+  }
+  .showcase-controls {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .ctrl-group {
+    display: inline-flex;
+    align-items: center;
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .ctrl-label {
+    font-size: 11px;
+    color: var(--content-subtle);
+    padding: 0 6px;
+  }
+  .ctrl-btn {
+    border: 0;
+    background: transparent;
+    color: var(--content-muted);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .ctrl-btn:hover { color: var(--content); background: var(--surface-hover); }
+  .ctrl-btn.active {
+    background: color-mix(in srgb, var(--accent) 18%, var(--surface-card));
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .theme-btn {
+    border: 1px solid var(--edge);
+    background: var(--surface);
+    color: var(--content-muted);
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .theme-btn:hover { background: var(--surface-hover); color: var(--content); }
+
+  /* ── 主舞台 ── */
+  .stage {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    gap: 18px;
+    padding: 16px 20px;
+    align-items: stretch;
+    justify-content: center;
+    overflow: auto;
+  }
+
+  /* ── 模拟 Electron 三栏窗口 ── */
+  .app-shell {
+    flex: 1;
+    min-width: 680px;
+    max-width: 1220px;
+    min-height: 600px;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface-muted);
+    border: 1px solid var(--edge);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--shadow-app);
+  }
+  @media (max-width: 1180px) {
+    .stage {
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: flex-start;
+    }
+    .app-shell {
+      flex: none;
+      min-width: 0;
+      height: 640px;
+    }
+    .spec-panel {
+      width: 100% !important;
+      flex-direction: row !important;
+      flex-wrap: wrap;
+      overflow: visible !important;
+    }
+    .spec-card {
+      flex: 1 1 260px;
+    }
+  }
+  @media (max-width: 860px) {
+    .right-pane { display: none !important; }
+  }
+
+  /* ── 顶部 Titlebar（40px） ── */
+  .titlebar {
+    flex: none;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--surface-muted);
+    padding: 0 0 0 10px;
+    user-select: none;
+  }
+  .tb-left-wing {
+    width: 263px; /* 对齐下方 276px 左栏 + 3px gap */
+    flex: 0 1 263px;
+    min-width: 148px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  @media (max-width: 1380px) {
+    .tb-drag-hint { display: none; }
+  }
+  @media (max-width: 960px) {
+    .tb-left-wing { width: 170px; flex-basis: 170px; }
+    .win-controls { display: none; }
+  }
+  .tb-icon-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: 0;
+    background: transparent;
+    color: var(--content-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+  .tb-icon-btn:hover { background: var(--surface-hover); color: var(--content); }
+  .tb-icon-btn.active {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent);
+  }
+
+  .proj-chip {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 0;
+    background: transparent;
+    color: var(--content);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+  .proj-chip:hover { background: var(--surface-hover); }
+  .proj-chip .name { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .tb-divider {
+    width: 1px;
+    height: 16px;
+    background: var(--edge);
+    margin: 0 3px;
+    flex: none;
+  }
+
+  /* 顶部中间区：动态模式（单会话标题）vs 项目模式（多 Tab 条） */
+  .tb-center {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 4px;
+  }
+
+  /* ★ 新增设计 1：动态模式顶部 —— 不显示会话 Tab，仅展示当前打开会话名称 */
+  .tb-stream-session {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 6px;
+  }
+  .tb-session-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 520px;
+    height: 28px;
+    padding: 0 10px 0 8px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    border: 1px solid color-mix(in srgb, var(--edge) 75%, transparent);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  }
+  .tb-session-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--content);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tb-session-proj {
+    font-size: 11px;
+    color: var(--content-subtle);
+    padding-left: 6px;
+    border-left: 1px solid var(--edge);
+    white-space: nowrap;
+    flex: none;
+  }
+  .tb-session-branch {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10.5px;
+    color: var(--content-subtle);
+    font-family: var(--mono);
+    background: var(--surface-muted);
+    padding: 1px 6px;
+    border-radius: 5px;
+    flex: none;
+  }
+  .tb-session-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    flex: none;
+  }
+  .tb-session-status.working { color: var(--accent); }
+  .tb-session-status.done { color: var(--success); }
+  .tb-session-status.input { color: var(--warning); }
+  .tb-drag-spacer {
+    flex: 1;
+    min-width: 36px;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 6px;
+  }
+  .tb-drag-hint {
+    font-size: 10px;
+    color: var(--content-subtle);
+    opacity: 0.45;
+    letter-spacing: 0.5px;
+    white-space: nowrap;
+  }
+
+  /* 对比用：项目模式下的多 Tab 条 */
+  .tb-tabs-strip {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow: hidden;
+  }
+  .tb-tab {
+    flex: 0 1 164px;
+    min-width: 96px;
+    height: 28px;
+    border-radius: 8px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--content-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.12s;
+  }
+  .tb-tab:hover { background: color-mix(in srgb, var(--surface) 60%, transparent); color: var(--content); }
+  .tb-tab.active {
+    background: var(--surface);
+    color: var(--content);
+    border-color: var(--edge);
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+  }
+  .tb-tab .t-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tb-tab .t-close { opacity: 0.5; display: flex; }
+  .tb-tab:hover .t-close { opacity: 0.9; }
+  .tb-tab-add {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex: none;
+  }
+  .tb-tab-add:hover { background: var(--surface-hover); color: var(--content); }
+  .tb-tab-count {
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    color: var(--content-muted);
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex: none;
+  }
+
+  /* 顶部右侧工具 + Windows 三键 */
+  .tb-right {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .tb-chip {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--surface) 75%, transparent);
+    border: 1px solid color-mix(in srgb, var(--edge) 65%, transparent);
+    color: var(--content-muted);
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+  }
+  .tb-chip:hover { background: var(--surface-hover); color: var(--content); }
+  .win-controls {
+    display: flex;
+    align-items: stretch;
+    height: 40px;
+    margin-left: 4px;
+  }
+  .win-btn {
+    width: 38px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--content-subtle);
+    font-size: 11px;
+  }
+  .win-btn:hover { background: var(--surface-hover); color: var(--content); }
+  .win-btn.close:hover { background: #e81123; color: #fff; }
+
+  /* ── 下方三栏主区（3px 呼吸缝） ── */
+  .panes {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    gap: 3px;
+    padding: 0 3px 3px 3px;
+  }
+  .pane {
+    background: var(--surface);
+    border: 1px solid color-mix(in srgb, var(--edge) 80%, transparent);
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-height: 0;
+  }
+
+  /* ── 左栏 ── */
+  .left-pane {
+    width: 274px;
+    flex: none;
+  }
+  .left-header {
+    flex: none;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--edge);
+  }
+  .view-switcher {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    background: var(--surface-muted);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .vs-tab {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 6px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .vs-tab:hover { color: var(--content); }
+  .vs-tab.active {
+    background: var(--surface);
+    color: var(--content);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  }
+  .vs-count {
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+  .left-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 6px 8px 8px;
+  }
+
+  /* 范围筛选条 */
+  .scope-row {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    margin-bottom: 6px;
+    padding: 0 2px;
+  }
+  .scope-btn {
+    border: 0;
+    background: transparent;
+    color: var(--content-muted);
+    font: inherit;
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .scope-btn:hover { background: var(--surface-hover); color: var(--content); }
+  .scope-btn .muted { color: var(--content-subtle); font-size: 11.5px; }
+  .collapse-all-btn {
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    font: inherit;
+    font-size: 11px;
+    padding: 3px 6px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .collapse-all-btn:hover { background: var(--surface-hover); color: var(--content); }
+
+  /* 动态流列表 */
+  .stream-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-right: 2px;
+  }
+  .stream-scroll::-webkit-scrollbar { width: 5px; }
+  .stream-scroll::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--edge) 80%, transparent);
+    border-radius: 99px;
+  }
+
+  /* 项目分组卡片 */
+  .proj-section {
+    border-radius: 11px;
+    border: 1px solid color-mix(in srgb, var(--edge) 80%, transparent);
+    background: color-mix(in srgb, var(--surface-card) 68%, transparent);
+    overflow: hidden;
+    flex: none;
+  }
+  .proj-header {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 7px;
+    background: color-mix(in srgb, var(--surface-card-header) 75%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--edge) 45%, transparent);
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+  .proj-section.collapsed .proj-header { border-bottom-color: transparent; }
+  .proj-header:hover { background: color-mix(in srgb, var(--surface-hover) 55%, transparent); }
+  .proj-chevron {
+    color: var(--content-subtle);
+    transition: transform 0.15s;
+    flex: none;
+  }
+  .proj-section.collapsed .proj-chevron { transform: rotate(-90deg); }
+  .proj-avatar {
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #fff;
+    flex: none;
+  }
+  .proj-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--content);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .proj-add-btn {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    opacity: 0.5;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex: none;
+    transition: opacity 0.12s, background 0.12s, color 0.12s;
+  }
+  .proj-header:hover .proj-add-btn { opacity: 1; }
+  .proj-add-btn:hover { background: var(--surface-hover); color: var(--accent); }
+
+  /* ★ 轻量化方案 A：标题栏同行微切换（零额外高度，无重边框/凹槽） */
+  .inline-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+  .itab {
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 2px 5px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+    line-height: 1.25;
+    transition: background 0.12s, color 0.12s;
+  }
+  .itab:hover { color: var(--content); background: color-mix(in srgb, var(--surface-hover) 65%, transparent); }
+  .itab.active-live {
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .itab.active-done {
+    background: color-mix(in srgb, var(--surface-hover) 85%, transparent);
+    color: var(--content);
+    font-weight: 600;
+  }
+  .itab-n {
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+  }
+
+  /* ★ 轻量化方案 B：超薄无框文字切换条（22px，无凹槽底色） */
+  .slim-tabs {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 10px 2px;
+  }
+  .proj-section.collapsed .slim-tabs,
+  .proj-section.collapsed .proj-list {
+    display: none;
+  }
+  .stab {
+    position: relative;
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 0 3px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    transition: color 0.12s;
+  }
+  .stab:hover { color: var(--content); }
+  .stab.active {
+    color: var(--content);
+    font-weight: 600;
+  }
+  .stab.active::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 1.5px;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+  .stab-n {
+    font-size: 10px;
+    opacity: 0.75;
+    font-variant-numeric: tabular-nums;
+  }
+  .stab.active .stab-n { color: var(--accent); opacity: 1; }
+
+  .live-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex: none;
+    animation: pulse-dot 1.8s ease-in-out infinite;
+  }
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.8); }
+  }
+
+  /* 会话卡片列表 */
+  .proj-list {
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .scard {
+    position: relative;
+    padding: 7px 8px 7px 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .scard:hover {
+    background: color-mix(in srgb, var(--surface-hover) 58%, transparent);
+  }
+  .scard.active {
+    background: color-mix(in srgb, var(--surface-hover) 72%, transparent);
+    border-color: color-mix(in srgb, var(--edge) 90%, transparent);
+  }
+  .scard.active::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 7px;
+    bottom: 7px;
+    width: 2.5px;
+    border-radius: 99px;
+    background: var(--accent);
+  }
+  .scard.recede { opacity: 0.84; }
+  .scard.recede:hover { opacity: 1; }
+
+  .scard-top {
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+  }
+  .scard-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--content);
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .scard.active .scard-title { font-weight: 600; }
+  .scard-close {
+    opacity: 0;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex: none;
+  }
+  .scard:hover .scard-close,
+  .scard.active .scard-close { opacity: 0.85; }
+  .scard-close:hover { background: var(--surface-hover); color: var(--content); }
+
+  .scard-meta {
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--content-subtle);
+  }
+  .provider-dot {
+    width: 13px;
+    height: 13px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 8.5px;
+    font-weight: 800;
+    flex: none;
+  }
+  .p-claude { background: #1c1917; color: #f97316; border: 1px solid rgba(249, 115, 22, 0.35); }
+  .p-agy { background: #0f172a; color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); }
+  .branch-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--content-subtle);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .scard-right {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .st-working { color: var(--accent); font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
+  .st-input { color: var(--warning); font-weight: 600; }
+  .st-done { color: var(--success); font-weight: 600; display: inline-flex; align-items: center; gap: 3px; }
+  .st-time { color: var(--content-subtle); }
+
+  .scard-actions {
+    display: none;
+    align-items: center;
+    gap: 2px;
+  }
+  .scard:not(.working):hover .scard-status-text { display: none; }
+  .scard:not(.working):hover .scard-actions { display: inline-flex; }
+  .mini-act {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .mini-act:hover { background: var(--surface-hover); color: var(--content); }
+
+  .spin { animation: spin 1.1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* 空状态 */
+  .tab-empty {
+    padding: 12px 10px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--content-subtle);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .tab-empty-actions {
+    display: flex;
+    gap: 6px;
+  }
+  .ghost-pill {
+    border: 1px solid color-mix(in srgb, var(--edge) 80%, transparent);
+    background: var(--surface);
+    color: var(--accent);
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 3px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .ghost-pill:hover { background: var(--surface-hover); }
+  .ghost-pill.secondary { color: var(--content-muted); }
+
+  /* 历史加载更多 */
+  .history-more {
+    margin-top: 2px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    font: inherit;
+    font-size: 10.5px;
+    cursor: pointer;
+    text-align: center;
+    width: 100%;
+  }
+  .history-more:hover { background: var(--surface-hover); color: var(--accent); }
+
+  /* 左栏底部 */
+  .left-footer {
+    flex: none;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--edge);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .footer-btn {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--content-muted);
+    font: inherit;
+    font-size: 12px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+  .footer-btn:hover { background: var(--surface-hover); color: var(--content); }
+
+  /* 项目树占位视图（切换对比用） */
+  .tree-placeholder {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px 2px;
+  }
+  .tree-proj {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 6px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--content);
+  }
+  .tree-proj:hover { background: var(--surface-hover); }
+  .tree-sess {
+    padding: 5px 8px 5px 26px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    color: var(--content-muted);
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tree-sess:hover { background: var(--surface-hover); color: var(--content); }
+  .tree-sess.active {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* ── 中栏聊天区 ── */
+  .center-pane {
+    flex: 1;
+    min-width: 0;
+  }
+  .chat-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 20px 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .chat-meta-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 9px;
+    background: var(--surface-card);
+    border: 1px solid color-mix(in srgb, var(--edge) 75%, transparent);
+    font-size: 11.5px;
+    color: var(--content-muted);
+  }
+  .chat-meta-banner strong { color: var(--content); }
+  .bubble-user {
+    align-self: flex-end;
+    max-width: 78%;
+    padding: 9px 13px;
+    border-radius: 12px 12px 4px 12px;
+    background: rgba(113, 113, 122, 0.25);
+    border: 1px solid color-mix(in srgb, var(--edge) 60%, transparent);
+    color: var(--content);
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  .msg-assistant {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    color: var(--content);
+    font-size: 13px;
+    line-height: 1.65;
+  }
+  .think-card {
+    border: 1px solid color-mix(in srgb, var(--edge) 80%, transparent);
+    background: var(--surface-card);
+    border-radius: 9px;
+    padding: 8px 11px;
+    font-size: 12px;
+    color: var(--content-muted);
+  }
+  .think-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--content-subtle);
+    margin-bottom: 4px;
+  }
+  .composer-wrap {
+    flex: none;
+    padding: 0 22px 14px;
+  }
+  .composer-box {
+    border: 1px solid var(--input-edge);
+    background: var(--surface-card);
+    border-radius: 12px;
+    padding: 10px 12px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-shadow: var(--shadow-card);
+  }
+  .composer-placeholder {
+    color: var(--content-subtle);
+    font-size: 12.5px;
+  }
+  .composer-bottom {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--content-subtle);
+  }
+  .composer-pill {
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--surface-card-well);
+    border: 1px solid color-mix(in srgb, var(--edge) 70%, transparent);
+    color: var(--content-muted);
+  }
+  .composer-send {
+    margin-left: auto;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    border: 0;
+    background: var(--accent);
+    color: #0b1116;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+  }
+
+  /* ── 右栏（简化展示） ── */
+  .right-pane {
+    width: 210px;
+    flex: none;
+  }
+  .right-tabs {
+    height: 40px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--edge);
+    font-size: 11.5px;
+  }
+  .rtab {
+    padding: 4px 8px;
+    border-radius: 6px;
+    color: var(--content-subtle);
+  }
+  .rtab.active {
+    background: var(--surface-card);
+    color: var(--content);
+    font-weight: 600;
+  }
+  .right-files {
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--content-muted);
+  }
+  .file-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px;
+    border-radius: 5px;
+  }
+  .file-row:hover { background: var(--surface-hover); }
+
+  /* ── 右侧设计说明书 ── */
+  .spec-panel {
+    width: 310px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .spec-card {
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    border-radius: 12px;
+    padding: 13px 14px;
+    box-shadow: var(--shadow-card);
+  }
+  .spec-card h2 {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--content);
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .spec-num {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .spec-card ul {
+    padding-left: 16px;
+    color: var(--content-muted);
+    font-size: 11.5px;
+    line-height: 1.65;
+  }
+  .spec-card li { margin: 4px 0; }
+  .spec-card li b { color: var(--content); }
+  .spec-note {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--accent) 9%, var(--surface-card));
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+    font-size: 11px;
+    line-height: 1.55;
+    color: var(--content-muted);
+  }
+  .spec-interactive-tip {
+    font-size: 11px;
+    color: var(--content-subtle);
+    line-height: 1.55;
+  }
+</style>
+</head>
+<body>
+
+  <!-- 顶部展示控制条 -->
+  <header class="showcase-bar">
+    <div class="showcase-title">
+      <h1>
+        Mcode 动态页面重设计
+        <span class="showcase-badge">可交互 HTML 设计稿</span>
+      </h1>
+      <p>① 动态模式下顶部工具栏移除多会话 Tab，仅显示当前打开的会话名称　② 动态栏每个项目拆分为「进行中 / 已完成（历史会话）」双 Tab</p>
+    </div>
+    <div class="showcase-controls">
+      <div class="ctrl-group" title="切换左侧栏模式以对比顶部工具栏变化">
+        <span class="ctrl-label">模式对比</span>
+        <button class="ctrl-btn active" data-mode="stream" onclick="setLeftMode('stream')">动态（新设计）</button>
+        <button class="ctrl-btn" data-mode="tree" onclick="setLeftMode('tree')">项目（原多 Tab）</button>
+      </div>
+      <div class="ctrl-group" title="切换项目内 Tab 轻量化样式">
+        <span class="ctrl-label">项目 Tab 样式</span>
+        <button class="ctrl-btn active" data-tabstyle="inline" onclick="setTabStyle('inline')">标题同行（零增高）</button>
+        <button class="ctrl-btn" data-tabstyle="slimline" onclick="setTabStyle('slimline')">无框文字条</button>
+      </div>
+      <button class="theme-btn" onclick="toggleTheme()" id="themeBtn">☀ 浅色 / 深色</button>
+    </div>
+  </header>
+
+  <!-- 主舞台 -->
+  <main class="stage">
+    <!-- 模拟 Mcode 桌面应用 -->
+    <section class="app-shell">
+      <!-- 顶部 Titlebar (40px) -->
+      <div class="titlebar">
+        <div class="tb-left-wing">
+          <button class="tb-icon-btn" title="折叠/展开左栏">
+            <svg class="ic lg" viewBox="0 0 24 24" style="color: var(--accent)">
+              <rect x="3" y="3" width="18" height="18" rx="5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M8 16V8l4 5 4-5v8" stroke="currentColor" stroke-width="2"/>
+            </svg>
+          </button>
+          <button class="proj-chip" title="当前项目">
+            <span class="proj-avatar" id="tbProjAvatar" style="background:#8b5cf6">M</span>
+            <span class="name" id="tbProjName">Mcode</span>
+            <svg class="ic xs" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+        </div>
+
+        <span class="tb-divider"></span>
+
+        <!-- 中部：随模式切换 -->
+        <div class="tb-center" id="tbCenter"></div>
+
+        <!-- 右侧工具按钮 + Windows 三键 -->
+        <div class="tb-right">
+          <button class="tb-icon-btn" title="搜索 (Ctrl+K)">
+            <svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+          </button>
+          <button class="tb-chip" title="Worktree / 分支">
+            <svg class="ic xs" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-12 2-12 7"/></svg>
+            <span class="mono" id="tbRightBranch">master</span>
+          </button>
+          <button class="tb-icon-btn" title="Git 提交">
+            <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M3 12h6M15 12h6"/></svg>
+          </button>
+          <button class="tb-icon-btn active" title="右栏开关">
+            <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+          </button>
+          <div class="win-controls">
+            <span class="win-btn">—</span>
+            <span class="win-btn">□</span>
+            <span class="win-btn close">✕</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 下方三栏分舱 -->
+      <div class="panes">
+        <!-- 左栏 -->
+        <aside class="pane left-pane">
+          <div class="left-header">
+            <div class="view-switcher" role="tablist">
+              <button class="vs-tab" id="btnViewTree" onclick="setLeftMode('tree')">
+                <svg class="ic sm" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+                项目
+              </button>
+              <button class="vs-tab active" id="btnViewStream" onclick="setLeftMode('stream')">
+                <svg class="ic sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>
+                动态
+                <span class="vs-count" id="totalInProgressCount">2</span>
+              </button>
+            </div>
+            <button class="tb-icon-btn" title="添加项目">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
+
+          <div class="left-body" id="leftBody"></div>
+        </aside>
+
+        <!-- 中栏（聊天区预览） -->
+        <section class="pane center-pane">
+          <div class="chat-scroll" id="chatPreview"></div>
+          <div class="composer-wrap">
+            <div class="composer-box">
+              <div class="composer-placeholder">向 Claude 发送指令，或按 / 呼出技能与斜杠命令...</div>
+              <div class="composer-bottom">
+                <span class="composer-pill">Claude Code · 默认</span>
+                <span class="composer-pill">Effort: High</span>
+                <button class="composer-send" title="发送">↑</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 右栏（文件树简化预览） -->
+        <aside class="pane right-pane">
+          <div class="right-tabs">
+            <span class="rtab active">文件</span>
+            <span class="rtab">Git</span>
+            <span class="rtab">终端</span>
+          </div>
+          <div class="right-files">
+            <div class="file-row">📁 apps/desktop</div>
+            <div class="file-row" style="padding-left:14px">📄 Titlebar.tsx</div>
+            <div class="file-row" style="padding-left:14px">📄 StreamSidebar.tsx</div>
+            <div class="file-row" style="padding-left:14px">📄 UnifiedTabsBar.tsx</div>
+            <div class="file-row">📁 packages/contracts</div>
+            <div class="file-row">📄 AGENTS.md</div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 右侧设计说明面板 -->
+    <aside class="spec-panel">
+      <div class="spec-card">
+        <h2><span class="spec-num">1</span> 顶部工具栏去 Tab 化</h2>
+        <ul>
+          <li><b>条件渲染：</b>当左栏处于「动态」模式时，隐藏原本的 <code>UnifiedTabsBar</code> 多会话胶囊条，避免与左栏动态列表信息重复。</li>
+          <li><b>单会话标题区：</b>中间仅保留当前打开会话的<b>提供方图标 + 会话名称</b>，辅以轻量状态标签（如 <code>运行中</code> / <code>已完成</code>）和分支名，其余空间留作窗口拖拽区。</li>
+          <li><b>项目模式保留原状：</b>点击顶部「项目」按钮切回项目树模式时，顶部自动恢复多会话 Tab 栏，两者互补。</li>
+        </ul>
+      </div>
+
+      <div class="spec-card">
+        <h2><span class="spec-num">2</span> 每项目拆分双 Tab（进行中 / 已完成）</h2>
+        <ul>
+          <li><b>「进行中」Tab：</b>聚合该项目当前运行中（<code>运行中 2:03</code>）、等待人工输入、后台子任务或正在编辑的活跃会话；若存在运行中/待处理会话，Tab 上亮起呼吸状态点。</li>
+          <li><b>「已完成」Tab（历史会话）：</b>展示该项目已结束的历史会话记录（按更新时间倒序），点击即可直接在中间聊天区打开查看或继续对话，底部支持分页加载更多历史。</li>
+          <li><b>空态兜底：</b>当某项目当前无进行中任务（如示例中的 <code>knowledge-local</code> 和 <code>x</code>），在「进行中」Tab 给出紧凑快捷按钮：<b>+ 新建会话</b> 或 <b>一键切至已完成 (N)</b>。</li>
+        </ul>
+        <div class="spec-note">
+          <b>轻量化对比：</b><br>
+          • <b>标题同行（默认推荐）：</b>「进行中 / 已完成」直接右置在项目标题行内，<b>零额外纵向占位</b>，彻底去掉独立 Tab 条的框线与厚重感。<br>
+          • <b>无框文字条：</b>去掉外框与凹槽背景，仅保留极细文字与 1.5px 短下划线，适合项目名称特别长时使用。
+        </div>
+      </div>
+
+      <div class="spec-card">
+        <h2><span class="spec-num">3</span> 可交互测试指引</h2>
+        <p class="spec-interactive-tip">
+          • 点击左侧各项目卡片内的 <b>进行中 / 已完成</b> Tab 切换会话列表<br>
+          • 点击任意会话卡片，观察<b>顶部工具栏会话名称</b>与<b>中间聊天区</b>实时联动<br>
+          • 切换上方<b>「模式对比：动态 / 项目」</b>体验顶栏 Tab 的隐藏与恢复<br>
+          • 点击项目标题右侧悬浮 <b>+</b> 号可直接新建并进入进行中 Tab
+        </p>
+      </div>
+    </aside>
+  </main>
+
+<script>
+  // ── 模拟数据（还原截图中的 4 个项目 + 补充历史已完成会话） ──
+  const PROJECTS = [
+    {
+      id: "mcode",
+      name: "Mcode",
+      color: "#8b5cf6",
+      letter: "M",
+      tab: "in_progress",
+      collapsed: false,
+      inProgress: [
+        {
+          id: "s1",
+          title: "重设计黑底蜘蛛网M字母Logo",
+          provider: "agy",
+          branch: "master",
+          status: "working",
+          elapsedSec: 123, // 2:03
+          timeLabel: "运行中 2:03",
+          userMsg: "帮我重设计一个黑底蜘蛛网风格的 M 字母 Logo，保持科技感与高辨识度。",
+          aiThink: "正在分析现有 BrandLogo.tsx 的 22x22 矢量路径与高对比描边参数...",
+          aiMsg: "已生成 3 套黑底几何蛛网 M 字母 SVG 方案，正在微调网格透视与中心高光节点。"
+        }
+      ],
+      completed: [
+        {
+          id: "s2",
+          title: "提交推送代码并打标签推送",
+          provider: "claude",
+          branch: "master",
+          status: "done",
+          timeLabel: "3 小时前",
+          userMsg: "检查当前工作区改动，生成规范 commit message 并打 tag v1.4.2 推送。",
+          aiThink: "已核对 git status 与最近 5 次提交记录，确认无未追踪敏感文件。",
+          aiMsg: "已完成提交 `chore: release v1.4.2` 并成功推送分支与标签 `v1.4.2` 至 origin。"
+        },
+        {
+          id: "s2b",
+          title: "排查 Titlebar 窄屏下按钮挤压问题",
+          provider: "claude",
+          branch: "master",
+          status: "done",
+          timeLabel: "昨天",
+          userMsg: "窗口宽度小于 960px 时右上角 Git 按钮偶尔换行，帮我定位原因。",
+          aiThink: "检查 Titlebar.tsx flex-shrink 与 UnifiedTabsBar min-width。",
+          aiMsg: "已确认是左翼宽度未参与收缩导致，补充 `min-w-0` 后恢复正常。"
+        },
+        {
+          id: "s2c",
+          title: "SQLite 会话表增加归档索引优化",
+          provider: "agy",
+          branch: "feat/perf",
+          status: "done",
+          timeLabel: "3 天前",
+          userMsg: "优化历史会话按项目分页查询的速度。",
+          aiThink: "检查 repositories.ts 复合索引。",
+          aiMsg: "已在 `sessions(project_id, archived_at, updated_at)` 上建立覆盖索引，查询耗时降至 1.2ms。"
+        }
+      ]
+    },
+    {
+      id: "yunpan",
+      name: "云盘Mcode",
+      color: "#06b6d4",
+      letter: "云",
+      tab: "in_progress",
+      collapsed: false,
+      inProgress: [
+        {
+          id: "s3",
+          title: "分析Three.js模特换装页面需求",
+          provider: "agy",
+          branch: null,
+          status: "working",
+          elapsedSec: 1316, // 21:56
+          timeLabel: "运行中 21:56",
+          userMsg: "拆解 Three.js 3D 模特实时换装页面的骨骼蒙皮、贴图替换与性能预算需求。",
+          aiThink: "正在比对 GLTF/GLB 换装槽位方案与移动端贴图压缩策略...",
+          aiMsg: "已梳理出服装 Mesh 挂载点规范、PBR 材质实例化复用方案及首屏加载拆包清单。"
+        }
+      ],
+      completed: [
+        {
+          id: "s3b",
+          title: "对接阿里云 OSS 分片上传签名接口",
+          provider: "claude",
+          branch: "main",
+          status: "done",
+          timeLabel: "5 小时前",
+          userMsg: "为大文件上传增加 STS 临时凭证与断点续传逻辑。",
+          aiThink: "验证 multipartUpload 并发控制。",
+          aiMsg: "已完成分片上传 Hook 封装，支持并发 4 路上传与页面刷新后断点恢复。"
+        }
+      ]
+    },
+    {
+      id: "knowledge",
+      name: "knowledge-local",
+      color: "#e11d48",
+      letter: "K",
+      tab: "completed",
+      collapsed: false,
+      inProgress: [],
+      completed: [
+        {
+          id: "s4",
+          title: "生成GEO文章诊断周报",
+          provider: "claude",
+          branch: "master",
+          status: "done",
+          timeLabel: "31 分钟前",
+          userMsg: "汇总本周 GEO 专题文章的引用率与结构化问答覆盖度，输出诊断周报。",
+          aiThink: "读取本地 Markdown 知识库并统计 Q&A 段落密度。",
+          aiMsg: "周报已生成：本周共收录 14 篇，核心实体密度提升 18%，建议补充 3 组对比表格。"
+        },
+        {
+          id: "s5",
+          title: "重订12月14日至20日发布计划并清理Ex...",
+          provider: "agy",
+          branch: "master",
+          status: "done",
+          timeLabel: "2 小时前",
+          userMsg: "重新排期下周内容发布表并清理 Excel 冗余临时列。",
+          aiThink: "解析排期表并校验发布时间冲突。",
+          aiMsg: "已完成下周 7 天排期表更新，清理了 4 个过期草稿列并导出规范 CSV。"
+        }
+      ]
+    },
+    {
+      id: "xproj",
+      name: "x",
+      color: "#3b82f6",
+      letter: "X",
+      tab: "completed",
+      collapsed: false,
+      inProgress: [],
+      completed: [
+        {
+          id: "s6",
+          title: "分析AI新闻热搜发布心态",
+          provider: "agy",
+          branch: null,
+          status: "done",
+          timeLabel: "2 小时前",
+          userMsg: "分析近期 AI 热搜话题下不同创作者群体的发布心态与传播节奏。",
+          aiThink: "聚类最近 50 条热搜评论与时间线样本。",
+          aiMsg: "报告已完成：提炼出「效率焦虑驱动型」「技术拆解型」「观点对立型」三类核心发布动机。"
+        }
+      ]
+    }
+  ];
+
+  let state = {
+    leftMode: "stream",     // "stream" | "tree"
+    tabStyle: "inline",     // "inline" | "slimline"
+    activeSessionId: "s1",
+    allCollapsed: false,
+    filter: "all"
+  };
+
+  function findSessionById(id) {
+    for (const p of PROJECTS) {
+      for (const s of p.inProgress) if (s.id === id) return { project: p, session: s, bucket: "in_progress" };
+      for (const s of p.completed) if (s.id === id) return { project: p, session: s, bucket: "completed" };
+    }
+    return null;
+  }
+
+  function formatDuration(sec) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  function providerBadge(provider) {
+    if (provider === "claude") {
+      return `<span class="provider-dot p-claude" title="Claude Code">✳</span>`;
+    }
+    return `<span class="provider-dot p-agy" title="Antigravity">A</span>`;
+  }
+
+  function branchHtml(branch) {
+    if (!branch) return "";
+    return `<span class="branch-tag">
+      <svg class="ic xs" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-12 2-12 7"/></svg>
+      ${branch}
+    </span>`;
+  }
+
+  // ── 渲染顶部工具栏中间区域 ──
+  function renderTitlebar() {
+    const found = findSessionById(state.activeSessionId) || findSessionById("s1");
+    const { project, session } = found;
+
+    document.getElementById("tbProjAvatar").style.background = project.color;
+    document.getElementById("tbProjAvatar").textContent = project.letter;
+    document.getElementById("tbProjName").textContent = project.name;
+    document.getElementById("tbRightBranch").textContent = session.branch || "main";
+
+    const tbCenter = document.getElementById("tbCenter");
+    if (state.leftMode === "stream") {
+      const statusHtml = session.status === "working"
+        ? `<span class="tb-session-status working">
+             <svg class="ic xs spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>
+             运行中 ${formatDuration(session.elapsedSec)}
+           </span>`
+        : `<span class="tb-session-status done">
+             <svg class="ic xs" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>
+             已完成 · ${session.timeLabel}
+           </span>`;
+
+      tbCenter.innerHTML = `
+        <div class="tb-stream-session">
+          <div class="tb-session-pill" title="动态模式下仅显示当前打开的会话名称">
+            ${providerBadge(session.provider)}
+            <span class="tb-session-title">${session.title}</span>
+            <span class="tb-session-proj">${project.name}</span>
+          </div>
+          ${session.branch ? `<span class="tb-session-branch">${session.branch}</span>` : ""}
+          ${statusHtml}
+          <div class="tb-drag-spacer">
+            <span class="tb-drag-hint">拖拽空白区移动窗口</span>
+          </div>
+        </div>
+      `;
+    } else {
+      // 项目模式下：还原多会话 Tab 条
+      const openSample = [
+        findSessionById("s1").session,
+        findSessionById("s2").session,
+        findSessionById("s3").session,
+        findSessionById("s4").session
+      ];
+      if (!openSample.some(x => x.id === session.id)) openSample.unshift(session);
+
+      tbCenter.innerHTML = `
+        <div class="tb-tabs-strip">
+          ${openSample.map(t => `
+            <div class="tb-tab ${t.id === session.id ? "active" : ""}" onclick="selectSession('${t.id}')">
+              ${providerBadge(t.provider)}
+              <span class="t-label">${t.title}</span>
+              <span class="t-close">×</span>
+            </div>
+          `).join("")}
+          <button class="tb-tab-add" title="新建会话">
+            <svg class="ic sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <span class="tb-tab-count">6 ⌄</span>
+          <div class="tb-drag-spacer"></div>
+        </div>
+      `;
+    }
+  }
+
+  // ── 渲染左侧栏内容 ──
+  function renderLeftBody() {
+    const totalInProgress = PROJECTS.reduce((acc, p) => acc + p.inProgress.length, 0);
+    document.getElementById("totalInProgressCount").textContent = totalInProgress;
+
+    document.getElementById("btnViewTree").classList.toggle("active", state.leftMode === "tree");
+    document.getElementById("btnViewStream").classList.toggle("active", state.leftMode === "stream");
+
+    const leftBody = document.getElementById("leftBody");
+    if (state.leftMode === "tree") {
+      leftBody.innerHTML = `
+        <div class="scope-row">
+          <button class="scope-btn"><span class="muted">视图:</span> 项目会话树</button>
+        </div>
+        <div class="stream-scroll">
+          <div class="tree-placeholder">
+            ${PROJECTS.map(p => `
+              <div>
+                <div class="tree-proj">
+                  <span class="proj-avatar" style="background:${p.color}">${p.letter}</span>
+                  <span>${p.name}</span>
+                </div>
+                ${[...p.inProgress, ...p.completed].map(s => `
+                  <div class="tree-sess ${s.id === state.activeSessionId ? "active" : ""}" onclick="selectSession('${s.id}')">
+                    ${s.title}
+                  </div>
+                `).join("")}
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    leftBody.innerHTML = `
+      <div class="scope-row">
+        <button class="scope-btn" onclick="cycleScope()">
+          <span class="muted">范围:</span>
+          <span>${state.filter === "all" ? "全部项目" : PROJECTS.find(p => p.id === state.filter)?.name}</span>
+          <svg class="ic xs" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        <button class="collapse-all-btn" onclick="toggleAllCollapsed()">
+          ${state.allCollapsed ? "全部展开" : "全部折叠"}
+        </button>
+      </div>
+
+      <div class="stream-scroll">
+        ${PROJECTS.filter(p => state.filter === "all" || p.id === state.filter).map(p => {
+          const activeList = p.tab === "in_progress" ? p.inProgress : p.completed;
+          const hasRunning = p.inProgress.some(s => s.status === "working");
+
+          let listInner = "";
+          if (activeList.length === 0) {
+            if (p.tab === "in_progress") {
+              listInner = `
+                <div class="tab-empty">
+                  <span>当前无进行中的会话</span>
+                  <div class="tab-empty-actions">
+                    <button class="ghost-pill" onclick="createSession('${p.id}')">+ 新建会话</button>
+                    ${p.completed.length > 0 ? `<button class="ghost-pill secondary" onclick="switchProjectTab('${p.id}','completed')">查看已完成 (${p.completed.length})</button>` : ""}
+                  </div>
+                </div>
+              `;
+            } else {
+              listInner = `<div class="tab-empty"><span>暂无已完成的历史会话</span></div>`;
+            }
+          } else {
+            listInner = activeList.map(s => {
+              const isActive = s.id === state.activeSessionId;
+              const isWorking = s.status === "working";
+              const recedeCls = isWorking && !isActive ? "recede" : "";
+              const statusRight = isWorking
+                ? `<span class="st-working scard-status-text">
+                     <svg class="ic xs spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>
+                     运行中 ${formatDuration(s.elapsedSec)}
+                   </span>`
+                : `<span class="st-time scard-status-text">${s.timeLabel}</span>`;
+
+              return `
+                <div class="scard ${isActive ? "active" : ""} ${recedeCls} ${isWorking ? "working" : ""}" onclick="selectSession('${s.id}')">
+                  <div class="scard-top">
+                    <span class="scard-title" title="${s.title}">${s.title}</span>
+                    <button class="scard-close" title="从列表中关闭" onclick="event.stopPropagation()">×</button>
+                  </div>
+                  <div class="scard-meta">
+                    ${providerBadge(s.provider)}
+                    ${branchHtml(s.branch)}
+                    <div class="scard-right">
+                      ${statusRight}
+                      <span class="scard-actions" onclick="event.stopPropagation()">
+                        <button class="mini-act" title="新建会话" onclick="createSession('${p.id}')">+</button>
+                        <button class="mini-act" title="置顶">📌</button>
+                        <button class="mini-act" title="归档">🗄</button>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join("");
+
+            if (p.tab === "completed" && p.completed.length >= 2) {
+              listInner += `<button class="history-more" onclick="alert('原型提示：点击后按分页拉取该项目更早的历史会话')">查看更早历史会话 ▾</button>`;
+            }
+          }
+
+          return `
+            <section class="proj-section ${p.collapsed ? "collapsed" : ""}">
+              <div class="proj-header" onclick="toggleProject('${p.id}')">
+                <svg class="ic xs proj-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+                <span class="proj-avatar" style="background:${p.color}">${p.letter}</span>
+                <span class="proj-title" title="${p.name}">${p.name}</span>
+
+                ${state.tabStyle === "inline" ? `
+                  <div class="inline-tabs" role="tablist" onclick="event.stopPropagation()">
+                    <button class="itab ${p.tab === "in_progress" ? "active-live" : ""}" onclick="switchProjectTab('${p.id}', 'in_progress')" title="进行中会话">
+                      ${hasRunning ? '<span class="live-dot"></span>' : ""}
+                      <span>进行</span><span class="itab-n">${p.inProgress.length}</span>
+                    </button>
+                    <button class="itab ${p.tab === "completed" ? "active-done" : ""}" onclick="switchProjectTab('${p.id}', 'completed')" title="已完成（历史会话）">
+                      <span>完成</span><span class="itab-n">${p.completed.length}</span>
+                    </button>
+                  </div>
+                ` : ""}
+
+                <button class="proj-add-btn" title="在该项目新建会话" onclick="event.stopPropagation(); createSession('${p.id}')">+</button>
+              </div>
+
+              ${state.tabStyle === "slimline" ? `
+                <div class="slim-tabs" role="tablist">
+                  <button class="stab ${p.tab === "in_progress" ? "active" : ""}" onclick="switchProjectTab('${p.id}', 'in_progress')">
+                    ${hasRunning ? '<span class="live-dot"></span>' : ""}
+                    <span>进行中</span>
+                    <span class="stab-n">${p.inProgress.length}</span>
+                  </button>
+                  <button class="stab ${p.tab === "completed" ? "active" : ""}" onclick="switchProjectTab('${p.id}', 'completed')">
+                    <span>已完成</span>
+                    <span class="stab-n">${p.completed.length}</span>
+                  </button>
+                </div>
+              ` : ""}
+
+              <div class="proj-list">${listInner}</div>
+            </section>
+          `;
+        }).join("")}
+      </div>
+
+      <div class="left-footer">
+        <button class="footer-btn" title="设置">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          设置
+        </button>
+        <button class="tb-icon-btn" title="已归档会话">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+        </button>
+      </div>
+    `;
+  }
+
+  // ── 渲染中间聊天区预览 ──
+  function renderChatPreview() {
+    const found = findSessionById(state.activeSessionId) || findSessionById("s1");
+    const { project, session, bucket } = found;
+    const el = document.getElementById("chatPreview");
+
+    el.innerHTML = `
+      <div class="chat-meta-banner">
+        <span class="proj-avatar" style="background:${project.color}">${project.letter}</span>
+        <span>正在查看 <strong>${project.name}</strong> · ${bucket === "in_progress" ? "进行中会话" : "已完成（历史会话）"}</span>
+        <span style="margin-left:auto;color:var(--accent);font-weight:600">${session.title}</span>
+      </div>
+
+      <div class="bubble-user">${session.userMsg}</div>
+
+      <div class="msg-assistant">
+        <div class="think-card">
+          <div class="think-head">
+            ${session.status === "working"
+              ? '<svg class="ic xs spin" viewBox="0 0 24 24" style="color:var(--accent)"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg><span>思考中...</span>'
+              : '<svg class="ic xs" viewBox="0 0 24 24" style="color:var(--success)"><path d="M20 6L9 17l-5-5"/></svg><span>已思考完成</span>'}
+          </div>
+          <div>${session.aiThink}</div>
+        </div>
+        <div>${session.aiMsg}</div>
+      </div>
+    `;
+  }
+
+  function renderAll() {
+    renderTitlebar();
+    renderLeftBody();
+    renderChatPreview();
+
+    document.querySelectorAll("[data-mode]").forEach(b => b.classList.toggle("active", b.dataset.mode === state.leftMode));
+    document.querySelectorAll("[data-tabstyle]").forEach(b => b.classList.toggle("active", b.dataset.tabstyle === state.tabStyle));
+  }
+
+  // ── 交互事件 ──
+  function setLeftMode(mode) {
+    state.leftMode = mode;
+    renderAll();
+  }
+
+  function setTabStyle(style) {
+    state.tabStyle = style;
+    renderAll();
+  }
+
+  function switchProjectTab(projectId, tab) {
+    const p = PROJECTS.find(x => x.id === projectId);
+    if (!p) return;
+    p.tab = tab;
+    p.collapsed = false;
+    renderLeftBody();
+  }
+
+  function toggleProject(projectId) {
+    const p = PROJECTS.find(x => x.id === projectId);
+    if (!p) return;
+    p.collapsed = !p.collapsed;
+    renderLeftBody();
+  }
+
+  function toggleAllCollapsed() {
+    state.allCollapsed = !state.allCollapsed;
+    PROJECTS.forEach(p => { p.collapsed = state.allCollapsed; });
+    renderLeftBody();
+  }
+
+  function selectSession(sessionId) {
+    state.activeSessionId = sessionId;
+    renderAll();
+  }
+
+  function createSession(projectId) {
+    const p = PROJECTS.find(x => x.id === projectId);
+    if (!p) return;
+    const id = "new_" + Date.now();
+    p.inProgress.unshift({
+      id,
+      title: `新会话 (${p.name})`,
+      provider: "claude",
+      branch: "master",
+      status: "working",
+      elapsedSec: 1,
+      timeLabel: "运行中 0:01",
+      userMsg: "新发起的任务上下文...",
+      aiThink: "正在初始化会话环境...",
+      aiMsg: "已就绪，请继续输入需求或等待结果返回。"
+    });
+    p.tab = "in_progress";
+    p.collapsed = false;
+    state.activeSessionId = id;
+    renderAll();
+  }
+
+  function cycleScope() {
+    const order = ["all", ...PROJECTS.map(p => p.id)];
+    const idx = order.indexOf(state.filter);
+    state.filter = order[(idx + 1) % order.length];
+    renderLeftBody();
+  }
+
+  function toggleTheme() {
+    document.body.classList.toggle("light");
+  }
+
+  // 模拟运行中计时器跳动
+  setInterval(() => {
+    let changed = false;
+    for (const p of PROJECTS) {
+      for (const s of p.inProgress) {
+        if (s.status === "working") {
+          s.elapsedSec += 1;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      renderTitlebar();
+      if (state.leftMode === "stream") renderLeftBody();
+    }
+  }, 1000);
+
+  renderAll();
+</script>
+</body>
+</html>

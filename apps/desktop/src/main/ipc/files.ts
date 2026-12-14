@@ -27,7 +27,7 @@ import { app, clipboard, nativeImage, shell } from "electron";
 import { readFile, writeFile, readdir, mkdir, rename, copyFile, access, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { TextDecoder } from "node:util";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import {
   IPC,
   FileReadSchema,
@@ -38,13 +38,17 @@ import {
   FileListDirSchema,
   FileSearchSchema,
   FileWriteSchema,
+  FileWriteBinarySchema,
   FileMkdirSchema,
   FileDeleteSchema,
   FileRenameSchema,
   FileCopySchema,
+  FilePasteFromClipboardSchema,
+  FilePasteImagesFromClipboardSchema,
   FileGrepSchema,
   ClipboardSaveFileSchema,
   ClipboardWriteImageSchema,
+  ClipboardWriteFileSchema,
 } from "@contracts/ipc";
 import type {
   FileSearchEntry,
@@ -60,34 +64,19 @@ import { resolveRg, rgListFiles, rgGrep } from "@main/lib/rgSearch.js";
 import {
   isKnownWorkspaceRoot,
   findContainingWorkspaceRoot,
+  samePath,
+  pathWithin,
 } from "@main/lib/pathGuard.js";
 import {
   isViewablePath,
   resolveExternalArtifact,
 } from "@main/lib/externalArtifacts.js";
 import { cachedTreeFiles, sortDirents, SEARCH_MAX_DEPTH, SEARCH_MAX_VISIT } from "@main/lib/walkCache.js";
-
-/** Compare two filesystem paths for equality after normalizing (resolving
- *  `.`, `..`, redundant separators, and trailing separators). Used instead of
- *  raw `===` when matching a caller-supplied projectPath against persisted
- *  Project.path values — the folder picker and the DB can disagree on trivial
- *  formatting (e.g. a trailing `/` on macOS) which would otherwise cause a
- *  silent "unknown projectPath" refusal. */
-function samePath(a: string, b: string): boolean {
-  return resolve(a) === resolve(b);
-}
-
-/** True if `abs` is inside `root` (or equals it), after normalizing both.
- *  This is the containment check used by the read/write/list handlers to
- *  enforce the project-root security boundary. Uses `resolve` + a
- *  separator-aware prefix check so "/foo/bar" doesn't match root "/foo/ba". */
-function pathWithin(root: string, abs: string): boolean {
-  const r = resolve(root);
-  const a = resolve(abs);
-  if (a === r) return true;
-  // Ensure the root ends with a separator so "/foo/bar" doesn't match "/foo/ba".
-  return a.startsWith(r + sep);
-}
+import {
+  hasOsClipboardFiles,
+  readFilesFromOsClipboard,
+  writeFilesToOsClipboard,
+} from "@main/lib/osFileClipboard.js";
 
 /** Directory/file names hidden from the file tree. These are build artifacts
  *  or VCS internals the user never wants to click through. Kept as a Set for
@@ -791,6 +780,31 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     }
   });
 
+  /* ── file:writeBinary — base64 binary write (pasted/dropped Markdown images),
+     creates parent dirs, scoped to a workspace root ── */
+  ipcMain.handle(IPC.FILE_WRITE_BINARY, async (_evt, raw) => {
+    const input = FileWriteBinarySchema.parse(raw);
+    const root = findContainingWorkspaceRoot(input.filePath);
+    if (!root) {
+      log.warn(`file.writeBinary refused — path outside any project root: ${input.filePath}`);
+      return { ok: false };
+    }
+    try {
+      const parent = dirname(input.filePath);
+      if (!pathWithin(root, parent)) {
+        log.warn(`file.writeBinary refused — parent escapes root: ${parent}`);
+        return { ok: false };
+      }
+      await mkdir(parent, { recursive: true });
+      await writeFile(input.filePath, Buffer.from(input.base64, "base64"));
+      log.info(`file.writeBinary saved: ${relative(root, input.filePath) || input.filePath}`);
+      return { ok: true };
+    } catch (err) {
+      log.error(`file.writeBinary failed for ${input.filePath}: ${(err as Error).message}`);
+      return { ok: false };
+    }
+  });
+
   /* ── file:mkdir — recursive directory creation, scoped to a root ── */
   ipcMain.handle(IPC.FILE_MKDIR, async (_evt, raw) => {
     const input = FileMkdirSchema.parse(raw);
@@ -887,13 +901,51 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
   });
 
   /* ── file:copy — copy a file into a directory, auto-renaming on clash ── */
+  // Shared clash-free regular-file copy helper used by file:copy and
+  // file:pasteFromClipboard. Never overwrites: tries the plain name first,
+  // then "stem suffix.ext", "stem suffix 2.ext", … until a free slot is found.
+  async function copyRegularFileToDir(
+    srcPath: string,
+    destDir: string,
+    suffixRaw?: string,
+  ): Promise<string | null> {
+    const st = await stat(srcPath);
+    if (!st.isFile()) return null;
+
+    const name = basename(srcPath);
+    const suffix = suffixRaw?.trim() || "copy";
+    const dot = name.lastIndexOf(".");
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : "";
+    let target = join(destDir, name);
+    let free = false;
+    for (let i = 1; i <= 1000; i++) {
+      try {
+        await access(target);
+      } catch (probeErr) {
+        const code = (probeErr as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") {
+          free = true;
+          break;
+        }
+        throw probeErr;
+      }
+      const counter = i === 1 ? "" : ` ${i}`;
+      target = join(destDir, `${stem} ${suffix}${counter}${ext}`);
+    }
+    if (!free) {
+      log.warn(`file.copy refused — no free name under: ${destDir}`);
+      return null;
+    }
+    await copyFile(srcPath, target);
+    return target;
+  }
+
   // File-tree "复制/粘贴" pair: the renderer stashes the copied file's path in
   // its own UI state and later pastes it into a directory via this channel.
   // Both paths must resolve inside known project roots; only regular files
-  // are copyable. The destination never overwrites: if the plain name is
-  // taken, "name 副本.ext" (suffix supplied by the renderer, locale-aware),
-  // then "name 副本 2.ext", … until a free name is found. Pasting into the
-  // file's own directory therefore doubles as "duplicate in place".
+  // are copyable. Pasting into the file's own directory therefore doubles as
+  // "duplicate in place".
   ipcMain.handle(IPC.FILE_COPY, async (_evt, raw) => {
     const input = FileCopySchema.parse(raw);
     const srcRoot = findContainingWorkspaceRoot(input.srcPath);
@@ -907,48 +959,16 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
       return { ok: false };
     }
     try {
-      // Source must be an existing regular file; directories are out of scope.
-      const st = await stat(input.srcPath);
-      if (!st.isFile()) {
-        log.warn(`file.copy refused — not a regular file: ${input.srcPath}`);
-        return { ok: false };
-      }
-      // Destination must be an existing directory (the tree node it came from).
       const dst = await stat(input.destDir);
       if (!dst.isDirectory()) {
         log.warn(`file.copy refused — destDir is not a directory: ${input.destDir}`);
         return { ok: false };
       }
-      const name = basename(input.srcPath);
-      const suffix = input.suffix?.trim() || "copy";
-      const dot = name.lastIndexOf(".");
-      const stem = dot > 0 ? name.slice(0, dot) : name;
-      const ext = dot > 0 ? name.slice(dot) : "";
-      // Derive a free destination name: plain, then "stem suffix.ext", then
-      // "stem suffix 2.ext", … — access() ENOENT means the name is free.
-      // If the probe budget runs out, fail rather than overwrite the last
-      // candidate (copyFile without COPYFILE_EXCL would clobber it).
-      let target = join(input.destDir, name);
-      let free = false;
-      for (let i = 1; i <= 1000; i++) {
-        try {
-          await access(target);
-        } catch (probeErr) {
-          const code = (probeErr as NodeJS.ErrnoException).code;
-          if (code === "ENOENT") {
-            free = true;
-            break; // Free name found.
-          }
-          throw probeErr; // EACCES etc. — the copy would fail anyway.
-        }
-        const counter = i === 1 ? "" : ` ${i}`;
-        target = join(input.destDir, `${stem} ${suffix}${counter}${ext}`);
-      }
-      if (!free) {
-        log.warn(`file.copy refused — no free name under: ${input.destDir}`);
+      const target = await copyRegularFileToDir(input.srcPath, input.destDir, input.suffix);
+      if (!target) {
+        log.warn(`file.copy refused — not a regular file or no free name: ${input.srcPath}`);
         return { ok: false };
       }
-      await copyFile(input.srcPath, target);
       log.info(
         `file.copy: ${(srcRoot ? relative(srcRoot, input.srcPath) : null) || input.srcPath} -> ${relative(destRoot, target) || target}`,
       );
@@ -956,6 +976,124 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     } catch (err) {
       log.error(
         `file.copy failed for ${input.srcPath} -> ${input.destDir}: ${(err as Error).message}`,
+      );
+      return { ok: false };
+    }
+  });
+
+  /* ── file:pasteFromClipboard — paste OS-clipboard files into a project dir ── */
+  ipcMain.handle(IPC.FILE_PASTE_FROM_CLIPBOARD, async (_evt, raw) => {
+    const input = FilePasteFromClipboardSchema.parse(raw);
+    const destRoot = findContainingWorkspaceRoot(input.destDir);
+    if (!destRoot) {
+      log.warn(`file.pasteFromClipboard refused — destDir outside any project root: ${input.destDir}`);
+      return { ok: false };
+    }
+    try {
+      const dst = await stat(input.destDir);
+      if (!dst.isDirectory()) {
+        log.warn(`file.pasteFromClipboard refused — destDir is not a directory: ${input.destDir}`);
+        return { ok: false };
+      }
+      const clipFiles = await readFilesFromOsClipboard();
+      if (clipFiles.length === 0) return { ok: false };
+
+      const destPaths: string[] = [];
+      for (const srcPath of clipFiles) {
+        try {
+          const target = await copyRegularFileToDir(srcPath, input.destDir, input.suffix);
+          if (target) destPaths.push(target);
+        } catch (err) {
+          log.warn(`file.pasteFromClipboard skipped ${srcPath}: ${(err as Error).message}`);
+        }
+      }
+      if (destPaths.length === 0) return { ok: false };
+      log.info(
+        `file.pasteFromClipboard: ${destPaths.length} file(s) -> ${relative(destRoot, input.destDir) || "."}`,
+      );
+      return { ok: true, destPaths };
+    } catch (err) {
+      log.error(
+        `file.pasteFromClipboard failed for ${input.destDir}: ${(err as Error).message}`,
+      );
+      return { ok: false };
+    }
+  });
+
+  const IMAGE_CLIPBOARD_EXTS = new Set([
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".svg",
+    ".bmp",
+    ".avif",
+    ".ico",
+  ]);
+
+  /* ── file:pasteImagesFromClipboard — copy image files from the OS clipboard
+     into a project assets directory (e.g. `<mdDir>/assets/`), creating the
+     directory on demand. Bypasses Chromium's FileReader restriction on
+     CF_HDROP clipboard File objects on Windows. ── */
+  ipcMain.handle(IPC.FILE_PASTE_IMAGES_FROM_CLIPBOARD, async (_evt, raw) => {
+    const input = FilePasteImagesFromClipboardSchema.parse(raw);
+    const destRoot = findContainingWorkspaceRoot(input.destDir);
+    if (!destRoot || !pathWithin(destRoot, input.destDir)) {
+      log.warn(`file.pasteImagesFromClipboard refused — destDir outside any project root: ${input.destDir}`);
+      return { ok: false };
+    }
+    try {
+      const clipFiles = await readFilesFromOsClipboard({ allowUriListProbe: true });
+      if (clipFiles.length === 0) return { ok: false };
+
+      const imageSources: Array<{ srcPath: string; ext: string; alt: string }> = [];
+      for (const srcPath of clipFiles) {
+        try {
+          const st = await stat(srcPath);
+          if (!st.isFile()) continue;
+          const rawExt = extname(srcPath).toLowerCase();
+          if (!IMAGE_CLIPBOARD_EXTS.has(rawExt)) continue;
+          const ext = rawExt === ".jpeg" ? "jpg" : rawExt.slice(1);
+          const origName = basename(srcPath);
+          const alt =
+            origName && !/^image\.\w+$/i.test(origName)
+              ? origName.replace(/\.[^.]+$/, "")
+              : "";
+          imageSources.push({ srcPath, ext, alt });
+        } catch (err) {
+          log.warn(`file.pasteImagesFromClipboard skipped ${srcPath}: ${(err as Error).message}`);
+        }
+      }
+      if (imageSources.length === 0) return { ok: false };
+
+      await mkdir(input.destDir, { recursive: true });
+      const saved: Array<{ fileName: string; alt: string }> = [];
+      for (const item of imageSources) {
+        let fileName = "";
+        for (let attempt = 0; attempt < 16; attempt++) {
+          const candidate = `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.${item.ext}`;
+          try {
+            await access(join(input.destDir, candidate));
+          } catch (probeErr) {
+            if ((probeErr as NodeJS.ErrnoException).code === "ENOENT") {
+              fileName = candidate;
+              break;
+            }
+            throw probeErr;
+          }
+        }
+        if (!fileName) continue;
+        const target = join(input.destDir, fileName);
+        await copyFile(item.srcPath, target);
+        log.info(`file.pasteImagesFromClipboard saved: ${relative(destRoot, target) || target}`);
+        saved.push({ fileName, alt: item.alt });
+      }
+      if (saved.length === 0) return { ok: false };
+      return { ok: true, files: saved };
+    } catch (err) {
+      log.error(
+        `file.pasteImagesFromClipboard failed for ${input.destDir}: ${(err as Error).message}`,
       );
       return { ok: false };
     }
@@ -1013,5 +1151,36 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
       log.warn(`clipboard.writeImage failed: ${msg}`);
       return { ok: false, error: msg };
     }
+  });
+
+  /* ── clipboard:writeFile — copy a project/viewable file onto the OS
+     clipboard as a native file drop so Explorer/Finder/WeChat/ChatComposer/etc.
+     can paste the actual file. ── */
+  ipcMain.handle(IPC.CLIPBOARD_WRITE_FILE, async (_evt, raw) => {
+    const input = ClipboardWriteFileSchema.parse(raw);
+    const srcRoot = findContainingWorkspaceRoot(input.filePath);
+    if (!srcRoot && !isViewablePath(input.filePath)) {
+      log.warn(`clipboard.writeFile refused — path outside any project root: ${input.filePath}`);
+      return { ok: false, error: "路径不在已知工作区内" };
+    }
+    try {
+      const st = await stat(input.filePath);
+      if (!st.isFile()) {
+        log.warn(`clipboard.writeFile refused — not a regular file: ${input.filePath}`);
+        return { ok: false, error: "仅支持复制文件" };
+      }
+      await writeFilesToOsClipboard([input.filePath]);
+      return { ok: true };
+    } catch (err) {
+      const msg = (err as Error).message;
+      log.warn(`clipboard.writeFile failed for ${input.filePath}: ${msg}`);
+      return { ok: false, error: msg };
+    }
+  });
+
+  /* ── clipboard:hasFiles — fast probe for whether the OS clipboard holds
+     native file references. ── */
+  ipcMain.handle(IPC.CLIPBOARD_HAS_FILES, async () => {
+    return { hasFiles: await hasOsClipboardFiles() };
   });
 }

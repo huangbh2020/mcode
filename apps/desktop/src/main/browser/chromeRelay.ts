@@ -42,8 +42,9 @@ import { SettingRepo } from "@main/store/repositories.js";
 import { sendToRenderer } from "@main/window.js";
 import { IPC } from "@contracts/ipc";
 
-/** CDP methods the relay is allowed to forward. Read-only skeleton scope:
- * tab lifecycle + navigation + evaluate + screenshot. Widen deliberately. */
+/** CDP methods the relay is allowed to forward: tab lifecycle + navigation +
+ * evaluate + screenshot + background CDP input (no mouse/focus takeover).
+ * Widen deliberately. */
 export const CHROME_RELAY_COMMANDS = new Set([
   "Target.getTargets",
   "Target.createTarget",
@@ -52,6 +53,9 @@ export const CHROME_RELAY_COMMANDS = new Set([
   "Page.navigate",
   "Runtime.evaluate",
   "Page.captureScreenshot",
+  "Input.dispatchMouseEvent",
+  "Input.dispatchKeyEvent",
+  "Input.insertText",
 ]);
 
 export function isAllowedChromeRelayCommand(method: string): boolean {

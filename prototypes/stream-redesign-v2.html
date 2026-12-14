@@ -1,0 +1,1491 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mcode 动态栏 · 第一直觉发散重设计（3 套方案对比）</title>
+<style>
+  /* ══════════════════════════════════════════════════════════════════
+     对齐 Mcode 浅色（默认，还原用户截图）/ 深色（通透雾灰）设计系统
+     ══════════════════════════════════════════════════════════════════ */
+  :root {
+    --surface: #ffffff;
+    --surface-muted: #f1f3f7;
+    --surface-hover: #e6eaf2;
+    --surface-card: #f8f9fc;
+    --surface-card-header: #f3f5f9;
+    --surface-card-well: #edf0f6;
+    --content: #111318;
+    --content-muted: #3f4552;
+    --content-subtle: #71788a;
+    --edge: #dfe3ec;
+    --accent: #0284c7;
+    --accent-soft: rgba(2, 132, 199, 0.11);
+    --success: #059669;
+    --success-soft: rgba(5, 150, 105, 0.11);
+    --warning: #d97706;
+    --page-bg: #e7ebf2;
+    --shadow-panel: 0 12px 34px rgba(15, 23, 42, 0.08);
+    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  body.dark {
+    --surface: #2a2e37;
+    --surface-muted: #20232a;
+    --surface-hover: #3f4552;
+    --surface-card: #333843;
+    --surface-card-header: #393f4b;
+    --surface-card-well: #242830;
+    --content: #f4f6fa;
+    --content-muted: #ccd1db;
+    --content-subtle: #9ca3b2;
+    --edge: #4b5262;
+    --accent: #38bdf8;
+    --accent-soft: rgba(56, 189, 248, 0.14);
+    --success: #10b981;
+    --success-soft: rgba(16, 185, 129, 0.15);
+    --warning: #fbbf24;
+    --page-bg: #15181e;
+    --shadow-panel: 0 16px 44px rgba(0, 0, 0, 0.45);
+    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.2);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--page-bg);
+    color: var(--content);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    font-size: 13px;
+    transition: background 0.2s, color 0.2s;
+  }
+
+  .ic {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .ic.xs { width: 11px; height: 11px; }
+  .ic.sm { width: 12px; height: 12px; }
+  .mono { font-family: var(--mono); }
+
+  /* ── 顶部控制台 ── */
+  .topbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 22px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--edge);
+    flex-wrap: wrap;
+  }
+  .topbar-info h1 {
+    font-size: 15px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .topbar-info p {
+    font-size: 11.5px;
+    color: var(--content-subtle);
+    margin-top: 2px;
+  }
+  .tag {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .topbar-actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .seg {
+    display: inline-flex;
+    align-items: center;
+    background: var(--surface-muted);
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-label {
+    font-size: 11px;
+    color: var(--content-subtle);
+    padding: 0 7px;
+  }
+  .seg button {
+    border: 0;
+    background: transparent;
+    color: var(--content-muted);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .seg button:hover { color: var(--content); }
+  .seg button.active {
+    background: var(--surface);
+    color: var(--accent);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+  .btn-lite {
+    border: 1px solid var(--edge);
+    background: var(--surface);
+    color: var(--content-muted);
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+  .btn-lite:hover { background: var(--surface-hover); color: var(--content); }
+
+  /* ── 联动顶栏预览条 ── */
+  .synced-titlebar-wrap {
+    flex: none;
+    padding: 10px 22px 0;
+    display: flex;
+    justify-content: center;
+  }
+  .synced-titlebar {
+    width: 100%;
+    max-width: 1180px;
+    height: 38px;
+    background: var(--surface-muted);
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .stb-label {
+    font-size: 10.5px;
+    color: var(--content-subtle);
+    padding-right: 8px;
+    border-right: 1px solid var(--edge);
+    white-space: nowrap;
+  }
+  .stb-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 7px;
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    max-width: 440px;
+    min-width: 0;
+  }
+  .stb-title {
+    font-weight: 600;
+    color: var(--content);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .stb-proj {
+    font-size: 11px;
+    color: var(--content-subtle);
+    padding-left: 6px;
+    border-left: 1px solid var(--edge);
+    white-space: nowrap;
+  }
+  .stb-hint {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--content-subtle);
+    white-space: nowrap;
+  }
+
+  /* ── 三方案横向对比舞台 ── */
+  .gallery {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 14px 22px 24px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(310px, 380px));
+    gap: 20px;
+    justify-content: center;
+    align-items: start;
+  }
+  @media (max-width: 1060px) {
+    .gallery {
+      grid-template-columns: repeat(auto-fit, minmax(310px, 370px));
+    }
+  }
+
+  .concept-col {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  .concept-head {
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    border-radius: 12px;
+    padding: 12px 14px;
+    box-shadow: var(--shadow-card);
+  }
+  .concept-head.recommended {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--edge));
+  }
+  .ch-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 5px;
+  }
+  .ch-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--surface-muted);
+    color: var(--content-muted);
+  }
+  .ch-badge.pick {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .ch-title {
+    font-size: 13.5px;
+    font-weight: 700;
+  }
+  .ch-desc {
+    font-size: 11.5px;
+    color: var(--content-subtle);
+    line-height: 1.55;
+  }
+  .ch-pros {
+    margin-top: 7px;
+    padding-top: 7px;
+    border-top: 1px dashed var(--edge);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .pro-chip {
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: var(--surface-card);
+    border: 1px solid var(--edge);
+    color: var(--content-muted);
+  }
+
+  /* ── 真实 296px 左侧栏仿真容器 ── */
+  .sidebar-sim {
+    width: 100%;
+    height: 590px;
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    border-radius: 12px;
+    box-shadow: var(--shadow-panel);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  /* 顶部 40px 项目/动态切换器（原样式） */
+  .sb-top {
+    flex: none;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--edge);
+  }
+  .sb-switcher {
+    flex: 1;
+    display: flex;
+    background: var(--surface-muted);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .sb-sw-btn {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 6px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+  }
+  .sb-sw-btn.active {
+    background: var(--surface);
+    color: var(--content);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+  .sb-sw-n {
+    font-size: 10.5px;
+    font-weight: 650;
+    color: var(--accent);
+    background: var(--accent-soft);
+    padding: 0 5px;
+    border-radius: 99px;
+    line-height: 15px;
+  }
+  .sb-plus {
+    width: 26px;
+    height: 26px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--content-subtle);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .sb-plus:hover { background: var(--surface-hover); color: var(--content); }
+
+  .sb-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 7px 9px 8px;
+  }
+  .sb-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-right: 2px;
+  }
+  .sb-scroll::-webkit-scrollbar { width: 4px; }
+  .sb-scroll::-webkit-scrollbar-thumb { background: var(--edge); border-radius: 99px; }
+
+  .sb-footer {
+    flex: none;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--edge);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--content-subtle);
+  }
+
+  /* 公共小元素 */
+  .av {
+    width: 17px;
+    height: 17px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9.5px;
+    font-weight: 750;
+    color: #fff;
+    flex: none;
+  }
+  .p-ic {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 8.5px;
+    font-weight: 800;
+    flex: none;
+  }
+  .p-claude { color: #ea580c; }
+  .p-pi { color: var(--content); font-family: Georgia, serif; }
+  .p-agy { color: var(--accent); }
+
+  .spin { animation: spin 1.1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* 通用会话卡片 */
+  .card-row {
+    position: relative;
+    padding: 7px 9px 7px 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+  .card-row:hover { background: var(--surface-hover); }
+  .card-row.active {
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface-hover));
+  }
+  .card-row.active::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 7px;
+    bottom: 7px;
+    width: 2.5px;
+    border-radius: 99px;
+    background: var(--accent);
+  }
+  .cr-top {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .cr-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--content);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .card-row.active .cr-title { font-weight: 600; }
+  .cr-meta {
+    margin-top: 3px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10.5px;
+    color: var(--content-subtle);
+  }
+  .cr-right {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
+  .st-run { color: var(--accent); font-weight: 600; display: inline-flex; align-items: center; gap: 3px; }
+  .cr-act-btn {
+    opacity: 0;
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 5px;
+    font: inherit;
+    font-size: 10.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    cursor: pointer;
+    flex: none;
+    transition: all 0.12s;
+  }
+  .card-row:hover .cr-act-btn,
+  .card-row.active .cr-act-btn { opacity: 0.8; }
+  .cr-act-btn:hover { opacity: 1 !important; background: var(--surface); color: var(--success); }
+  .cr-act-btn.reopen:hover { color: var(--accent); }
+
+  /* 分区小标题（极轻） */
+  .sec-cap {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--content-subtle);
+    letter-spacing: 0.2px;
+  }
+
+  /* ══════════════════════════════════════════════════════════════════
+     方案 A：焦点卡片 + 脚底折叠历史抽屉 + 休眠项目单行收起
+     ══════════════════════════════════════════════════════════════════ */
+  .a-card {
+    border: 1px solid var(--edge);
+    border-radius: 11px;
+    background: var(--surface-card);
+    overflow: hidden;
+    box-shadow: var(--shadow-card);
+  }
+  .a-card-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 9px;
+    background: var(--surface-card-header);
+    border-bottom: 1px solid color-mix(in srgb, var(--edge) 65%, transparent);
+  }
+  .a-card-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 650;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .a-live-pill {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft);
+    padding: 1px 6px;
+    border-radius: 99px;
+    font-variant-numeric: tabular-nums;
+  }
+  .a-add {
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--content-subtle);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .a-add:hover { background: var(--surface-hover); color: var(--accent); }
+  .a-list { padding: 4px; display: flex; flex-direction: column; gap: 2px; }
+
+  /* 脚底折叠历史抽屉触发条 */
+  .a-hist-toggle {
+    width: 100%;
+    border: 0;
+    border-top: 1px dashed color-mix(in srgb, var(--edge) 80%, transparent);
+    background: transparent;
+    color: var(--content-subtle);
+    font: inherit;
+    font-size: 11px;
+    padding: 5px 10px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+  .a-hist-toggle:hover { background: var(--surface-hover); color: var(--content); }
+  .a-hist-drawer {
+    background: color-mix(in srgb, var(--surface-card-well) 65%, transparent);
+    padding: 3px 4px 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .hist-row {
+    padding: 5px 8px;
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    font-size: 11.5px;
+    color: var(--content-muted);
+    transition: background 0.12s;
+  }
+  .hist-row:hover { background: var(--surface-hover); color: var(--content); }
+  .hist-row .ht { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hist-row .hd { font-size: 10px; color: var(--content-subtle); flex: none; }
+
+  /* 休眠项目紧凑单行 */
+  .dormant-group {
+    border: 1px solid color-mix(in srgb, var(--edge) 75%, transparent);
+    border-radius: 10px;
+    background: var(--surface);
+    overflow: hidden;
+  }
+  .dormant-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 9px;
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+  .dormant-row:not(:last-child) {
+    border-bottom: 1px solid color-mix(in srgb, var(--edge) 55%, transparent);
+  }
+  .dormant-row:hover { background: var(--surface-card); }
+  .dormant-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 550;
+    color: var(--content-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dormant-meta {
+    font-size: 10.5px;
+    color: var(--content-subtle);
+    white-space: nowrap;
+  }
+
+  /* ══════════════════════════════════════════════════════════════════
+     方案 B：顶层双视图（进行中 vs 历史归档）+ 单项目时钟直达
+     ══════════════════════════════════════════════════════════════════ */
+  .b-filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 8px;
+    flex: none;
+  }
+  .b-mode-pills {
+    display: inline-flex;
+    background: var(--surface-muted);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+    flex: 1;
+  }
+  .b-pill {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 6px;
+    border-radius: 5px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    transition: all 0.12s;
+  }
+  .b-pill.active {
+    background: var(--surface);
+    color: var(--content);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+  .b-pill.active .bp-n { color: var(--accent); }
+  .bp-n { font-size: 10.5px; font-variant-numeric: tabular-nums; opacity: 0.85; }
+
+  .b-hist-jump {
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    font: inherit;
+    font-size: 10.5px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+  }
+  .b-hist-jump:hover { background: var(--surface-hover); color: var(--accent); }
+
+  .b-quick-bar {
+    margin-top: 2px;
+    padding: 8px 9px;
+    border-radius: 10px;
+    border: 1px dashed var(--edge);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .b-quick-title {
+    font-size: 10.5px;
+    color: var(--content-subtle);
+  }
+  .b-quick-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .b-proj-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 7px;
+    border-radius: 7px;
+    border: 1px solid var(--edge);
+    background: var(--surface-card);
+    color: var(--content-muted);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .b-proj-chip:hover { border-color: var(--accent); color: var(--content); }
+
+  /* ══════════════════════════════════════════════════════════════════
+     方案 C：极简「活跃流 + 底部独立项目历史条」（Arc / Raycast 感）
+     ══════════════════════════════════════════════════════════════════ */
+  .c-focus-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .c-live-card {
+    position: relative;
+    border: 1px solid var(--edge);
+    border-radius: 11px;
+    background: var(--surface);
+    padding: 8px 10px;
+    cursor: pointer;
+    box-shadow: var(--shadow-card);
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .c-live-card:hover { background: var(--surface-card); }
+  .c-live-card.active {
+    border-color: color-mix(in srgb, var(--accent) 60%, var(--edge));
+    background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+  }
+  .c-lc-proj {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 5px;
+    font-size: 11px;
+    color: var(--content-subtle);
+  }
+  .c-lc-proj strong { color: var(--content-muted); font-weight: 600; }
+  .c-lc-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--content);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .c-lc-foot {
+    margin-top: 5px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10.5px;
+    color: var(--content-subtle);
+  }
+
+  /* 底部历史探索区（按项目胶囊筛选） */
+  .c-history-dock {
+    margin-top: 4px;
+    border-top: 1px solid var(--edge);
+    padding-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .c-proj-pills {
+    display: flex;
+    gap: 4px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .c-proj-pills::-webkit-scrollbar { height: 0; }
+  .c-pp {
+    flex: none;
+    border: 1px solid var(--edge);
+    background: var(--surface-card);
+    color: var(--content-muted);
+    font: inherit;
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 99px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    transition: all 0.12s;
+  }
+  .c-pp:hover { border-color: var(--content-subtle); color: var(--content); }
+  .c-pp.active {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .c-pp-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+</style>
+</head>
+<body>
+
+  <!-- 顶部控制台 -->
+  <header class="topbar">
+    <div class="topbar-info">
+      <h1>
+        动态栏 · 第一直觉发散重设计
+        <span class="tag">3 套独立方案可交互对比</span>
+      </h1>
+      <p>痛点诊断：把所有 0 进行中项目的历史都默认摊开，导致「动态」被 2 个月前的旧记录淹没，且满屏「进行 0 / 完成 N」噪音极重。</p>
+    </div>
+    <div class="topbar-actions">
+      <div class="seg" title="切换测试数据场景">
+        <span class="seg-label">场景数据</span>
+        <button class="active" data-scene="sparse" onclick="setScene('sparse')">还原截图（1个进行中）</button>
+        <button data-scene="busy" onclick="setScene('busy')">多项目并行（4个进行中）</button>
+      </div>
+      <button class="btn-lite" onclick="toggleTheme()" id="themeBtn">🌙 切换深色</button>
+    </div>
+  </header>
+
+  <!-- 顶部单会话标题栏联动预览 -->
+  <div class="synced-titlebar-wrap">
+    <div class="synced-titlebar">
+      <span class="stb-label">动态模式顶部工具栏（无多 Tab）</span>
+      <div class="stb-pill" id="stbPill"></div>
+      <span class="stb-hint" id="stbHint">点击下方任意方案中的会话卡片实时联动</span>
+    </div>
+  </div>
+
+  <!-- 3 套方案横向对比 -->
+  <main class="gallery">
+    <!-- 方案 A -->
+    <section class="concept-col">
+      <div class="concept-head recommended">
+        <div class="ch-top">
+          <span class="ch-badge pick">方案 A · 推荐</span>
+          <span class="ch-title">焦点卡片 + 脚底折叠历史</span>
+        </div>
+        <p class="ch-desc">
+          彻底取消每个项目里生硬的「进行 0 / 完成 N」双按钮。<b>有打开会话的项目</b>直接以焦点卡片展示进行中会话，历史收在卡片脚底一行 <code>历史 (9) ▾</code> 按需拉出；<b>无打开会话的空闲项目</b>自动缩成紧凑单行，不抢屏！
+        </p>
+        <div class="ch-pros">
+          <span class="pro-chip">零「进行 0」噪音</span>
+          <span class="pro-chip">✓ 一键结束归入历史</span>
+          <span class="pro-chip">空闲项目不刷屏</span>
+        </div>
+      </div>
+      <div class="sidebar-sim" id="simA"></div>
+    </section>
+
+    <!-- 方案 B -->
+    <section class="concept-col">
+      <div class="concept-head">
+        <div class="ch-top">
+          <span class="ch-badge">方案 B</span>
+          <span class="ch-title">顶层全局切换（进行中 / 历史）</span>
+        </div>
+        <p class="ch-desc">
+          把「进行中」和「历史会话」提到动态栏顶部一键切换，回归最纯净的工作台直觉：平时 95% 时间只看干净的「进行中」列表；需要翻某项目旧记录时，可点顶层切换或点项目卡片右上角 <code>🕒 9</code> 直达该项目历史。
+        </p>
+        <div class="ch-pros">
+          <span class="pro-chip">彻底消除重复 Tab</span>
+          <span class="pro-chip">工作态与归档态分离</span>
+          <span class="pro-chip">单项目时钟直达</span>
+        </div>
+      </div>
+      <div class="sidebar-sim" id="simB"></div>
+    </section>
+
+    <!-- 方案 C -->
+    <section class="concept-col">
+      <div class="concept-head">
+        <div class="ch-top">
+          <span class="ch-badge">方案 C</span>
+          <span class="ch-title">上下分区（活跃流 + 底部历史区）</span>
+        </div>
+        <p class="ch-desc">
+          上半区是纯粹的<b>当前打开会话流</b>（不嵌套多层盒子，直接用项目小标区分，像 Arc 置顶区一样一眼扫完）；下半区是<b>历史会话速查区</b>，通过横向项目胶囊 <code>knowledge-local</code> / <code>jtf</code> / <code>paper-video</code> 快速翻阅单项目历史。
+        </p>
+        <div class="ch-pros">
+          <span class="pro-chip">最扁平无嵌套</span>
+          <span class="pro-chip">一眼聚焦当前工作</span>
+          <span class="pro-chip">胶囊速切历史项目</span>
+        </div>
+      </div>
+      <div class="sidebar-sim" id="simC"></div>
+    </section>
+  </main>
+
+<script>
+  const SCENES = {
+    sparse: [
+      {
+        id: "knowledge",
+        name: "knowledge-local",
+        color: "#e11d48",
+        letter: "K",
+        open: [
+          { id: "k1", title: "/geo-article-writer 帮我就@主题发布内容...", provider: "claude", branch: "master", running: false, time: "9 天前" }
+        ],
+        history: [
+          { id: "k2", title: "生成GEO文章诊断周报", provider: "claude", branch: "master", time: "31 分钟前" },
+          { id: "k3", title: "重订12月14日至20日发布计划并清理Ex...", provider: "agy", branch: "master", time: "2 小时前" },
+          { id: "k4", title: "整理11月公众号选题与转化复盘表", provider: "claude", branch: "master", time: "4 天前" }
+        ],
+        totalHistory: 9
+      },
+      {
+        id: "xop",
+        name: "x运营官",
+        color: "#d97706",
+        letter: "X",
+        open: [],
+        history: [
+          { id: "x1", title: "New session", provider: "claude", branch: null, time: "3 天前" }
+        ],
+        totalHistory: 1
+      },
+      {
+        id: "jtf",
+        name: "jtf",
+        color: "#2563eb",
+        letter: "J",
+        open: [],
+        history: [
+          { id: "j1", title: "隐藏退费单中“待退费”状态的“结算”按钮；", provider: "claude", branch: null, time: "7 天前" },
+          { id: "j2", title: "sap回调时，如果退款单或者退费身单已经是已...", provider: "claude", branch: null, time: "12 天前" },
+          { id: "j3", title: "针对sap回调的接口，需要写一个可执行的脚本...", provider: "claude", branch: null, time: "12 天前" },
+          { id: "j4", title: "你是什么模型？", provider: "pi", branch: null, time: "2 个月前" },
+          { id: "j5", title: "帮我分析页面中，“中途入学”这个值是什么定...", provider: "pi", branch: null, time: "3 个月前" }
+        ],
+        totalHistory: "5+"
+      },
+      {
+        id: "paper",
+        name: "paper-video",
+        color: "#db2777",
+        letter: "P",
+        open: [],
+        history: [
+          { id: "p1", title: "New session", provider: "claude", branch: null, time: "7 天前" },
+          { id: "p2", title: "你是什么模型？", provider: "claude", branch: null, time: "8 天前" },
+          { id: "p3", title: "目标视频：抖音 · 二向维《第30集 | 自古正邪不...", provider: "claude", branch: null, time: "9 天前" }
+        ],
+        totalHistory: 4
+      }
+    ],
+    busy: [
+      {
+        id: "mcode",
+        name: "Mcode",
+        color: "#7c3aed",
+        letter: "M",
+        open: [
+          { id: "m1", title: "重设计黑底蜘蛛网M字母Logo", provider: "agy", branch: "master", running: true, time: "运行中 2:05" },
+          { id: "m2", title: "提交推送代码并打标签推送", provider: "claude", branch: "master", running: false, time: "3 小时前" }
+        ],
+        history: [
+          { id: "m3", title: "排查 Titlebar 窄屏下按钮挤压问题", provider: "claude", branch: "master", time: "昨天" },
+          { id: "m4", title: "SQLite 会话表增加归档索引优化", provider: "agy", branch: "feat/perf", time: "3 天前" }
+        ],
+        totalHistory: 12
+      },
+      {
+        id: "yunpan",
+        name: "云盘Mcode",
+        color: "#0891b2",
+        letter: "云",
+        open: [
+          { id: "y1", title: "分析Three.js模特换装页面需求", provider: "agy", branch: null, running: true, time: "运行中 21:58" }
+        ],
+        history: [
+          { id: "y2", title: "对接阿里云 OSS 分片上传签名接口", provider: "claude", branch: "main", time: "5 小时前" }
+        ],
+        totalHistory: 6
+      },
+      {
+        id: "knowledge",
+        name: "knowledge-local",
+        color: "#e11d48",
+        letter: "K",
+        open: [
+          { id: "k1", title: "生成GEO文章诊断周报", provider: "claude", branch: "master", running: false, time: "31 分钟前" }
+        ],
+        history: [
+          { id: "k3", title: "重订12月14日至20日发布计划并清理Ex...", provider: "agy", branch: "master", time: "2 小时前" },
+          { id: "k4", title: "整理11月公众号选题与转化复盘表", provider: "claude", branch: "master", time: "4 天前" }
+        ],
+        totalHistory: 9
+      },
+      {
+        id: "jtf",
+        name: "jtf",
+        color: "#2563eb",
+        letter: "J",
+        open: [],
+        history: [
+          { id: "j1", title: "隐藏退费单中“待退费”状态的“结算”按钮；", provider: "claude", branch: null, time: "7 天前" },
+          { id: "j2", title: "sap回调时，如果退款单或者退费身单已经是已...", provider: "claude", branch: null, time: "12 天前" }
+        ],
+        totalHistory: "5+"
+      }
+    ]
+  };
+
+  let sceneKey = "sparse";
+  let data = JSON.parse(JSON.stringify(SCENES.sparse));
+  let activeId = "k1";
+
+  // 方案 A 独立展开状态
+  let aExpandedHistory = {};   // projectId -> bool (展开活跃卡片底部的历史抽屉)
+  let aExpandedDormant = {};   // projectId -> bool (展开空闲项目的历史列表)
+
+  // 方案 B 独立状态
+  let bMode = "open";          // "open" | "history"
+  let bHistoryFilterProj = null;
+
+  // 方案 C 独立状态
+  let cHistoryProjId = "knowledge";
+
+  function getTotalOpen() {
+    return data.reduce((n, p) => n + p.open.length, 0);
+  }
+
+  function findSession(id) {
+    for (const p of data) {
+      for (const s of p.open) if (s.id === id) return { proj: p, sess: s, isOpen: true };
+      for (const s of p.history) if (s.id === id) return { proj: p, sess: s, isOpen: false };
+    }
+    return null;
+  }
+
+  function providerIcon(p) {
+    if (p === "claude") return `<span class="p-ic p-claude">✳</span>`;
+    if (p === "pi") return `<span class="p-ic p-pi">π</span>`;
+    return `<span class="p-ic p-agy">A</span>`;
+  }
+
+  function sbChrome(contentHtml) {
+    const openN = getTotalOpen();
+    return `
+      <div class="sb-top">
+        <div class="sb-switcher">
+          <div class="sb-sw-btn">
+            <svg class="ic sm" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+            项目
+          </div>
+          <div class="sb-sw-btn active">
+            <svg class="ic sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>
+            动态
+            ${openN > 0 ? `<span class="sb-sw-n">${openN}</span>` : ""}
+          </div>
+        </div>
+        <button class="sb-plus" title="添加项目">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
+      <div class="sb-body">
+        ${contentHtml}
+        <div class="sb-footer">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>设置</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderTopbarPreview() {
+    const found = findSession(activeId);
+    const pill = document.getElementById("stbPill");
+    const hint = document.getElementById("stbHint");
+    if (!found) {
+      pill.innerHTML = `<span style="color:var(--content-subtle)">未打开会话</span>`;
+      hint.textContent = "从任意方案中点击一条会话打开";
+      return;
+    }
+    pill.innerHTML = `
+      ${providerIcon(found.sess.provider)}
+      <span class="stb-title">${found.sess.title}</span>
+      <span class="stb-proj">${found.proj.name}</span>
+    `;
+    hint.textContent = found.sess.running ? "运行中 · 顶栏仅显示当前会话名，无需多 Tab" : "已打开 · 顶栏仅显示当前会话名，无需多 Tab";
+  }
+
+  /* ── 渲染方案 A：焦点卡片 + 脚底折叠历史 + 休眠项目单行收起 ── */
+  function renderA() {
+    const activeProjects = data.filter(p => p.open.length > 0);
+    const dormantProjects = data.filter(p => p.open.length === 0);
+
+    const activeCards = activeProjects.map(p => {
+      const histOpen = !!aExpandedHistory[p.id];
+      return `
+        <div class="a-card">
+          <div class="a-card-head">
+            <span class="av" style="background:${p.color}">${p.letter}</span>
+            <span class="a-card-name">${p.name}</span>
+            <span class="a-live-pill">${p.open.length} 进行中</span>
+            <button class="a-add" title="新建会话" onclick="newSession('${p.id}')">+</button>
+          </div>
+          <div class="a-list">
+            ${p.open.map(s => `
+              <div class="card-row ${s.id === activeId ? "active" : ""}" onclick="selectOpen('${s.id}')">
+                <div class="cr-top">
+                  <span class="cr-title">${s.title}</span>
+                  <button class="cr-act-btn" title="结束并移入历史会话" onclick="event.stopPropagation(); finishSession('${p.id}','${s.id}')">
+                    ✓ 完成
+                  </button>
+                </div>
+                <div class="cr-meta">
+                  ${providerIcon(s.provider)}
+                  ${s.branch ? `<span class="mono">${s.branch}</span>` : ""}
+                  <span class="cr-right">
+                    ${s.running
+                      ? `<span class="st-run"><svg class="ic xs spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>${s.time}</span>`
+                      : `<span>${s.time}</span>`}
+                  </span>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+          ${p.history.length > 0 ? `
+            <button class="a-hist-toggle" onclick="toggleAHist('${p.id}')">
+              <svg class="ic xs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+              <span>历史会话 (${p.totalHistory})</span>
+              <span style="margin-left:auto">${histOpen ? "收起 ▴" : "展开 ▾"}</span>
+            </button>
+            ${histOpen ? `
+              <div class="a-hist-drawer">
+                ${p.history.map(h => `
+                  <div class="hist-row" onclick="reopenSession('${p.id}','${h.id}')">
+                    ${providerIcon(h.provider)}
+                    <span class="ht" title="${h.title}">${h.title}</span>
+                    <span class="hd">${h.time}</span>
+                  </div>
+                `).join("")}
+              </div>
+            ` : ""}
+          ` : ""}
+        </div>
+      `;
+    }).join("");
+
+    const dormantHtml = dormantProjects.length > 0 ? `
+      <div class="sec-cap" style="margin-top:4px">
+        <span>其他项目（暂无进行中）</span>
+        <span>${dormantProjects.length}</span>
+      </div>
+      <div class="dormant-group">
+        ${dormantProjects.map(p => {
+          const open = !!aExpandedDormant[p.id];
+          return `
+            <div>
+              <div class="dormant-row" onclick="toggleADormant('${p.id}')">
+                <svg class="ic xs" style="color:var(--content-subtle);transform:${open ? "rotate(90deg)" : "none"};transition:.15s" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+                <span class="av" style="background:${p.color}">${p.letter}</span>
+                <span class="dormant-name">${p.name}</span>
+                <span class="dormant-meta">${p.totalHistory} 条历史</span>
+                <button class="a-add" title="新建会话" onclick="event.stopPropagation(); newSession('${p.id}')">+</button>
+              </div>
+              ${open ? `
+                <div class="a-hist-drawer">
+                  ${p.history.map(h => `
+                    <div class="hist-row" onclick="reopenSession('${p.id}','${h.id}')">
+                      ${providerIcon(h.provider)}
+                      <span class="ht">${h.title}</span>
+                      <span class="hd">${h.time}</span>
+                    </div>
+                  `).join("")}
+                </div>
+              ` : ""}
+            </div>
+          `;
+        }).join("")}
+      </div>
+    ` : "";
+
+    document.getElementById("simA").innerHTML = sbChrome(`
+      <div class="sb-scroll">
+        ${activeProjects.length > 0 ? activeCards : `<div style="text-align:center;padding:20px 10px;color:var(--content-subtle);font-size:12px">当前没有进行中的会话</div>`}
+        ${dormantHtml}
+      </div>
+    `);
+  }
+
+  /* ── 渲染方案 B：顶层全局切换（进行中 / 历史会话） ── */
+  function renderB() {
+    const openCount = getTotalOpen();
+    const activeProjects = data.filter(p => p.open.length > 0);
+    const dormantProjects = data.filter(p => p.open.length === 0);
+
+    let bodyHtml = "";
+    if (bMode === "open") {
+      bodyHtml = `
+        ${activeProjects.map(p => `
+          <div class="a-card">
+            <div class="a-card-head">
+              <span class="av" style="background:${p.color}">${p.letter}</span>
+              <span class="a-card-name">${p.name}</span>
+              <button class="b-hist-jump" title="查看该项目历史会话" onclick="jumpBHistory('${p.id}')">
+                <svg class="ic xs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                ${p.totalHistory}
+              </button>
+              <button class="a-add" title="新建会话" onclick="newSession('${p.id}')">+</button>
+            </div>
+            <div class="a-list">
+              ${p.open.map(s => `
+                <div class="card-row ${s.id === activeId ? "active" : ""}" onclick="selectOpen('${s.id}')">
+                  <div class="cr-top">
+                    <span class="cr-title">${s.title}</span>
+                    <button class="cr-act-btn" title="结束并移入历史" onclick="event.stopPropagation(); finishSession('${p.id}','${s.id}')">✓ 完成</button>
+                  </div>
+                  <div class="cr-meta">
+                    ${providerIcon(s.provider)}
+                    ${s.branch ? `<span class="mono">${s.branch}</span>` : ""}
+                    <span class="cr-right">
+                      ${s.running
+                        ? `<span class="st-run"><svg class="ic xs spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>${s.time}</span>`
+                        : `<span>${s.time}</span>`}
+                    </span>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        `).join("")}
+        ${activeProjects.length === 0 ? `<div style="text-align:center;padding:24px 10px;color:var(--content-subtle);font-size:12px">全部任务已完成 ✨</div>` : ""}
+        ${dormantProjects.length > 0 ? `
+          <div class="b-quick-bar">
+            <span class="b-quick-title">快捷启动 / 查阅其他项目</span>
+            <div class="b-quick-chips">
+              ${dormantProjects.map(p => `
+                <button class="b-proj-chip" onclick="jumpBHistory('${p.id}')" title="查看 ${p.name} 的历史或新建">
+                  <span class="c-pp-dot" style="background:${p.color}"></span>
+                  <span>${p.name}</span>
+                  <span style="color:var(--content-subtle);font-size:10px">${p.totalHistory}</span>
+                </button>
+              `).join("")}
+            </div>
+          </div>
+        ` : ""}
+      `;
+    } else {
+      const list = bHistoryFilterProj ? data.filter(p => p.id === bHistoryFilterProj) : data;
+      bodyHtml = `
+        ${bHistoryFilterProj ? `
+          <div class="sec-cap">
+            <span>仅看项目：${data.find(p => p.id === bHistoryFilterProj)?.name}</span>
+            <button class="b-hist-jump" onclick="bHistoryFilterProj=null; renderB()">显示全部项目</button>
+          </div>
+        ` : ""}
+        ${list.map(p => `
+          <div class="a-card">
+            <div class="a-card-head">
+              <span class="av" style="background:${p.color}">${p.letter}</span>
+              <span class="a-card-name">${p.name}</span>
+              <span style="font-size:10.5px;color:var(--content-subtle)">${p.totalHistory} 条</span>
+              <button class="a-add" title="新建会话" onclick="newSession('${p.id}')">+</button>
+            </div>
+            <div class="a-list">
+              ${p.history.map(h => `
+                <div class="hist-row" onclick="reopenSession('${p.id}','${h.id}')">
+                  ${providerIcon(h.provider)}
+                  <span class="ht" title="${h.title}">${h.title}</span>
+                  <span class="hd">${h.time}</span>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        `).join("")}
+      `;
+    }
+
+    document.getElementById("simB").innerHTML = sbChrome(`
+      <div class="b-filter-bar">
+        <div class="b-mode-pills">
+          <button class="b-pill ${bMode === "open" ? "active" : ""}" onclick="bMode='open'; bHistoryFilterProj=null; renderB()">
+            进行中 <span class="bp-n">${openCount}</span>
+          </button>
+          <button class="b-pill ${bMode === "history" ? "active" : ""}" onclick="bMode='history'; renderB()">
+            历史会话
+          </button>
+        </div>
+      </div>
+      <div class="sb-scroll">${bodyHtml}</div>
+    `);
+  }
+
+  /* ── 渲染方案 C：极简上下分区（活跃流 + 底部胶囊切换历史） ── */
+  function renderC() {
+    const allOpen = [];
+    for (const p of data) {
+      for (const s of p.open) allOpen.push({ proj: p, sess: s });
+    }
+    if (!data.some(p => p.id === cHistoryProjId)) cHistoryProjId = data[0].id;
+    const histProj = data.find(p => p.id === cHistoryProjId) || data[0];
+
+    document.getElementById("simC").innerHTML = sbChrome(`
+      <div class="sb-scroll">
+        <div class="sec-cap">
+          <span>正在进行 (${allOpen.length})</span>
+          <span style="font-weight:400">悬停可完成归档</span>
+        </div>
+        <div class="c-focus-wrap">
+          ${allOpen.length === 0
+            ? `<div style="text-align:center;padding:18px 8px;color:var(--content-subtle);font-size:11.5px;border:1px dashed var(--edge);border-radius:10px">暂无进行中会话 · 可从下方重新打开历史</div>`
+            : allOpen.map(({ proj, sess }) => `
+              <div class="c-live-card ${sess.id === activeId ? "active" : ""}" onclick="selectOpen('${sess.id}')">
+                <div class="c-lc-proj">
+                  <span class="av" style="width:14px;height:14px;font-size:8.5px;background:${proj.color}">${proj.letter}</span>
+                  <strong>${proj.name}</strong>
+                  ${sess.branch ? `<span class="mono">· ${sess.branch}</span>` : ""}
+                  <button class="cr-act-btn" style="margin-left:auto;opacity:.85" title="完成并移入下方历史" onclick="event.stopPropagation(); finishSession('${proj.id}','${sess.id}')">✓ 完成</button>
+                </div>
+                <div class="c-lc-title">${sess.title}</div>
+                <div class="c-lc-foot">
+                  ${providerIcon(sess.provider)}
+                  <span style="margin-left:auto">
+                    ${sess.running
+                      ? `<span class="st-run"><svg class="ic xs spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>${sess.time}</span>`
+                      : sess.time}
+                  </span>
+                </div>
+              </div>
+            `).join("")}
+        </div>
+
+        <div class="c-history-dock">
+          <div class="sec-cap">
+            <span>历史会话速查</span>
+            <button class="b-hist-jump" onclick="newSession('${histProj.id}')">+ 在此项目新建</button>
+          </div>
+          <div class="c-proj-pills">
+            ${data.map(p => `
+              <button class="c-pp ${p.id === histProj.id ? "active" : ""}" onclick="cHistoryProjId='${p.id}'; renderC()">
+                <span class="c-pp-dot" style="background:${p.color}"></span>
+                <span>${p.name}</span>
+                <span style="opacity:.7;font-size:10px">${p.totalHistory}</span>
+              </button>
+            `).join("")}
+          </div>
+          <div class="a-list" style="padding:0">
+            ${histProj.history.map(h => `
+              <div class="hist-row" onclick="reopenSession('${histProj.id}','${h.id}')">
+                ${providerIcon(h.provider)}
+                <span class="ht" title="${h.title}">${h.title}</span>
+                <span class="hd">${h.time}</span>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      </div>
+    `);
+  }
+
+  function renderAll() {
+    renderTopbarPreview();
+    renderA();
+    renderB();
+    renderC();
+  }
+
+  // ── 交互 ──
+  function setScene(key) {
+    sceneKey = key;
+    data = JSON.parse(JSON.stringify(SCENES[key]));
+    activeId = data[0].open[0]?.id || data[0].history[0]?.id;
+    aExpandedHistory = {};
+    aExpandedDormant = {};
+    bMode = "open";
+    bHistoryFilterProj = null;
+    cHistoryProjId = data[0].id;
+    document.querySelectorAll("[data-scene]").forEach(b => b.classList.toggle("active", b.dataset.scene === key));
+    renderAll();
+  }
+
+  function selectOpen(id) {
+    activeId = id;
+    renderAll();
+  }
+
+  function finishSession(projId, sessId) {
+    const p = data.find(x => x.id === projId);
+    if (!p) return;
+    const idx = p.open.findIndex(x => x.id === sessId);
+    if (idx < 0) return;
+    const [s] = p.open.splice(idx, 1);
+    s.running = false;
+    s.time = "刚刚";
+    p.history.unshift(s);
+    if (typeof p.totalHistory === "number") p.totalHistory += 1;
+    if (activeId === sessId) {
+      const next = data.flatMap(x => x.open)[0];
+      activeId = next ? next.id : null;
+    }
+    renderAll();
+  }
+
+  function reopenSession(projId, sessId) {
+    const p = data.find(x => x.id === projId);
+    if (!p) return;
+    const idx = p.history.findIndex(x => x.id === sessId);
+    if (idx < 0) return;
+    const [s] = p.history.splice(idx, 1);
+    p.open.unshift(s);
+    if (typeof p.totalHistory === "number" && p.totalHistory > 0) p.totalHistory -= 1;
+    activeId = s.id;
+    bMode = "open";
+    renderAll();
+  }
+
+  function newSession(projId) {
+    const p = data.find(x => x.id === projId);
+    if (!p) return;
+    const id = "new_" + Date.now();
+    p.open.unshift({
+      id,
+      title: `新会话 · ${p.name}`,
+      provider: "claude",
+      branch: "master",
+      running: false,
+      time: "刚刚"
+    });
+    activeId = id;
+    bMode = "open";
+    renderAll();
+  }
+
+  function toggleAHist(projId) {
+    aExpandedHistory[projId] = !aExpandedHistory[projId];
+    renderA();
+  }
+
+  function toggleADormant(projId) {
+    aExpandedDormant[projId] = !aExpandedDormant[projId];
+    renderA();
+  }
+
+  function jumpBHistory(projId) {
+    bMode = "history";
+    bHistoryFilterProj = projId;
+    renderB();
+  }
+
+  function toggleTheme() {
+    document.body.classList.toggle("dark");
+    document.getElementById("themeBtn").textContent =
+      document.body.classList.contains("dark") ? "☀ 切换浅色" : "🌙 切换深色";
+  }
+
+  renderAll();
+</script>
+</body>
+</html>

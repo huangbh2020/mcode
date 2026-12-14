@@ -19,9 +19,19 @@
  *     real browserNavigate auto-create path when no live view exists).
  *  F. finalScreenshot: appends an image content block.
  */
-import { browserScript, type ToolResult } from "@main/browser/agentBrowserTools.js";
-import { BROWSER_TOOL_SPECS } from "@main/browser/agentBrowserTools.js";
+import {
+  browserScript,
+  browserNavigate,
+  browserSnapshot,
+  browserClick,
+  browserType,
+  browserKeys,
+  browserScroll,
+  BROWSER_TOOL_SPECS,
+  type ToolResult,
+} from "@main/browser/agentBrowserTools.js";
 import { calls, scripted, resetStubs, LIVE } from "./state.js";
+import { chromeStub } from "./stub-chromerelay.js";
 
 let pass = 0;
 let fail = 0;
@@ -138,6 +148,61 @@ async function main(): Promise<void> {
 
   console.log("G. spec table");
   check("browser_script registered in BROWSER_TOOL_SPECS", (BROWSER_TOOL_SPECS.browser_script?.description ?? "").length > 40);
+
+  console.log("H. real-Chrome backend background CDP interactions");
+  chromeStub.connected = true;
+  chromeStub.commands.length = 0;
+  chromeStub.handler = (method, params) => {
+    if (method === "Target.createTarget") return { ok: true, result: { targetId: "tab-88" } };
+    if (method === "Page.navigate") return { ok: true, result: { frameId: "f1" } };
+    if (method === "Runtime.evaluate") {
+      const expr = String((params as { expression?: unknown })?.expression ?? "");
+      if (expr === "document.readyState") return { ok: true, result: { result: { value: "complete" } } };
+      if (expr.includes("location.href") && expr.includes("document.title") && !expr.includes("querySelector")) {
+        return { ok: true, result: { result: { value: { url: "http://localhost:5173/", title: "Chrome App" } } } };
+      }
+      if (expr.includes("interactive")) {
+        return {
+          ok: true,
+          result: {
+            result: {
+              value: {
+                url: "http://localhost:5173/",
+                title: "Chrome App",
+                readyState: "complete",
+                bodyText: "hello",
+                interactive: [
+                  { index: 1, role: "button", name: "Submit", tag: "button", selector: "#submit", text: "Submit", inView: true, state: [] },
+                  { index: 2, role: "input", name: "Email", tag: "input", selector: "#email", text: "", inView: true, state: [] },
+                ],
+              },
+            },
+          },
+        };
+      }
+      if (expr.includes("elementFromPoint")) {
+        return { ok: true, result: { result: { value: { ok: true, x: 120, y: 240, obscured: null } } } };
+      }
+      if (expr.includes("scrollBy") || expr.includes("scrollTop")) {
+        return { ok: true, result: { result: { value: { ok: true, scrollY: 600, scrollHeight: 1800, viewport: 600 } } } };
+      }
+      return { ok: true, result: { result: { value: { ok: true, url: "http://localhost:5173/", title: "Chrome App" } } } };
+    }
+    return { ok: true, result: {} };
+  };
+  const cNav = await browserNavigate({ url: "http://localhost:5173/", backend: "chrome" }, "/proj", { sessionId: "s-chrome" });
+  check("chrome navigate succeeds", !textOf(cNav).startsWith("❌"));
+  const cSnap = await browserSnapshot({ backend: "chrome" }, "/proj");
+  check("chrome snapshot succeeds and populates index map", !textOf(cSnap).startsWith("❌") && textOf(cSnap).includes("#submit"));
+  const cClick = await browserClick({ index: 1, backend: "chrome" }, "/proj");
+  check("chrome click by index succeeds via CDP Input.dispatchMouseEvent", !textOf(cClick).startsWith("❌") && chromeStub.commands.some((c) => c.method === "Input.dispatchMouseEvent" && (c.params as { type?: string }).type === "mousePressed"));
+  const cType = await browserType({ index: 2, text: "a@b.com", backend: "chrome" }, "/proj");
+  check("chrome type by index succeeds", !textOf(cType).startsWith("❌") && textOf(cType).includes("a@b.com"));
+  const cKeys = await browserKeys({ keys: "Enter", backend: "chrome" }, "/proj");
+  check("chrome keys dispatches CDP Input.dispatchKeyEvent", !textOf(cKeys).startsWith("❌") && chromeStub.commands.some((c) => c.method === "Input.dispatchKeyEvent" && (c.params as { key?: string }).key === "Enter"));
+  const cScroll = await browserScroll({ direction: "down", pages: 1, backend: "chrome" }, "/proj");
+  check("chrome scroll succeeds", !textOf(cScroll).startsWith("❌") && textOf(cScroll).includes("scrollY=600/1800"));
+  chromeStub.connected = false;
 
   console.log(`\n${pass} passed, ${fail} failed`);
   if (fail > 0) process.exit(1);

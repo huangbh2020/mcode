@@ -23,11 +23,23 @@ const READ_ONLY_TOOLS = new Set<string>([
   "list_apps",
   "list_windows",
   "get_window_state",
+  "get_browser_state",
+  "get_desktop_state",
   "get_accessibility_tree",
   "get_screen_size",
   "get_cursor_position",
+  "get_agent_cursor_state",
+  "get_config",
+  "get_guide",
+  "get_recording_state",
+  "get_session",
+  "list_sessions",
   "check_permissions",
+  "check_for_update",
   "debug_window_info",
+  "parse_visual_regions",
+  "page",
+  "zoom",
   "verify_state",
   "screenshot",
   "capture_screenshot",
@@ -115,6 +127,68 @@ export function isHighRiskHotkey(args: Record<string, unknown>): boolean {
   return HIGH_RISK_HOTKEY_SIGNATURES.has(sig);
 }
 
+/**
+ * True when a mutating desktop tool call will take over the user's physical
+ * mouse pointer or forcibly raise/activate a window to the OS foreground:
+ *  - `bring_to_front`
+ *  - explicit `delivery_mode: "foreground"` (triggers SetForegroundWindow + SendInput)
+ *  - `scope: "desktop"` or `target: { kind: "desktop" }` (moves the real OS cursor)
+ *
+ * Elevated to `"high_risk"` so an app-level allowlist (e.g. trusted Chrome)
+ * permits silent background CDP / UIA actions while still requiring explicit
+ * user confirmation before hijacking the user's mouse or foreground focus.
+ */
+export function isForegroundTakeoverAction(
+  toolName: string,
+  args: Record<string, unknown>,
+): boolean {
+  const name = toolName.trim().toLowerCase();
+  if (READ_ONLY_TOOLS.has(name)) return false;
+  if (name === "bring_to_front") return true;
+
+  const delivery = typeof args.delivery_mode === "string" ? args.delivery_mode.trim().toLowerCase() : "";
+  if (delivery === "foreground") return true;
+
+  const scope = typeof args.scope === "string" ? args.scope.trim().toLowerCase() : "";
+  if (scope === "desktop") return true;
+
+  const target = args.target;
+  if (target && typeof target === "object" && !Array.isArray(target)) {
+    const kind = typeof (target as Record<string, unknown>).kind === "string"
+      ? String((target as Record<string, unknown>).kind).trim().toLowerCase()
+      : "";
+    if (kind === "desktop") return true;
+  }
+
+  if (name === "run_steps" || name === "run_script") {
+    const steps = Array.isArray(args.steps) ? args.steps : [];
+    for (const step of steps) {
+      if (step && typeof step === "object") {
+        const s = step as Record<string, unknown>;
+        const stepTool =
+          typeof s.tool === "string"
+            ? s.tool
+            : typeof s.action === "string"
+              ? s.action
+              : typeof s.name === "string"
+                ? s.name
+                : "";
+        const stepArgs =
+          s.args && typeof s.args === "object"
+            ? (s.args as Record<string, unknown>)
+            : s.arguments && typeof s.arguments === "object"
+              ? (s.arguments as Record<string, unknown>)
+              : s;
+        if (stepTool && isForegroundTakeoverAction(stepTool, stepArgs)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
 /** Classify a `cua-driver` tool call (bare tool name without `mcp__mcode-desktop__`). */
 export function classifyDesktopTool(
   toolName: string,
@@ -123,6 +197,7 @@ export function classifyDesktopTool(
   const name = toolName.trim().toLowerCase();
   if (READ_ONLY_TOOLS.has(name)) return "read";
   if (HIGH_RISK_TOOLS.has(name)) return "high_risk";
+  if (isForegroundTakeoverAction(name, args)) return "high_risk";
 
   if (name === "hotkey" || name === "press_key" || name === "key_combo" || name === "shortcut") {
     if (isHighRiskHotkey(args)) return "high_risk";
@@ -260,6 +335,17 @@ export class WindowTargetIndex {
     if (token && (merged.appName || merged.pid !== undefined || merged.windowId)) {
       this.putToken(token, merged);
     }
+    // Index opaque browser target/tab capabilities from `get_browser_state` so
+    // follow-up `browser_click` / `browser_type` / `browser_navigate` calls
+    // resolve back to their owning Chrome/Edge app for allowlist + self-guard.
+    const browserTargetId = readString(obj, ["target_id", "targetId"]);
+    if (browserTargetId && (merged.appName || merged.pid !== undefined || merged.windowId)) {
+      this.putToken(`bt:${browserTargetId}`, merged);
+    }
+    const browserTabId = readString(obj, ["tab_id", "tabId"]);
+    if (browserTabId && (merged.appName || merged.pid !== undefined || merged.windowId)) {
+      this.putToken(`tab:${browserTabId}`, merged);
+    }
 
     for (const val of Object.values(obj)) {
       if (val && typeof val === "object") {
@@ -284,9 +370,14 @@ export class WindowTargetIndex {
     const windowTitle = readString(args, ["window_title", "windowTitle", "title"]);
     const directPid = readNumber(args, ["pid", "process_id", "processId"]);
     const token = readString(args, ["element_token", "elementToken", "token", "element", "ref"]);
+    const browserTargetId = readString(args, ["target_id", "targetId"]);
+    const browserTabId = readString(args, ["tab_id", "tabId"]);
 
     const fromWindow = windowId ? this.windows.get(windowId) : undefined;
-    const fromToken = token ? this.tokens.get(token) : undefined;
+    const fromToken =
+      (token ? this.tokens.get(token) : undefined) ??
+      (browserTabId ? this.tokens.get(`tab:${browserTabId}`) : undefined) ??
+      (browserTargetId ? this.tokens.get(`bt:${browserTargetId}`) : undefined);
 
     return {
       appName: directApp ?? fromWindow?.appName ?? fromToken?.appName,

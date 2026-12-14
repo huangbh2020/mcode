@@ -32,14 +32,66 @@ export interface CachedModelEntry {
   baseline: string;
 }
 
+export interface TextDraftEntry {
+  content: string;
+  /** Disk baseline content for dirty detection. */
+  baseline: string;
+}
+
 const entries = new Map<string, CachedModelEntry>();
+/** Shared in-memory text drafts for non-Monaco editors (e.g. WYSIWYG Markdown),
+ *  enabling zero-disk-write switching between WYSIWYG ↔ Source (Monaco) and
+ *  allowing tab close guards (`saveIdeFilesFromModels`) to save WYSIWYG edits. */
+const textDrafts = new Map<string, TextDraftEntry>();
 
 export function getModelEntry(filePath: string): CachedModelEntry | undefined {
   return entries.get(filePath);
 }
 
 export function getBaseline(filePath: string): string | undefined {
-  return entries.get(filePath)?.baseline;
+  return entries.get(filePath)?.baseline ?? textDrafts.get(filePath)?.baseline;
+}
+
+export function getTextDraft(filePath: string): TextDraftEntry | undefined {
+  return textDrafts.get(filePath);
+}
+
+/** Update (or create) the shared in-memory text draft for `filePath`.
+ *  If a cached Monaco model already exists for this path, keep its text in sync
+ *  so switching to Source mode shows the exact latest draft without a disk save. */
+export function setTextDraft(filePath: string, content: string, baseline?: string): void {
+  const existing = textDrafts.get(filePath);
+  const resolvedBaseline =
+    baseline ?? existing?.baseline ?? entries.get(filePath)?.baseline ?? content;
+  textDrafts.set(filePath, { content, baseline: resolvedBaseline });
+
+  const modelEntry = entries.get(filePath);
+  if (modelEntry) {
+    try {
+      if (!modelEntry.model.isDisposed() && modelEntry.model.getValue() !== content) {
+        modelEntry.model.setValue(content);
+      }
+      if (baseline !== undefined) {
+        modelEntry.baseline = baseline;
+      }
+    } catch {
+      // Model disposed — ignore.
+    }
+  }
+}
+
+/** Read the latest in-memory content for `filePath` across both Monaco models
+ *  and WYSIWYG text drafts. Returns undefined if the file has no in-memory state. */
+export function getLatestContent(filePath: string): string | undefined {
+  const modelEntry = entries.get(filePath);
+  if (modelEntry) {
+    try {
+      if (!modelEntry.model.isDisposed()) return modelEntry.model.getValue();
+    } catch {
+      // fall through to textDrafts
+    }
+  }
+  return textDrafts.get(filePath)?.content;
 }
 
 /** Register a model. Idempotent per path: a remount of an already-cached
@@ -56,15 +108,22 @@ export function registerModel(
     existing.model = model;
     return;
   }
-  entries.set(filePath, { model, baseline });
+  const draft = textDrafts.get(filePath);
+  entries.set(filePath, { model, baseline: draft?.baseline ?? baseline });
 }
 
 export function updateBaseline(filePath: string, baseline: string): void {
   const entry = entries.get(filePath);
   if (entry) entry.baseline = baseline;
+  const draft = textDrafts.get(filePath);
+  if (draft) {
+    draft.baseline = baseline;
+    draft.content = baseline;
+  }
 }
 
 export function disposeModel(filePath: string): void {
+  textDrafts.delete(filePath);
   const entry = entries.get(filePath);
   if (!entry) return;
   entries.delete(filePath);

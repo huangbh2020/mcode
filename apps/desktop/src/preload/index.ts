@@ -374,6 +374,9 @@ const api = {
     /** Write utf-8 content to a file (creates parent dirs). Returns ok. */
     writeFile: ((input) =>
       ipcRenderer.invoke(IPC.FILE_WRITE, input)) as RpcMap["file.writeFile"],
+    /** Write base64 binary bytes to a file (creates parent dirs). Returns ok. */
+    writeBinary: ((input) =>
+      ipcRenderer.invoke(IPC.FILE_WRITE_BINARY, input)) as RpcMap["file.writeBinary"],
     /** Create a directory (recursive). Returns ok. */
     mkdir: ((input) =>
       ipcRenderer.invoke(IPC.FILE_MKDIR, input)) as RpcMap["file.mkdir"],
@@ -386,6 +389,16 @@ const api = {
     /** Copy a file into a directory (auto-renames on name clash). Returns ok. */
     copy: ((input) =>
       ipcRenderer.invoke(IPC.FILE_COPY, input)) as RpcMap["file.copy"],
+    pasteFromClipboard: ((input) =>
+      ipcRenderer.invoke(
+        IPC.FILE_PASTE_FROM_CLIPBOARD,
+        input,
+      )) as RpcMap["file.pasteFromClipboard"],
+    pasteImagesFromClipboard: ((input) =>
+      ipcRenderer.invoke(
+        IPC.FILE_PASTE_IMAGES_FROM_CLIPBOARD,
+        input,
+      )) as RpcMap["file.pasteImagesFromClipboard"],
     /** Resolve a File from an OS drag-and-drop to its absolute filesystem
      *  path (composer external drop). Electron 32 removed File.path; only
      *  the preload can touch webUtils (the sandboxed renderer cannot
@@ -417,6 +430,15 @@ const api = {
         IPC.CLIPBOARD_WRITE_IMAGE,
         input,
       )) as RpcMap["clipboard.writeImage"],
+    /** Copy a local file reference onto the OS clipboard (file-tree 复制). */
+    writeFile: ((input) =>
+      ipcRenderer.invoke(
+        IPC.CLIPBOARD_WRITE_FILE,
+        input,
+      )) as RpcMap["clipboard.writeFile"],
+    /** Check whether the OS clipboard currently holds file references. */
+    hasFiles: (() =>
+      ipcRenderer.invoke(IPC.CLIPBOARD_HAS_FILES)) as RpcMap["clipboard.hasFiles"],
   },
 
   /** Git operations for the Git panel. All paths must resolve inside a known

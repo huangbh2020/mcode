@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState, type RefObject } from "react";
 import Editor, { DiffEditor, useMonaco } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import { api } from "@renderer/lib/api.js";
@@ -7,7 +7,7 @@ import { dirname, extname, relativePath } from "@renderer/lib/path.js";
 import { useSessionStore, selectActiveEnvPath } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import type { TurnFileEntry } from "@renderer/lib/turnFiles.js";
-import { ideDirtyTracker } from "./OpenTabsBar.js";
+import { ideDirtyTracker, useDirtyFiles } from "./OpenTabsBar.js";
 import {
   IconEye,
   IconEdit,
@@ -32,6 +32,8 @@ import {
   IconFileImport,
   IconExternalLink,
   IconLock,
+  IconBook2,
+  IconSourceCode,
 } from "@renderer/lib/icons.js";
 import { appResourceUrl } from "@renderer/lib/appResource.js";
 import { localPathToFileUrl } from "@renderer/lib/browserUrl.js";
@@ -39,30 +41,7 @@ import { isUnderKnownProject } from "@renderer/lib/fileLink.js";
 import { Menu } from "@base-ui/react/menu";
 import { EDITOR_PLACEMENT_OPTIONS } from "../layout/EditorPlacementMenu.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
-import { Markdown } from "../chat/Markdown.js";
-import {
-  ANNOTATABLE_BLOCK_SELECTOR,
-  applyDomHighlights,
-  captureBlockAnchor,
-  captureSelectionAnchor,
-  clearDomHighlights,
-  scrollToAnnotationMark,
-  setDomAnnotationHighlightState,
-  type MdAnnotation,
-  type SelectionAnchor,
-} from "@renderer/lib/mdAnnotations.js";
-import {
-  MarkdownAnnotationPopover,
-  MarkdownSelectionActionBar,
-  type ActiveAnnotationPopoverState,
-  type PendingSelectionBarState,
-} from "./MarkdownAnnotationOverlay.js";
-import {
-  MarkdownBlockAddButton,
-  MarkdownGutterDots,
-  MarkdownMarginaliaRail,
-  MarkdownReviewHubPill,
-} from "./MarkdownMarginaliaRail.js";
+import { MarkdownReviewHubPill } from "./MarkdownMarginaliaRail.js";
 // LSP provider bridge: registers definition/references/hover providers, syncs
 // documents, and applies diagnostics markers to the model.
 import {
@@ -88,18 +67,21 @@ const PdfPreviewPane = lazy(() => import("./PdfPreviewPane.js"));
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import type { MessageId } from "@renderer/lib/i18n/core.js";
 import { setLastCursor, type NavEntry } from "@renderer/lib/editorNav.js";
-import { useScrollMemory } from "@renderer/lib/scrollMemory.js";
 import { resolveShortcut, acceleratorToDisplayString, isEditableTarget } from "@renderer/lib/shortcuts.js";
 // Monaco model cache (keepCurrentModel ownership): hot tab switches reuse the
 // cached TextModel — tokenization, undo history and unsaved edits survive.
 import {
   getModelEntry,
   getBaseline,
+  getTextDraft,
+  getLatestContent,
+  setTextDraft,
   registerModel,
   updateBaseline,
   disposeModel,
   setDisplayedPath,
 } from "@renderer/lib/editorModelCache.js";
+import { WysiwygMarkdownEditor } from "./markdown/WysiwygMarkdownEditor.js";
 import { languageForExt, useMonacoTheme } from "@renderer/lib/monacoHelpers.js";
 export { languageForExt, useMonacoTheme };
 
@@ -158,16 +140,28 @@ export function FileEditor({
   // which would show unrelated working-tree content.
   const historyOnly = diffAfter != null;
 
+  const markdown = isMarkdown(filePath);
+  const image = isImage(filePath);
+  const video = isVideo(filePath);
+  const pdf = isPdf(filePath);
+  const unsupported = isUnsupported(filePath);
+  const html = isHtml(filePath);
+  const isExternal = !isUnderKnownProject(filePath);
+
   // Effective mode:
   //  - diff: history pairs (forced) OR explicitly requested with a snapshot.
-  //  - preview: explicitly requested (Markdown rendered read-only).
-  //  - edit: the normal editable Monaco instance (default for non-md files).
-  const effectiveMode: "edit" | "diff" | "preview" =
+  //  - wysiwyg: unified WYSIWYG Markdown editor + inline AI review annotations
+  //    (default for .md files; legacy "preview" also maps here).
+  //  - preview: explicitly requested (images/PDF/video/unsupported).
+  //  - edit: editable Monaco source instance (default for code files, or MD source).
+  const effectiveMode: "wysiwyg" | "edit" | "diff" | "preview" =
     historyOnly || (viewMode === "diff" && diffBefore != null)
       ? "diff"
-      : viewMode === "preview"
-        ? "preview"
-        : "edit";
+      : markdown && (viewMode === "wysiwyg" || viewMode === "preview")
+        ? "wysiwyg"
+        : viewMode === "preview"
+          ? "preview"
+          : "edit";
 
   // Diff-hunk navigation bridge (toolbar 上一处/下一处差异): the toolbar
   // buttons drive the DiffPane's Monaco widget through this handle, and the
@@ -179,21 +173,15 @@ export function FileEditor({
     setDiffStats(null);
   }, [filePath]);
 
-  const markdown = isMarkdown(filePath);
-  const image = isImage(filePath);
-  const video = isVideo(filePath);
-  const pdf = isPdf(filePath);
-  const unsupported = isUnsupported(filePath);
-  const html = isHtml(filePath);
-  const isExternal = !isUnderKnownProject(filePath);
   const [savingPreviewPath, setSavingPreviewPath] = useState<string | null>(null);
 
-  // Auto-save unsaved edits before switching into preview so the rendered
-  // preview reads the latest content from disk and the dirty dot clears.
+  // For Markdown files, WYSIWYG / Annotate / Source share the in-memory draft
+  // cache so switching never forces a disk save or pollutes git status.
+  // Non-Markdown files retain the auto-save-before-preview guard.
   const handleSelectViewMode = useCallback(
-    async (nextMode: "edit" | "preview") => {
+    async (nextMode: "wysiwyg" | "edit" | "preview") => {
       if (savingPreviewPath === filePath) return;
-      if (nextMode === "preview" && !isExternal) {
+      if (!markdown && nextMode === "preview" && !isExternal) {
         const entry = getModelEntry(filePath);
         const isDirty =
           ideDirtyTracker.has(filePath) ||
@@ -222,7 +210,7 @@ export function FileEditor({
       }
       setViewMode(filePath, nextMode);
     },
-    [filePath, isExternal, projectPath, savingPreviewPath, setViewMode, t],
+    [filePath, isExternal, markdown, projectPath, savingPreviewPath, setViewMode, t],
   );
 
   return (
@@ -232,7 +220,12 @@ export function FileEditor({
         projectPath={projectPath}
         mode={effectiveMode}
         canDiff={diffBefore != null && !historyOnly && !isExternal}
-        onToggleMode={() => setViewMode(filePath, effectiveMode === "edit" ? "diff" : "edit")}
+        onToggleMode={() =>
+          setViewMode(
+            filePath,
+            effectiveMode === "diff" ? (markdown ? "wysiwyg" : "edit") : "diff",
+          )
+        }
         onOpenDiff={() => setViewMode(filePath, "diff")}
         isMarkdown={markdown}
         isImage={image}
@@ -257,6 +250,12 @@ export function FileEditor({
             navRef={diffNavRef}
             onStats={setDiffStats}
           />
+        ) : effectiveMode === "wysiwyg" && markdown ? (
+          <WysiwygMarkdownPane
+            filePath={filePath}
+            projectPath={projectPath}
+            isExternal={isExternal}
+          />
         ) : effectiveMode === "preview" ? (
           image ? (
             <ImagePreviewPane filePath={filePath} projectPath={projectPath} />
@@ -276,10 +275,7 @@ export function FileEditor({
           ) : unsupported ? (
             <UnsupportedPane filePath={filePath} />
           ) : (
-            <MarkdownPreviewPane
-              filePath={filePath}
-              projectPath={projectPath}
-            />
+            <EditPane filePath={filePath} projectPath={projectPath} isExternal={isExternal} />
           )
         ) : (
           <EditPane filePath={filePath} projectPath={projectPath} isExternal={isExternal} />
@@ -317,7 +313,7 @@ function EditorToolbar({
 }: {
   filePath: string;
   projectPath: string;
-  mode: "edit" | "diff" | "preview";
+  mode: "wysiwyg" | "edit" | "diff" | "preview";
   canDiff: boolean;
   onToggleMode: () => void;
   onOpenDiff: () => void;
@@ -328,7 +324,7 @@ function EditorToolbar({
   isUnsupported: boolean;
   isHtml: boolean;
   isExternal: boolean;
-  onSelectViewMode: (mode: "edit" | "preview") => void;
+  onSelectViewMode: (mode: "wysiwyg" | "edit" | "preview") => void;
   savingPreview?: boolean;
   /** Diff-hunk position + total, reported live by DiffPane (null until the
    *  first diff computation lands). Drives the prev/next-change nav group. */
@@ -402,11 +398,10 @@ function EditorToolbar({
   };
   const navBackTitle = withChord("editor.nav-back", t("ide.editor.navBack"));
   const navForwardTitle = withChord("editor.nav-forward", t("ide.editor.navForward"));
-  // Files that default to a read-only preview pane (markdown rendered, image
-  // displayed, video played, PDF rendered, or an unsupported-type notice).
-  // These get a Preview/Edit toggle so the user can still drop into the raw
-  // Monaco editor if they want.
-  const hasPreviewToggle = isMarkdown || isImage || isVideo || isPdf || isUnsupported;
+  // Files that default to a read-only preview pane (image/video/pdf/unsupported)
+  // get a two-state Preview/Edit toggle. Markdown files get a dedicated
+  // 2-segment mode pill (Doc / Source) with annotations integrated in Doc mode.
+  const hasPreviewToggle = isImage || isVideo || isPdf || isUnsupported;
   const [copyingToProject, setCopyingToProject] = useState(false);
 
   const handleOpenInBrowser = useCallback(() => {
@@ -587,16 +582,44 @@ function EditorToolbar({
             {t("ide.editor.lspFailed", { name: LSP_LANGUAGE_DISPLAY[lspLanguageId] })}
           </button>
         )}
-        {/* Markdown Review Hub Pill — replaces a bottom bar with a compact
-            toolbar hub when previewing `.md` files with annotations. */}
-        {isMarkdown && mode === "preview" && (
+        {/* Markdown Review Hub Pill — integrated directly in Doc (WYSIWYG) mode. */}
+        {isMarkdown && mode === "wysiwyg" && (
           <MarkdownReviewHubPill canDiff={canDiff} onOpenDiff={onOpenDiff} />
         )}
-        {/* Preview/source toggle for files that open in a read-only preview
-            (markdown/image/unsupported) — always visible so the mode is one
-            click away instead of buried in the overflow menu. Shows the TARGET
-            mode: eye while editing (click → preview), pencil while previewing
-            (click → source). */}
+        {/* Markdown 2-mode segmented switcher: Doc (WYSIWYG + Annotate) / Source. */}
+        {isMarkdown && mode !== "diff" && (
+          <div className="mr-0.5 inline-flex h-6 shrink-0 items-center rounded-md border border-edge/80 bg-surface p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => onSelectViewMode("wysiwyg")}
+              title={t("ide.mdWysiwyg.modeWysiwygHint")}
+              className={cn(
+                "inline-flex h-5 items-center gap-1 rounded px-1.5 transition-colors",
+                mode === "wysiwyg"
+                  ? "bg-surface-muted font-medium text-content shadow-2xs"
+                  : "text-content-subtle hover:text-content",
+              )}
+            >
+              <IconBook2 size={12} />
+              <span className="hidden sm:inline">{t("ide.mdWysiwyg.modeWysiwyg")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectViewMode("edit")}
+              title={t("ide.mdWysiwyg.modeSourceHint")}
+              className={cn(
+                "inline-flex h-5 items-center gap-1 rounded px-1.5 transition-colors",
+                mode === "edit"
+                  ? "bg-surface-muted font-medium text-content shadow-2xs"
+                  : "text-content-subtle hover:text-content",
+              )}
+            >
+              <IconSourceCode size={12} />
+              <span className="hidden sm:inline">{t("ide.mdWysiwyg.modeSource")}</span>
+            </button>
+          </div>
+        )}
+        {/* Preview/source toggle for non-markdown previewable files */}
         {hasPreviewToggle && (
           <button
             type="button"
@@ -669,7 +692,7 @@ function EditorActionsMenu({
 }: {
   filePath: string;
   projectPath: string;
-  mode: "edit" | "diff" | "preview";
+  mode: "wysiwyg" | "edit" | "diff" | "preview";
   canDiff: boolean;
   onToggleMode: () => void;
   editorMode: "tabs" | "replace";
@@ -729,8 +752,8 @@ function EditorActionsMenu({
                 onClick={onToggleMode}
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-content-muted outline-none select-none hover:bg-surface-muted hover:text-content data-[highlighted]:bg-surface-muted data-[highlighted]:text-content"
               >
-                {mode === "edit" ? <IconEye size={13} /> : <IconEdit size={13} />}
-                <span>{mode === "edit" ? t("ide.editor.switchToDiff") : t("ide.editor.switchToEditView")}</span>
+                {mode !== "diff" ? <IconEye size={13} /> : <IconEdit size={13} />}
+                <span>{mode !== "diff" ? t("ide.editor.switchToDiff") : t("ide.editor.switchToEditView")}</span>
               </Menu.Item>
             )}
 
@@ -1213,6 +1236,13 @@ function EditPane({
       flipTo(filePath, projectPath);
       return;
     }
+    // Shared in-memory draft from WYSIWYG Markdown mode: adopt directly without
+    // reading disk so unsaved edits survive WYSIWYG → Source switches seamlessly.
+    const existingDraft = getTextDraft(filePath);
+    if (existingDraft) {
+      createAndShow(filePath, existingDraft.content, projectPath);
+      return;
+    }
     setLoadingPath(filePath);
     api.file
       .readFile({ filePath })
@@ -1644,321 +1674,173 @@ function GotoActivityPill() {
   );
 }
 
-/* ───────────────────────── Markdown preview ───────────────────────── */
+/* ───────────────────────── Markdown WYSIWYG pane ───────────────────────── */
 
-const EMPTY_MD_ANNOTATIONS: MdAnnotation[] = [];
-
-/** Read-only rendered Markdown preview for `.md` files with inline review
- *  annotations. Loads the file content via `file.readFile` (and reloads when
- *  a turn touches this file), renders with `annotateSourceLines`, and applies
- *  non-destructive `<mark>` highlights for saved annotations. */
-const NARROW_PANE_THRESHOLD_PX = 820;
-
-function MarkdownPreviewPane({
+/** Typora/Feishu-style WYSIWYG Markdown editor pane for `.md` files.
+ *  Shares in-memory drafts with Source (Monaco) via `editorModelCache`, tracks
+ *  dirty state in `ideDirtyTracker`, saves manually on Ctrl+S or the footer
+ *  Save button, and reloads automatically when AI turns touch the file (unless
+ *  the user has unsaved edits, in which case an external-change banner appears). */
+function WysiwygMarkdownPane({
   filePath,
   projectPath,
+  isExternal,
 }: {
   filePath: string;
   projectPath: string;
+  isExternal: boolean;
 }) {
   const { t } = useI18n();
-  const [content, setContent] = useState<string | null>(null); // null = loading
-  const [contentVersion, setContentVersion] = useState(0);
-  const paneRef = useRef<HTMLDivElement>(null);
-  const scrollRef = useScrollMemory(`ide-preview:${filePath}`);
-  const scrollInnerRef = useRef<HTMLDivElement>(null);
-  const markdownBodyRef = useRef<HTMLDivElement>(null);
+  const [content, setContent] = useState<string | null>(() => getLatestContent(filePath) ?? null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [externalChange, setExternalChange] = useState(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [isNarrow, setIsNarrow] = useState(false);
-  const [selectionBar, setSelectionBar] = useState<PendingSelectionBarState | null>(null);
-  const [popoverState, setPopoverState] = useState<ActiveAnnotationPopoverState | null>(null);
-  const [hoveredAnnotationId, setHoveredAnnotationId] = useState<string | null>(null);
-  const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
-  const [hoveredBlock, setHoveredBlock] = useState<{
-    el: HTMLElement;
-    top: number;
-    left: number;
-  } | null>(null);
+  const dirtySet = useDirtyFiles();
+  const isDirty = dirtySet.has(filePath);
 
-  const pid = useSessionStore((s) => s.activeProjectId);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const isRunning = useSessionStore((s) =>
     activeSessionId ? Boolean(s.runningBySession[activeSessionId]) : false,
   );
   const turnFileEntry = useTurnFileFor(filePath);
-  const allProjectAnnotations = useSessionStore((s) =>
-    pid ? s.mdAnnotationsByProject[pid] ?? EMPTY_MD_ANNOTATIONS : EMPTY_MD_ANNOTATIONS,
-  );
-  const pendingAnnotationJump = useSessionStore((s) => s.pendingAnnotationJump);
-  const addMdAnnotation = useSessionStore((s) => s.addMdAnnotation);
-  const updateMdAnnotation = useSessionStore((s) => s.updateMdAnnotation);
-  const removeMdAnnotation = useSessionStore((s) => s.removeMdAnnotation);
-  const markMdAnnotationsStatus = useSessionStore((s) => s.markMdAnnotationsStatus);
-  const clearPendingAnnotationJump = useSessionStore((s) => s.clearPendingAnnotationJump);
-  const setMdAnnotationRailOpen = useSessionStore((s) => s.setMdAnnotationRailOpen);
 
-  const fileAnnotations = useMemo(
-    () => allProjectAnnotations.filter((a) => a.filePath === filePath),
-    [allProjectAnnotations, filePath],
-  );
-
-  // Measure preview pane width directly (not window width) so narrow split
-  // panes switch to zero-squeeze floating glass drawer mode automatically.
-  const prevNarrowRef = useRef<boolean | null>(null);
+  // Initial load & freshness check on filePath change
   useEffect(() => {
-    const el = paneRef.current;
-    if (!el) return;
-    const syncWidth = (width: number) => {
-      if (width <= 0) return;
-      const narrow = width < NARROW_PANE_THRESHOLD_PX;
-      setIsNarrow(narrow);
-      if (prevNarrowRef.current === false && narrow) {
-        setMdAnnotationRailOpen(false);
-      }
-      prevNarrowRef.current = narrow;
-    };
-    syncWidth(el.clientWidth);
-    const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width ?? el.clientWidth;
-      syncWidth(w);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [content !== null, setMdAnnotationRailOpen]);
+    let cancelled = false;
+    setExternalChange(false);
+    setSaveState("idle");
 
-  const loadFile = useCallback(
-    (showLoading: boolean) => {
-      let cancelled = false;
-      if (showLoading) setContent(null);
+    const cached = getLatestContent(filePath);
+    if (cached !== undefined) {
+      setContent(cached);
+      setReloadNonce((n) => n + 1);
+      // Verify freshness against disk without blocking the instant warm render.
       api.file
         .readFile({ filePath })
-        .then(({ content: next }) => {
+        .then(({ content: disk }) => {
           if (cancelled) return;
-          setContent((prev) => {
-            if (prev === next) return prev;
-            setContentVersion((v) => v + 1);
-            return next;
-          });
+          const baseline = getBaseline(filePath);
+          if (baseline !== undefined && disk === baseline) return;
+          if (ideDirtyTracker.has(filePath)) {
+            setExternalChange(true);
+          } else {
+            setTextDraft(filePath, disk, disk);
+            ideDirtyTracker.set(filePath, false);
+            setContent(disk);
+            setReloadNonce((n) => n + 1);
+          }
         })
         .catch(() => {
-          if (!cancelled && showLoading) setContent("");
+          // Keep showing cached content.
         });
       return () => {
         cancelled = true;
       };
-    },
-    [filePath],
-  );
+    }
 
-  useEffect(() => {
-    setSelectionBar(null);
-    setPopoverState(null);
-    setHoveredAnnotationId(null);
-    setActiveAnnotationId(null);
-    setHoveredBlock(null);
-    return loadFile(true);
-  }, [loadFile]);
+    setContent(null);
+    api.file
+      .readFile({ filePath })
+      .then(({ content: disk }) => {
+        if (cancelled) return;
+        setTextDraft(filePath, disk, disk);
+        ideDirtyTracker.set(filePath, false);
+        setContent(disk);
+        setReloadNonce((n) => n + 1);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setTextDraft(filePath, "", "");
+        setContent("");
+        setReloadNonce((n) => n + 1);
+      });
 
-  // Reload silently when the active turn touches this file or finishes running.
+    return () => {
+      cancelled = true;
+    };
+  }, [filePath]);
+
+  // Reload silently when an AI turn edits this file on disk (unless dirty).
   const prevRunningRef = useRef(isRunning);
   useEffect(() => {
     const justFinished = prevRunningRef.current && !isRunning;
     prevRunningRef.current = isRunning;
-    if (turnFileEntry || justFinished) {
-      return loadFile(false);
-    }
-    return undefined;
-  }, [turnFileEntry, isRunning, loadFile]);
-
-  // Apply non-destructive DOM <mark> highlights; cleanup restores raw text
-  // nodes before React re-renders or unmounts so Virtual DOM never desyncs.
-  useLayoutEffect(() => {
-    const container = markdownBodyRef.current;
-    if (!container || content === null) return;
-    const { unmatchedIds } = applyDomHighlights(container, fileAnnotations);
-    if (unmatchedIds.length > 0) {
-      const changedSubmitted = fileAnnotations
-        .filter((a) => a.status === "submitted" && unmatchedIds.includes(a.id))
-        .map((a) => a.id);
-      if (changedSubmitted.length > 0) {
-        markMdAnnotationsStatus(changedSubmitted, "changed");
-      }
-    }
+    if (!turnFileEntry && !justFinished) return;
+    let cancelled = false;
+    api.file
+      .readFile({ filePath })
+      .then(({ content: disk }) => {
+        if (cancelled) return;
+        const baseline = getBaseline(filePath);
+        if (baseline !== undefined && disk === baseline) return;
+        if (ideDirtyTracker.has(filePath)) {
+          setExternalChange(true);
+        } else {
+          setTextDraft(filePath, disk, disk);
+          ideDirtyTracker.set(filePath, false);
+          setContent(disk);
+          setReloadNonce((n) => n + 1);
+        }
+      })
+      .catch(() => {
+        // Ignore unreadable transient state.
+      });
     return () => {
-      clearDomHighlights(container);
+      cancelled = true;
     };
-  }, [content, contentVersion, fileAnnotations, markMdAnnotationsStatus]);
+  }, [turnFileEntry, isRunning, filePath]);
 
-  // Sync hover / active emphasis onto `<mark>` elements without rebuilding DOM.
   useEffect(() => {
-    const container = markdownBodyRef.current;
-    if (!container) return;
-    setDomAnnotationHighlightState(container, hoveredAnnotationId, activeAnnotationId);
-  }, [hoveredAnnotationId, activeAnnotationId, content, contentVersion, fileAnnotations]);
-
-  // Consume cross-file jump requests targeting this file.
-  useEffect(() => {
-    if (!pendingAnnotationJump || pendingAnnotationJump.filePath !== filePath || content === null) {
-      return;
-    }
-    const container = markdownBodyRef.current;
-    setActiveAnnotationId(pendingAnnotationJump.annotationId);
-    if (!isNarrow) {
-      setMdAnnotationRailOpen(true);
-    }
-    if (container) {
-      scrollToAnnotationMark(container, pendingAnnotationJump.annotationId);
-    }
-    clearPendingAnnotationJump(pendingAnnotationJump.nonce);
-  }, [pendingAnnotationJump, filePath, content, contentVersion, isNarrow, clearPendingAnnotationJump, setMdAnnotationRailOpen]);
-
-  const handleMouseUp = useCallback(() => {
-    const container = markdownBodyRef.current;
-    if (!container) return;
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
-    const range = sel.getRangeAt(0);
-    const anchor = captureSelectionAnchor(container, range);
-    if (!anchor) return;
-    const rect = range.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) return;
-    setPopoverState(null);
-    setSelectionBar({
-      rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
-      anchor,
-    });
-  }, []);
-
-  const handleStartAnnotate = useCallback(() => {
-    if (!selectionBar) return;
-    const next: ActiveAnnotationPopoverState = {
-      kind: "new",
-      rect: selectionBar.rect,
-      anchor: selectionBar.anchor,
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
-    setSelectionBar(null);
-    window.getSelection()?.removeAllRanges();
-    setPopoverState(next);
-  }, [selectionBar]);
-
-  const handleCanvasMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    const target = e.target as HTMLElement | null;
-    if (!target) return;
-    // Keep current hovered block when cursor moves onto the "+" button itself.
-    if (target.closest("[data-no-annotate='true']")) return;
-
-    const mark = target.closest<HTMLElement>("mark[data-md-annotation-id]");
-    const markId = mark?.getAttribute("data-md-annotation-id") ?? null;
-    setHoveredAnnotationId((prev) => (prev === markId ? prev : markId));
-
-    const body = markdownBodyRef.current;
-    const wrapper = scrollInnerRef.current;
-    if (!body || !wrapper) return;
-    const blockEl = target.closest<HTMLElement>(ANNOTATABLE_BLOCK_SELECTOR);
-    if (!blockEl || !body.contains(blockEl)) {
-      setHoveredBlock((prev) => (prev ? null : prev));
-      return;
-    }
-    setHoveredBlock((prev) => {
-      if (prev?.el === blockEl) return prev;
-      const bRect = blockEl.getBoundingClientRect();
-      const wRect = wrapper.getBoundingClientRect();
-      const top = Math.max(0, bRect.top - wRect.top + 2);
-      const left = Math.max(2, bRect.left - wRect.left - 26);
-      return { el: blockEl, top, left };
-    });
   }, []);
 
-  const handleCanvasMouseLeave = useCallback(() => {
-    setHoveredAnnotationId(null);
-    setHoveredBlock(null);
-  }, []);
+  const handleChange = useCallback(
+    (md: string) => {
+      if (isExternal) return;
+      setTextDraft(filePath, md);
+      const baseline = getBaseline(filePath);
+      ideDirtyTracker.set(filePath, baseline !== undefined ? md !== baseline : true);
+    },
+    [filePath, isExternal],
+  );
 
-  const handleBlockQuickAnnotate = useCallback(() => {
-    const body = markdownBodyRef.current;
-    if (!body || !hoveredBlock) return;
-    const anchor = captureBlockAnchor(body, hoveredBlock.el);
-    if (!anchor) return;
-    const rect = hoveredBlock.el.getBoundingClientRect();
-    setSelectionBar(null);
-    window.getSelection()?.removeAllRanges();
-    setPopoverState({
-      kind: "new",
-      rect: { top: rect.top, bottom: Math.min(rect.bottom, rect.top + 36), left: rect.left, right: rect.right },
-      anchor,
-    });
-  }, [hoveredBlock]);
-
-  const handleBodyClick = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      const target = e.target as HTMLElement | null;
-      const mark = target?.closest<HTMLElement>("mark[data-md-annotation-id]");
-      if (!mark) return;
-      const sel = window.getSelection();
-      if (sel && !sel.isCollapsed) return;
-      const annId = mark.getAttribute("data-md-annotation-id");
-      if (!annId) return;
-      const ann = fileAnnotations.find((a) => a.id === annId);
-      if (!ann) return;
-      setActiveAnnotationId(annId);
-      // In narrow overlay mode or when the rail is closed, open an inline
-      // popover right beside the highlight instead of covering the prose.
-      if (isNarrow || !useSessionStore.getState().mdAnnotationRailOpen) {
-        const rect = mark.getBoundingClientRect();
-        setSelectionBar(null);
-        setPopoverState({
-          kind: "view",
-          rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
-          annotation: ann,
-        });
+  const handleSave = useCallback(
+    async (md: string) => {
+      if (isExternal) return;
+      setSaveState("saving");
+      const ok = await useSessionStore.getState().saveFileContent(filePath, md);
+      if (ok) {
+        updateBaseline(filePath, md);
+        ideDirtyTracker.set(filePath, false);
+        setExternalChange(false);
+        setSaveState("saved");
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = setTimeout(() => setSaveState("idle"), 1500);
+      } else {
+        setSaveState("error");
       }
     },
-    [fileAnnotations, isNarrow],
+    [filePath, isExternal],
   );
 
-  const handleLocateLocal = useCallback((annotationId: string) => {
-    setActiveAnnotationId(annotationId);
-    const container = markdownBodyRef.current;
-    if (!container) return;
-    scrollToAnnotationMark(container, annotationId);
-  }, []);
-
-  const handleGutterDotClick = useCallback(
-    (annotationId: string) => {
-      setMdAnnotationRailOpen(true);
-      setActiveAnnotationId(annotationId);
-      const container = markdownBodyRef.current;
-      if (container) scrollToAnnotationMark(container, annotationId);
-    },
-    [setMdAnnotationRailOpen],
-  );
-
-  const handleSaveNew = useCallback(
-    (anchor: SelectionAnchor, comment: string) => {
-      const created = addMdAnnotation(filePath, anchor, comment);
-      if (created) {
-        setActiveAnnotationId(created.id);
-        // Wide mode: open docked rail so the new card appears beside the text.
-        // Narrow mode: keep rail closed so continuous reading isn't blocked.
-        if (!isNarrow) setMdAnnotationRailOpen(true);
-      }
-    },
-    [addMdAnnotation, filePath, isNarrow, setMdAnnotationRailOpen],
-  );
-
-  const handleUpdate = useCallback(
-    (id: string, comment: string) => {
-      updateMdAnnotation(id, { comment });
-    },
-    [updateMdAnnotation],
-  );
-
-  const handleToggleStatus = useCallback(
-    (id: string, nextStatus: "draft" | "submitted") => {
-      markMdAnnotationsStatus([id], nextStatus);
-    },
-    [markMdAnnotationsStatus],
-  );
+  const reloadFromDisk = useCallback(() => {
+    setExternalChange(false);
+    void api.file
+      .readFile({ filePath })
+      .then(({ content: disk }) => {
+        setTextDraft(filePath, disk, disk);
+        ideDirtyTracker.set(filePath, false);
+        setContent(disk);
+        setReloadNonce((n) => n + 1);
+      })
+      .catch(() => {
+        // Ignore
+      });
+  }, [filePath]);
 
   if (content === null) {
     return (
@@ -1968,81 +1850,35 @@ function MarkdownPreviewPane({
       </div>
     );
   }
+
   return (
-    <div
-      ref={paneRef}
-      className="relative flex h-full min-h-0 overflow-hidden bg-surface"
-    >
-      {/* Centered Editorial Reading Canvas — protects prose width on narrow panes */}
-      <div
-        ref={scrollRef}
-        onMouseMove={handleCanvasMouseMove}
-        onMouseLeave={handleCanvasMouseLeave}
-        className={cn(
-          "relative min-w-0 flex-1 overflow-auto [--chat-font-size:13.5px]",
-          isNarrow ? "py-5 pl-8 pr-5" : "px-10 py-7",
-        )}
-      >
-        <div ref={scrollInnerRef} className="relative mx-auto max-w-[720px]">
-          {hoveredBlock && !popoverState && (
-            <MarkdownBlockAddButton
-              top={hoveredBlock.top}
-              left={hoveredBlock.left}
-              onClick={handleBlockQuickAnnotate}
-            />
-          )}
-          <div
-            ref={markdownBodyRef}
-            onMouseUp={handleMouseUp}
-            onClick={handleBodyClick}
-          >
-            <Markdown
-              key={`${filePath}:${contentVersion}`}
-              projectPath={projectPath}
-              baseDir={dirname(filePath) || projectPath}
-              annotateSourceLines
-            >
-              {content}
-            </Markdown>
-          </div>
-        </div>
-      </div>
-
-      {/* Collapsed-mode right-edge anchor dots */}
-      <MarkdownGutterDots
-        annotations={fileAnnotations}
-        onClickDot={handleGutterDotClick}
-      />
-
-      {/* Adaptive Marginalia Rail (Docked on wide, Floating Glass Drawer on narrow) */}
-      <MarkdownMarginaliaRail
+    <div className="relative h-full">
+      <WysiwygMarkdownEditor
+        key={`${filePath}:${reloadNonce}`}
+        initialContent={content}
         filePath={filePath}
+        baseDir={dirname(filePath) || projectPath}
         projectPath={projectPath}
-        overlay={isNarrow}
-        activeId={activeAnnotationId}
-        hoveredId={hoveredAnnotationId}
-        onHover={setHoveredAnnotationId}
-        onSelectLocal={handleLocateLocal}
-        onClose={() => setMdAnnotationRailOpen(false)}
+        readOnly={isExternal}
+        enableAnnotations
+        scrollMemoryKey={`ide-wysiwyg:${filePath}`}
+        dirty={isDirty}
+        saveState={saveState}
+        onChange={handleChange}
+        onSave={(md) => void handleSave(md)}
       />
-
-      {selectionBar && (
-        <MarkdownSelectionActionBar
-          state={selectionBar}
-          onStartAnnotate={handleStartAnnotate}
-          onClose={() => setSelectionBar(null)}
-        />
-      )}
-
-      {popoverState && (
-        <MarkdownAnnotationPopover
-          state={popoverState}
-          onSaveNew={handleSaveNew}
-          onUpdate={handleUpdate}
-          onDelete={removeMdAnnotation}
-          onToggleStatus={handleToggleStatus}
-          onClose={() => setPopoverState(null)}
-        />
+      {externalChange && (
+        <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-md border border-edge bg-surface px-2.5 py-1 text-[11px] shadow-sm">
+          <IconAlertTriangle size={12} className="shrink-0 text-content-muted" />
+          <span className="text-content-muted">{t("ide.editor.externalChanged")}</span>
+          <button
+            type="button"
+            onClick={reloadFromDisk}
+            className="rounded px-1.5 py-0.5 text-accent transition-colors hover:bg-surface-hover"
+          >
+            {t("ide.editor.reloadFromDisk")}
+          </button>
+        </div>
       )}
     </div>
   );

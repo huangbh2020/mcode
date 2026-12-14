@@ -305,9 +305,8 @@ export const INLINE_FILE_MENTION_SETTING_KEY = "ui.inlineFileMention";
 
 /**
  * Left-bar view preference:
- *  - "tree" (default): the classic project → session tree.
- *  - "stream": the session-first flat list (T3-style cards with a project
- *    scope filter).
+ *  - "stream" (default): the session-first activity view ("动态").
+ *  - "tree": the classic project → session tree ("项目").
  *
  * Persisted in the `settings` table under this key, same hydration pattern
  * as `ui.displayMode` (first-paint getMany → sessionStore.leftBarMode).
@@ -1061,12 +1060,13 @@ export const GitDiffOpenModeSchema = z.enum(["center", "dialog"]);
 export type GitDiffOpenMode = z.infer<typeof GitDiffOpenModeSchema>;
 
 /** Per-file view mode for the center file editor.
- *  - "edit": editable Monaco instance
+ *  - "wysiwyg": rich-text WYSIWYG Markdown editor (TipTap)
+ *  - "edit": editable Monaco source instance
  *  - "diff": read-only Monaco DiffEditor (vs a before-snapshot)
- *  - "preview": rendered Markdown preview (read-only)
- *  Markdown files default to "preview" on first open; the user can toggle back
- *  to "edit". Pure renderer state - not validated over IPC. */
-export type FileViewMode = "edit" | "diff" | "preview";
+ *  - "preview": rendered read-only preview (images/PDF/video/Markdown annotation view)
+ *  Markdown files default to "wysiwyg" on first open; the user can switch
+ *  between "wysiwyg" / "preview" (annotate) / "edit" (source). Pure renderer state. */
+export type FileViewMode = "wysiwyg" | "edit" | "diff" | "preview";
 
 /**
  * Permission modes are now open strings (see `PermissionMode` in runtime.ts).
@@ -2538,6 +2538,21 @@ export const ClipboardWriteImageResultSchema = z.object({
 });
 export type ClipboardWriteImageResult = z.infer<typeof ClipboardWriteImageResultSchema>;
 
+/** Write a project/viewable file's path onto the OS clipboard as a native
+ *  file reference (CF_HDROP on Windows, NSFilenamesPboardType on macOS,
+ *  gnome-copied-files on Linux) so users can paste the file in Explorer/Finder,
+ *  external apps, ChatComposer, etc. */
+export const ClipboardWriteFileSchema = z.object({
+  filePath: z.string().min(1),
+});
+export type ClipboardWriteFileInput = z.infer<typeof ClipboardWriteFileSchema>;
+
+export const ClipboardWriteFileResultSchema = z.object({
+  ok: z.boolean(),
+  error: z.string().optional(),
+});
+export type ClipboardWriteFileResult = z.infer<typeof ClipboardWriteFileResultSchema>;
+
 /** One entry returned by `file.listDir`. `path` is the absolute filesystem
  *  path (already validated to sit inside a project root); `name` is the base
  *  name for display. `size` is only populated for files (bytes). */
@@ -2626,6 +2641,15 @@ export const FileWriteSchema = z.object({
 });
 export type FileWriteInput = z.infer<typeof FileWriteSchema>;
 
+/** Write base64-encoded binary content (e.g. pasted/dropped Markdown images)
+ *  to a file, creating parent dirs if absent. Same project-root guard as
+ *  `file:writeFile`. Capped at ~20MB decoded (~27MB base64). */
+export const FileWriteBinarySchema = z.object({
+  filePath: z.string(),
+  base64: z.string().max(28 * 1024 * 1024),
+});
+export type FileWriteBinaryInput = z.infer<typeof FileWriteBinarySchema>;
+
 /** Create a directory (and any missing ancestors), scoped to a known project
  *  root. Used by the file-tree "新建文件夹" action. `recursive: true` means an
  *  already-existing dir is not an error. Returns `{ ok }`; on refusal or
@@ -2682,6 +2706,30 @@ export const FileCopySchema = z.object({
   suffix: z.string().optional(),
 });
 export type FileCopyInput = z.infer<typeof FileCopySchema>;
+
+/** Paste regular files currently on the OS clipboard into a project directory,
+ *  auto-renaming on name clashes. */
+export const FilePasteFromClipboardSchema = z.object({
+  /** Absolute path of the directory to paste into. Must resolve inside a known
+   *  project root. */
+  destDir: z.string(),
+  /** Locale word used when deriving a clash-free name ("副本" / "copy"). */
+  suffix: z.string().optional(),
+});
+export type FilePasteFromClipboardInput = z.infer<typeof FilePasteFromClipboardSchema>;
+
+/** Copy image files currently on the OS clipboard into a project assets
+ *  directory (e.g. `<mdDir>/assets/`), creating it if absent. Used when pasting
+ *  OS file references into the Markdown WYSIWYG editor where Chromium's
+ *  renderer FileReader cannot read CF_HDROP clipboard files directly. */
+export const FilePasteImagesFromClipboardSchema = z.object({
+  /** Absolute path of the target assets directory. Must resolve inside a
+   *  known workspace root. */
+  destDir: z.string(),
+});
+export type FilePasteImagesFromClipboardInput = z.infer<
+  typeof FilePasteImagesFromClipboardSchema
+>;
 
 /** Native multi-file picker (project-external files allowed). Used by the
  *  composer "添加上下文" button to attach files that live outside the active
@@ -5842,12 +5890,18 @@ export interface RpcMap {
   "clipboard.saveFile": (input: ClipboardSaveFileInput) => Promise<ClipboardSaveFileResult>;
   /** Copy an image data URL onto the OS clipboard (image lightbox 复制). */
   "clipboard.writeImage": (input: ClipboardWriteImageInput) => Promise<ClipboardWriteImageResult>;
+  /** Copy a local file reference onto the OS clipboard (file-tree 复制). */
+  "clipboard.writeFile": (input: ClipboardWriteFileInput) => Promise<ClipboardWriteFileResult>;
+  /** Check whether the OS clipboard currently holds file references. */
+  "clipboard.hasFiles": () => Promise<{ hasFiles: boolean }>;
   /** List one level of a directory (non-recursive), scoped to a project root. */
   "file.listDir": (input: FileListDirInput) => Promise<{ entries: FileTreeEntry[] }>;
   /** Recursive file search under a project root (composer @ / add-context). */
   "file.search": (input: FileSearchInput) => Promise<FileSearchResult>;
   /** Write content to a file (creates parents), scoped to a project root. */
   "file.writeFile": (input: FileWriteInput) => Promise<{ ok: boolean }>;
+  /** Write base64-encoded binary bytes to a file (creates parents), scoped to a project root. */
+  "file.writeBinary": (input: FileWriteBinaryInput) => Promise<{ ok: boolean }>;
   /** Create a directory (recursive), scoped to a project root. */
   "file.mkdir": (input: FileMkdirInput) => Promise<{ ok: boolean }>;
   /** Delete a file or directory (moves to system trash), scoped to a project root. */
@@ -5855,6 +5909,12 @@ export interface RpcMap {
   /** Rename a file or directory in place, scoped to a project root. */
   "file.rename": (input: FileRenameInput) => Promise<{ ok: boolean }>;
   "file.copy": (input: FileCopyInput) => Promise<{ ok: boolean; destPath?: string }>;
+  "file.pasteFromClipboard": (
+    input: FilePasteFromClipboardInput,
+  ) => Promise<{ ok: boolean; destPaths?: string[] }>;
+  "file.pasteImagesFromClipboard": (
+    input: FilePasteImagesFromClipboardInput,
+  ) => Promise<{ ok: boolean; files?: Array<{ fileName: string; alt: string }> }>;
   /** Grep file contents under a project root (line-level matches). */
   "file.grep": (input: FileGrepInput) => Promise<FileGrepResult>;
   /** ripgrep availability snapshot (drives the search-dialog install banner). */
@@ -6508,10 +6568,15 @@ export const IPC = {
   CLIPBOARD_SAVE_FILE: "clipboard:saveFile",
   // Image data URL → OS clipboard (image lightbox 复制)
   CLIPBOARD_WRITE_IMAGE: "clipboard:writeImage",
+  // Local file → OS clipboard as native file drop (file-tree 复制)
+  CLIPBOARD_WRITE_FILE: "clipboard:writeFile",
+  // Probe whether the OS clipboard holds file references
+  CLIPBOARD_HAS_FILES: "clipboard:hasFiles",
   // File tree listing + writing (P4 IDE right panel)
   FILE_LIST_DIR: "file:listDir",
   FILE_SEARCH: "file:search",
   FILE_WRITE: "file:writeFile",
+  FILE_WRITE_BINARY: "file:writeBinary",
   // Create a directory (file-tree "新建文件夹")
   FILE_MKDIR: "file:mkdir",
   // Delete a file or directory (file-tree "删除" — moves to system trash)
@@ -6520,6 +6585,10 @@ export const IPC = {
   FILE_RENAME: "file:rename",
   // Copy a file into a directory (file-tree "复制" + "粘贴" pair)
   FILE_COPY: "file:copy",
+  // Paste files from OS clipboard into a project directory
+  FILE_PASTE_FROM_CLIPBOARD: "file:pasteFromClipboard",
+  // Copy OS-clipboard image files into an assets directory (Markdown WYSIWYG paste)
+  FILE_PASTE_IMAGES_FROM_CLIPBOARD: "file:pasteImagesFromClipboard",
   FILE_GREP: "file:grep",
   RG_STATUS: "rg:status",
   RG_INSTALL: "rg:install",

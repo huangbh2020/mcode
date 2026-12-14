@@ -110,6 +110,7 @@ export function buildBrowserMcpTools(
           coordinateX: z.number().optional().describe("视口坐标点击的 X(canvas 等无 selector 元素用)"),
           coordinateY: z.number().optional().describe("视口坐标点击的 Y"),
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
+          backend: z.enum(["chrome"]).optional().describe('"chrome"=在已连接的真实 Chrome 标签页后台点击(不抢占鼠标)'),
         },
         handler: async (args: Record<string, unknown>) =>
           browserClick(
@@ -119,6 +120,7 @@ export function buildBrowserMcpTools(
               coordinateX: typeof args.coordinateX === "number" ? args.coordinateX : undefined,
               coordinateY: typeof args.coordinateY === "number" ? args.coordinateY : undefined,
               browserId: args.browserId as string | undefined,
+              backend: args.backend === "chrome" ? "chrome" : undefined,
             },
             ownerProjectPath,
           ),
@@ -132,6 +134,7 @@ export function buildBrowserMcpTools(
           text: z.string().describe("要输入的文本内容;空串=清空字段"),
           clear: z.boolean().optional().describe("true(默认)=清空后输入;false=追加到现有内容之后"),
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
+          backend: z.enum(["chrome"]).optional().describe('"chrome"=在已连接的真实 Chrome 标签页后台输入'),
         },
         handler: async (args: Record<string, unknown>) =>
           browserType(
@@ -141,6 +144,7 @@ export function buildBrowserMcpTools(
               text: typeof args.text === "string" ? args.text : "",
               clear: args.clear !== false,
               browserId: args.browserId as string | undefined,
+              backend: args.backend === "chrome" ? "chrome" : undefined,
             },
             ownerProjectPath,
           ),
@@ -151,12 +155,14 @@ export function buildBrowserMcpTools(
         inputSchema: {
           keys: z.string().describe('按键或组合键,如 "Enter" / "Escape" / "Tab" / "ArrowDown" / "Control+a" / "Shift+Enter"'),
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
+          backend: z.enum(["chrome"]).optional().describe('"chrome"=向已连接的真实 Chrome 标签页后台发送按键'),
         },
         handler: async (args: Record<string, unknown>) =>
           browserKeys(
             {
               keys: typeof args.keys === "string" ? args.keys : "",
               browserId: args.browserId as string | undefined,
+              backend: args.backend === "chrome" ? "chrome" : undefined,
             },
             ownerProjectPath,
           ),
@@ -169,6 +175,7 @@ export function buildBrowserMcpTools(
           pages: z.number().optional().describe("滚动量(单位=视口高,默认 1;10≈滚到底)"),
           selector: z.string().optional().describe("改为滚动该元素内部的滚动区"),
           browserId: z.string().optional().describe("目标浏览器视图 id;省略则用当前目标视图"),
+          backend: z.enum(["chrome"]).optional().describe('"chrome"=在已连接的真实 Chrome 标签页后台滚动'),
         },
         handler: async (args: Record<string, unknown>) =>
           browserScroll(
@@ -177,6 +184,7 @@ export function buildBrowserMcpTools(
               pages: typeof args.pages === "number" ? args.pages : undefined,
               selector: typeof args.selector === "string" ? args.selector : undefined,
               browserId: args.browserId as string | undefined,
+              backend: args.backend === "chrome" ? "chrome" : undefined,
             },
             ownerProjectPath,
           ),

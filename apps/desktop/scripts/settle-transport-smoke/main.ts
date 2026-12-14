@@ -11,11 +11,10 @@
 //  "claude turn settled" anchor never did.
 //
 //  New world (covered here):
-//  1. SERVICE case: result + running background bash task → the logical end
-//     is deferred only by the bounded patience window (BASH_SETTLE_PATIENCE_MS;
-//     forced expired via internals so the smoke stays fast), then turn.done
-//     fires while the task is STILL running; the feed-close request must NOT
-//     fire until the task settles (the CLI process must stay alive for it).
+//  1. SERVICE case: result + running background bash task → turn.done fires
+//     immediately after the settle grace (never waits 60s on a running
+//     service), while the feed-close request must NOT fire until the task
+//     settles (the CLI process stays alive to babysit the service).
 //  2. FAST case: result with nothing running → turn.done + feed close within
 //     the settle grace.
 //  3. SUBAGENT case: a running subagent still blocks the end indefinitely
@@ -28,7 +27,10 @@
 //     lifecycle edges for the previous turn's still-running task (they would
 //     otherwise be dropped as orphans).
 //  6. flushFinal backstop: a generator close with NO result at all emits
-//     turn.done("interrupted") and resolves the logical-end hook exactly once.
+//     turn.done("error"/"interrupted") and resolves the logical-end hook once.
+//  7. Follow-up carryover settle: a follow-up turn inheriting a running
+//     background service from an earlier turn also settles immediately on
+//     result, keeping the feed open until that carried-over service exits.
 //
 // The adapter runs for real (stubs: logger, serviceScanner's window hooks —
 // both electron-adjacent and orthogonal here). White-box internals access
@@ -64,8 +66,6 @@ interface Harness {
   internals: {
     maybeSettle(): void;
     state: {
-      bashPatienceTimer: NodeJS.Timeout | null;
-      bashPatienceExpired: boolean;
       settled: boolean;
       lastResultSubtype: string | null;
       lastResultAt: number;
@@ -155,18 +155,10 @@ async function main(): Promise<void> {
         tasks: [{ task_id: "srv1", task_type: "local_bash", description: "dev server" }],
       } as never);
       await h.adapter.dispatch(resultSuccess());
-      await sleep(2_200); // settle grace (1.5s) + margin — patience still holding
-      const doneEvents = h.events.filter((e) => e.type === "turn.done");
-      check("service case: no turn.done while patience window holds", doneEvents.length === 0, doneEvents);
-      check("service case: patience timer armed", h.internals.state.bashPatienceTimer !== null);
-      // Force the window to expire (the real window is 60s — too slow for a
-      // smoke) and re-run the settle check the way the timer would.
-      h.internals.state.bashPatienceExpired = true;
-      h.internals.maybeSettle();
-      await sleep(2_200); // grace again
-      const done2 = h.events.filter((e): e is Extract<RuntimeEvent, { type: "turn.done" }> => e.type === "turn.done");
-      check("service case: turn.done fires after patience expiry", done2.length === 1, done2);
-      check("service case: reason derives from the result", done2[0]?.reason === "end_turn", done2[0]);
+      await sleep(2_200); // settle grace (1.5s) + margin
+      const done = h.events.filter((e): e is Extract<RuntimeEvent, { type: "turn.done" }> => e.type === "turn.done");
+      check("service case: turn.done fires immediately even with running service", done.length === 1, done);
+      check("service case: reason derives from the result", done[0]?.reason === "end_turn", done[0]);
       check("service case: logical-end hook fired once", h.logicalEnds.length === 1, h.logicalEnds);
       check(
         "service case: feed NOT closed while the command still runs",
@@ -235,8 +227,6 @@ async function main(): Promise<void> {
       const h = makeHarness(project);
       await h.adapter.dispatch(taskStarted("srv2", { backgrounded: true }));
       await h.adapter.dispatch(resultSuccess());
-      h.internals.state.bashPatienceExpired = true;
-      h.internals.maybeSettle();
       await sleep(2_200);
       check(
         "honesty case: turn.done emitted before flushFinal",
@@ -301,27 +291,30 @@ async function main(): Promise<void> {
       check("backstop: abort close → reason interrupted", doneAbort[0]?.reason === "interrupted", doneAbort);
     }
 
-    // ── 7. The full persisted-report flow: task settles INSIDE the patience
-    //       window → its completion edge (not the expiry) settles the turn ──
+    // ── 7. Follow-up carryover settle: a follow-up turn inheriting a live
+    //       service from turn 1 must also settle immediately on result ──
     {
-      const h = makeHarness(project);
-      await h.adapter.dispatch(taskStarted("bld1", { backgrounded: true }));
-      await h.adapter.dispatch(resultSuccess());
-      await sleep(300);
+      const h1 = makeHarness(project);
+      await h1.adapter.dispatch(taskStarted("srv4", { backgrounded: true }));
+      await h1.adapter.dispatch(resultSuccess());
+      await sleep(2_200);
       check(
-        "in-window case: still holding shortly after result",
-        h.events.filter((e) => e.type === "turn.done").length === 0,
+        "follow-up carryover: turn 1 settled with service running",
+        h1.events.filter((e) => e.type === "turn.done").length === 1 && h1.feedCloseCount() === 0,
       );
-      await h.adapter.dispatch({
+      const h2 = makeHarness(project, h1.internals.exportCarryover());
+      await h2.adapter.dispatch(resultSuccess());
+      await sleep(2_200);
+      const done2 = h2.events.filter((e): e is Extract<RuntimeEvent, { type: "turn.done" }> => e.type === "turn.done");
+      check("follow-up carryover: turn 2 settles immediately on result", done2.length === 1, done2);
+      check("follow-up carryover: feed stays open while inherited service runs", h2.feedCloseCount() === 0, h2.feedCloseCount());
+      await h2.adapter.dispatch({
         type: "system",
         subtype: "task_notification",
-        task_id: "bld1",
+        task_id: "srv4",
         status: "completed",
       } as never);
-      await sleep(2_200);
-      const done = h.events.filter((e): e is Extract<RuntimeEvent, { type: "turn.done" }> => e.type === "turn.done");
-      check("in-window case: completion inside the window settles early", done.length === 1, done);
-      check("in-window case: feed closes (idle)", h.feedCloseCount() >= 1, h.feedCloseCount());
+      check("follow-up carryover: feed closes after inherited service completes", h2.feedCloseCount() >= 1, h2.feedCloseCount());
     }
   } finally {
     await rm(project, { recursive: true, force: true });

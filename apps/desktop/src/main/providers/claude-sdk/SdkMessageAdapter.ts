@@ -178,24 +178,13 @@ const CONTEXT_USAGE_PATH_B_TIMEOUT_MS = 3_000;
  *  finalization lag after the last background-agent edge. */
 const SETTLE_GRACE_MS = 1_500;
 
-/** How long a turn whose result already arrived may stay open waiting for
- *  RUNNING background bash commands to finish (so the CLI's task-notification
- *  resume keeps the model's report inside the turn). A dev server / service
- *  never exits — waiting on it is what used to pin the session in "running"
- *  forever (the CLI process outlives stdin EOF while it babysits background
- *  tasks, so the generator never closed and turn.done never fired). After
- *  this window the turn ends regardless; the command keeps running in the
- *  live CLI process and follow-up turns ride the same process (prompt feed).
- *  Finite commands that finish within the window still report in-turn. */
-const BASH_SETTLE_PATIENCE_MS = 60_000;
-
 /** Cross-turn wiring for the adapter (optional). With the persistent
  *  transport, one CLI process serves several logical turns; each turn gets a
  *  fresh adapter wired to the provider's transport controls. */
 export interface AdapterTurnHooks {
   /** Called ONCE when the turn's LOGICAL end fires (result seen, no blocking
-   *  subagents, bash patience respected) — the provider resolves that turn's
-   *  TurnHandle here. The CLI process may keep running past this point. */
+   *  subagents) — the provider resolves that turn's TurnHandle here. The CLI
+   *  process may keep running past this point (e.g. babysitting services). */
   onLogicalEnd?: (reason: TurnDoneEvent["reason"]) => void;
   /** Called when the turn is over AND nothing is running anymore (no
    *  subagents, no live bash tasks) — the provider may close the prompt feed
@@ -499,13 +488,13 @@ interface AdapterState {
    *  so the empty-response half of the turn-incomplete check must skip them. */
   interactionToolSeen: boolean;
   /** Level signal of live background tasks (SDK `background_tasks_changed`).
-   *  The SDK documents it as the authoritative "is background work running"
-   *  source. Observability + carryover only — it does NOT gate the logical
-   *  turn end anymore: a background SERVICE never exits, and gating on it
-   *  pinned the session in "running" forever (the CLI process outlives stdin
-   *  EOF while it babysits background tasks, so the generator never closed).
-   *  Subagent blocking runs off the subagents roster; bash commands get the
-   *  bounded patience window (BASH_SETTLE_PATIENCE_MS). */
+   *  Observability + carryover + feed-close gating only — it does NOT gate
+   *  the logical turn end: a background SERVICE never exits, and waiting on
+   *  it (even for a patience window) pinned the session in "running" after
+   *  the model had already finished outputting (and via carryover, stalled
+   *  subsequent turns too). Subagent blocking runs off the subagents roster;
+   *  running bash commands only keep the CLI prompt feed open via
+   *  `maybeCloseFeed()`. */
   backgroundTaskIds: Set<string>;
   /** True once any renderable assistant content (text / thinking / tool_use)
    *  has been emitted to the renderer this turn. Read by the provider's
@@ -514,17 +503,10 @@ interface AdapterState {
    *  partial output in the message stream. */
   contentStarted: boolean;
   /** True once the turn-settle condition flipped (result seen AND no running
-   *  subagents, bash patience respected). Guards maybeSettle's idempotence —
-   *  the flag schedules the logical-end finalize (finalizeLogical); the
-   *  process itself may keep living (persistent transport). */
+   *  subagents). Guards maybeSettle's idempotence — the flag schedules the
+   *  logical-end finalize (finalizeLogical); the process itself may keep
+   *  living (persistent transport). */
   settled: boolean;
-  /** Pending patience timer for the bash-task settle deferral (see
-   *  BASH_SETTLE_PATIENCE_MS). Null while not armed. */
-  bashPatienceTimer: NodeJS.Timeout | null;
-  /** True once the bash patience window expired — running background bash
-   *  commands no longer defer the logical turn end (services must not pin
-   *  the turn; the command keeps running in the live CLI process). */
-  bashPatienceExpired: boolean;
   /** Wall-clock ms of the last `result` message (0 = none yet). Settling
    *  requires a result NEWER than the last subagent/background-task edge —
    *  see lastAgentActivityAt. */
@@ -632,8 +614,6 @@ export class SdkMessageAdapter {
       backgroundTaskIds: new Set(turnSetup?.carryover?.backgroundTaskIds ?? []),
       contentStarted: false,
       settled: false,
-      bashPatienceTimer: null,
-      bashPatienceExpired: false,
       lastResultAt: 0,
       lastAgentActivityAt: 0,
     };
@@ -698,8 +678,9 @@ export class SdkMessageAdapter {
     return this.state.contentStarted;
   }
 
-  /** Any bash-command roster entry still running. Feeds the bounded settle
-   *  patience and the feed-close idle check. */
+  /** Any bash-command roster entry still running. Feeds the feed-close idle
+   *  check (`maybeCloseFeed`) so the CLI process stays alive to babysit
+   *  background services after the logical turn ends. */
   private hasRunningBashTask(): boolean {
     for (const t of this.state.bashTasks.values()) {
       if (t.status === "running") return true;
@@ -708,11 +689,12 @@ export class SdkMessageAdapter {
   }
 
   /** Release the turn once it is LOGICALLY settled: a result message has
-   *  arrived AND no subagents are still running. Background BASH commands
-   *  only defer the end for a bounded patience window (BASH_SETTLE_PATIENCE_MS)
-   *  — a service never exits, and holding the turn until it does pinned the
-   *  session in "running" forever. Rechecked on every result, subagent-status
-   *  change, and bash-roster flush. Idempotent. */
+   *  arrived AND no subagents are still running. Running background BASH
+   *  commands do NOT delay the logical turn end — when the model finishes
+   *  outputting with a live service in the background, the session becomes
+   *  idle right away while `maybeCloseFeed()` keeps the CLI process alive
+   *  and `BackgroundTasksBar` surfaces the running service. Rechecked on
+   *  every result and subagent-status change. Idempotent. */
   private maybeSettle(): void {
     if (this.state.settled) return;
     // No result yet → the turn is still mid-flight (or streaming agent
@@ -726,28 +708,6 @@ export class SdkMessageAdapter {
     if (this.state.lastResultAt < this.state.lastAgentActivityAt) return;
     for (const s of this.state.subagents.values()) {
       if (s.status === "running") return;
-    }
-    // Running background bash commands defer the end within the patience
-    // window only — their completion (and the model's report on the
-    // task-notification resume) usually lands inside it; a service doesn't,
-    // and after the window the turn ends while the command keeps running.
-    if (!this.state.bashPatienceExpired && this.hasRunningBashTask()) {
-      if (this.state.bashPatienceTimer === null) {
-        this.ctx.log.info(
-          `claude turn settle: deferring logical end ${BASH_SETTLE_PATIENCE_MS}ms for running background command(s)`,
-        );
-        this.state.bashPatienceTimer = setTimeout(() => {
-          this.state.bashPatienceTimer = null;
-          this.state.bashPatienceExpired = true;
-          this.ctx.log.info("claude turn settle: patience window expired — ending turn with live background command(s)");
-          this.maybeSettle();
-        }, BASH_SETTLE_PATIENCE_MS);
-      }
-      return;
-    }
-    if (this.state.bashPatienceTimer !== null) {
-      clearTimeout(this.state.bashPatienceTimer);
-      this.state.bashPatienceTimer = null;
     }
     this.state.settled = true;
     // Grace period: the CLI's session-state finalization (last agent
@@ -808,10 +768,9 @@ export class SdkMessageAdapter {
     // output stayed resident — the transport (and the TurnHandle that closed
     // over it) keeps the adapter reachable until the next turn starts.
     this.hooks?.onTurnStateRelease?.(this.takeCarryover());
-    // Nothing is blocking anymore by construction (subagents gate the settle;
-    // bash commands passed the patience window or finished) — but a command
-    // may have finished BETWEEN the settle check and this finalize. Give the
-    // feed a chance to close if the process is fully idle now.
+    // Check whether the CLI process is fully idle now (no running subagents
+    // or live background bash commands). If a service is still running, the
+    // feed stays open so the CLI process survives and follow-up turns ride it.
     this.maybeCloseFeed();
   }
 
@@ -892,10 +851,6 @@ export class SdkMessageAdapter {
    * Async because freeze() now reads each file's post-turn on-disk content
    * to compute the +N -M tallies and carry the pre-turn `before` payload. */
   async flushFinal(finalReason?: TurnDoneEvent["reason"]): Promise<void> {
-    if (this.state.bashPatienceTimer !== null) {
-      clearTimeout(this.state.bashPatienceTimer);
-      this.state.bashPatienceTimer = null;
-    }
     // Close any Bash attribution windows that never saw their tool_result
     // (the stream died mid-command). The diff-at-close still claims sockets
     // bound during the window; for aborted turns the CLI killed the tools,
@@ -1342,9 +1297,9 @@ export class SdkMessageAdapter {
   }): void {
     this.state.backgroundTaskIds = new Set((m.tasks ?? []).map((t) => t.task_id));
     this.reconcileBashTasksFromLevel(m.tasks ?? []);
-    // The level signal may be the last edge we see when the final background
-    // task completes after the result message — recheck the settle gate.
-    this.maybeSettle();
+    // If no bash tasks were reconciled (e.g. an empty level payload after
+    // the turn already ended), still give the feed a chance to close.
+    this.maybeCloseFeed();
   }
 
   /** Terminal bookend for background tasks — including the stop the HOST
@@ -1530,16 +1485,14 @@ export class SdkMessageAdapter {
 
   /** Emit the current bash-task roster as a single `bash-tasks.update` event.
    *  REPLACE semantics, mirroring flushSubagents — the renderer swaps its
-   *  list, no client-side merge. A roster edge can also be the last one
-   *  blocking the logical end (patience path) or the last thing keeping the
-   *  CLI process alive (feed close), so both are rechecked here. */
+   *  list, no client-side merge. Rechecks `maybeCloseFeed()` so when the last
+   *  background command finishes after `turn.done`, the CLI feed can close. */
   private flushBashTasks(): void {
     this.ctx.emit({
       type: "bash-tasks.update",
       sessionId: this.sessionId,
       tasks: Array.from(this.state.bashTasks.values()),
     } satisfies BashTasksEvent);
-    this.maybeSettle();
     this.maybeCloseFeed();
   }
 

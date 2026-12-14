@@ -126,6 +126,7 @@ export class CuaDriverClient {
   private pending = new Map<number, PendingRpc>();
   private stdoutBuf = "";
   private cachedTools: McpToolDescriptor[] | null = null;
+  private cachedInstructions: string | null = null;
   private log: CuaDriverLogger;
 
   constructor(opts?: {
@@ -164,6 +165,7 @@ export class CuaDriverClient {
     this.startPromise = (async () => {
       this.stdoutBuf = "";
       this.cachedTools = null;
+      this.cachedInstructions = null;
 
       const child = spawn(targetExe, targetArgs, {
         stdio: ["pipe", "pipe", "pipe"],
@@ -191,10 +193,11 @@ export class CuaDriverClient {
         if (this.child === child) {
           this.child = null;
           this.cachedTools = null;
+          this.cachedInstructions = null;
         }
       });
 
-      await this.sendRequestRaw(
+      const initRes = (await this.sendRequestRaw(
         "initialize",
         {
           protocolVersion: PROTOCOL_VERSION,
@@ -202,7 +205,11 @@ export class CuaDriverClient {
           clientInfo: { name: "mcode-desktop-proxy", version: "1.0.0" },
         },
         INIT_TIMEOUT_MS,
-      );
+      )) as { instructions?: unknown } | null;
+      this.cachedInstructions =
+        typeof initRes?.instructions === "string" && initRes.instructions.trim().length > 0
+          ? initRes.instructions.trim()
+          : null;
       this.sendNotificationRaw("notifications/initialized", {});
     })();
 
@@ -371,11 +378,17 @@ export class CuaDriverClient {
     };
   }
 
+  /** Return the cached MCP `instructions` reported by upstream `cua-driver` (if already initialized). */
+  getCachedInstructions(): string | null {
+    return this.cachedInstructions;
+  }
+
   /** Gracefully close the child process (used on shutdown, update, or emergency stop). */
   async stop(): Promise<void> {
     const child = this.child;
     this.child = null;
     this.cachedTools = null;
+    this.cachedInstructions = null;
     this.rejectAllPending(new Error("cua-driver stopped"));
     if (!child) return;
 
