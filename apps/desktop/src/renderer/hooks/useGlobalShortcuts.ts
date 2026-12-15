@@ -121,15 +121,16 @@ export function useGlobalShortcuts(): void {
       }
 
       // Let the WYSIWYG Markdown editor own standard rich-text formatting
-      // shortcuts (Cmd/Ctrl+B bold, Cmd/Ctrl+K link, Cmd/Ctrl+1..6 headings,
-      // Cmd/Ctrl+Shift+V paste plain text) instead of global layout/palette
-      // chords hijacking them while writing prose.
+      // shortcuts (Cmd/Ctrl+B bold, Cmd/Ctrl+F find, Cmd/Ctrl+K link,
+      // Cmd/Ctrl+1..6 headings, Cmd/Ctrl+Shift+V paste plain text) instead of
+      // global layout/palette chords hijacking them while writing prose.
       if (targetEl?.closest('[data-md-wysiwyg="true"]')) {
         const lowerKey = e.key.toLowerCase();
         const modOnly = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
         const modShift = (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey;
         if (
-          (modOnly && (lowerKey === "b" || lowerKey === "k" || /^[0-6]$/.test(lowerKey))) ||
+          (modOnly &&
+            (lowerKey === "b" || lowerKey === "f" || lowerKey === "k" || /^[0-6]$/.test(lowerKey))) ||
           (modShift && lowerKey === "v")
         ) {
           return;

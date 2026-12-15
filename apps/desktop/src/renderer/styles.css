@@ -3828,6 +3828,65 @@ html.sketch.dark body::after {
   mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
 }
 
+/* ───────────── 顶栏会话名称「返回对话」动态引导（方案 A） ───────────── */
+@keyframes session-return-pop {
+  0% {
+    transform: scale(0.97);
+  }
+  55% {
+    transform: scale(1.015);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes session-return-arrow-intro {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  35% {
+    transform: translateX(-3px);
+  }
+  65% {
+    transform: translateX(0.5px);
+  }
+}
+
+@keyframes session-return-arrow-ambient {
+  0%,
+  68%,
+  100% {
+    transform: translateX(0);
+    opacity: 0.92;
+  }
+  78% {
+    transform: translateX(-2.5px);
+    opacity: 1;
+  }
+  88% {
+    transform: translateX(0);
+    opacity: 0.95;
+  }
+}
+
+.session-return-capsule {
+  animation: session-return-pop 320ms var(--chat-ease-out) 1;
+}
+
+.session-return-arrow {
+  animation:
+    session-return-arrow-intro 520ms ease-in-out 2,
+    session-return-arrow-ambient 3.2s ease-in-out 1.1s infinite;
+  transition: transform 160ms var(--chat-ease-out);
+}
+
+.session-return-capsule:hover .session-return-arrow {
+  animation: none;
+  transform: translateX(-2px);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .center-file-subbar-shell,
   .center-file-subbar-shell[data-open="true"],
@@ -3839,7 +3898,9 @@ html.sketch.dark body::after {
     transform: none;
   }
 
-  .ide-empty-fade-in {
+  .ide-empty-fade-in,
+  .session-return-capsule,
+  .session-return-arrow {
     animation: none;
   }
 }
@@ -4096,5 +4157,38 @@ html.sketch.dark body::after {
   color: rgb(var(--content-subtle) / 0.65);
   pointer-events: none;
   height: 0;
+}
+
+/* In-document search highlights (WYSIWYG ProseMirror + PlanViewer read mode) */
+.md-wysiwyg-prose .md-wysiwyg-search-match {
+  background: rgb(250 204 21 / 0.32);
+  border-radius: 2px;
+}
+.dark .md-wysiwyg-prose .md-wysiwyg-search-match {
+  background: rgb(250 204 21 / 0.24);
+}
+.md-wysiwyg-prose .md-wysiwyg-search-match-current {
+  background: rgb(249 115 22 / 0.44);
+  outline: 1.5px solid rgb(249 115 22 / 0.85);
+  border-radius: 2px;
+}
+.dark .md-wysiwyg-prose .md-wysiwyg-search-match-current {
+  background: rgb(251 146 60 / 0.44);
+  outline: 1.5px solid rgb(251 146 60 / 0.9);
+}
+
+::highlight(md-read-search) {
+  background-color: rgb(250 204 21 / 0.34);
+  color: inherit;
+}
+.dark ::highlight(md-read-search) {
+  background-color: rgb(250 204 21 / 0.24);
+}
+::highlight(md-read-search-current) {
+  background-color: rgb(249 115 22 / 0.48);
+  color: inherit;
+}
+.dark ::highlight(md-read-search-current) {
+  background-color: rgb(251 146 60 / 0.46);
 }
 

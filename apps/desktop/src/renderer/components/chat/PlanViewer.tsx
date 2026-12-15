@@ -20,9 +20,17 @@ import {
   IconEye,
   IconBook2,
   IconSourceCode,
+  IconSearch,
 } from "@renderer/lib/icons.js";
 import { Markdown } from "./Markdown.js";
 import { WysiwygMarkdownEditor } from "../ide/markdown/WysiwygMarkdownEditor.js";
+import { MarkdownFindBar } from "../ide/markdown/MarkdownFindBar.js";
+import {
+  applyDomHighlights,
+  clearDomHighlights,
+  findDomTextRanges,
+  scrollToDomRange,
+} from "../ide/markdown/domTextSearch.js";
 
 /**
  * Plan content viewer rendered in the center-pane editor column (replacing
@@ -69,6 +77,26 @@ export function PlanViewer({
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const readScrollRef = useRef<HTMLDivElement>(null);
+  const readContentRef = useRef<HTMLDivElement>(null);
+  const readRangesRef = useRef<Range[]>([]);
+
+  const [readFindOpen, setReadFindOpen] = useState(false);
+  const [readFindQuery, setReadFindQuery] = useState("");
+  const [readFindMatchCase, setReadFindMatchCase] = useState(false);
+  const [readFindFocusNonce, setReadFindFocusNonce] = useState(0);
+  const [readActiveIdx, setReadActiveIdx] = useState(-1);
+  const [readTotalMatches, setReadTotalMatches] = useState(0);
+  const [readCapped, setReadCapped] = useState(false);
+  const readFindOpenRef = useRef(readFindOpen);
+  readFindOpenRef.current = readFindOpen;
+  const readFindQueryRef = useRef(readFindQuery);
+  readFindQueryRef.current = readFindQuery;
+  const readFindMatchCaseRef = useRef(readFindMatchCase);
+  readFindMatchCaseRef.current = readFindMatchCase;
+  const readActiveIdxRef = useRef(readActiveIdx);
+  readActiveIdxRef.current = readActiveIdx;
 
   const updatePlanDrawerPlan = useSessionStore((s) => s.updatePlanDrawerPlan);
   const setPlanApprovalDraft = useSessionStore((s) => s.setPlanApprovalDraft);
@@ -149,14 +177,149 @@ export function PlanViewer({
     setMode(next);
   }, []);
 
-  // Esc closes the plan view ONLY in read mode when no editable target,
-  // dialog, or menu owns focus. Never hijack Esc while editing — pressing Esc
-  // to dismiss a slash menu, link popover, or Monaco Ctrl+F must NEVER
-  // silently discard unsaved edits.
+  const runReadFind = useCallback(
+    (query: string, matchCase: boolean, targetIdx?: number) => {
+      const container = readContentRef.current;
+      if (!container || !query) {
+        readRangesRef.current = [];
+        setReadTotalMatches(0);
+        setReadActiveIdx(-1);
+        setReadCapped(false);
+        clearDomHighlights();
+        return;
+      }
+      const { ranges, capped } = findDomTextRanges(container, query, matchCase);
+      readRangesRef.current = ranges;
+      setReadTotalMatches(ranges.length);
+      setReadCapped(capped);
+      if (ranges.length === 0) {
+        setReadActiveIdx(-1);
+        clearDomHighlights();
+        return;
+      }
+      const nextIdx =
+        typeof targetIdx === "number"
+          ? ((targetIdx % ranges.length) + ranges.length) % ranges.length
+          : 0;
+      setReadActiveIdx(nextIdx);
+      applyDomHighlights(ranges, nextIdx);
+      scrollToDomRange(ranges[nextIdx], readScrollRef.current);
+    },
+    [],
+  );
+
+  const openReadFind = useCallback(() => {
+    let nextQuery = readFindQueryRef.current;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && readContentRef.current?.contains(sel.anchorNode)) {
+      const txt = sel.toString().trim();
+      if (txt && !txt.includes("\n") && txt.length <= 200) {
+        nextQuery = txt;
+      }
+    }
+    setReadFindOpen(true);
+    setReadFindQuery(nextQuery);
+    setReadFindFocusNonce((n) => n + 1);
+    runReadFind(nextQuery, readFindMatchCaseRef.current);
+  }, [runReadFind]);
+  const openReadFindRef = useRef(openReadFind);
+  openReadFindRef.current = openReadFind;
+
+  const closeReadFind = useCallback(() => {
+    setReadFindOpen(false);
+    readRangesRef.current = [];
+    setReadTotalMatches(0);
+    setReadActiveIdx(-1);
+    setReadCapped(false);
+    clearDomHighlights();
+  }, []);
+  const closeReadFindRef = useRef(closeReadFind);
+  closeReadFindRef.current = closeReadFind;
+
+  const stepReadFind = useCallback((delta: number) => {
+    const ranges = readRangesRef.current;
+    if (ranges.length === 0) return;
+    const base = readActiveIdxRef.current >= 0 ? readActiveIdxRef.current : 0;
+    const nextIdx = ((base + delta) % ranges.length + ranges.length) % ranges.length;
+    setReadActiveIdx(nextIdx);
+    applyDomHighlights(ranges, nextIdx);
+    scrollToDomRange(ranges[nextIdx], readScrollRef.current);
+  }, []);
+  const stepReadFindRef = useRef(stepReadFind);
+  stepReadFindRef.current = stepReadFind;
+
+  useEffect(() => {
+    if (mode !== "read") {
+      if (readFindOpenRef.current) closeReadFind();
+      else clearDomHighlights();
+    }
+  }, [mode, closeReadFind]);
+
+  useEffect(() => {
+    if (mode === "read" && readFindOpenRef.current && readFindQueryRef.current) {
+      runReadFind(readFindQueryRef.current, readFindMatchCaseRef.current);
+    }
+  }, [plan, mode, runReadFind]);
+
+  useEffect(() => {
+    return () => clearDomHighlights();
+  }, []);
+
+  // Read-mode Ctrl+F / F3 / Esc handling:
+  // - Ctrl/Cmd+F opens the read-mode find bar when focus is in PlanViewer or on a
+  //   non-editable surface while PlanViewer is visible.
+  // - Esc closes the find bar first if open; otherwise closes the plan view when
+  //   no editable target, dialog, or menu owns focus. Never hijack Esc while editing.
   useEffect(() => {
     if (editing) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      const root = rootRef.current;
+      if (!root || root.offsetParent === null) return;
+
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const isModF =
+        (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f";
+
+      if (isModF) {
+        const openDialog = document.querySelector('[role="dialog"]');
+        if (openDialog && !openDialog.contains(root)) return;
+        const directHit = Boolean(targetEl && root.contains(targetEl));
+        const inOtherInteractive = Boolean(
+          isEditableTarget(e.target) ||
+            targetEl?.closest(
+              '.monaco-editor, .xterm, [data-browser-panel="true"], [data-file-editor="true"]',
+            ),
+        );
+        if (directHit || !inOtherInteractive) {
+          e.preventDefault();
+          e.stopPropagation();
+          openReadFindRef.current();
+        }
+        return;
+      }
+
+      if (readFindOpenRef.current && targetEl && root.contains(targetEl)) {
+        if (e.key === "F3") {
+          e.preventDefault();
+          e.stopPropagation();
+          stepReadFindRef.current(e.shiftKey ? -1 : 1);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          closeReadFindRef.current();
+          return;
+        }
+      }
+
       if (e.key !== "Escape") return;
+      if (readFindOpenRef.current) {
+        e.preventDefault();
+        closeReadFindRef.current();
+        return;
+      }
       if (isEditableTarget(e.target)) return;
       if (document.querySelector('[role="dialog"], [role="menu"]')) return;
       e.preventDefault();
@@ -173,7 +336,7 @@ export function PlanViewer({
   }, []);
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col">
       {/* Header - sticky title bar with edit / save / close actions. */}
       <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-edge-panel px-3">
         <IconClipboard size={15} className="shrink-0 text-content-subtle" />
@@ -263,19 +426,35 @@ export function PlanViewer({
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={enterEdit}
-              title={t("chat.plan.editPlan")}
-              aria-label={t("chat.plan.editPlan")}
-              className={cn(
-                "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-content-muted transition-colors",
-                "hover:bg-surface-muted hover:text-content",
-              )}
-            >
-              <IconPencil size={13} />
-              {t("common.edit")}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => (readFindOpen ? closeReadFind() : openReadFind())}
+                title={t("ide.mdWysiwyg.searchHint")}
+                aria-label={t("ide.mdWysiwyg.search")}
+                className={cn(
+                  "inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors",
+                  readFindOpen
+                    ? "bg-surface-muted text-content"
+                    : "text-content-muted hover:bg-surface-muted hover:text-content",
+                )}
+              >
+                <IconSearch size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={enterEdit}
+                title={t("chat.plan.editPlan")}
+                aria-label={t("chat.plan.editPlan")}
+                className={cn(
+                  "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-content-muted transition-colors",
+                  "hover:bg-surface-muted hover:text-content",
+                )}
+              >
+                <IconPencil size={13} />
+                {t("common.edit")}
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -334,9 +513,33 @@ export function PlanViewer({
             }}
           />
         ) : (
-          <div className="h-full overflow-auto p-4">
-            <div className="prose-plan text-[13px] leading-relaxed text-content">
-              <Markdown projectPath={projectPath}>{plan || t("chat.planViewer.empty")}</Markdown>
+          <div className="flex h-full min-h-0 flex-col">
+            {readFindOpen && (
+              <MarkdownFindBar
+                query={readFindQuery}
+                matchCase={readFindMatchCase}
+                activeMatch={readTotalMatches > 0 && readActiveIdx >= 0 ? readActiveIdx + 1 : 0}
+                totalMatches={readTotalMatches}
+                capped={readCapped}
+                focusNonce={readFindFocusNonce}
+                onQueryChange={(q) => {
+                  setReadFindQuery(q);
+                  runReadFind(q, readFindMatchCase);
+                }}
+                onToggleMatchCase={() => {
+                  const next = !readFindMatchCase;
+                  setReadFindMatchCase(next);
+                  runReadFind(readFindQuery, next);
+                }}
+                onPrev={() => stepReadFind(-1)}
+                onNext={() => stepReadFind(1)}
+                onClose={closeReadFind}
+              />
+            )}
+            <div ref={readScrollRef} className="min-h-0 flex-1 overflow-auto p-4">
+              <div ref={readContentRef} className="prose-plan text-[13px] leading-relaxed text-content">
+                <Markdown projectPath={projectPath}>{plan || t("chat.planViewer.empty")}</Markdown>
+              </div>
             </div>
           </div>
         )}

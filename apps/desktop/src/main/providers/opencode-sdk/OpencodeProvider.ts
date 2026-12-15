@@ -46,6 +46,7 @@ import type { OpenCodeModelRef, OpenCodeSession } from "./opencodeProtocolTypes.
 import { ensureOpenCodeServer, onOpenCodeEvent } from "./opencodeServerManager.js";
 import { resolveOpenCodeCliPath } from "./opencodeBinaryResolve.js";
 import { collectOpenCodeMcpConfig } from "./opencodeMcp.js";
+import { bindOpenCodeBrowserTurn } from "@main/providers/opencode-sdk/opencodeBrowserMcp.js";
 import {
   registerDesktopSession,
   unregisterDesktopSession,
@@ -308,6 +309,10 @@ export class OpencodeProvider implements AgentProvider {
       getTurnNumber: () => req.turnNumber,
       requestApproval: ctx.requestApproval,
     });
+    // The provider-scoped browser MCP server was started by collectOpenCodeMcpConfig
+    // above; point its tool handlers at this turn so screenshots/PDFs land in
+    // the right session and the browser tools see the right project root.
+    bindOpenCodeBrowserTurn(req.cwd, req.sessionId, () => req.turnNumber);
     const client = server.client;
 
     /* ── 2. Session identity: resume the persisted id or create ── */

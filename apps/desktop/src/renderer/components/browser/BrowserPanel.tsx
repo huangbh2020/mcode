@@ -1492,6 +1492,7 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
       <BrowserTabs
         tabs={displayTabs}
         activeTabId={activeTabId}
+        isActive={isActive}
         onSelect={handleSelectTab}
         onClose={handleCloseTab}
         onNew={handleNewTab}

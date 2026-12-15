@@ -18,6 +18,7 @@ import {
 import { resolveRelativePath } from "@renderer/lib/path.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useScrollMemory } from "@renderer/lib/scrollMemory.js";
+import { isEditableTarget } from "@renderer/lib/shortcuts.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import {
@@ -26,6 +27,7 @@ import {
   IconDeviceFloppy,
   IconListTree,
   IconLoader2,
+  IconSearch,
   IconTypography,
 } from "@renderer/lib/icons.js";
 import {
@@ -48,7 +50,14 @@ import { CodeBlockMermaid } from "./extensions/CodeBlockMermaid.js";
 import { FrontmatterExtension } from "./extensions/FrontmatterExtension.js";
 import { LocalImageExtension } from "./extensions/LocalImageExtension.js";
 import { InlineMath, MathBlock } from "./extensions/MathExtension.js";
+import {
+  SearchDecorations,
+  getEditorSearchState,
+  scrollToCurrentSearchMatch,
+  updateEditorSearch,
+} from "./extensions/SearchDecorations.js";
 import { SlashCommand } from "./extensions/SlashCommand.js";
+import { MarkdownFindBar } from "./MarkdownFindBar.js";
 import { WysiwygBubbleMenu } from "./WysiwygBubbleMenu.js";
 import { WysiwygOutline } from "./WysiwygOutline.js";
 import { WysiwygToolbar } from "./WysiwygToolbar.js";
@@ -204,6 +213,25 @@ export function WysiwygMarkdownEditor({
   );
   const [linkTriggerNonce, setLinkTriggerNonce] = useState(0);
   const [stats, setStats] = useState(() => computeDocStats(initialContent));
+
+  // ── In-document search state (Ctrl+F) ──
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findMatchCase, setFindMatchCase] = useState(false);
+  const [findFocusNonce, setFindFocusNonce] = useState(0);
+  const [searchCounts, setSearchCounts] = useState<{
+    activeMatch: number;
+    totalMatches: number;
+    capped: boolean;
+  }>({ activeMatch: 0, totalMatches: 0, capped: false });
+  const findOpenRef = useRef(findOpen);
+  findOpenRef.current = findOpen;
+  const findQueryRef = useRef(findQuery);
+  findQueryRef.current = findQuery;
+  const findMatchCaseRef = useRef(findMatchCase);
+  findMatchCaseRef.current = findMatchCase;
+  const scrollNodeRef = useRef<HTMLDivElement | null>(null);
+  scrollNodeRef.current = scrollNode;
 
   // ── Integrated AI review annotations state ──
   const annotationsEnabled = enableAnnotations && Boolean(filePath);
@@ -426,7 +454,8 @@ export function WysiwygMarkdownEditor({
   const triggerPickImageRef = useRef(triggerPickImage);
   triggerPickImageRef.current = triggerPickImage;
 
-  // Custom Markdown keyboard shortcuts (Mod+S save, Mod+K link, Mod+0..6 headings, Alt+M annotate)
+  // Custom Markdown keyboard shortcuts (Mod+S save, Mod+F find, Mod+K link, Mod+0..6 headings, Alt+M annotate)
+  const openFindRef = useRef<() => void>(() => {});
   const keyboardExtension = useMemo(
     () =>
       Extension.create({
@@ -437,6 +466,10 @@ export function WysiwygMarkdownEditor({
               if (readOnlyRef.current) return true;
               const md = this.editor.getMarkdown();
               onSaveRef.current?.(md);
+              return true;
+            },
+            "Mod-f": () => {
+              openFindRef.current();
               return true;
             },
             "Mod-k": () => {
@@ -498,6 +531,7 @@ export function WysiwygMarkdownEditor({
       InlineMath,
       FrontmatterExtension,
       AnnotationDecorations,
+      SearchDecorations,
       Placeholder.configure({
         placeholder: t("ide.mdWysiwyg.placeholder"),
       }),
@@ -629,6 +663,210 @@ export function WysiwygMarkdownEditor({
       editor.setEditable(!readOnly);
     }
   }, [editor, readOnly]);
+
+  // ── In-document search actions & global Ctrl+F ownership ──
+  const syncSearchState = useCallback((ed: Editor) => {
+    const st = getEditorSearchState(ed);
+    setSearchCounts((prev) => {
+      const activeMatch = st.matches.length > 0 && st.activeIndex >= 0 ? st.activeIndex + 1 : 0;
+      const totalMatches = st.matches.length;
+      if (
+        prev.activeMatch === activeMatch &&
+        prev.totalMatches === totalMatches &&
+        prev.capped === st.capped
+      ) {
+        return prev;
+      }
+      return { activeMatch, totalMatches, capped: st.capped };
+    });
+  }, []);
+
+  // Keep match count live while user edits the document with the find bar open.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const onTx = ({ transaction }: { transaction: { docChanged: boolean } }) => {
+      if (findOpenRef.current && transaction.docChanged) {
+        syncSearchState(editor);
+      }
+    };
+    editor.on("transaction", onTx);
+    return () => {
+      editor.off("transaction", onTx);
+    };
+  }, [editor, syncSearchState]);
+
+  const openFind = useCallback(() => {
+    const ed = editorInstanceRef.current;
+    let nextQuery = findQueryRef.current;
+    if (ed && !ed.isDestroyed && !ed.state.selection.empty) {
+      const sel = ed.state.doc.textBetween(ed.state.selection.from, ed.state.selection.to, "\n").trim();
+      if (sel && !sel.includes("\n") && sel.length <= 200) {
+        nextQuery = sel;
+      }
+    }
+    setFindOpen(true);
+    setFindQuery(nextQuery);
+    setFindFocusNonce((n) => n + 1);
+    if (ed && !ed.isDestroyed) {
+      if (nextQuery) {
+        updateEditorSearch(ed, {
+          query: nextQuery,
+          matchCase: findMatchCaseRef.current,
+          preferFromPos: ed.state.selection.from,
+        });
+        syncSearchState(ed);
+        requestAnimationFrame(() => scrollToCurrentSearchMatch(ed, scrollNodeRef.current));
+      } else {
+        setSearchCounts({ activeMatch: 0, totalMatches: 0, capped: false });
+      }
+    }
+  }, [syncSearchState]);
+  openFindRef.current = openFind;
+
+  const handleFindQueryChange = useCallback(
+    (q: string) => {
+      setFindQuery(q);
+      const ed = editorInstanceRef.current;
+      if (!ed || ed.isDestroyed) return;
+      updateEditorSearch(ed, {
+        query: q,
+        matchCase: findMatchCaseRef.current,
+        preferFromPos: ed.state.selection.from,
+      });
+      syncSearchState(ed);
+      if (q) {
+        requestAnimationFrame(() => scrollToCurrentSearchMatch(ed, scrollNodeRef.current));
+      }
+    },
+    [syncSearchState],
+  );
+
+  const handleToggleMatchCase = useCallback(() => {
+    const next = !findMatchCaseRef.current;
+    setFindMatchCase(next);
+    const ed = editorInstanceRef.current;
+    if (!ed || ed.isDestroyed) return;
+    if (findQueryRef.current) {
+      updateEditorSearch(ed, {
+        query: findQueryRef.current,
+        matchCase: next,
+        preferFromPos: ed.state.selection.from,
+      });
+      syncSearchState(ed);
+      requestAnimationFrame(() => scrollToCurrentSearchMatch(ed, scrollNodeRef.current));
+    }
+  }, [syncSearchState]);
+
+  const stepFind = useCallback(
+    (delta: number) => {
+      const ed = editorInstanceRef.current;
+      if (!ed || ed.isDestroyed) return;
+      const st = getEditorSearchState(ed);
+      if (st.matches.length === 0) return;
+      const base = st.activeIndex >= 0 ? st.activeIndex : 0;
+      updateEditorSearch(ed, { activeIndex: base + delta });
+      syncSearchState(ed);
+      requestAnimationFrame(() => scrollToCurrentSearchMatch(ed, scrollNodeRef.current));
+    },
+    [syncSearchState],
+  );
+  const stepFindRef = useRef(stepFind);
+  stepFindRef.current = stepFind;
+
+  const closeFind = useCallback(() => {
+    const ed = editorInstanceRef.current;
+    const st = ed && !ed.isDestroyed ? getEditorSearchState(ed) : null;
+    const landing = st && st.activeIndex >= 0 ? st.matches[st.activeIndex] : null;
+    setFindOpen(false);
+    setSearchCounts({ activeMatch: 0, totalMatches: 0, capped: false });
+    if (ed && !ed.isDestroyed) {
+      updateEditorSearch(ed, { query: "" });
+      if (!readOnlyRef.current) {
+        if (landing) {
+          ed.chain().focus().setTextSelection({ from: landing.from, to: landing.to }).run();
+        } else {
+          ed.commands.focus();
+        }
+      } else {
+        scrollNodeRef.current?.focus({ preventScroll: true });
+      }
+    }
+  }, []);
+  const closeFindRef = useRef(closeFind);
+  closeFindRef.current = closeFind;
+
+  // Claim Ctrl/Cmd+F when focus is anywhere inside this editor (including
+  // toolbar, outline, code/math controls, find bar) or on a non-editable surface
+  // while this editor is the active visible Markdown view (e.g. right after
+  // clicking a .md file in the FileTree).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      const root = rootRef.current;
+      if (!root || root.offsetParent === null) return;
+
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const isModF =
+        (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f";
+
+      if (isModF) {
+        const openDialog = document.querySelector('[role="dialog"]');
+        if (openDialog && !openDialog.contains(root)) return;
+
+        const fileEditorEl = root.closest('[data-file-editor="true"]');
+        const directHit = Boolean(
+          targetEl && (root.contains(targetEl) || fileEditorEl?.contains(targetEl)),
+        );
+
+        let claimsFallback = false;
+        if (!directHit) {
+          const inOtherInteractiveSurface = Boolean(
+            isEditableTarget(e.target) ||
+              targetEl?.closest(
+                '.monaco-editor, .xterm, [data-browser-panel="true"], [data-file-editor="true"]',
+              ),
+          );
+          if (!inOtherInteractiveSurface) {
+            const visible = Array.from(
+              document.querySelectorAll<HTMLElement>('[data-md-wysiwyg="true"]'),
+            ).filter((el) => el.offsetParent !== null);
+            if (visible.length === 1) {
+              claimsFallback = visible[0] === root;
+            } else if (visible.length > 1) {
+              const targetInRight = Boolean(targetEl?.closest('[data-right-panel="true"]'));
+              const match = visible.find(
+                (el) => Boolean(el.closest('[data-right-panel="true"]')) === targetInRight,
+              );
+              claimsFallback = match === root;
+            }
+          }
+        }
+
+        if (directHit || claimsFallback) {
+          e.preventDefault();
+          e.stopPropagation();
+          openFindRef.current();
+        }
+        return;
+      }
+
+      if (!findOpenRef.current) return;
+      if (!targetEl || !root.contains(targetEl)) return;
+
+      if (e.key === "F3") {
+        e.preventDefault();
+        e.stopPropagation();
+        stepFindRef.current(e.shiftKey ? -1 : 1);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeFindRef.current();
+      }
+    };
+
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // Sync annotations + hover/active states into ProseMirror Decorations
   useEffect(() => {
@@ -876,10 +1114,28 @@ export function WysiwygMarkdownEditor({
         />
       )}
 
+      {/* In-document search bar (Ctrl+F) */}
+      {findOpen && (
+        <MarkdownFindBar
+          query={findQuery}
+          matchCase={findMatchCase}
+          activeMatch={searchCounts.activeMatch}
+          totalMatches={searchCounts.totalMatches}
+          capped={searchCounts.capped}
+          focusNonce={findFocusNonce}
+          onQueryChange={handleFindQueryChange}
+          onToggleMatchCase={handleToggleMatchCase}
+          onPrev={() => stepFind(-1)}
+          onNext={() => stepFind(1)}
+          onClose={closeFind}
+        />
+      )}
+
       {/* Main horizontal body: centered writing canvas + adaptive TOC or Marginalia Rail */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
           ref={combinedScrollRef}
+          tabIndex={-1}
           onMouseMove={handleCanvasMouseMove}
           onMouseLeave={handleCanvasMouseLeave}
           onClick={(e) => {
@@ -889,7 +1145,7 @@ export function WysiwygMarkdownEditor({
             }
           }}
           className={cn(
-            "relative min-w-0 flex-1 overflow-y-auto",
+            "relative min-w-0 flex-1 overflow-y-auto outline-none",
             compact
               ? "px-6 pt-5 pb-[20vh]"
               : isNarrow
@@ -1029,6 +1285,20 @@ export function WysiwygMarkdownEditor({
               <span className="hidden sm:inline">{t("ide.mdWysiwyg.toggleFormatBar")}</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => (findOpen ? closeFind() : openFind())}
+            title={t("ide.mdWysiwyg.searchHint")}
+            className={cn(
+              "inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors",
+              findOpen
+                ? "bg-surface-muted text-content"
+                : "text-content-subtle hover:bg-surface-hover hover:text-content",
+            )}
+          >
+            <IconSearch size={11} />
+            <span className="hidden sm:inline">{t("ide.mdWysiwyg.search")}</span>
+          </button>
           <button
             type="button"
             onClick={toggleOutline}

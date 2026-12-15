@@ -40,6 +40,11 @@ import { guardReadPath } from "@main/lib/readGuard.js";
 import { getFileSnapshot } from "@main/lib/fileSnapshotRegistry.js";
 import { log } from "@main/lib/logger.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
+import {
+  isBrowserNavigateTool,
+  isReadOnlyBrowserTool,
+} from "@main/providers/browserMcpNames.js";
+import { gateBrowserNavigation } from "@main/browser/domainGate.js";
 
 /** Structural shape of a permission.asked payload on CLI 2.1.1 (verified
  *  live): {id: "per_…", sessionID, action: "shell", resources: […],
@@ -136,6 +141,18 @@ export function decideOpenCodePermission(input: {
     action.startsWith(`${DESKTOP_MCP_SERVER}:`)
   ) {
     return { choice: { kind: "approve" }, toolName, approvalInput: toolInput ?? {} };
+  }
+
+  /* ⓪c Mcode's built-in browser MCP (mcp__browser__*): read-only tools must
+   *  never prompt (same treatment as Pi/Claude's browser allowlist). Navigate
+   *  is intentionally NOT here — its per-domain gate runs in the ask handler
+   *  below, where requestApproval is available. */
+  if (isReadOnlyBrowserTool(action)) {
+    return {
+      choice: { kind: "approve" },
+      toolName,
+      approvalInput: toolInput ?? { resources },
+    };
   }
 
   /* ① Edit guard: project boundary + normalize (WSL / ~ dialects). */
@@ -327,6 +344,26 @@ export async function handleOpenCodePermissionAsked(
       log.warn(`opencode permission reply failed (${action} ${r}): ${(err as Error).message}`);
     }
   };
+
+  /* Browser navigation: per-DOMAIN approval (same as Claude/Pi/Codex). This
+   *  REPLACES the generic tool prompt so there is never a double prompt — a
+   *  denied domain returns here. Falls through to the ordinary decision when
+   *  the URL is missing or no approval bridge is wired (fail-open parity with
+   *  the rest of this handler). */
+  if (isBrowserNavigateTool(action)) {
+    const url =
+      (toolCall?.input as { url?: unknown } | undefined)?.url ?? resources[0];
+    if (typeof url === "string" && url.length > 0 && deps.ctx.requestApproval) {
+      const gate = await gateBrowserNavigation(url, {
+        sessionId: deps.sessionId,
+        mode: deps.ctx.getPermissionMode?.(),
+        requestApproval: deps.ctx.requestApproval,
+      });
+      if (gate.allowed) await reply("once");
+      else await reply("reject", gate.reason ?? "Denied by user");
+      return;
+    }
+  }
 
   if (decision.choice.kind === "reject") {
     await reply("reject", decision.choice.message);

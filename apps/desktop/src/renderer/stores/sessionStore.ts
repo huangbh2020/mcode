@@ -452,7 +452,7 @@ function currentNavEntryFor(get: () => SessionState): NavEntry | null {
  *  was hidden. Boolean result → stable Zustand selector. */
 export function isSessionChatOnScreen(
   sid: string,
-  s: Pick<SessionState, "activeSessionId" | "tabsFilePreviewPlacement" | "centerTabFocus" | "widePanelOpen" | "splitGroupsBySession">,
+  s: Pick<SessionState, "activeSessionId" | "activeSplitRootId" | "openTabs" | "tabsFilePreviewPlacement" | "centerTabFocus" | "widePanelOpen" | "splitGroupsBySession">,
 ): boolean {
   if (s.activeSessionId) {
     const group = activeTabsModeSplitGroup(s);
@@ -478,28 +478,59 @@ export function isSessionChatOnScreen(
   );
 }
 
-/** The split group currently owning the tabs-mode center: the group of the
- *  focused session — either it IS a tab with a group, or it's a member pane
- *  of some tab's group. Undefined when nothing is split or the focused
- *  session has no group (plain tab view). */
-function activeTabsModeSplitGroup(s: Pick<SessionState, "activeSessionId" | "splitGroupsBySession">): string[] | undefined {
-  const a = s.activeSessionId;
-  if (!a) return undefined;
-  const own = s.splitGroupsBySession[a];
-  if (own) return own;
-  for (const members of Object.values(s.splitGroupsBySession)) {
-    if (members.includes(a)) return members;
-  }
-  return undefined;
+/** True when the full-center file/plan editor covers the active session's chat
+ *  pane, so the session has lost center focus and clicking the titlebar
+ *  session chip/tab returns to chat. */
+export function isCenterEditorFocused(
+  s: Pick<
+    SessionState,
+    | "widePanelOpen"
+    | "tabsFilePreviewPlacement"
+    | "centerTabFocus"
+    | "activeProjectId"
+    | "ideActiveFileByProject"
+    | "activeSessionId"
+    | "planTabActiveBySession"
+  >,
+): boolean {
+  if (s.widePanelOpen || s.tabsFilePreviewPlacement === "center-split") return false;
+  if (s.centerTabFocus !== "editor") return false;
+  const activeFile = s.activeProjectId
+    ? s.ideActiveFileByProject[s.activeProjectId] ?? null
+    : null;
+  const planTabActive = s.activeSessionId
+    ? s.planTabActiveBySession[s.activeSessionId] ?? false
+    : false;
+  return (!!activeFile && s.tabsFilePreviewPlacement !== "sidebar") || planTabActive;
 }
 
-/** The tab (root session id) whose content a tabs-mode split gesture
- *  targets: the focused session's own tab, or the tab whose group holds the
- *  focused pane. Null when the focused session is neither an open tab nor a
- *  group member (nothing to split). */
-function activeTabsModeSplitRoot(s: Pick<SessionState, "activeSessionId" | "openTabs" | "splitGroupsBySession">): string | null {
+/** The split group currently owning the tabs-mode center: resolved from the
+ *  active split root (when valid) or the focused session's own tab/group.
+ *  Undefined when nothing is split or the focused session has no group. */
+function activeTabsModeSplitGroup(
+  s: Pick<SessionState, "activeSessionId" | "activeSplitRootId" | "openTabs" | "splitGroupsBySession">,
+): string[] | undefined {
+  const root = activeTabsModeSplitRoot(s);
+  return root ? s.splitGroupsBySession[root] : undefined;
+}
+
+/** The tab (root session id) whose content a tabs-mode split gesture or
+ *  center pane targets. Prefers `activeSplitRootId` when the focused session
+ *  is currently viewed inside that split group (even if the focused session
+ *  also happens to exist as a separate entry in `openTabs`), preventing a
+ *  split drop or pane click from jumping away to another tab. */
+export function activeTabsModeSplitRoot(
+  s: Pick<SessionState, "activeSessionId" | "activeSplitRootId" | "openTabs" | "splitGroupsBySession">,
+): string | null {
   const a = s.activeSessionId;
   if (!a) return null;
+  if (
+    s.activeSplitRootId &&
+    s.openTabs.includes(s.activeSplitRootId) &&
+    s.splitGroupsBySession[s.activeSplitRootId]?.includes(a)
+  ) {
+    return s.activeSplitRootId;
+  }
   if (s.openTabs.includes(a)) return a;
   for (const [root, members] of Object.entries(s.splitGroupsBySession)) {
     if (members.includes(a)) return root;
@@ -1187,6 +1218,10 @@ export interface SessionState {
    *  focused session is the "active tab" for strip highlighting and
    *  center rendering; see activeTabsModeSplitRoot). */
   splitGroupsBySession: Record<string, string[]>;
+  /** Root session id of the split group currently owning the center view, when
+   *  focused inside a split grid. Disambiguates a focused member pane that
+   *  also happens to exist in `openTabs`. */
+  activeSplitRootId: string | null;
   /** Measured width (px) of the split grid area, written by SplitChatArea's
    *  ResizeObserver. Drives the width-adaptive capacity (splitCapacityForWidth)
    *  that gates addToSplit. Null until the first measure (capacity 4,
@@ -2229,7 +2264,7 @@ export interface SessionState {
    *  Always replaces the center pane content; used by the titlebar tab
    *  strip to flip between already-open tabs (and by split panes to focus
    *  a member). */
-  selectSession: (sessionId: string) => Promise<void>;
+  selectSession: (sessionId: string, opts?: { splitRootId?: string | null }) => Promise<void>;
   /** Open a session as a tab. If it's already in `openTabs` this is a
    *  no-op except for the activeSessionId flip; otherwise it's appended
    *  to the end of the list. This is the LeftBar's "click a thread"
@@ -4882,6 +4917,10 @@ function applySessionDeletedState(s: SessionState, id: string): Partial<SessionS
     openTabs = [...openTabs, deletedGroupSuccessor];
   }
   if (!wasActive) {
+    const activeSplitRootId =
+      s.activeSplitRootId && (nextGroups?.[s.activeSplitRootId] ?? s.splitGroupsBySession[s.activeSplitRootId])
+        ? s.activeSplitRootId
+        : null;
     return {
       sessionsByProject,
       archivedSessionsByProject: archivedByProject,
@@ -4895,6 +4934,7 @@ function applySessionDeletedState(s: SessionState, id: string): Partial<SessionS
       openTabs,
       streamDirty: true,
       ...groupsPatch,
+      ...(activeSplitRootId !== s.activeSplitRootId ? { activeSplitRootId } : {}),
     };
   }
   // Was the active tab. Land on the previous tab if any, otherwise the
@@ -4944,6 +4984,13 @@ function applySessionDeletedState(s: SessionState, id: string): Partial<SessionS
     ...(activeSideChatId !== s.activeSideChatId ? { activeSideChatId } : {}),
     openTabs,
     ...groupsPatch,
+    activeSplitRootId:
+      finalActive && (nextGroups ?? s.splitGroupsBySession)[finalActive]
+        ? finalActive
+        : s.activeSplitRootId &&
+            (nextGroups ?? s.splitGroupsBySession)[s.activeSplitRootId]?.includes(finalActive ?? "")
+          ? s.activeSplitRootId
+          : null,
     // `sessions` aliases the ACTIVE PROJECT's list — never assign a bucket
     // the row was removed from (stream aggregate / pinned) into it; those
     // rows weren't part of the project window, which stays untouched.
@@ -7320,6 +7367,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   // Per-tab split groups (tabs displayMode) — see the field docs. Empty
   // until the user drags a session onto an open tab; in-memory only.
   splitGroupsBySession: {},
+  activeSplitRootId: null,
   // Measured split-grid area width (adaptive pane capacity) — null until
   // SplitChatArea's first ResizeObserver report.
   splitAreaWidth: null,
@@ -9096,6 +9144,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           // mark it hydrated so selectSession/openTab never re-fetch for it.
           historyLoadedBySession: { ...s.historyLoadedBySession, [session.id]: true },
           openTabs: insertTabGroupedByProject(s, session.id, projectId),
+          activeSplitRootId: null,
           centerTabFocus: "chat" as const,
           ...projectBrowserSwitchPatch(s, projectId),
         };
@@ -9172,6 +9221,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         // New session lands next to its owning project's open tabs (or at the
         // tail when that project has no open tabs yet).
         openTabs: insertTabGroupedByProject(s, session.id, projectId),
+        activeSplitRootId: null,
         // A brand-new session is a chat view by definition.
         centerTabFocus: "chat" as const,
         ...projectBrowserSwitchPatch(s, projectId),
@@ -9368,21 +9418,36 @@ export const useSessionStore = create<SessionState>((set, get) => ({
    *  data buckets. The user can flip between already-open tabs (in
    *  `tabs` mode) or between arbitrary sessions (in `single` mode) with
    *  the same code path. */
-  selectSession: async (sessionId) => {
+  selectSession: async (sessionId, opts) => {
     // Config hydration reads LIGHT fields only (model / effort / …), which
     // slim rows carry too — it stays before the activeSessionId flip per the
     // chip-flash prevention documented above, with no detail fetch in front.
     const configSynced = syncConfigFromSession(set, get, sessionId);
     void get().loadOrchRuns(sessionId);
     set((s) => {
+      const nextSplitRoot =
+        opts && "splitRootId" in opts
+          ? (opts.splitRootId ?? null)
+          : s.splitGroupsBySession[sessionId]
+            ? sessionId
+            : null;
       // Clear the unread badge - the user is now looking at this session.
       // Activating a session also pulls the unified center bar back to the
       // chat view (tabs displayMode).
       if (!s.unreadBySession[sessionId])
-        return { activeSessionId: sessionId, centerTabFocus: "chat" as const };
+        return {
+          activeSessionId: sessionId,
+          activeSplitRootId: nextSplitRoot,
+          centerTabFocus: "chat" as const,
+        };
       const unreadBySession = { ...s.unreadBySession };
       delete unreadBySession[sessionId];
-      return { activeSessionId: sessionId, unreadBySession, centerTabFocus: "chat" as const };
+      return {
+        activeSessionId: sessionId,
+        activeSplitRootId: nextSplitRoot,
+        unreadBySession,
+        centerTabFocus: "chat" as const,
+      };
     });
     // Web transport: list rows are slim — pull the full row (heavy payloads)
     // for the hydrates below. Messages DON'T depend on the session row, and
@@ -9426,6 +9491,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       delete unreadBySession[sessionId];
       return {
         activeSessionId: sessionId,
+        activeSplitRootId: s.splitGroupsBySession[sessionId] ? sessionId : null,
         // Insert next to existing tabs of the same project (or append when
         // that project has no open tabs yet).
         openTabs: insertTabGroupedByProject(s, sessionId),
@@ -9468,31 +9534,57 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // Unknown session: silent no-op.
     if (!row) return;
 
-    // Split the CURRENTLY OPEN TAB in place: the dragged session joins the
-    // active tab's per-tab group; it never becomes a tab itself (that's the
-    // whole point of the gesture).
-    const root = activeTabsModeSplitRoot(s);
+    // Split the CURRENTLY ACTIVE page/tab in place: the dragged session joins
+    // the active page's split group and becomes focused inside it without
+    // jumping away to another tab.
+    let root = activeTabsModeSplitRoot(s);
+    if (!root && s.activeSessionId) {
+      const activeId = s.activeSessionId;
+      set((cur) => ({
+        openTabs: cur.openTabs.includes(activeId)
+          ? cur.openTabs
+          : insertTabGroupedByProject(cur, activeId),
+      }));
+      root = activeId;
+    }
     if (!root) {
       // Nothing open to split — the drag degrades to opening the session.
       await get().openTab(sessionId);
       return;
     }
-    const group = s.splitGroupsBySession[root] ?? [root];
+    const latest = get();
+    const group = latest.splitGroupsBySession[root] ?? [root];
     if (group.includes(sessionId)) {
-      // Already a pane of this tab's grid: plain focus.
-      await get().selectSession(sessionId);
+      // Already a pane of this split grid: keep the grid order & focus it in place.
+      await get().selectSession(sessionId, { splitRootId: group.length >= 2 ? root : null });
       return;
     }
     // Width-adaptive capacity: reject beyond what the measured area fits
     // while every pane keeps its minimum width (full grid: silent reject).
-    if (group.length >= splitCapacityForWidth(s.splitAreaWidth)) return;
-    const next = [...group, sessionId];
+    if (group.length >= splitCapacityForWidth(latest.splitAreaWidth)) return;
+
+    // Ensure single-home split membership: if the dragged session belonged to
+    // another split group, detach it from there first so inverse pairs
+    // ([A, B] and [B, A]) can never coexist and swap pane order on click.
+    const nextGroups = { ...latest.splitGroupsBySession };
+    for (const [otherRoot, otherMembers] of Object.entries(nextGroups)) {
+      if (otherRoot === root || !otherMembers.includes(sessionId)) continue;
+      const remaining = otherMembers.filter((m) => m !== sessionId);
+      if (remaining.length < 2 || !remaining.includes(otherRoot)) {
+        delete nextGroups[otherRoot];
+      } else {
+        nextGroups[otherRoot] = remaining;
+      }
+    }
+    nextGroups[root] = [...group, sessionId];
     set({
-      splitGroupsBySession: { ...s.splitGroupsBySession, [root]: next },
+      splitGroupsBySession: nextGroups,
+      activeSplitRootId: root,
     });
-    // Focus the NEW pane (activeSessionId = the member, NOT a tab flip —
-    // the strip stays exactly as it was).
-    await get().selectSession(sessionId);
+    // Focus the NEW pane inside `root` (even if `sessionId` also has an
+    // existing entry in `openTabs`, `activeSplitRootId` keeps it inside this
+    // split page instead of jumping away).
+    await get().selectSession(sessionId, { splitRootId: root });
   },
 
   removeFromSplit: async (sessionId) => {
@@ -9510,7 +9602,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const dissolved = next.length < 2 || !next.includes(root);
     if (dissolved) delete nextGroups[root];
     else nextGroups[root] = next;
-    set({ splitGroupsBySession: nextGroups });
+    const nextSplitRoot = dissolved
+      ? null
+      : s.activeSplitRootId === root || members.includes(s.activeSessionId ?? "")
+        ? root
+        : s.activeSplitRootId;
+    set({ splitGroupsBySession: nextGroups, activeSplitRootId: nextSplitRoot });
     // Focus handoff. A dissolved group's surviving member is NOT a tab
     // (split members never join the strip) — selectSession alone would
     // leave activeSessionId pointing at a session with no open tab and no
@@ -9527,7 +9624,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // Only a DISSOLVED group promotes its survivor to a tab — while the
       // grid lives, members stay panes (they never join the strip).
       if (dissolved && !get().openTabs.includes(successor)) await get().openTab(successor);
-      else if (successor !== s.activeSessionId) await get().selectSession(successor);
+      else if (successor !== s.activeSessionId) {
+        await get().selectSession(successor, { splitRootId: nextSplitRoot });
+      }
     }
   },
 
@@ -9541,13 +9640,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   openSessionFromSidebar: async (sessionId) => {
     const s = get();
-    // LOCATE: a session already visible inside some tab's split group counts
-    // as open — activate its host tab and focus that pane (selectSession
-    // flips activeSessionId without touching the strip) so the click lands
-    // where the session already lives instead of appending a duplicate tab.
-    for (const members of Object.values(s.splitGroupsBySession)) {
+    // LOCATE: if the session lives inside the currently active split group (or
+    // any split group), focus it in place without reshuffling the grid or
+    // jumping out to a standalone tab even if it also exists in `openTabs`.
+    if (s.activeSplitRootId && s.splitGroupsBySession[s.activeSplitRootId]?.includes(sessionId)) {
+      await get().selectSession(sessionId, { splitRootId: s.activeSplitRootId });
+      return;
+    }
+    for (const [root, members] of Object.entries(s.splitGroupsBySession)) {
       if (members.includes(sessionId)) {
-        await get().selectSession(sessionId);
+        await get().selectSession(sessionId, { splitRootId: root });
         return;
       }
     }
@@ -9747,6 +9849,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         else splitGroupsBySession[gRoot] = gNext;
       }
       const hadGroup = splitGroupsBySession !== s.splitGroupsBySession;
+      const nextSplitRoot =
+        nextActive && splitGroupsBySession[nextActive]
+          ? nextActive
+          : s.activeSplitRootId &&
+              nextActive &&
+              splitGroupsBySession[s.activeSplitRootId]?.includes(nextActive)
+            ? s.activeSplitRootId
+            : null;
       // Unified center bar focus: only the ACTIVE tab's closure moves it —
       // closing a background session tab must not yank the editor away.
       // Closing the active tab lands on the successor session's chat; when
@@ -9788,6 +9898,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         return {
           openTabs: nextTabs,
           activeSessionId: nextActive,
+          activeSplitRootId: nextSplitRoot,
           ...configPatch,
           ...projectPatch,
           unreadBySession,
@@ -9798,6 +9909,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return {
         openTabs: nextTabs,
         activeSessionId: nextActive,
+        activeSplitRootId: nextSplitRoot,
         centerTabFocus,
         ...(hadGroup ? { splitGroupsBySession } : {}),
       };
@@ -10164,8 +10276,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // archived them, they don't want to see them in the center pane.
       const idx = s.openTabs.indexOf(id);
       const openTabs = archived && idx !== -1 ? s.openTabs.filter((sid) => sid !== id) : s.openTabs;
+      const splitGroupsBySession = { ...s.splitGroupsBySession };
+      if (archived) {
+        delete splitGroupsBySession[id];
+        for (const [gRoot, gMembers] of Object.entries(splitGroupsBySession)) {
+          if (!gMembers.includes(id)) continue;
+          const gNext = gMembers.filter((m) => m !== id);
+          if (gNext.length < 2 || !gNext.includes(gRoot)) delete splitGroupsBySession[gRoot];
+          else splitGroupsBySession[gRoot] = gNext;
+        }
+      }
+      const hadGroup = archived && splitGroupsBySession !== s.splitGroupsBySession;
       const wasActive = s.activeSessionId === id;
       if (!isActiveProject || !wasActive || !archived) {
+        const nextSplitRoot =
+          s.activeSplitRootId && splitGroupsBySession[s.activeSplitRootId]?.includes(s.activeSessionId ?? "")
+            ? s.activeSplitRootId
+            : null;
         return {
           sessionsByProject,
           archivedSessionsByProject: archivedByProject,
@@ -10174,6 +10301,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           sessionsHasMoreByProject: { ...s.sessionsHasMoreByProject, [projectId]: hasMoreActive },
           sessions: isActiveProject ? nextActive : s.sessions,
           openTabs,
+          ...(hadGroup ? { splitGroupsBySession } : {}),
+          ...(nextSplitRoot !== s.activeSplitRootId ? { activeSplitRootId: nextSplitRoot } : {}),
           streamSessions,
           streamDirty: true,
         };
@@ -10215,7 +10344,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             }
           : { sessions: nextActive }),
         openTabs,
+        ...(hadGroup ? { splitGroupsBySession } : {}),
         activeSessionId: nextActiveId,
+        activeSplitRootId: nextActiveId && splitGroupsBySession[nextActiveId] ? nextActiveId : null,
         ...configPatch,
         unreadBySession,
         streamSessions,

@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { cn } from "@renderer/lib/cn.js";
-import { IconX, SpinnerIcon } from "@renderer/lib/icons.js";
+import { IconArrowBackUp, IconX, SpinnerIcon } from "@renderer/lib/icons.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
@@ -69,6 +69,9 @@ interface SortableTabProps {
   /** Right-click: opens the session tab context menu at the cursor
    *  (close / close others / close right / close all / open in split). */
   onContextMenu?: (e: React.MouseEvent) => void;
+  /** True when the active session lost center focus to a file/plan editor;
+   *  morphs the active tab into an animated "click to return" capsule. */
+  returnToChat?: boolean;
 }
 
 /** A single session tab. Exported so the unified tab bar can render session
@@ -94,6 +97,7 @@ export function SortableSessionTab({
   onActivate,
   onClose,
   onContextMenu,
+  returnToChat = false,
 }: SortableTabProps) {
   const { t } = useI18n();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
@@ -142,7 +146,7 @@ export function SortableSessionTab({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [title, isActive, fewTabs, projectBadgeMode, running]);
+  }, [title, isActive, fewTabs, projectBadgeMode, running, returnToChat]);
 
   // The sortable transform reorders visually during a drag; while dragging
   // the source tab is dimmed and lifted slightly. no-drag: the chip sits in
@@ -181,6 +185,7 @@ export function SortableSessionTab({
   );
 
   const isFloating = variant === "floating";
+  const showReturnAffordance = isFloating && isActive && returnToChat;
 
   return (
     <div
@@ -202,13 +207,22 @@ export function SortableSessionTab({
       onContextMenu={onContextMenu}
       role="tab"
       aria-selected={isActive}
-      title={onHoverEnter ? undefined : project ? `${project.name} / ${title}` : title}
+      title={
+        showReturnAffordance
+          ? t("layout.backToChat")
+          : onHoverEnter
+            ? undefined
+            : project
+              ? `${project.name} / ${title}`
+              : title
+      }
       className={cn(
         "group relative flex cursor-pointer select-none items-center gap-1.5 min-w-0",
         isFloating
           ? cn(
               // 方案 A 悬浮胶囊：激活态优先弹性宽度；1~2 个 Tab 时自动展开吃满空闲空间。
-              "h-[30px] rounded-lg px-2 text-[11.5px] transition-colors",
+              "h-[30px] px-2 text-[11.5px] transition-all duration-200",
+              showReturnAffordance ? "rounded-full" : "rounded-lg",
               isActive
                 ? fewTabs
                   ? "min-w-[184px] max-w-[380px] flex-[0_1_auto]"
@@ -217,9 +231,11 @@ export function SortableSessionTab({
                   ? "min-w-[116px] max-w-[280px] flex-[0_1_auto]"
                   : "min-w-[116px] max-w-[224px] flex-[1_1_184px]",
               groupDividerAfter && "mr-2.5",
-              isActive
-                ? "z-10 border border-edge/90 bg-surface font-medium text-content shadow-[0_1px_2px_rgb(15_23_42/0.08)] dark:shadow-[0_1px_3px_rgb(0_0_0/0.3)]"
-                : "border border-transparent text-content-muted hover:bg-surface-hover/65 hover:text-content",
+              showReturnAffordance
+                ? "session-return-capsule z-10 border border-accent/40 bg-accent/12 font-medium text-content shadow-[0_0_0_1px_rgb(var(--accent)/0.08)] hover:border-accent/65 hover:bg-accent/20 hover:shadow-[0_2px_10px_rgb(var(--accent)/0.16)]"
+                : isActive
+                  ? "z-10 border border-edge/90 bg-surface font-medium text-content shadow-[0_1px_2px_rgb(15_23_42/0.08)] dark:shadow-[0_1px_3px_rgb(0_0_0/0.3)]"
+                  : "border border-transparent text-content-muted hover:bg-surface-hover/65 hover:text-content",
             )
           : cn(
               "h-[34px] max-w-[200px] shrink-0 rounded-t-xl rounded-b-none px-2.5 text-[11px]",
@@ -230,10 +246,17 @@ export function SortableSessionTab({
         isDragging && "shadow-lg opacity-80 z-20",
       )}
     >
-      {isFloating && isActive && (
+      {isFloating && isActive && !showReturnAffordance && (
         <span
           aria-hidden
           className="sk-tab-underline pointer-events-none absolute inset-x-2.5 -bottom-px h-[2px] rounded-full bg-accent/90"
+        />
+      )}
+      {showReturnAffordance && (
+        <IconArrowBackUp
+          size={12}
+          stroke={2.2}
+          className="session-return-arrow shrink-0 text-accent-strong dark:text-accent"
         />
       )}
       {isFloating && groupDividerAfter && (
@@ -295,6 +318,11 @@ export function SortableSessionTab({
       >
         {title}
       </span>
+      {showReturnAffordance && (
+        <span className="shrink-0 rounded-full bg-accent/18 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-accent-strong dark:text-accent">
+          {t("layout.returnToChatPill")}
+        </span>
+      )}
       {/* Split-pane count — the tab hosts N sessions (per-tab split grid).
           Always visible (unlike the unread badge); ≤1 renders nothing. */}
       {sessionCount != null && sessionCount >= 2 && (

@@ -4,6 +4,9 @@ export const en = {
   "browser.newTab": "New tab",
   "browser.createTab": "New tab",
   "browser.closeTabAria": "Close tab",
+  "browser.allTabs": "All tabs",
+  "browser.searchTabsPlaceholder": "Filter open tabs…",
+  "browser.noMatchingTabs": "No matching tabs",
 
   /* ── toolbar ── */
   "browser.backToWorkspace": "Back to workspace",

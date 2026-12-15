@@ -179,6 +179,7 @@ export const zh = {
   "layout.noMatchingSessions": "未找到匹配的会话",
   "layout.backToChat": "返回当前对话",
   "layout.backToChatShort": "返回",
+  "layout.returnToChatPill": "返回对话",
   "layout.projectCount": "{n} 个项目",
   "layout.projectOpenSessions": "{n} 个会话",
   "layout.moveFilesToSidebar": "移至右栏预览",

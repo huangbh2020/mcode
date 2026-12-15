@@ -55,7 +55,7 @@ import { useClaudeEvents } from "./hooks/useClaudeEvents.js";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts.js";
 import { useMouseGestures } from "./hooks/useMouseGestures.js";
 import { useSuppressBrowserView } from "./hooks/useSuppressBrowserView.js";
-import { useSessionStore, selectSessionKind, browserContainerActive, splitColumnsForWidth, resolveProjectIdByPath } from "./stores/sessionStore.js";
+import { useSessionStore, selectSessionKind, browserContainerActive, splitColumnsForWidth, resolveProjectIdByPath, activeTabsModeSplitRoot } from "./stores/sessionStore.js";
 import type {
   BrowserConsoleErrorPayload,
   BrowserDevicePreset,
@@ -875,16 +875,13 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
   // strip are untouched. The focused session may be a non-tab member pane,
   // so the active TAB is resolved through the groups.
   const splitGroupsBySession = useSessionStore((s) => s.splitGroupsBySession);
-  const activeTabId = (() => {
-    const a = activeSessionId;
-    if (a && openTabs.includes(a)) return a;
-    if (a) {
-      for (const [root, members] of Object.entries(splitGroupsBySession)) {
-        if (members.includes(a)) return root;
-      }
-    }
-    return null;
-  })();
+  const activeSplitRootId = useSessionStore((s) => s.activeSplitRootId);
+  const activeTabId = activeTabsModeSplitRoot({
+    activeSessionId,
+    activeSplitRootId,
+    openTabs,
+    splitGroupsBySession,
+  });
   const activeGroup = activeTabId ? splitGroupsBySession[activeTabId] : undefined;
   const activeProjectPath = useMemo(() => {
     if (!activeProjectId) return null;
@@ -1060,7 +1057,7 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
           {/* The active tab's split grid (per-tab group). */}
           {showSplitGrid && (
             <div className="absolute inset-0 flex min-h-0 flex-col">
-              <SplitChatArea sessionIds={activeGroup} />
+              <SplitChatArea sessionIds={activeGroup} splitRootId={activeTabId!} />
             </div>
           )}
           {/* Full-center overlay editor surface — sibling of both chat
@@ -1186,11 +1183,13 @@ function SplitDropHost({
  *  an unfocused pane's approval must stay visible and answerable). */
 function SplitPaneCell({
   sessionId,
+  splitRootId,
   focused,
   composerPortalTarget,
   deferred = false,
 }: {
   sessionId: string;
+  splitRootId: string;
   focused: boolean;
   composerPortalTarget: HTMLElement | null;
   /** Skeleton-first mount: while true the cell renders its chrome (header +
@@ -1231,7 +1230,7 @@ function SplitPaneCell({
         "relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl bg-surface",
       )}
       onClick={() => {
-        if (!focused) void selectSession(sessionId);
+        if (!focused) void selectSession(sessionId, { splitRootId });
       }}
     >
       <header className="flex h-7 shrink-0 items-center gap-1.5 px-2">
@@ -1311,7 +1310,7 @@ function SplitPaneCell({
  *  composer column via ChatPane's portal prop — unfocused panes show their
  *  streams (and their own pending prompts) only. A focused TERMINAL pane
  *  collapses the strip: terminal input is the PTY itself. */
-function SplitChatArea({ sessionIds }: { sessionIds: string[] }) {
+function SplitChatArea({ sessionIds, splitRootId }: { sessionIds: string[]; splitRootId: string }) {
   const addToSplit = useSessionStore((s) => s.addToSplit);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const [dragOver, setDragOver] = useState(false);
@@ -1420,6 +1419,7 @@ function SplitChatArea({ sessionIds }: { sessionIds: string[] }) {
           <SplitPaneCell
             key={sid}
             sessionId={sid}
+            splitRootId={splitRootId}
             focused={sid === focusedId}
             composerPortalTarget={sid === focusedId ? stripEl : null}
             deferred={!panesMounted}

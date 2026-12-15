@@ -177,6 +177,7 @@ export const en = {
   "layout.noMatchingSessions": "No matching sessions",
   "layout.backToChat": "Back to chat",
   "layout.backToChatShort": "Back",
+  "layout.returnToChatPill": "Back to chat",
   "layout.projectCount": "{n} projects",
   "layout.projectOpenSessions": "{n} open",
   "layout.moveFilesToSidebar": "Move to sidebar",

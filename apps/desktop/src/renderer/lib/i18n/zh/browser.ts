@@ -7,6 +7,9 @@ export const zh = {
   "browser.newTab": "新标签页",
   "browser.createTab": "新建标签页",
   "browser.closeTabAria": "关闭标签页",
+  "browser.allTabs": "全部标签页",
+  "browser.searchTabsPlaceholder": "筛选已打开的标签页…",
+  "browser.noMatchingTabs": "没有匹配的标签页",
 
   /* ── toolbar ── */
   "browser.backToWorkspace": "返回工作台",

@@ -581,4 +581,11 @@ export const zh = {
   "ide.mdWysiwyg.imageSaveFailed": "保存图片失败",
   "ide.mdWysiwyg.imageSaveOutsideProject": "仅支持向项目内的 Markdown 文档保存本地图片",
   "ide.mdWysiwyg.codeLangPlaceholder": "语言",
+  "ide.mdWysiwyg.search": "查找",
+  "ide.mdWysiwyg.searchHint": "在文档中查找 (Ctrl+F)",
+  "ide.mdWysiwyg.searchPlaceholder": "在文档中查找…",
+  "ide.mdWysiwyg.searchNoMatches": "无匹配",
+  "ide.mdWysiwyg.searchPrev": "上一个匹配 (Shift+Enter)",
+  "ide.mdWysiwyg.searchNext": "下一个匹配 (Enter)",
+  "ide.mdWysiwyg.searchMatchCase": "区分大小写",
 } as const;

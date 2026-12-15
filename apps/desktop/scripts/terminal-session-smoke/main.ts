@@ -1216,6 +1216,52 @@ console.log("[O] chat prose path linkify");
       splitTextByPathTokens("listen on port 5173 please").every((s) => s.kind === "text"),
       "plain words not linkified",
     );
+    ok(
+      splitTextByPathTokens("settingService.user.roleType").every((s) => s.kind === "text"),
+      "multi-dot code property access not linkified",
+    );
+    ok(
+      splitTextByPathTokens("formData.classId").every((s) => s.kind === "text"),
+      "camelCase property access not linkified",
+    );
+    ok(
+      splitTextByPathTokens("KA/KB/KC/KD").every((s) => s.kind === "text"),
+      "slash-separated enum list not linkified as POSIX path",
+    );
+    ok(
+      splitTextByPathTokens("console.log items.map process.env item.key Format.Json res.json()").every(
+        (s) => s.kind === "text",
+      ),
+      "common JS/enum/call expressions not linkified",
+    );
+    ok(
+      splitTextByPathTokens("rect.width/rect.height and /api/v1/users").every((s) => s.kind === "text"),
+      "ratio expression and API route not linkified",
+    );
+    ok(
+      splitTextByPathTokens("https://very-long-domain.example.com/a/b/c.ts").every(
+        (s) => s.kind === "text",
+      ),
+      "long-domain URL not linkified",
+    );
+    ok(
+      splitTextByPathTokens("FileEditor.tsx").some((s) => s.kind === "path" && s.token === "FileEditor.tsx"),
+      "bare filename with known extension still linkified",
+    );
+    ok(
+      splitTextByPathTokens("logs/app.log").some((s) => s.kind === "path" && s.token === "logs/app.log"),
+      "slash path with log extension still linkified",
+    );
+    ok(
+      splitTextByPathTokens("bundle.js.map").some((s) => s.kind === "path" && s.token === "bundle.js.map"),
+      "source map filename still linkified",
+    );
+    ok(
+      splitTextByPathTokens("/Users/foo/proj/Makefile").some(
+        (s) => s.kind === "path" && s.token === "/Users/foo/proj/Makefile",
+      ),
+      "extensionless POSIX path under known root still linkified",
+    );
   }
 
   // Hast transform: placeholder spans with dispatch attributes.

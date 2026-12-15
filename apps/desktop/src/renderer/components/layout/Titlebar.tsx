@@ -3,6 +3,7 @@ import { Menu } from "@base-ui/react/menu";
 import { cn } from "@renderer/lib/cn.js";
 import { isMac } from "@renderer/lib/platform.js";
 import {
+  IconArrowBackUp,
   IconArrowLeft,
   IconCheck,
   IconChevronDown,
@@ -18,6 +19,7 @@ import {
   useSessionStore,
   orchRunningAnchors,
   backgroundActivityKey,
+  isCenterEditorFocused,
 } from "@renderer/stores/sessionStore.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import { findSession } from "@renderer/components/layout/SessionTabs.js";
@@ -306,6 +308,7 @@ function StreamActiveSessionBar() {
   const hasPendingInput = useSessionStore((s) =>
     activeId ? s.pendingQuestionBySession[activeId] != null : false,
   );
+  const editorFocused = useSessionStore(isCenterEditorFocused);
 
   if (!activeSession) {
     return <div className="h-full min-w-[44px] flex-1" aria-hidden />;
@@ -317,22 +320,57 @@ function StreamActiveSessionBar() {
   const title = activeSession.title?.trim() || t("layout.tabUnknownSession");
   const running = isRunning || isOrchRunning;
 
+  const handleReturnToSession = () => {
+    const st = useSessionStore.getState();
+    if (st.rightPanelMaximized) st.setRightPanelMaximized(false);
+    if (st.leftPeekOpen) st.setLeftPeekOpen(false);
+    if (st.rightPeekOpen) st.setRightPeekOpen(false);
+    if (st.planTabActiveBySession[activeSession.id]) st.setPlanTabActive(activeSession.id, false);
+    if (st.centerTabFocus !== "chat") st.setCenterTabFocus("chat");
+    if (st.activeSessionId !== activeSession.id) {
+      void st.selectSession(activeSession.id);
+    }
+  };
+
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden px-0.5">
-      <div
-        className="inline-flex h-7 min-w-0 max-w-[520px] items-center gap-1.5 rounded-lg border border-edge/70 bg-surface/85 px-2.5 shadow-sm"
+      <button
+        type="button"
+        onClick={handleReturnToSession}
+        className={cn(
+          "inline-flex h-7 min-w-0 max-w-[520px] items-center gap-1.5 border text-left transition-all duration-200",
+          editorFocused
+            ? "session-return-capsule rounded-full border-accent/40 bg-accent/12 pl-2 pr-2.5 shadow-[0_0_0_1px_rgb(var(--accent)/0.08)] hover:border-accent/65 hover:bg-accent/20 hover:shadow-[0_2px_10px_rgb(var(--accent)/0.16)]"
+            : "rounded-md border-transparent px-1.5 hover:bg-surface-hover/70",
+        )}
         style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-        title={title}
+        title={editorFocused ? t("layout.backToChat") : title}
+        aria-label={editorFocused ? t("layout.backToChat") : undefined}
       >
+        {editorFocused && (
+          <IconArrowBackUp
+            size={13}
+            stroke={2.2}
+            className="session-return-arrow shrink-0 text-accent-strong dark:text-accent"
+          />
+        )}
         <span className="flex shrink-0 items-center" title={providerLabel || undefined}>
           <ProviderIcon size={13} className={cn("shrink-0", providerColor)} />
         </span>
         <span className="min-w-0 truncate text-xs font-medium text-content">{title}</span>
-      </div>
+        {editorFocused && (
+          <span className="shrink-0 rounded-full bg-accent/18 px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-accent-strong dark:text-accent">
+            {t("layout.returnToChatPill")}
+          </span>
+        )}
+      </button>
       {running ? (
-        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#0369a1] dark:text-[#38bdf8]">
-          <SpinnerIcon size={11} />
-          <span>{t("layout.tabStatusRunning")}</span>
+        <span
+          className="inline-flex shrink-0 items-center text-[#0369a1] dark:text-[#38bdf8]"
+          title={t("layout.tabStatusRunning")}
+          aria-label={t("layout.tabStatusRunning")}
+        >
+          <SpinnerIcon size={12} className="animate-spin" />
         </span>
       ) : hasPendingInput ? (
         <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#b45309] dark:text-[#fbbf24]">

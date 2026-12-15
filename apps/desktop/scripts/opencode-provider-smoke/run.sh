@@ -27,6 +27,7 @@ if [[ -z "$ESBUILD" ]]; then ESBUILD="npx esbuild"; fi
   --alias:@main/lib/mcpConfig.js=./scripts/opencode-provider-smoke/stub-mcp-config.ts \
   --alias:@main/lib/pathGuard.js=./scripts/opencode-provider-smoke/stub-path-guard.ts \
   --alias:@main/desktop/desktopService.js=./scripts/opencode-provider-smoke/stub-desktop-service.ts \
+  --alias:@main/providers/opencode-sdk/opencodeBrowserMcp.js=./scripts/opencode-provider-smoke/stub-opencode-browser-mcp.ts \
   --alias:electron=./scripts/opencode-provider-smoke/stub-electron.ts \
   --outfile="$OUT/smoke.mjs" --log-level=error
 

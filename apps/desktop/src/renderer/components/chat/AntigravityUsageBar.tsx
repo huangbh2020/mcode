@@ -200,7 +200,9 @@ export function AntigravityUsageBar({
     ? accountProfile.method === "default"
       ? t("chat.agyAccount.defaultName")
       : accountProfile.name
-    : undefined;
+    : accountId === "default"
+      ? t("chat.agyAccount.defaultName")
+      : accountId;
   // Strict account check: never render a snapshot belonging to another account.
   const usage =
     entry?.usage && (!entry.usage.accountId || entry.usage.accountId === accountId)
@@ -262,7 +264,7 @@ export function AntigravityUsageBar({
           </span>
         ) : primaryGroup && inlineBuckets.length > 0 ? (
           <>
-            <span className="truncate font-medium text-content-muted">{primaryGroup.name}</span>
+            <span className="truncate font-medium text-content-muted">{accountLabel}</span>
             {inlineBuckets.map((b) => (
               <span key={b.id} className="inline-flex shrink-0 items-center gap-1.5">
                 <span className="text-content-subtle">{windowShortLabel(b, t)}</span>

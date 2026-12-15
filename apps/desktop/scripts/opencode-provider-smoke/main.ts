@@ -41,7 +41,11 @@ import {
   formatContextHint,
   unwrapV2Envelope,
 } from "@main/providers/opencode-sdk/opencodeModels.js";
-import { toOpenCodeMcpEntry } from "@main/providers/opencode-sdk/opencodeMcp.js";
+import { toOpenCodeMcpEntry } from "@main/providers/opencode-sdk/opencodeMcpMapping.js";
+import {
+  isBrowserNavigateTool,
+  isReadOnlyBrowserTool,
+} from "@main/providers/browserMcpNames.js";
 import { reconcileOpenCodeTerminalSessionId } from "@main/lib/opencodeSession.js";
 import { OpencodeBackgroundWatcher } from "@main/providers/opencode-sdk/opencodeBackground.js";
 import { askBelongsToSession } from "@main/providers/opencode-sdk/OpencodeProvider.js";
@@ -236,6 +240,12 @@ console.log("B. permission decision core");
   );
   ok(d("read", [INSIDE], "isolated").choice.kind === "approve", "B17 isolated approves in-project read ask");
   ok(openCodeActionToToolName("bash") === "Bash" && openCodeActionToToolName("edit") === "Edit", "B18 action → Mcode tool name mapping");
+  ok(isReadOnlyBrowserTool("mcp__browser__snapshot"), "B19 browser snapshot recognized read-only");
+  ok(isReadOnlyBrowserTool("mcp__browser__screenshot"), "B20 browser screenshot recognized read-only");
+  ok(!isReadOnlyBrowserTool("mcp__browser__navigate"), "B21 browser navigate is NOT read-only");
+  ok(isBrowserNavigateTool("mcp__browser__navigate"), "B22 browser navigate tool recognized");
+  ok(d("mcp__browser__snapshot", [], "default").choice.kind === "approve", "B23 browser read-only auto-approved even under default mode");
+  ok(d("mcp__browser__navigate", ["https://new.dev"], "default").choice.kind === "prompt", "B24 browser navigate falls through to domain gate / prompt path");
 }
 
 /* ═══════════ C. ask handlers ═══════════ */

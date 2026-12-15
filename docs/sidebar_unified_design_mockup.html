@@ -1,0 +1,1628 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mcode 左侧会话栏统一优化 · HTML 设计稿</title>
+  <style>
+    /* =====================================================================
+     * 100% 同步自 apps/desktop/src/renderer/styles.css 的主题 Token
+     * ===================================================================== */
+    :root {
+      --surface: 255 255 255;
+      --surface-muted: 240 242 246;
+      --surface-hover: 226 229 235;
+      --surface-card: 249 250 252;
+      --surface-card-header: 243 245 249;
+      --surface-card-well: 244 246 250;
+      --surface-card-item: 255 255 255;
+      --content: 9 9 11;
+      --content-muted: 63 63 70;
+      --content-subtle: 92 97 108;
+      --edge: 208 212 220;
+      --panel-edge: 216 220 227;
+      --input-edge: 202 205 212;
+      --accent: 2 132 199;
+      --accent-strong: 3 105 161;
+      --danger: 220 38 38;
+      --warning: 180 83 9;
+      --info: 124 58 237;
+      --success: 4 120 87;
+      --shadow-card: 0 1px 3px rgb(15 23 42 / 0.06), 0 1px 2px rgb(15 23 42 / 0.04);
+      --popup-shadow: 0 12px 32px rgb(15 23 42 / 0.14), 0 0 0 1px rgb(208 212 220 / 0.9);
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      color-scheme: light;
+    }
+
+    html.dark {
+      --surface: 42 46 55;
+      --surface-muted: 32 35 42;
+      --surface-hover: 63 69 82;
+      --surface-card: 51 56 67;
+      --surface-card-header: 57 63 75;
+      --surface-card-well: 36 40 48;
+      --surface-card-item: 59 65 78;
+      --content: 244 246 250;
+      --content-muted: 204 209 219;
+      --content-subtle: 156 163 178;
+      --edge: 75 82 98;
+      --panel-edge: 75 82 98;
+      --input-edge: 93 101 120;
+      --accent: 56 189 248;
+      --accent-strong: 56 189 248;
+      --danger: 248 113 113;
+      --warning: 251 191 36;
+      --info: 167 139 250;
+      --success: 16 185 129;
+      --shadow-card: 0 2px 10px rgb(0 0 0 / 0.24), 0 1px 2px rgb(0 0 0 / 0.16);
+      --popup-shadow: 0 16px 40px rgb(0 0 0 / 0.48), 0 0 0 1px rgb(75 82 98 / 0.9);
+      color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: #dfe4ee;
+      color: rgb(var(--content));
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      font-size: 13px;
+      user-select: none;
+    }
+    html.dark body { background: #14171d; }
+
+    .mono { font-family: var(--mono); }
+    .ic {
+      width: 14px; height: 14px; flex: none;
+      stroke: currentColor; fill: none;
+      stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+    }
+    .ic-xs { width: 11px; height: 11px; }
+    .ic-sm { width: 12px; height: 12px; }
+    .ic-md { width: 15px; height: 15px; }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spin { animation: spin 1.1s linear infinite; }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+    .live-dot { animation: pulseDot 1.8s ease-in-out infinite; }
+
+    /* =====================================================================
+     * 顶部评审控制条 (Design Review Bar)
+     * ===================================================================== */
+    .review-bar {
+      min-height: 46px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      padding: 6px 16px;
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 12px;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+      z-index: 50;
+    }
+    .review-left {
+      display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 280px; overflow: hidden;
+    }
+    .review-badge {
+      background: linear-gradient(135deg, #0284c7, #6366f1);
+      color: #fff; font-weight: 700; font-size: 10.5px;
+      padding: 2px 8px; border-radius: 5px; letter-spacing: 0.3px; flex-shrink: 0;
+    }
+    .review-title { font-weight: 600; font-size: 12.5px; color: #f1f5f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .review-hint {
+      font-size: 11px; color: #94a3b8; white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis;
+    }
+    @media (max-width: 1180px) {
+      .review-hint { display: none; }
+    }
+    .review-controls { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .seg-dark {
+      display: inline-flex; padding: 2px; border-radius: 7px;
+      background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.1);
+      gap: 2px;
+    }
+    .seg-dark button {
+      border: 0; background: transparent; color: #94a3b8;
+      padding: 3px 9px; border-radius: 5px; font-size: 11px; font-weight: 500;
+      cursor: pointer; transition: all 0.14s; white-space: nowrap;
+    }
+    .seg-dark button:hover { color: #e2e8f0; }
+    .seg-dark button.active { background: #0284c7; color: #fff; font-weight: 600; }
+    .review-btn {
+      border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.06);
+      color: #e2e8f0; padding: 4px 10px; border-radius: 6px; font-size: 11px;
+      font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+      transition: all 0.14s;
+    }
+    .review-btn:hover { background: rgba(255,255,255,0.14); }
+    .review-btn.active { border-color: #38bdf8; color: #38bdf8; background: rgba(56,189,248,0.12); }
+
+    /* =====================================================================
+     * 桌面应用外框 (App Window)
+     * ===================================================================== */
+    .stage {
+      flex: 1; min-height: 0; padding: 14px;
+      display: flex; align-items: stretch; justify-content: center;
+      overflow: auto;
+    }
+    .app-window {
+      width: 100%; max-width: 1440px; height: 100%;
+      border-radius: 12px;
+      background: rgb(var(--surface-muted));
+      border: 1px solid rgb(var(--edge));
+      box-shadow: 0 20px 60px rgba(15, 23, 42, 0.18);
+      display: flex; flex-direction: column; overflow: hidden;
+      padding: 0 3px 3px 3px;
+    }
+
+    /* =====================================================================
+     * 顶部工具栏 (Titlebar) — 依然只显示当前打开的会话名称
+     * ===================================================================== */
+    .titlebar {
+      height: 40px; flex-shrink: 0;
+      display: flex; align-items: center; gap: 4px;
+      background: rgb(var(--surface-muted));
+      padding: 0 0 0 8px;
+      overflow: hidden;
+    }
+    .titlebar-left-wing {
+      width: 288px; flex-shrink: 0;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .logo-btn {
+      width: 28px; height: 28px; border-radius: 8px; border: 0;
+      background: transparent; display: flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background 0.14s;
+    }
+    .logo-btn:hover { background: rgb(var(--surface-hover) / 0.75); }
+    .brand-mark {
+      width: 20px; height: 20px; border-radius: 6px;
+      background: linear-gradient(135deg, rgb(var(--accent)), #6366f1);
+      color: #fff; font-weight: 800; font-size: 11px;
+      display: flex; align-items: center; justify-content: center;
+      letter-spacing: -0.5px;
+    }
+    .project-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      max-width: 215px; height: 28px; padding: 0 8px 0 6px;
+      border-radius: 8px; border: 1px solid transparent;
+      background: transparent; color: rgb(var(--content));
+      font-size: 12px; font-weight: 600; cursor: pointer;
+      transition: background 0.14s, border-color 0.14s;
+    }
+    .project-chip:hover {
+      background: rgb(var(--surface-hover) / 0.65);
+      border-color: rgb(var(--edge) / 0.6);
+    }
+    .proj-avatar {
+      width: 16px; height: 16px; border-radius: 4px; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 9.5px; font-weight: 700; color: #fff;
+    }
+    .proj-avatar.sm { width: 14px; height: 14px; font-size: 8.5px; border-radius: 3.5px; }
+    .title-divider {
+      width: 1px; height: 16px; background: rgb(var(--edge)); margin: 0 4px; flex-shrink: 0;
+    }
+
+    /* 中部：仅显示当前打开的会话名称 (StreamActiveSessionBar 风格) */
+    .titlebar-center {
+      flex: 1; min-width: 80px; display: flex; align-items: center; gap: 10px;
+      padding: 0 4px; overflow: hidden;
+    }
+    .active-session-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      height: 28px; max-width: 480px; min-width: 0; flex-shrink: 1;
+      padding: 0 11px; border-radius: 8px;
+      background: rgb(var(--surface) / 0.9);
+      border: 1px solid rgb(var(--edge) / 0.75);
+      box-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
+      font-size: 12px; font-weight: 500; color: rgb(var(--content));
+    }
+    .active-session-pill .title-text {
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .active-status-tag {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11px; font-weight: 600; flex-shrink: 0;
+    }
+    .active-status-tag.working { color: rgb(var(--accent-strong)); }
+    .active-status-tag.input { color: rgb(var(--warning)); }
+    .active-status-tag.bg { color: rgb(var(--warning)); }
+    .active-status-tag.open { color: rgb(var(--content-subtle)); font-weight: 500; }
+
+    /* 右侧工具区 */
+    .titlebar-right {
+      display: flex; align-items: center; gap: 5px; flex-shrink: 0;
+    }
+    .tb-icon-btn {
+      width: 28px; height: 28px; border-radius: 7px; border: 0;
+      background: transparent; color: rgb(var(--content-muted));
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background 0.14s, color 0.14s;
+    }
+    .tb-icon-btn:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+    .tb-icon-btn.active { background: rgb(var(--accent) / 0.15); color: rgb(var(--accent)); }
+    .tb-chip {
+      height: 26px; padding: 0 8px; border-radius: 7px;
+      border: 1px solid rgb(var(--edge) / 0.8);
+      background: rgb(var(--surface) / 0.7);
+      color: rgb(var(--content-muted)); font-size: 11px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+    }
+    .tb-chip:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+    .win-controls {
+      display: flex; align-items: center; margin-left: 6px; height: 40px;
+    }
+    .win-btn {
+      width: 42px; height: 40px; border: 0; background: transparent;
+      color: rgb(var(--content-muted)); font-size: 11px;
+      display: flex; align-items: center; justify-content: center; cursor: pointer;
+    }
+    .win-btn:hover { background: rgb(var(--surface-hover)); }
+    .win-btn.close:hover { background: #dc2626; color: #fff; }
+
+    /* =====================================================================
+     * 三栏主体区
+     * ===================================================================== */
+    .panes {
+      flex: 1; min-height: 0;
+      display: flex; gap: 3px;
+    }
+    .pane {
+      border-radius: 10px;
+      background: rgb(var(--surface));
+      border: 1px solid rgb(var(--panel-edge));
+      display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+    }
+
+    /* ── 左侧统一会话栏 ── */
+    .left-pane { width: 300px; flex-shrink: 0; }
+
+    /* 顶栏（与中栏右栏齐平的 40px）：去掉「动态/项目」二分段，保留统一标题+统计+添加项目 */
+    .left-header {
+      height: 40px; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 0 8px 0 10px;
+      border-bottom: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface));
+    }
+    .left-header-title {
+      display: flex; align-items: center; gap: 7px; min-width: 0;
+      font-size: 12.5px; font-weight: 600; color: rgb(var(--content));
+    }
+    .open-count-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 1px 7px; border-radius: 99px;
+      background: rgb(var(--accent) / 0.12);
+      color: rgb(var(--accent-strong));
+      font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+    }
+    .open-count-pill .dot {
+      width: 5px; height: 5px; border-radius: 99px; background: rgb(var(--accent));
+    }
+    .left-header-actions { display: flex; align-items: center; gap: 2px; }
+    .icon-btn-sm {
+      width: 26px; height: 26px; border-radius: 6px; border: 0;
+      background: transparent; color: rgb(var(--content-muted));
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background 0.13s, color 0.13s;
+    }
+    .icon-btn-sm:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+    .icon-btn-sm.active { background: rgb(var(--accent) / 0.14); color: rgb(var(--accent)); }
+
+    /* 范围 & 视图工具条（项目树完整控制能力保留） */
+    .left-toolbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 6px 8px 4px 8px; flex-shrink: 0;
+    }
+    .scope-trigger {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 7px; border-radius: 6px; border: 0; background: transparent;
+      color: rgb(var(--content-muted)); font-size: 11.5px; font-weight: 600;
+      cursor: pointer; min-width: 0; transition: background 0.13s;
+    }
+    .scope-trigger:hover { background: rgb(var(--surface-hover) / 0.7); color: rgb(var(--content)); }
+    .toolbar-pills { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+    .mini-pill-btn {
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 3px 6px; border-radius: 6px; border: 0; background: transparent;
+      color: rgb(var(--content-subtle)); font-size: 11px; font-weight: 500;
+      cursor: pointer; transition: background 0.13s, color 0.13s;
+    }
+    .mini-pill-btn:hover { background: rgb(var(--surface-hover) / 0.7); color: rgb(var(--content)); }
+    .mini-pill-btn.active { background: rgb(var(--surface-hover)); color: rgb(var(--content)); font-weight: 600; }
+
+    /* 筛选快捷条（可选：只看已打开 vs 全部树节点） */
+    .filter-strip {
+      display: flex; align-items: center; gap: 4px;
+      padding: 0 10px 6px 10px; flex-shrink: 0;
+    }
+    .filter-chip {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 8px; border-radius: 99px;
+      border: 1px solid rgb(var(--edge) / 0.75);
+      background: rgb(var(--surface-card));
+      color: rgb(var(--content-subtle));
+      font-size: 10.5px; font-weight: 500; cursor: pointer; transition: all 0.13s;
+    }
+    .filter-chip:hover { color: rgb(var(--content)); border-color: rgb(var(--edge)); }
+    .filter-chip.active {
+      background: rgb(var(--accent) / 0.12);
+      border-color: rgb(var(--accent) / 0.45);
+      color: rgb(var(--accent-strong));
+      font-weight: 600;
+    }
+    .legend-hint {
+      margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
+      font-size: 10px; color: rgb(var(--content-subtle));
+    }
+    .legend-dot { width: 6px; height: 6px; border-radius: 99px; display: inline-block; }
+
+    /* 滚动树容器 */
+    .left-scroll {
+      flex: 1; min-height: 0; overflow-y: auto;
+      padding: 2px 8px 8px 8px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .left-scroll::-webkit-scrollbar { width: 5px; }
+    .left-scroll::-webkit-scrollbar-thumb {
+      background: rgb(var(--edge) / 0.7); border-radius: 99px;
+    }
+
+    /* 置顶区 / 分组头 */
+    .section-cap {
+      display: flex; align-items: center; gap: 5px;
+      padding: 2px 4px; font-size: 10.5px; font-weight: 600;
+      color: rgb(var(--content-subtle)); cursor: pointer; border-radius: 5px;
+    }
+    .section-cap:hover { background: rgb(var(--surface-hover) / 0.5); color: rgb(var(--content)); }
+    .section-cap .count { margin-left: auto; font-variant-numeric: tabular-nums; opacity: 0.85; }
+
+    /* 项目分组头 (Grouped View) */
+    .group-header {
+      display: flex; align-items: center; gap: 6px;
+      padding: 4px 6px 3px 6px; font-size: 11px; font-weight: 600;
+      color: rgb(var(--content-subtle)); cursor: pointer; border-radius: 6px;
+    }
+    .group-header:hover { background: rgb(var(--surface-hover) / 0.45); color: rgb(var(--content)); }
+    .group-dot { width: 7px; height: 7px; border-radius: 99px; flex-shrink: 0; }
+    .group-line { flex: 1; height: 1px; background: rgb(var(--edge) / 0.55); }
+
+    /* ── 核心：整合动态栏视觉的项目卡片容器 ── */
+    .project-card {
+      border-radius: 11px;
+      border: 1px solid rgb(var(--edge) / 0.85);
+      background: rgb(var(--surface-card) / 0.78);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+      transition: border-color 0.15s;
+    }
+    .project-card.dormant {
+      background: rgb(var(--surface));
+      border-color: rgb(var(--edge) / 0.65);
+      box-shadow: none;
+    }
+    .project-header {
+      display: flex; align-items: center; gap: 6px;
+      padding: 6px 8px;
+      background: rgb(var(--surface-card-header) / 0.9);
+      border-bottom: 1px solid rgb(var(--edge) / 0.55);
+      cursor: pointer; transition: background 0.13s;
+    }
+    .project-card.dormant .project-header {
+      background: transparent;
+      border-bottom-color: transparent;
+    }
+    .project-card.collapsed .project-header { border-bottom-color: transparent; }
+    .project-card.dormant.expanded .project-header {
+      background: rgb(var(--surface-card-header) / 0.55);
+      border-bottom-color: rgb(var(--edge) / 0.45);
+    }
+    .project-header:hover { background: rgb(var(--surface-hover) / 0.55); }
+    .chev {
+      color: rgb(var(--content-subtle)); transition: transform 0.15s; flex-shrink: 0;
+    }
+    .chev.open { transform: rotate(90deg); }
+    .project-name {
+      flex: 1; min-width: 0; font-size: 12px; font-weight: 600;
+      color: rgb(var(--content));
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .project-card.dormant .project-name { color: rgb(var(--content-muted)); font-weight: 500; }
+
+    /* 项目头部右侧徽标与悬浮操作 */
+    .proj-open-badge {
+      font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 99px;
+      background: rgb(var(--accent) / 0.12); color: rgb(var(--accent-strong));
+      font-variant-numeric: tabular-nums; flex-shrink: 0;
+    }
+    .proj-closed-badge {
+      font-size: 10px; font-weight: 500; color: rgb(var(--content-subtle));
+      font-variant-numeric: tabular-nums; flex-shrink: 0;
+    }
+    .proj-hover-actions {
+      display: none; align-items: center; gap: 1px; flex-shrink: 0;
+    }
+    .project-header:hover .proj-hover-actions { display: flex; }
+    .project-header:hover .proj-closed-badge { display: none; }
+    .tiny-act {
+      width: 20px; height: 20px; border-radius: 5px; border: 0;
+      background: transparent; color: rgb(var(--content-subtle));
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background 0.12s, color 0.12s;
+    }
+    .tiny-act:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+    .tiny-act.accent:hover { color: rgb(var(--accent)); }
+    .tiny-act.danger:hover { color: rgb(var(--danger)); }
+
+    /* 项目内容区 */
+    .project-body { display: flex; flex-direction: column; }
+
+    /* ① 当前已打开会话区 (StreamCard 富卡片风格) */
+    .open-list {
+      padding: 5px;
+      display: flex; flex-direction: column; gap: 3px;
+    }
+    .sub-zone-label {
+      display: flex; align-items: center; gap: 5px;
+      padding: 2px 6px 1px 6px;
+      font-size: 10px; font-weight: 600; letter-spacing: 0.2px;
+      color: rgb(var(--accent-strong));
+    }
+    .sub-zone-label .live-indicator {
+      width: 6px; height: 6px; border-radius: 99px;
+      background: rgb(var(--accent));
+    }
+
+    .stream-card {
+      position: relative;
+      display: flex; flex-direction: column; gap: 4px;
+      padding: 7px 9px 7px 11px;
+      border-radius: 8px;
+      border: 1px solid rgb(var(--edge) / 0.55);
+      background: rgb(var(--surface));
+      cursor: pointer;
+      transition: background 0.13s, border-color 0.13s, box-shadow 0.13s;
+    }
+    .stream-card:hover {
+      background: rgb(var(--surface-hover) / 0.45);
+      border-color: rgb(var(--edge));
+    }
+    /* 当前正在查看的活跃会话 */
+    .stream-card.active {
+      background: rgb(var(--accent) / 0.08);
+      border-color: rgb(var(--accent) / 0.45);
+      box-shadow: 0 1px 4px rgb(var(--accent) / 0.08);
+    }
+    .stream-card.active::before {
+      content: "";
+      position: absolute; left: 2px; top: 6px; bottom: 6px; width: 3px;
+      border-radius: 99px; background: rgb(var(--accent));
+    }
+    /* 其他“已打开但当前未聚焦在主窗口”的后台打开会话：左侧保留柔和虚/半透明标识条，一眼区分于未打开 */
+    .stream-card.open-inactive::before {
+      content: "";
+      position: absolute; left: 2px; top: 9px; bottom: 9px; width: 2.5px;
+      border-radius: 99px; background: rgb(var(--accent) / 0.38);
+    }
+    .stream-card.recede { opacity: 0.82; }
+    .stream-card.recede:hover { opacity: 1; }
+
+    .card-row-1 {
+      display: flex; align-items: center; gap: 6px; min-width: 0;
+    }
+    .card-title {
+      flex: 1; min-width: 0;
+      font-size: 12.5px; font-weight: 500; color: rgb(var(--content));
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .stream-card.active .card-title { font-weight: 600; }
+    .close-open-btn {
+      display: none; align-items: center; gap: 2px;
+      height: 18px; padding: 0 5px; border-radius: 5px; border: 0;
+      background: rgb(var(--surface-hover) / 0.7);
+      color: rgb(var(--content-muted)); font-size: 10px; font-weight: 600;
+      cursor: pointer; flex-shrink: 0; transition: all 0.12s;
+    }
+    .stream-card:hover .close-open-btn,
+    .stream-card.active .close-open-btn { display: inline-flex; }
+    .stream-card.active:not(:hover) .close-open-btn { opacity: 0.65; background: transparent; }
+    .close-open-btn:hover {
+      background: rgb(var(--success) / 0.14) !important;
+      color: rgb(var(--success)) !important; opacity: 1 !important;
+    }
+
+    .card-row-2 {
+      display: flex; align-items: center; gap: 6px; min-width: 0;
+      font-size: 10.5px; color: rgb(var(--content-subtle));
+      height: 16px;
+    }
+    .branch-pill {
+      display: inline-flex; align-items: center; gap: 3px;
+      min-width: 0; overflow: hidden;
+      font-family: var(--mono); font-size: 9.5px;
+      color: rgb(var(--content-subtle));
+    }
+    .branch-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .unmerged-tag {
+      display: inline-flex; align-items: center; gap: 3px;
+      font-size: 9.5px; font-weight: 600; color: rgb(var(--warning)); flex-shrink: 0;
+    }
+    .unmerged-tag i { width: 5px; height: 5px; border-radius: 99px; background: rgb(var(--warning)); display: block; }
+
+    .status-slot {
+      margin-left: auto; display: inline-flex; align-items: center; justify-content: flex-end;
+      flex-shrink: 0; font-size: 10.5px;
+    }
+    .st-working { display: inline-flex; align-items: center; gap: 4px; color: rgb(var(--accent-strong)); font-weight: 600; font-variant-numeric: tabular-nums; }
+    .st-input { display: inline-flex; align-items: center; gap: 4px; color: rgb(var(--warning)); font-weight: 600; }
+    .st-bg { display: inline-flex; align-items: center; gap: 4px; color: rgb(var(--warning)); font-weight: 500; }
+    .st-done { display: inline-flex; align-items: center; gap: 3px; color: rgb(var(--accent-strong)); font-weight: 600; }
+    .st-failed { color: rgb(var(--danger)); font-weight: 600; }
+    .st-open-idle {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 10px; color: rgb(var(--content-subtle));
+    }
+    .st-open-idle .open-badge {
+      padding: 0 5px; border-radius: 4px;
+      background: rgb(var(--accent) / 0.1); color: rgb(var(--accent-strong));
+      font-weight: 600; font-size: 9.5px; line-height: 15px;
+    }
+
+    .card-hover-actions { display: none; align-items: center; gap: 1px; }
+    .stream-card:not(.working):hover .status-slot-label { display: none; }
+    .stream-card:not(.working):hover .card-hover-actions { display: inline-flex; }
+
+    /* ② Worktree 目录折叠节点（项目树核心能力保留 + 内部区分已打开/未打开） */
+    .wt-node {
+      margin: 0 5px 4px 5px;
+      border-radius: 8px;
+      border: 1px dashed rgb(var(--edge) / 0.75);
+      background: rgb(var(--surface-card-well) / 0.45);
+      overflow: hidden;
+    }
+    .wt-header {
+      display: flex; align-items: center; gap: 5px;
+      padding: 5px 7px; font-size: 11px; color: rgb(var(--content-muted));
+      cursor: pointer; transition: background 0.13s;
+    }
+    .wt-header:hover { background: rgb(var(--surface-hover) / 0.55); color: rgb(var(--content)); }
+    .wt-name {
+      flex: 1; min-width: 0; font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .wt-count {
+      font-size: 9.5px; padding: 0 5px; border-radius: 4px;
+      background: rgb(var(--surface-muted)); color: rgb(var(--content-subtle));
+      font-variant-numeric: tabular-nums;
+    }
+    .wt-open-pill {
+      font-size: 9.5px; padding: 0 5px; border-radius: 4px; font-weight: 600;
+      background: rgb(var(--accent) / 0.13); color: rgb(var(--accent-strong));
+    }
+    .wt-body {
+      padding: 3px 4px 5px 8px;
+      border-top: 1px solid rgb(var(--edge) / 0.4);
+      display: flex; flex-direction: column; gap: 3px;
+    }
+
+    /* ③ 未打开历史区（视觉降噪、紧凑单行、明确分隔） */
+    .closed-drawer-toggle {
+      display: flex; align-items: center; gap: 6px;
+      width: 100%; border: 0;
+      border-top: 1px dashed rgb(var(--edge) / 0.75);
+      background: transparent;
+      padding: 5px 10px; font-size: 11px; color: rgb(var(--content-subtle));
+      cursor: pointer; transition: background 0.13s, color 0.13s;
+    }
+    .closed-drawer-toggle:hover {
+      background: rgb(var(--surface-hover) / 0.45);
+      color: rgb(var(--content));
+    }
+    .closed-drawer-toggle .right-tip {
+      margin-left: auto; display: inline-flex; align-items: center; gap: 3px; font-size: 10px;
+    }
+    .closed-list {
+      background: rgb(var(--surface-card-well) / 0.6);
+      padding: 4px 5px 6px 5px;
+      display: flex; flex-direction: column; gap: 1px;
+    }
+    .history-row {
+      display: flex; align-items: center; gap: 6px;
+      padding: 4px 7px; border-radius: 6px;
+      font-size: 11.5px; color: rgb(var(--content-muted));
+      cursor: pointer; transition: background 0.12s, color 0.12s;
+    }
+    .history-row:hover {
+      background: rgb(var(--surface-hover) / 0.75);
+      color: rgb(var(--content));
+    }
+    .history-row .h-title {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .history-row .h-time {
+      font-size: 10px; color: rgb(var(--content-subtle));
+      font-variant-numeric: tabular-nums; flex-shrink: 0;
+    }
+    .history-row .h-actions { display: none; align-items: center; gap: 1px; flex-shrink: 0; }
+    .history-row:hover .h-time { display: none; }
+    .history-row:hover .h-actions { display: inline-flex; }
+    .open-hint-tag {
+      font-size: 9.5px; padding: 1px 5px; border-radius: 4px;
+      background: rgb(var(--accent) / 0.12); color: rgb(var(--accent-strong));
+      font-weight: 600; margin-right: 2px;
+    }
+    .load-more-btn {
+      width: 100%; border: 0; background: transparent; border-radius: 6px;
+      padding: 4px 8px; margin-top: 2px;
+      font-size: 10.5px; color: rgb(var(--content-subtle)); text-align: center;
+      cursor: pointer; transition: background 0.12s, color 0.12s;
+    }
+    .load-more-btn:hover { background: rgb(var(--surface-hover)); color: rgb(var(--accent)); }
+
+    /* 批量模式复选框 */
+    .bulk-check {
+      width: 14px; height: 14px; border-radius: 4px;
+      border: 1.5px solid rgb(var(--edge)); background: rgb(var(--surface));
+      display: inline-flex; align-items: center; justify-content: center;
+      flex-shrink: 0; color: #fff;
+    }
+    .bulk-check.checked { border-color: rgb(var(--accent)); background: rgb(var(--accent)); }
+
+    /* 底部 Dock */
+    .left-footer {
+      flex-shrink: 0;
+      display: flex; align-items: center; gap: 3px;
+      padding: 6px 8px;
+      border-top: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface));
+    }
+    .footer-settings-btn {
+      flex: 1; min-width: 0;
+      display: flex; align-items: center; gap: 7px;
+      padding: 5px 8px; border-radius: 7px; border: 0;
+      background: transparent; color: rgb(var(--content-muted));
+      font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    .footer-settings-btn:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+    .bulk-bar {
+      flex-shrink: 0;
+      display: flex; align-items: center; gap: 5px;
+      margin: 6px 8px; padding: 6px 8px; border-radius: 8px;
+      border: 1px solid rgb(var(--edge)); background: rgb(var(--surface-muted) / 0.65);
+      font-size: 11.5px;
+    }
+    .bulk-bar span { flex: 1; color: rgb(var(--content-muted)); font-weight: 500; }
+    .bulk-btn {
+      border: 0; border-radius: 5px; padding: 3px 8px; font-size: 11px; font-weight: 500;
+      cursor: pointer; background: transparent; color: rgb(var(--content-muted));
+    }
+    .bulk-btn:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+    .bulk-btn.danger { background: rgb(var(--danger)); color: #fff; }
+
+    /* =====================================================================
+     * 中间聊天区 & 右侧面板（用于衬托真实联动效果）
+     * ===================================================================== */
+    .center-pane { flex: 1; min-width: 0; position: relative; }
+    .center-header {
+      height: 40px; flex-shrink: 0; padding: 0 16px;
+      border-bottom: 1px solid rgb(var(--edge) / 0.65);
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; color: rgb(var(--content-subtle));
+    }
+    .center-body {
+      flex: 1; min-height: 0; overflow-y: auto;
+      padding: 20px 28px; display: flex; flex-direction: column; gap: 16px;
+    }
+    .chat-shell { max-width: 760px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .msg-user {
+      align-self: flex-end; max-width: 78%;
+      padding: 10px 14px; border-radius: 12px;
+      background: rgb(var(--content) / 0.08);
+      color: rgb(var(--content)); font-size: 13px; line-height: 1.55;
+    }
+    .msg-ai {
+      font-size: 13.5px; line-height: 1.65; color: rgb(var(--content));
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .msg-ai code {
+      font-family: var(--mono); font-size: 12px;
+      padding: 1px 5px; border-radius: 4px;
+      background: rgb(var(--surface-muted)); border: 1px solid rgb(var(--edge) / 0.55);
+    }
+    .design-spec-card {
+      margin-top: 8px; padding: 14px 16px; border-radius: 11px;
+      border: 1px solid rgb(var(--edge));
+      background: rgb(var(--surface-card));
+      box-shadow: var(--shadow-card);
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .design-spec-card h3 {
+      font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 6px;
+      color: rgb(var(--content));
+    }
+    .spec-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+    }
+    .spec-item {
+      padding: 9px 11px; border-radius: 8px;
+      border: 1px solid rgb(var(--edge) / 0.7);
+      background: rgb(var(--surface));
+      font-size: 11.5px; line-height: 1.5; color: rgb(var(--content-muted));
+    }
+    .spec-item strong { color: rgb(var(--content)); display: block; margin-bottom: 2px; font-size: 12px; }
+
+    .composer-mock {
+      margin: 0 28px 16px 28px; align-self: center; width: calc(100% - 56px); max-width: 760px;
+      border-radius: 14px; border: 1px solid rgb(var(--input-edge));
+      background: rgb(var(--surface-card)); padding: 10px 14px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .composer-mock-text { font-size: 12.5px; color: rgb(var(--content-subtle)); }
+    .composer-mock-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 11px; color: rgb(var(--content-subtle));
+    }
+    .send-pill {
+      padding: 4px 10px; border-radius: 7px;
+      background: rgb(var(--accent)); color: #fff; font-weight: 600; font-size: 11px;
+    }
+
+    /* 右侧预览栏 */
+    .right-pane { width: 250px; flex-shrink: 0; }
+    @media (max-width: 1100px) {
+      .right-pane { display: none; }
+      .titlebar-left-wing { width: 200px; }
+    }
+    @media (max-width: 920px) {
+      .tb-chip { display: none; }
+    }
+    .right-tabs {
+      height: 40px; display: flex; align-items: center; gap: 4px; padding: 0 10px;
+      border-bottom: 1px solid rgb(var(--edge));
+      font-size: 11.5px; font-weight: 500; color: rgb(var(--content-subtle));
+    }
+    .right-tab { padding: 4px 8px; border-radius: 6px; }
+    .right-tab.active { background: rgb(var(--surface-hover) / 0.7); color: rgb(var(--content)); font-weight: 600; }
+    .right-tree { padding: 10px; font-size: 11.5px; color: rgb(var(--content-muted)); display: flex; flex-direction: column; gap: 5px; }
+    .rt-item { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 5px; }
+    .rt-item.hl { background: rgb(var(--accent) / 0.1); color: rgb(var(--accent-strong)); font-weight: 600; }
+
+    /* Provider dots / badges */
+    .prov-claude { color: #d97706; }
+    .prov-codex { color: #10b981; }
+    .prov-pi { color: #8b5cf6; }
+
+    .toast {
+      position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%);
+      background: #0f172a; color: #f8fafc; padding: 7px 14px; border-radius: 8px;
+      font-size: 12px; font-weight: 500; box-shadow: 0 10px 28px rgba(0,0,0,0.3);
+      opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; z-index: 99;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(-4px); }
+  </style>
+</head>
+<body>
+
+  <!-- 顶部交互评审条 -->
+  <div class="review-bar">
+    <div class="review-left">
+      <span class="review-badge">DESIGN MOCKUP</span>
+      <span class="review-title">左侧会话栏统一整合设计稿（项目树能力 × 动态栏卡片风格）</span>
+      <span class="review-hint">可点击交互：点「未打开」条目立即打开并更新顶栏 / 点卡片右上角「✓ 关闭」退回未打开</span>
+    </div>
+    <div class="review-controls">
+      <div class="seg-dark" title="范围视图">
+        <button class="active" data-scope="all-grouped" onclick="setViewScope('all-grouped', this)">全部 · 分组</button>
+        <button data-scope="all-flat" onclick="setViewScope('all-flat', this)">全部 · 平铺</button>
+        <button data-scope="active-only" onclick="setViewScope('active-only', this)">仅当前项目</button>
+      </div>
+      <div class="seg-dark" title="主题切换">
+        <button class="active" id="btn-light" onclick="setTheme(false)">浅色</button>
+        <button id="btn-dark" onclick="setTheme(true)">深色</button>
+      </div>
+      <button class="review-btn" id="btn-bulk" onclick="toggleBulk()">批量管理</button>
+    </div>
+  </div>
+
+  <!-- 桌面端三栏主壳 -->
+  <div class="stage">
+    <div class="app-window">
+
+      <!-- 顶部工具栏：依然只显示当前打开的会话名称 -->
+      <header class="titlebar">
+        <div class="titlebar-left-wing">
+          <button class="logo-btn" title="折叠 / 展开左侧栏">
+            <span class="brand-mark">M</span>
+          </button>
+          <button class="project-chip" title="切换当前项目">
+            <span class="proj-avatar" id="tb-proj-avatar" style="background:#0284c7">M</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" id="tb-proj-name">my-claude-gui</span>
+            <svg class="ic ic-xs" style="opacity:0.6" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </div>
+
+        <span class="title-divider"></span>
+
+        <!-- 中央：只显示当前激活的会话名称胶囊 + 状态 -->
+        <div class="titlebar-center" id="titlebar-center"></div>
+
+        <!-- 右侧工具栏 -->
+        <div class="titlebar-right">
+          <button class="tb-icon-btn" title="全局搜索 (Ctrl+K)">
+            <svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          </button>
+          <span class="tb-chip" title="当前 Worktree / 分支">
+            <svg class="ic ic-xs" style="color:rgb(var(--accent))" viewBox="0 0 24 24"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>
+            <span class="mono" id="tb-branch">main</span>
+          </span>
+          <span class="tb-chip" title="Git 提交与变更">
+            <svg class="ic ic-xs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><line x1="3" y1="12" x2="9" y2="12"/><line x1="15" y1="12" x2="21" y2="12"/></svg>
+            <span>+14 / -3</span>
+          </span>
+          <button class="tb-icon-btn" title="切换编辑器位置">
+            <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+          </button>
+          <button class="tb-icon-btn active" title="隐藏右侧面板">
+            <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+          </button>
+          <div class="win-controls">
+            <button class="win-btn" title="最小化">─</button>
+            <button class="win-btn" title="最大化">□</button>
+            <button class="win-btn close" title="关闭">✕</button>
+          </div>
+        </div>
+      </header>
+
+      <!-- 三栏主体 -->
+      <div class="panes">
+
+        <!-- ══════════ 左侧统一会话栏 ══════════ -->
+        <aside class="pane left-pane">
+          <!-- 顶部 40px 统一头部：不再有「动态 / 项目」切换，保留一种风格 -->
+          <div class="left-header">
+            <div class="left-header-title">
+              <span>项目会话</span>
+              <span class="open-count-pill" title="当前工作区已打开会话数">
+                <span class="dot"></span>
+                <span id="open-total-badge">5 已打开</span>
+              </span>
+            </div>
+            <div class="left-header-actions">
+              <button class="icon-btn-sm" id="hdr-bulk-btn" onclick="toggleBulk()" title="批量管理会话">
+                <svg class="ic" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              </button>
+              <button class="icon-btn-sm" onclick="showToast('新建项目文件夹选择器')" title="添加项目">
+                <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- 项目树完整控制条：范围切换 + 分组/平铺切换 -->
+          <div class="left-toolbar">
+            <button class="scope-trigger" id="scope-label-btn" onclick="cycleScope()" title="点击切换项目范围">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+              <span id="scope-label-text">全部项目</span>
+              <svg class="ic ic-xs" style="opacity:0.6" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="toolbar-pills">
+              <button class="mini-pill-btn active" id="btn-group-toggle" onclick="toggleGrouping()" title="切换分组 / 平铺视图">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+                <span id="group-toggle-text">分组</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 快捷筛选与图例条：全部 vs 仅看已打开 -->
+          <div class="filter-strip">
+            <button class="filter-chip active" id="flt-all" onclick="setSessionFilter('all')">全部会话</button>
+            <button class="filter-chip" id="flt-open" onclick="setSessionFilter('open')">仅看已打开</button>
+            <span class="legend-hint" title="已打开为卡片，未打开为紧凑行">
+              <i class="legend-dot" style="background:rgb(var(--accent))"></i>已打开
+              <i class="legend-dot" style="background:rgb(var(--content-subtle) / 0.45)"></i>未打开
+            </span>
+          </div>
+
+          <!-- 主体项目树滚动区 -->
+          <div class="left-scroll" id="sidebar-scroll"></div>
+
+          <!-- 批量管理栏 or 底部 Dock -->
+          <div id="left-bottom-slot"></div>
+        </aside>
+
+        <!-- ══════════ 中间工作区 ══════════ -->
+        <main class="pane center-pane">
+          <div class="center-header">
+            <span>对话工作区 · 顶部工具栏已锁定「单会话名展示」，多会话切换与状态集中在左侧统一会话栏</span>
+            <span class="mono" id="center-session-id">session: s-1</span>
+          </div>
+          <div class="center-body">
+            <div class="chat-shell">
+              <div class="msg-user" id="center-prompt"></div>
+              <div class="msg-ai" id="center-reply"></div>
+
+              <!-- 设计稿说明矩阵 -->
+              <div class="design-spec-card">
+                <h3>
+                  <svg class="ic" style="color:rgb(var(--accent))" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+                  本方案核心整合点（可直接点击左侧栏验证交互）
+                </h3>
+                <div class="spec-grid">
+                  <div class="spec-item">
+                    <strong>1. 单一风格，去掉「动态 / 项目」切换</strong>
+                    取消左栏顶部二分段 Tab，合并为一个统一的「项目会话」视图：既有项目树的全部管理结构，又采用动态栏的卡片质感。
+                  </div>
+                  <div class="spec-item">
+                    <strong>2. 完整保留项目树全部能力</strong>
+                    支持「全部 / 仅当前项目」范围、分组/平铺视图、分组色标、置顶项目/会话、Worktree 目录折叠节点、批量管理模式、分页加载更多与底部工具 Dock。
+                  </div>
+                  <div class="spec-item">
+                    <strong>3. 清晰区分「已打开」vs「未打开」</strong>
+                    同一项目（或 Worktree）内：<b>已打开会话</b>置于上方，采用 2 行富卡片 + 左侧蓝条 + 实时状态（运行中/等待输入/后台/已打开）+ 右上角「✓ 关闭」；<b>未打开会话</b>位于虚线分隔的「未打开 · 历史」抽屉，采用紧凑单行，点击即打开升级。
+                  </div>
+                  <div class="spec-item">
+                    <strong>4. 顶部工具栏仅显示当前打开会话名</strong>
+                    保留 <code>StreamActiveSessionBar</code>：左侧项目切换胶囊 + 中央当前激活会话名胶囊与运行态提示，不堆叠多标签 Tab 条，界面更清爽。
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="composer-mock">
+            <div class="composer-mock-text">输入消息或键入 / 调用命令…</div>
+            <div class="composer-mock-bar">
+              <span>Claude 4.6 Sonnet · 中等思考 · 默认权限</span>
+              <span class="send-pill">发送 ↵</span>
+            </div>
+          </div>
+        </main>
+
+        <!-- ══════════ 右侧面板（简略） ══════════ -->
+        <aside class="pane right-pane">
+          <div class="right-tabs">
+            <span class="right-tab active">文件</span>
+            <span class="right-tab">Git</span>
+            <span class="right-tab">终端</span>
+            <span class="right-tab">定时</span>
+          </div>
+          <div class="right-tree">
+            <div class="rt-item">▾ src/renderer/components/layout</div>
+            <div class="rt-item hl" style="padding-left:20px">LeftBar.tsx</div>
+            <div class="rt-item" style="padding-left:20px">SidebarShared.tsx</div>
+            <div class="rt-item" style="padding-left:20px">Titlebar.tsx</div>
+            <div class="rt-item" style="padding-left:20px;opacity:.6">StreamSidebar.tsx (整合后退役)</div>
+          </div>
+        </aside>
+
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ── 模拟数据：项目 + 分组 + Worktree + 已打开/未打开会话 ──
+    const state = {
+      dark: false,
+      scope: "all-grouped", // "all-grouped" | "all-flat" | "active-only"
+      filter: "all",        // "all" | "open"
+      bulkMode: false,
+      bulkSelected: new Set(),
+      activeSessionId: "s-1",
+      focusedProjectId: "p-1",
+      pinnedCollapsed: false,
+      collapsedGroups: {},
+      collapsedProjects: { "p-4": true },
+      collapsedWorktrees: { "wt-2": true },
+      closedDrawerOpen: { "p-1": true, "p-2": false, "p-3": true },
+      projects: [
+        { id: "p-1", name: "my-claude-gui", color: "#0284c7", group: "核心工作区", groupColor: "#0284c7", branch: "main", pinned: false },
+        { id: "p-2", name: "agent-sdk-bridge", color: "#7c3aed", group: "核心工作区", groupColor: "#0284c7", branch: "feat/stdio", pinned: false },
+        { id: "p-3", name: "docs-portal", color: "#059669", group: null, groupColor: null, branch: "main", pinned: false },
+        { id: "p-4", name: "legacy-cli-tools", color: "#d97706", group: null, groupColor: null, branch: "master", pinned: false },
+      ],
+      worktrees: [
+        { id: "wt-1", projectId: "p-1", name: "feat/sidebar-unify", branch: "mcode/sidebar-unify", unmerged: true },
+        { id: "wt-2", projectId: "p-2", name: "fix/reconnect-loop", branch: "mcode/reconnect", unmerged: false },
+      ],
+      sessions: [
+        // p-1 已打开 (本地)
+        {
+          id: "s-1", projectId: "p-1", worktreeId: null, open: true, pinned: false,
+          provider: "claude", kind: "chat", title: "左侧会话栏与项目树整合设计",
+          status: "working", dur: "01:24", branch: "main", updated: "刚刚",
+          prompt: "把动态栏的卡片显示效果整合到项目树里，项目树要区分已打开与未打开，顶部工具栏保持只显示当前会话名称。",
+          reply: "已整理统一布局方案：左侧保留单一「项目会话」树视图，已打开会话渲染为动态栏同款富卡片（支持状态计时与快速关闭退回），未打开会话收纳于「未打开 · 历史」紧凑区。"
+        },
+        {
+          id: "s-2", projectId: "p-1", worktreeId: null, open: true, pinned: false,
+          provider: "codex", kind: "chat", title: "修复 Markdown 行内代码误高亮问题",
+          status: "input", dur: "", branch: "main", updated: "3分钟前",
+          prompt: "检查模型回复中非超链接却被高亮的词条（如 settingService.user.roleType、KA/KB/KC/KD）。",
+          reply: "已等待您确认：是否需要把 `/api/v1/users` 路由也加入忽略规则并运行回归冒烟测试？"
+        },
+        // p-1 已打开 (Worktree 内)
+        {
+          id: "s-3", projectId: "p-1", worktreeId: "wt-1", open: true, pinned: false,
+          provider: "claude", kind: "chat", title: "抽离 SidebarRowCard 共享卡片组件",
+          status: "done", dur: "", branch: "mcode/sidebar-unify", updated: "12分钟前",
+          prompt: "在独立 Worktree 中验证 LeftBar 与 StreamCard 合并后的组件复用边界。",
+          reply: "已完成重构并跑通 `tsc --noEmit`，所有右键菜单与快捷键保持一致。"
+        },
+        // p-1 未打开 (Worktree 内)
+        {
+          id: "s-4", projectId: "p-1", worktreeId: "wt-1", open: false, pinned: false,
+          provider: "claude", kind: "chat", title: "Worktree 样式 Token 对齐检查",
+          status: "idle", dur: "", branch: "mcode/sidebar-unify", updated: "2小时前",
+          prompt: "核对浅色/深色模式下 Worktree 折叠组的虚线框对比度。",
+          reply: "对比度已调整至符合 WCAG AA 标准。"
+        },
+        // p-1 未打开 (本地历史)
+        {
+          id: "s-5", projectId: "p-1", worktreeId: null, open: false, pinned: false,
+          provider: "pi", kind: "terminal", title: "pnpm dev 启动端口占用排查",
+          status: "idle", dur: "", branch: "main", updated: "昨天",
+          prompt: "检查 5173 端口残留进程。",
+          reply: "已释放 TIME_WAIT 端口并恢复 HMR。"
+        },
+        {
+          id: "s-6", projectId: "p-1", worktreeId: null, open: false, pinned: false,
+          provider: "claude", kind: "chat", title: "Electron 37 升级后 better-sqlite3 验证",
+          status: "idle", dur: "", branch: "main", updated: "3天前",
+          prompt: "验证 Electron 37.10.3 的原生模块 ABI 兼容。",
+          reply: "预构建拉取正常，SQLite 读写测试通过。"
+        },
+        // p-2 已打开
+        {
+          id: "s-7", projectId: "p-2", worktreeId: null, open: true, pinned: false,
+          provider: "claude", kind: "chat", title: "长连接心跳超时重连机制",
+          status: "bg", dur: "", branch: "feat/stdio", updated: "6分钟前",
+          prompt: "后台启动 mock server 验证断开重连退避策略。",
+          reply: "后台测试进程仍在监听中（第 3 轮压测），主对话已空闲。"
+        },
+        {
+          id: "s-8", projectId: "p-2", worktreeId: "wt-2", open: false, pinned: false,
+          provider: "codex", kind: "chat", title: "stdio 协议错误帧兜底处理",
+          status: "idle", dur: "", branch: "mcode/reconnect", updated: "昨天",
+          prompt: "补充未知控制帧返回 unsupported_request 的单测。",
+          reply: "已补充 12 条协议边界断言。"
+        },
+        // p-3 仅1个已打开 + 2个未打开
+        {
+          id: "s-9", projectId: "p-3", worktreeId: null, open: true, pinned: true,
+          provider: "claude", kind: "chat", title: "更新双语 i18n 导航文案",
+          status: "open", dur: "", branch: "main", updated: "25分钟前",
+          prompt: "同步 zh/en 词典里左侧栏重构相关的键值。",
+          reply: "词典结构已对齐，typecheck 无缺键。"
+        },
+        {
+          id: "s-10", projectId: "p-3", worktreeId: null, open: false, pinned: false,
+          provider: "claude", kind: "chat", title: "VitePress 文档搜索索引优化",
+          status: "idle", dur: "", branch: "main", updated: "4天前",
+          prompt: "配置中文分词索引。",
+          reply: "已启用本地全文索引。"
+        },
+        // p-4 全是未打开（休眠项目）
+        {
+          id: "s-11", projectId: "p-4", worktreeId: null, open: false, pinned: false,
+          provider: "pi", kind: "chat", title: "旧版脚手架迁移说明归档",
+          status: "idle", dur: "", branch: "master", updated: "2周前",
+          prompt: "整理迁移文档。",
+          reply: "已保存至归档说明。"
+        },
+        {
+          id: "s-12", projectId: "p-4", worktreeId: null, open: false, pinned: false,
+          provider: "claude", kind: "chat", title: "清理废弃的 npm 垫片逻辑",
+          status: "idle", dur: "", branch: "master", updated: "1个月前",
+          prompt: "移除旧版路径探测回退。",
+          reply: "已完成清理。"
+        }
+      ]
+    };
+
+    function providerSvg(p) {
+      if (p === "claude") return `<svg class="ic ic-xs prov-claude" viewBox="0 0 24 24"><path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/></svg>`;
+      if (p === "codex") return `<svg class="ic ic-xs prov-codex" viewBox="0 0 24 24"><polygon points="12 2 20 7 20 17 12 22 4 17 4 7"/><circle cx="12" cy="12" r="2.5"/></svg>`;
+      return `<svg class="ic ic-xs prov-pi" viewBox="0 0 24 24"><path d="M4 7h16M9 7v11M15 7v8a3 3 0 0 0 3 3"/></svg>`;
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => el.classList.remove("show"), 2000);
+    }
+
+    function setTheme(dark) {
+      state.dark = dark;
+      document.documentElement.classList.toggle("dark", dark);
+      document.getElementById("btn-light").classList.toggle("active", !dark);
+      document.getElementById("btn-dark").classList.toggle("active", dark);
+      render();
+    }
+
+    function setViewScope(scope, btn) {
+      state.scope = scope;
+      document.querySelectorAll("[data-scope]").forEach(b => b.classList.toggle("active", b === btn));
+      render();
+    }
+
+    function cycleScope() {
+      const order = ["all-grouped", "all-flat", "active-only"];
+      const next = order[(order.indexOf(state.scope) + 1) % order.length];
+      state.scope = next;
+      document.querySelectorAll("[data-scope]").forEach(b => b.classList.toggle("active", b.dataset.scope === next));
+      render();
+    }
+
+    function toggleGrouping() {
+      if (state.scope === "active-only") {
+        state.scope = "all-grouped";
+      } else {
+        state.scope = state.scope === "all-grouped" ? "all-flat" : "all-grouped";
+      }
+      document.querySelectorAll("[data-scope]").forEach(b => b.classList.toggle("active", b.dataset.scope === state.scope));
+      render();
+    }
+
+    function setSessionFilter(f) {
+      state.filter = f;
+      document.getElementById("flt-all").classList.toggle("active", f === "all");
+      document.getElementById("flt-open").classList.toggle("active", f === "open");
+      render();
+    }
+
+    function toggleBulk() {
+      state.bulkMode = !state.bulkMode;
+      if (!state.bulkMode) state.bulkSelected.clear();
+      document.getElementById("btn-bulk").classList.toggle("active", state.bulkMode);
+      document.getElementById("hdr-bulk-btn").classList.toggle("active", state.bulkMode);
+      render();
+    }
+
+    function openSession(id) {
+      const s = state.sessions.find(x => x.id === id);
+      if (!s) return;
+      if (state.bulkMode) {
+        if (s.status === "working") return showToast("运行中的会话暂不可批量删除");
+        if (state.bulkSelected.has(id)) state.bulkSelected.delete(id);
+        else state.bulkSelected.add(id);
+        render();
+        return;
+      }
+      const wasClosed = !s.open;
+      s.open = true;
+      if (s.status === "idle") s.status = "open";
+      s.updated = "刚刚";
+      state.activeSessionId = id;
+      state.focusedProjectId = s.projectId;
+      state.collapsedProjects[s.projectId] = false;
+      if (s.worktreeId) state.collapsedWorktrees[s.worktreeId] = false;
+      render();
+      if (wasClosed) showToast(`已打开会话「${s.title}」，并已同步更新顶部会话名称`);
+    }
+
+    function closeOpenSession(e, id) {
+      e.stopPropagation();
+      const s = state.sessions.find(x => x.id === id);
+      if (!s) return;
+      s.open = false;
+      if (s.status === "open" || s.status === "done") s.status = "idle";
+      // 展开所属项目的“未打开”抽屉以便用户直观看到它退回到历史区
+      state.closedDrawerOpen[s.projectId] = true;
+      if (state.activeSessionId === id) {
+        const nextOpen = state.sessions.find(x => x.open);
+        state.activeSessionId = nextOpen ? nextOpen.id : null;
+        if (nextOpen) state.focusedProjectId = nextOpen.projectId;
+      }
+      render();
+      showToast(`已收起「${s.title}」回未打开列表（未删除/未归档）`);
+    }
+
+    function togglePin(e, id) {
+      e.stopPropagation();
+      const s = state.sessions.find(x => x.id === id);
+      if (!s) return;
+      s.pinned = !s.pinned;
+      render();
+    }
+
+    function toggleProject(pid) {
+      state.collapsedProjects[pid] = !state.collapsedProjects[pid];
+      render();
+    }
+
+    function toggleWorktree(wid) {
+      state.collapsedWorktrees[wid] = !state.collapsedWorktrees[wid];
+      render();
+    }
+
+    function toggleClosedDrawer(pid) {
+      state.closedDrawerOpen[pid] = !state.closedDrawerOpen[pid];
+      render();
+    }
+
+    function toggleGroup(g) {
+      state.collapsedGroups[g] = !state.collapsedGroups[g];
+      render();
+    }
+
+    function renderStatusLabel(s) {
+      if (s.status === "working") {
+        return `<span class="st-working"><svg class="ic ic-xs spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>运行中 ${s.dur}</span>`;
+      }
+      if (s.status === "input") {
+        return `<span class="st-input"><span style="width:6px;height:6px;border-radius:99px;background:rgb(var(--warning))"></span>等待输入</span>`;
+      }
+      if (s.status === "bg") {
+        return `<span class="st-bg"><span style="width:6px;height:6px;border-radius:99px;background:rgb(var(--warning))"></span>后台运行</span>`;
+      }
+      if (s.status === "done") {
+        return `<span class="st-done"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>已完成</span>`;
+      }
+      return `<span class="st-open-idle"><span class="open-badge">已打开</span>${s.updated}</span>`;
+    }
+
+    function renderOpenCard(s, inWorktree = false, showProjectTag = false) {
+      const isActive = s.id === state.activeSessionId;
+      const isWorking = s.status === "working";
+      const wt = s.worktreeId ? state.worktrees.find(w => w.id === s.worktreeId) : null;
+      const proj = state.projects.find(p => p.id === s.projectId);
+      const checked = state.bulkSelected.has(s.id);
+
+      const projBadge = showProjectTag && proj
+        ? `<span style="display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:96px"><span class="proj-avatar sm" style="background:${proj.color};width:12px;height:12px;font-size:8px;border-radius:3px">${proj.name[0].toUpperCase()}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:rgb(var(--content-subtle))">${proj.name}</span></span>`
+        : "";
+
+      const branchHtml = !inWorktree
+        ? (wt
+          ? `<span class="branch-pill"><svg class="ic ic-xs" style="color:rgb(var(--accent))" viewBox="0 0 24 24"><circle cx="12" cy="18" r="2.5"/><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M18 8.5v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1v-2"/><path d="M12 11.5v4"/></svg><span>${wt.branch}</span></span>${wt.unmerged ? `<span class="unmerged-tag"><i></i>未合并</span>` : ""}`
+          : `<span class="branch-pill"><svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg><span>${s.branch}</span></span>`)
+        : `<span class="branch-pill"><span>${s.kind === "terminal" ? "终端会话" : "Worktree 会话"}</span></span>`;
+
+      return `
+        <div class="stream-card ${isActive ? "active" : "open-inactive"} ${isWorking ? "working" : ""} ${isWorking && !isActive ? "recede" : ""}"
+             onclick="openSession('${s.id}')">
+          <div class="card-row-1">
+            ${state.bulkMode ? `<span class="bulk-check ${checked ? "checked" : ""}" style="${isWorking ? "opacity:.4" : ""}">${checked ? `<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>` : ""}</span>` : ""}
+            ${s.kind === "terminal" ? `<svg class="ic ic-xs" style="color:rgb(var(--accent))" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>` : ""}
+            <span class="card-title">${s.title}</span>
+            ${!state.bulkMode ? `
+              <button class="close-open-btn" onclick="closeOpenSession(event, '${s.id}')" title="关闭会话（移回未打开列表）">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>关闭
+              </button>
+            ` : ""}
+          </div>
+          <div class="card-row-2">
+            ${providerSvg(s.provider)}
+            ${s.pinned ? `<svg class="ic ic-xs" style="color:rgb(var(--accent))" viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>` : ""}
+            ${showProjectTag ? projBadge : branchHtml}
+            <span class="status-slot">
+              <span class="status-slot-label">${renderStatusLabel(s)}</span>
+              ${!state.bulkMode && !isWorking ? `
+                <span class="card-hover-actions" onclick="event.stopPropagation()">
+                  <button class="tiny-act" onclick="togglePin(event, '${s.id}')" title="${s.pinned ? "取消置顶" : "置顶"}">
+                    <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+                  </button>
+                  <button class="tiny-act" onclick="showToast('已归档会话')" title="归档">
+                    <svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>
+                  </button>
+                  <button class="tiny-act danger" onclick="showToast('内联删除确认')" title="删除">
+                    <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
+                  </button>
+                </span>
+              ` : ""}
+            </span>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderClosedRow(s) {
+      const checked = state.bulkSelected.has(s.id);
+      return `
+        <div class="history-row" onclick="openSession('${s.id}')" title="点击打开会话：${s.title}">
+          ${state.bulkMode ? `<span class="bulk-check ${checked ? "checked" : ""}">${checked ? `<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>` : ""}</span>` : ""}
+          ${providerSvg(s.provider)}
+          ${s.kind === "terminal" ? `<svg class="ic ic-xs" style="color:rgb(var(--content-subtle))" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>` : ""}
+          <span class="h-title">${s.title}</span>
+          <span class="h-time">${s.updated}</span>
+          ${!state.bulkMode ? `
+            <span class="h-actions" onclick="event.stopPropagation()">
+              <span class="open-hint-tag" onclick="openSession('${s.id}')">打开</span>
+              <button class="tiny-act" onclick="togglePin(event, '${s.id}')" title="置顶">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+              </button>
+              <button class="tiny-act danger" onclick="showToast('内联删除确认')" title="删除">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
+              </button>
+            </span>
+          ` : ""}
+        </div>
+      `;
+    }
+
+    function renderProjectCard(p) {
+      const allProjSessions = state.sessions.filter(s => s.projectId === p.id);
+      const localOpen = allProjSessions.filter(s => !s.worktreeId && s.open && (state.scope === "active-only" || !s.pinned));
+      const localClosed = allProjSessions.filter(s => !s.worktreeId && !s.open);
+      const wts = state.worktrees.filter(w => w.projectId === p.id);
+      const totalOpenCount = allProjSessions.filter(s => s.open).length;
+      const totalClosedCount = allProjSessions.filter(s => !s.open).length;
+
+      if (state.filter === "open" && totalOpenCount === 0) return "";
+
+      const isDormant = totalOpenCount === 0;
+      const collapsed = !!state.collapsedProjects[p.id];
+      const closedOpen = !!state.closedDrawerOpen[p.id] || (isDormant && !collapsed);
+
+      // 折叠态注意力小圆点
+      let attentionDot = "";
+      if (collapsed && totalOpenCount > 0) {
+        const hasInput = allProjSessions.some(s => s.open && s.status === "input");
+        const hasWork = allProjSessions.some(s => s.open && s.status === "working");
+        const dotColor = hasInput ? "rgb(var(--warning))" : hasWork ? "rgb(var(--accent))" : "rgb(var(--success))";
+        attentionDot = `<span class="${hasWork ? "live-dot" : ""}" style="width:6px;height:6px;border-radius:99px;background:${dotColor};flex-shrink:0" title="有已打开会话"></span>`;
+      }
+
+      let bodyHtml = "";
+      if (!collapsed) {
+        // 本地已打开卡片
+        if (localOpen.length > 0) {
+          bodyHtml += `
+            <div class="open-list">
+              ${localOpen.map(s => renderOpenCard(s, false)).join("")}
+            </div>
+          `;
+        }
+
+        // Worktree 折叠目录节点（项目树核心功能）
+        for (const wt of wts) {
+          const wtSessions = allProjSessions.filter(s => s.worktreeId === wt.id);
+          const wtOpen = wtSessions.filter(s => s.open);
+          const wtClosed = wtSessions.filter(s => !s.open);
+          if (state.filter === "open" && wtOpen.length === 0) continue;
+          const wtCollapsed = !!state.collapsedWorktrees[wt.id];
+
+          bodyHtml += `
+            <div class="wt-node">
+              <div class="wt-header" onclick="toggleWorktree('${wt.id}')">
+                <svg class="ic ic-xs chev ${!wtCollapsed ? "open" : ""}" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+                <svg class="ic ic-xs" style="color:rgb(var(--accent))" viewBox="0 0 24 24"><circle cx="12" cy="18" r="2.5"/><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M18 8.5v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1v-2"/><path d="M12 11.5v4"/></svg>
+                <span class="wt-name">${wt.name}</span>
+                ${wt.unmerged ? `<span class="unmerged-tag"><i></i>未合并</span>` : ""}
+                ${wtOpen.length > 0 ? `<span class="wt-open-pill">${wtOpen.length} 已打开</span>` : ""}
+                <span class="wt-count">${wtSessions.length}</span>
+              </div>
+              ${!wtCollapsed ? `
+                <div class="wt-body">
+                  ${wtOpen.map(s => renderOpenCard(s, true)).join("")}
+                  ${state.filter === "all" && wtClosed.length > 0 ? `
+                    <div style="padding-top:${wtOpen.length ? "3px" : "0"};${wtOpen.length ? "border-top:1px dashed rgb(var(--edge)/0.55);margin-top:2px" : ""}">
+                      ${wtClosed.map(s => renderClosedRow(s)).join("")}
+                    </div>
+                  ` : ""}
+                </div>
+              ` : ""}
+            </div>
+          `;
+        }
+
+        // 本地未打开历史区
+        if (state.filter === "all" && localClosed.length > 0) {
+          bodyHtml += `
+            <button class="closed-drawer-toggle" onclick="toggleClosedDrawer('${p.id}')">
+              <svg class="ic ic-xs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+              <span>未打开 · 历史 (${localClosed.length})</span>
+              <span class="right-tip">
+                ${closedOpen ? "收起" : "展开"}
+                <svg class="ic ic-xs" style="transform:${closedOpen ? "rotate(180deg)" : ""}" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+              </span>
+            </button>
+            ${closedOpen ? `
+              <div class="closed-list">
+                ${localClosed.map(s => renderClosedRow(s)).join("")}
+                ${p.id === "p-1" ? `<button class="load-more-btn" onclick="showToast('加载更多本地历史会话…')">加载更多（还有 8 条）</button>` : ""}
+              </div>
+            ` : ""}
+          `;
+        }
+      }
+
+      return `
+        <section class="project-card ${isDormant ? "dormant" : ""} ${collapsed ? "collapsed" : "expanded"}">
+          <div class="project-header" onclick="toggleProject('${p.id}')">
+            <svg class="ic ic-xs chev ${!collapsed ? "open" : ""}" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+            <span class="proj-avatar sm" style="background:${p.color}">${p.name[0].toUpperCase()}</span>
+            <span class="project-name">${p.name}</span>
+            ${attentionDot}
+            ${totalOpenCount > 0 ? `<span class="proj-open-badge">${totalOpenCount} 已打开</span>` : `<span class="proj-closed-badge">${totalClosedCount} 未打开</span>`}
+            <span class="proj-hover-actions" onclick="event.stopPropagation()">
+              <button class="tiny-act accent" onclick="showToast('在 ${p.name} 中新建会话')" title="新建会话 / 终端会话">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <button class="tiny-act" onclick="showToast('项目右键菜单：重命名 / 分组 / 颜色')" title="项目管理">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+              </button>
+            </span>
+          </div>
+          ${!collapsed ? `<div class="project-body">${bodyHtml}</div>` : ""}
+        </section>
+      `;
+    }
+
+    function render() {
+      // 1. 统计全局已打开会话数
+      const openCount = state.sessions.filter(s => s.open).length;
+      document.getElementById("open-total-badge").textContent = `${openCount} 已打开`;
+
+      // 2. 更新工具条状态
+      const scopeLabel = document.getElementById("scope-label-text");
+      const groupBtn = document.getElementById("btn-group-toggle");
+      const groupText = document.getElementById("group-toggle-text");
+      if (state.scope === "active-only") {
+        const fp = state.projects.find(p => p.id === state.focusedProjectId) || state.projects[0];
+        scopeLabel.textContent = fp.name;
+        groupBtn.style.display = "none";
+      } else {
+        scopeLabel.textContent = "全部项目";
+        groupBtn.style.display = "inline-flex";
+        groupText.textContent = state.scope === "all-grouped" ? "分组" : "平铺";
+      }
+
+      // 3. 渲染左侧树内容
+      let html = "";
+      const pinnedOpen = state.sessions.filter(s => s.pinned && s.open);
+      if (pinnedOpen.length > 0 && state.scope !== "active-only") {
+        html += `
+          <div>
+            <div class="section-cap" onclick="state.pinnedCollapsed=!state.pinnedCollapsed;render()">
+              <svg class="ic ic-xs chev ${!state.pinnedCollapsed ? "open" : ""}" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+              <svg class="ic ic-xs" style="color:rgb(var(--accent))" viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+              <span>置顶会话</span>
+              <span class="count">${pinnedOpen.length}</span>
+            </div>
+            ${!state.pinnedCollapsed ? `<div style="margin-top:4px;display:flex;flex-direction:column;gap:3px">${pinnedOpen.map(s => renderOpenCard(s, false, true)).join("")}</div>` : ""}
+          </div>
+        `;
+      }
+
+      const visibleProjects = state.scope === "active-only"
+        ? state.projects.filter(p => p.id === state.focusedProjectId)
+        : state.projects;
+
+      if (state.scope === "all-grouped") {
+        const grouped = new Map();
+        const ungrouped = [];
+        for (const p of visibleProjects) {
+          if (p.group) {
+            if (!grouped.has(p.group)) grouped.set(p.group, []);
+            grouped.get(p.group).push(p);
+          } else {
+            ungrouped.push(p);
+          }
+        }
+        for (const [gName, projs] of grouped.entries()) {
+          const gCol = projs[0]?.groupColor || "#0284c7";
+          const gCollapsed = !!state.collapsedGroups[gName];
+          html += `
+            <div style="display:flex;flex-direction:column;gap:6px">
+              <div class="group-header" onclick="toggleGroup('${gName}')">
+                <svg class="ic ic-xs chev ${!gCollapsed ? "open" : ""}" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+                <span class="group-dot" style="background:${gCol}"></span>
+                <span>${gName}</span>
+                <span class="group-line"></span>
+                <span style="font-size:10px;opacity:.7">${projs.length}</span>
+              </div>
+              ${!gCollapsed ? projs.map(renderProjectCard).join("") : ""}
+            </div>
+          `;
+        }
+        if (ungrouped.length > 0) {
+          html += `
+            <div style="display:flex;flex-direction:column;gap:6px">
+              <div class="group-header" style="cursor:default">
+                <span>未分组</span>
+                <span class="group-line"></span>
+              </div>
+              ${ungrouped.map(renderProjectCard).join("")}
+            </div>
+          `;
+        }
+      } else {
+        html += visibleProjects.map(renderProjectCard).join("");
+      }
+
+      document.getElementById("sidebar-scroll").innerHTML = html;
+
+      // 4. 底部槽位（常规 Dock vs 批量模式栏）
+      const bottomSlot = document.getElementById("left-bottom-slot");
+      if (state.bulkMode) {
+        bottomSlot.innerHTML = `
+          <div class="bulk-bar">
+            <span>已选 ${state.bulkSelected.size} 项</span>
+            <button class="bulk-btn" onclick="state.sessions.filter(s=>s.status!=='working').forEach(s=>state.bulkSelected.add(s.id));render()">全选</button>
+            <button class="bulk-btn" onclick="toggleBulk()">退出</button>
+            <button class="bulk-btn danger" onclick="showToast('确认删除所选会话');toggleBulk()">删除</button>
+          </div>
+        `;
+      } else {
+        bottomSlot.innerHTML = `
+          <div class="left-footer">
+            <button class="footer-settings-btn" onclick="showToast('打开设置面板')">
+              <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span>设置</span>
+            </button>
+            <button class="icon-btn-sm" onclick="showToast('已归档列表 (3)')" title="已归档会话">
+              <svg class="ic" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>
+            </button>
+            <button class="icon-btn-sm" onclick="showToast('已定位到当前激活会话')" title="定位当前会话">
+              <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M3 12h3m12 0h3M12 3v3m0 12v3"/></svg>
+            </button>
+            <button class="icon-btn-sm" onclick="setTheme(!state.dark)" title="切换浅色 / 深色主题">
+              ${state.dark
+                ? `<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`
+                : `<svg class="ic" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`
+              }
+            </button>
+            <button class="icon-btn-sm" onclick="showToast('连接手机端扫码配对')" title="连接手机">
+              <svg class="ic" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+            </button>
+          </div>
+        `;
+      }
+
+      // 5. 同步顶部工具栏（只显示当前打开的会话名称）& 中央对话内容
+      const active = state.sessions.find(s => s.id === state.activeSessionId);
+      const activeProj = active ? state.projects.find(p => p.id === active.projectId) : state.projects[0];
+      document.getElementById("tb-proj-avatar").style.background = activeProj.color;
+      document.getElementById("tb-proj-avatar").textContent = activeProj.name[0].toUpperCase();
+      document.getElementById("tb-proj-name").textContent = activeProj.name;
+      document.getElementById("tb-branch").textContent = active ? active.branch : activeProj.branch;
+
+      const tbCenter = document.getElementById("titlebar-center");
+      if (!active) {
+        tbCenter.innerHTML = `<span style="font-size:12px;color:rgb(var(--content-subtle))">未选择已打开会话</span>`;
+        document.getElementById("center-session-id").textContent = "session: none";
+        document.getElementById("center-prompt").textContent = "从左侧「未打开 · 历史」点击任意会话即可打开并聚焦到此处。";
+        document.getElementById("center-reply").textContent = "当前没有激活的已打开会话。";
+      } else {
+        let statusTag = "";
+        if (active.status === "working") {
+          statusTag = `<span class="active-status-tag working"><svg class="ic ic-xs spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>运行中 ${active.dur}</span>`;
+        } else if (active.status === "input") {
+          statusTag = `<span class="active-status-tag input"><span style="width:6px;height:6px;border-radius:99px;background:rgb(var(--warning))"></span>等待输入</span>`;
+        } else if (active.status === "bg") {
+          statusTag = `<span class="active-status-tag bg"><span style="width:6px;height:6px;border-radius:99px;background:rgb(var(--warning))"></span>后台运行</span>`;
+        }
+        tbCenter.innerHTML = `
+          <div class="active-session-pill" title="${active.title}">
+            ${providerSvg(active.provider)}
+            <span class="title-text">${active.title}</span>
+          </div>
+          ${statusTag}
+        `;
+        document.getElementById("center-session-id").textContent = `session: ${active.id} · ${activeProj.name}`;
+        document.getElementById("center-prompt").textContent = active.prompt;
+        document.getElementById("center-reply").textContent = active.reply;
+      }
+    }
+
+    render();
+  </script>
+</body>
+</html>

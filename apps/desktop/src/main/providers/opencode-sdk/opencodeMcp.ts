@@ -15,6 +15,8 @@
  *              negotiates streamable-http/SSE itself)
  */
 import type { McpServerConfig } from "@contracts/ipc";
+import { toOpenCodeMcpEntry, type OpenCodeMcpEntry } from "./opencodeMcpMapping.js";
+export { toOpenCodeMcpEntry } from "./opencodeMcpMapping.js";
 import {
   getMcpManagement,
   mcpServersOf,
@@ -26,47 +28,8 @@ import { samePath } from "@main/lib/pathGuard.js";
 import { log } from "@main/lib/logger.js";
 import { DESKTOP_MCP_SERVER } from "@main/desktop/desktopMcpNames.js";
 import { prepareDesktopMcpForProvider } from "@main/desktop/desktopService.js";
-
-/** opencode's config block for one MCP server. */
-export interface OpenCodeMcpEntry {
-  type: "local" | "remote";
-  command?: string[];
-  environment?: Record<string, string>;
-  url?: string;
-  headers?: Record<string, string>;
-}
-
-/** Map one Mcode config object to opencode's shape; entry=null + error when
- *  unusable. Pure — smoke-tested. */
-export function toOpenCodeMcpEntry(
-  config: McpServerConfig,
-): { entry: OpenCodeMcpEntry | null; error?: string } {
-  if (config.type === "http" || config.type === "sse") {
-    return {
-      entry: {
-        type: "remote",
-        url: config.url,
-        ...(config.headers && Object.keys(config.headers).length > 0
-          ? { headers: config.headers }
-          : {}),
-      },
-    };
-  }
-  // stdio (or absent type — the SDK's default).
-  const command = (config as { command?: string }).command;
-  if (!command) {
-    return { entry: null, error: "missing command" };
-  }
-  const args = (config as { args?: string[] }).args ?? [];
-  const env = (config as { env?: Record<string, string> }).env;
-  return {
-    entry: {
-      type: "local",
-      command: [command, ...args],
-      ...(env && Object.keys(env).length > 0 ? { environment: env } : {}),
-    },
-  };
-}
+import { BROWSER_MCP_SERVER } from "@main/providers/browserMcpNames.js";
+import { collectOpenCodeBrowserMcp } from "@main/providers/opencode-sdk/opencodeBrowserMcp.js";
 
 /**
  * Collect Mcode's MCP servers as an opencode `mcp` config block. Never
@@ -119,6 +82,19 @@ export async function collectOpenCodeMcpConfig(cwd: string): Promise<Record<stri
     }
   } catch (err) {
     log.warn(`opencode mcp: mcode-desktop 初始化失败:${(err as Error).message}`);
+  }
+
+  // Mcode's built-in browser tools (mcp__browser__*) — the same tools Claude /
+  // Pi / Codex expose. Provider-scoped loopback MCP; disabled by the MCP
+  // settings' browser switch. Its handlers are re-bound to the running turn
+  // in OpencodeProvider.startTurn.
+  try {
+    const browserMcp = await collectOpenCodeBrowserMcp(cwd);
+    if (browserMcp) {
+      out.set(BROWSER_MCP_SERVER, browserMcp);
+    }
+  } catch (err) {
+    log.warn(`opencode mcp: 内置浏览器 MCP 初始化失败:${(err as Error).message}`);
   }
 
   return Object.fromEntries(out);

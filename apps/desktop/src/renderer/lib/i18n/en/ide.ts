@@ -581,4 +581,11 @@ export const en = {
   "ide.mdWysiwyg.imageSaveFailed": "Failed to save image",
   "ide.mdWysiwyg.imageSaveOutsideProject": "Local image saving is only supported for files inside a project",
   "ide.mdWysiwyg.codeLangPlaceholder": "Language",
+  "ide.mdWysiwyg.search": "Find",
+  "ide.mdWysiwyg.searchHint": "Find in document (Ctrl+F)",
+  "ide.mdWysiwyg.searchPlaceholder": "Find in document…",
+  "ide.mdWysiwyg.searchNoMatches": "No matches",
+  "ide.mdWysiwyg.searchPrev": "Previous match (Shift+Enter)",
+  "ide.mdWysiwyg.searchNext": "Next match (Enter)",
+  "ide.mdWysiwyg.searchMatchCase": "Match case",
 } as const;

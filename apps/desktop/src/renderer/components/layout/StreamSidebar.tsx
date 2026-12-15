@@ -45,7 +45,6 @@ import {
   IconGitFork,
   IconLoader2,
   IconMoon,
-  IconPin,
   IconPinnedFilled,
   IconPlus,
   IconClock,
@@ -59,6 +58,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { describeSchedule } from "@renderer/components/automation/automationFormat.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
+import { hexToTriplet } from "@renderer/lib/colorUtils.js";
 import { formatRelativeTime, formatFullTime } from "@renderer/lib/time.js";
 import { normWorktreeKey, worktreeDisplayName } from "@renderer/lib/worktree.js";
 import { useTheme, applyThemeClass } from "@renderer/lib/theme.js";
@@ -721,6 +721,7 @@ function StreamSidebarBase() {
   const toggleHistoryDrawer = useCallback((projectId: string) => {
     setHistoryDrawerOpenById((prev) => ({ ...prev, [projectId]: !prev[projectId] }));
   }, []);
+  const [dormantSectionOpen, setDormantSectionOpen] = useState(false);
   const [dormantExpandedById, setDormantExpandedById] = useState<Record<string, boolean>>({});
   const toggleDormantExpanded = useCallback((projectId: string) => {
     setDormantExpandedById((prev) => ({ ...prev, [projectId]: !prev[projectId] }));
@@ -881,14 +882,6 @@ function StreamSidebarBase() {
           worktreeUnmerged={unmerged}
           localBranch={localBranchOf(s)}
           onSelect={() => void openSession(s.id)}
-          onNewSession={() => {
-            // Worktree-bound card spawns a sibling thread on the SAME
-            // checkout (fork button + worktree wording); a local card
-            // starts a plain session under the project.
-            if (s.worktreePath) void startSession(s.projectId, { worktreePath: s.worktreePath ?? undefined });
-            else void startSession(s.projectId);
-          }}
-          onTogglePin={() => void setSessionPinned(s.id, s.pinnedAt == null)}
           onArchive={() => void archiveSession(s.id, true)}
           // Same two-step as the tree's SessionRow: the inline √ IS the
           // confirmation — no extra dialog (the ConfirmDialog below is only
@@ -905,7 +898,7 @@ function StreamSidebarBase() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [projectById, projectColors, openSessionSet, nowTick, activeSessionId, runningBySession, runningTurnStartedAt,
       orchRunningAt, pendingQuestionBySession, turnErrorBySession, unreadBySession, worktreeOf,
-      localBranchOf, openSession, startSession, setSessionPinned, archiveSession, deleteSession, closeSessionFromStream, registerNode],
+      localBranchOf, openSession, archiveSession, deleteSession, closeSessionFromStream, registerNode],
   );
 
   const { effective: effectiveTheme } = useTheme();
@@ -1105,13 +1098,15 @@ function StreamSidebarBase() {
             )}
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-3 pt-0.5">
             {activeSections.length > 0 ? (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {activeSections.map(({ projectId, project, inProgress, completed }) => {
                   const collapsed = !!streamCollapsedProjects[projectId];
                   const projectName = project?.name ?? "?";
                   const projectColor = project ? projectDisplayColor(project, projectColors) : "#71717a";
+                  const triplet = hexToTriplet(projectColor);
+                  const railColor = triplet ? `rgb(${triplet} / 0.28)` : undefined;
                   const hasMoreHistory = !!sessionsHasMoreByProject[projectId];
                   const hasHistory = completed.length > 0 || hasMoreHistory;
                   const histOpen = !!historyDrawerOpenById[projectId];
@@ -1149,16 +1144,8 @@ function StreamSidebarBase() {
                   }
 
                   return (
-                    <section
-                      key={projectId}
-                      className="min-w-0 overflow-hidden rounded-xl border border-edge/80 bg-surface-card/70 shadow-[0_1px_2px_rgb(var(--content)/0.04)]"
-                    >
-                      <div
-                        className={cn(
-                          "group flex items-center gap-1.5 bg-surface-card-header/90 px-2 py-1.5 text-xs transition-colors hover:bg-surface-hover/55",
-                          !collapsed && "border-b border-edge/55",
-                        )}
-                      >
+                    <section key={projectId} className="flex min-w-0 flex-col gap-0.5">
+                      <div className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors hover:bg-surface-hover/50">
                         <button
                           type="button"
                           onClick={() => toggleStreamProjectCollapsed(projectId)}
@@ -1168,10 +1155,16 @@ function StreamSidebarBase() {
                         >
                           <IconChevronRight
                             size={11}
-                            className={cn("shrink-0 text-content-subtle transition-transform", !collapsed && "rotate-90")}
+                            className={cn("shrink-0 text-content-subtle/75 transition-transform", !collapsed && "rotate-90")}
                           />
-                          <ProjectAvatar name={projectName} color={projectColor} />
-                          <span className="min-w-0 flex-1 truncate font-semibold text-content">{projectName}</span>
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: projectColor }}
+                            aria-hidden
+                          />
+                          <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-content-muted transition-colors group-hover:text-content">
+                            {projectName}
+                          </span>
                         </button>
 
                         {collapsedDot && (
@@ -1181,8 +1174,11 @@ function StreamSidebarBase() {
                           />
                         )}
 
-                        <span className="shrink-0 rounded-full bg-accent/12 px-1.5 py-[1px] text-[10px] font-semibold leading-tight tabular-nums text-accent">
-                          {t("layout.stream.inProgressBadge", { n: inProgress.length })}
+                        <span
+                          className="shrink-0 px-0.5 text-[10.5px] font-semibold tabular-nums text-content-subtle"
+                          title={t("layout.stream.inProgressBadge", { n: inProgress.length })}
+                        >
+                          {inProgress.length}
                         </span>
 
                         <button
@@ -1192,7 +1188,7 @@ function StreamSidebarBase() {
                             if (collapsed) setStreamProjectCollapsed(projectId, false);
                             void startSession(projectId);
                           }}
-                          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle opacity-65 transition-opacity hover:bg-surface-hover hover:text-accent group-hover:opacity-100"
+                          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle opacity-0 transition-opacity hover:bg-surface-hover hover:text-accent group-hover:opacity-100"
                           title={t("layout.newSessionHere")}
                           aria-label={t("layout.newSessionHere")}
                         >
@@ -1201,8 +1197,11 @@ function StreamSidebarBase() {
                       </div>
 
                       {!collapsed && (
-                        <>
-                          <ul className="space-y-0.5 p-1">
+                        <div
+                          className="ml-[9px] flex flex-col gap-0.5 border-l-[1.5px] border-edge/65 pl-2"
+                          style={railColor ? { borderLeftColor: railColor } : undefined}
+                        >
+                          <ul className="space-y-0.5">
                             {inProgress.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
                           </ul>
 
@@ -1212,21 +1211,17 @@ function StreamSidebarBase() {
                                 type="button"
                                 onClick={() => toggleHistoryDrawer(projectId)}
                                 aria-expanded={histOpen}
-                                className="flex w-full items-center gap-1.5 border-t border-dashed border-edge/75 px-2.5 py-1.5 text-[11px] text-content-subtle transition-colors hover:bg-surface-hover/55 hover:text-content"
+                                className="mt-0.5 inline-flex items-center gap-1 self-start rounded px-1.5 py-0.5 text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover/45 hover:text-content"
                               >
-                                <IconClock size={11} className="shrink-0 opacity-80" />
+                                <IconChevronRight
+                                  size={10}
+                                  className={cn("shrink-0 opacity-75 transition-transform", histOpen && "rotate-90")}
+                                />
                                 <span>{t("layout.stream.historyDrawer", { n: historyCountLabel })}</span>
-                                <span className="ml-auto inline-flex items-center gap-0.5 text-[10.5px]">
-                                  {histOpen ? t("layout.collapse") : t("layout.expand")}
-                                  <IconChevronDown
-                                    size={11}
-                                    className={cn("transition-transform", histOpen && "rotate-180")}
-                                  />
-                                </span>
                               </button>
 
                               {histOpen && (
-                                <div className="bg-surface-card-well/65 px-1 pb-1.5 pt-1">
+                                <div className="pl-0.5 pt-0.5">
                                   <ul className="space-y-0.5">
                                     {completed.map((s) => (
                                       <HistorySessionRow
@@ -1241,7 +1236,7 @@ function StreamSidebarBase() {
                                     <button
                                       type="button"
                                       onClick={() => void loadMoreSessions(projectId)}
-                                      className="mt-0.5 w-full rounded-md py-1 text-center text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-accent"
+                                      className="mt-0.5 w-full rounded-md py-1 text-center text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-accent"
                                     >
                                       {t("layout.loadMore")}
                                     </button>
@@ -1250,106 +1245,124 @@ function StreamSidebarBase() {
                               )}
                             </>
                           )}
-                        </>
+                        </div>
                       )}
                     </section>
                   );
                 })}
               </div>
             ) : (
-              <div className="rounded-xl border border-dashed border-edge/75 px-3 py-4 text-center text-xs text-content-subtle">
+              <div className="px-3 py-5 text-center text-xs text-content-subtle">
                 {t("layout.stream.emptyInProgress")}
               </div>
             )}
 
             {dormantSections.length > 0 && (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between px-1 text-[10.5px] font-medium text-content-subtle">
-                  <span>{t("layout.stream.otherProjects")}</span>
-                  <span className="tabular-nums">{dormantSections.length}</span>
-                </div>
-                <div className="divide-y divide-edge/55 overflow-hidden rounded-xl border border-edge/70 bg-surface/90">
-                  {dormantSections.map(({ projectId, project, completed }) => {
-                    const projectName = project?.name ?? "?";
-                    const projectColor = project ? projectDisplayColor(project, projectColors) : "#71717a";
-                    const hasMoreHistory = !!sessionsHasMoreByProject[projectId];
-                    const historyCountLabel = `${completed.length}${hasMoreHistory ? "+" : ""}`;
-                    const expanded =
-                      dormantExpandedById[projectId] ?? (scopedProjectId === projectId);
+              <div className="border-t border-edge/40 pt-1.5">
+                {scopedProjectId == null && (
+                  <button
+                    type="button"
+                    onClick={() => setDormantSectionOpen((prev) => !prev)}
+                    aria-expanded={dormantSectionOpen}
+                    className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11px] text-content-subtle transition-colors hover:bg-surface-hover/50 hover:text-content"
+                  >
+                    <IconChevronRight
+                      size={11}
+                      className={cn("shrink-0 opacity-75 transition-transform", dormantSectionOpen && "rotate-90")}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{t("layout.stream.otherProjects")}</span>
+                    <span className="shrink-0 text-[10px] tabular-nums opacity-75">{dormantSections.length}</span>
+                  </button>
+                )}
 
-                    return (
-                      <div key={projectId} className="min-w-0">
-                        <div className="group flex items-center gap-1.5 px-2 py-1.5 text-xs transition-colors hover:bg-surface-card">
-                          <button
-                            type="button"
-                            onClick={() => toggleDormantExpanded(projectId)}
-                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                            aria-expanded={expanded}
-                            title={expanded ? t("layout.collapse") : t("layout.expand")}
-                          >
-                            <IconChevronRight
-                              size={11}
-                              className={cn("shrink-0 text-content-subtle transition-transform", expanded && "rotate-90")}
-                            />
-                            <ProjectAvatar name={projectName} color={projectColor} />
-                            <span className="min-w-0 flex-1 truncate font-medium text-content-muted group-hover:text-content">
-                              {projectName}
-                            </span>
-                            {completed.length > 0 && (
-                              <span className="shrink-0 text-[10.5px] tabular-nums text-content-subtle">
-                                {t("layout.stream.historyCountShort", { n: historyCountLabel })}
+                {(dormantSectionOpen || scopedProjectId != null) && (
+                  <div className="mt-0.5 space-y-0.5">
+                    {dormantSections.map(({ projectId, project, completed }) => {
+                      const projectName = project?.name ?? "?";
+                      const projectColor = project ? projectDisplayColor(project, projectColors) : "#71717a";
+                      const hasMoreHistory = !!sessionsHasMoreByProject[projectId];
+                      const historyCountLabel = `${completed.length}${hasMoreHistory ? "+" : ""}`;
+                      const expanded =
+                        dormantExpandedById[projectId] ?? (scopedProjectId === projectId);
+
+                      return (
+                        <div key={projectId} className="min-w-0">
+                          <div className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors hover:bg-surface-hover/50">
+                            <button
+                              type="button"
+                              onClick={() => toggleDormantExpanded(projectId)}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                              aria-expanded={expanded}
+                              title={expanded ? t("layout.collapse") : t("layout.expand")}
+                            >
+                              <IconChevronRight
+                                size={11}
+                                className={cn("shrink-0 text-content-subtle/75 transition-transform", expanded && "rotate-90")}
+                              />
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full opacity-75"
+                                style={{ backgroundColor: projectColor }}
+                                aria-hidden
+                              />
+                              <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-content-muted group-hover:text-content">
+                                {projectName}
                               </span>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void startSession(projectId);
-                            }}
-                            className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle opacity-60 transition-opacity hover:bg-surface-hover hover:text-accent group-hover:opacity-100"
-                            title={t("layout.newSessionHere")}
-                            aria-label={t("layout.newSessionHere")}
-                          >
-                            <IconPlus size={12} />
-                          </button>
-                        </div>
-
-                        {expanded && (
-                          <div className="border-t border-edge/45 bg-surface-card-well/65 px-1 pb-1.5 pt-1">
-                            {completed.length === 0 ? (
-                              <div className="py-2 text-center text-[11px] text-content-subtle">
-                                {t("layout.stream.emptyCompleted")}
-                              </div>
-                            ) : (
-                              <>
-                                <ul className="space-y-0.5">
-                                  {completed.map((s) => (
-                                    <HistorySessionRow
-                                      key={s.id}
-                                      session={s}
-                                      onSelect={() => void openSession(s.id)}
-                                      onContext={(x, y) => setCtxMenu({ session: s, x, y })}
-                                    />
-                                  ))}
-                                </ul>
-                                {hasMoreHistory && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void loadMoreSessions(projectId)}
-                                    className="mt-0.5 w-full rounded-md py-1 text-center text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-accent"
-                                  >
-                                    {t("layout.loadMore")}
-                                  </button>
-                                )}
-                              </>
-                            )}
+                              {completed.length > 0 && (
+                                <span className="shrink-0 text-[10px] tabular-nums text-content-subtle">
+                                  {t("layout.stream.historyCountShort", { n: historyCountLabel })}
+                                </span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void startSession(projectId);
+                              }}
+                              className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle opacity-0 transition-opacity hover:bg-surface-hover hover:text-accent group-hover:opacity-100"
+                              title={t("layout.newSessionHere")}
+                              aria-label={t("layout.newSessionHere")}
+                            >
+                              <IconPlus size={12} />
+                            </button>
                           </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+
+                          {expanded && (
+                            <div className="ml-[9px] border-l-[1.5px] border-edge/50 pl-2 pt-0.5">
+                              {completed.length === 0 ? (
+                                <div className="py-1.5 pl-1.5 text-[11px] text-content-subtle">
+                                  {t("layout.stream.emptyCompleted")}
+                                </div>
+                              ) : (
+                                <>
+                                  <ul className="space-y-0.5">
+                                    {completed.map((s) => (
+                                      <HistorySessionRow
+                                        key={s.id}
+                                        session={s}
+                                        onSelect={() => void openSession(s.id)}
+                                        onContext={(x, y) => setCtxMenu({ session: s, x, y })}
+                                      />
+                                    ))}
+                                  </ul>
+                                  {hasMoreHistory && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void loadMoreSessions(projectId)}
+                                      className="mt-0.5 w-full rounded-md py-1 text-center text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-accent"
+                                    >
+                                      {t("layout.loadMore")}
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1520,7 +1533,7 @@ export const StreamSidebar = memo(StreamSidebarBase);
 
 function StreamCard({
   session, projectName, projectColor, showProjectIdentity = true, canCloseTab = true, status, now, active, pinned,
-  worktreeBranch, worktreeUnmerged, localBranch, onSelect, onNewSession, onTogglePin, onArchive, onDelete,
+  worktreeBranch, worktreeUnmerged, localBranch, onSelect, onArchive, onDelete,
   onCloseTab, onContext, registerNode,
 }: {
   session: Session;
@@ -1543,10 +1556,6 @@ function StreamCard({
    *  not landed / not a git repo / worktree session). */
   localBranch: string | null;
   onSelect: () => void;
-  /** Spawn a new session: worktree-bound card → sibling on the same
-   *  checkout; local card → plain session under the project. */
-  onNewSession: () => void;
-  onTogglePin: () => void;
   onArchive: () => void;
   onDelete: () => void;
   onCloseTab: () => void;
@@ -1631,19 +1640,6 @@ function StreamCard({
       {!showActions && statusLabel}
       {showActions && (
         <span className="flex items-center gap-0.5">
-          {/* Worktree-bound rows fork a sibling on the same checkout
-              (fork icon + worktree wording, same as the tree view's
-              SessionRow); local rows start a plain project session. */}
-          <HoverIconButton
-            onClick={onNewSession}
-            title={session.worktreePath ? t("layout.newSessionInWorktree") : t("layout.newSessionHere")}
-            className="opacity-100"
-          >
-            {session.worktreePath ? <IconGitFork size={12} /> : <IconPlus size={12} />}
-          </HoverIconButton>
-          <HoverIconButton onClick={onTogglePin} title={pinned ? t("layout.unpin") : t("layout.pin")} className="opacity-100">
-            {pinned ? <IconPinnedFilled size={12} className="text-accent" /> : <IconPin size={12} />}
-          </HoverIconButton>
           <HoverIconButton onClick={() => setPendingConfirm("archive")} title={t("layout.archive")} className="opacity-100">
             <IconArchive size={12} />
           </HoverIconButton>
@@ -1759,17 +1755,17 @@ function StreamCard({
       }}
       title={`${session.title}\n${formatFullTime(session.updatedAt)}`}
       className={cn(
-        "sk-session-card group relative flex cursor-pointer flex-col gap-[3px] rounded-lg px-2.5 py-2",
+        "sk-session-card group relative flex cursor-pointer flex-col gap-[3px] rounded-lg border px-2.5 py-1.5 transition-colors",
         active
-          ? "sk-session-card-active bg-surface-hover text-content"
-          : "text-content-muted hover:bg-surface-hover/60",
+          ? "sk-session-card-active border-edge/75 bg-surface-card text-content shadow-[0_1px_2px_rgb(var(--content)/0.05)]"
+          : "border-transparent text-content-muted hover:bg-surface-hover/50 hover:text-content",
         recede && "opacity-75 transition-opacity hover:opacity-100",
         // Lifted look while this card is the drag source.
         dragging && "opacity-40",
       )}
     >
       {active && (
-        <span className="sk-session-active-bar absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-full bg-accent" />
+        <span className="sk-session-active-bar absolute bottom-1.5 left-[2px] top-1.5 w-[2.5px] rounded-full bg-accent" />
       )}
 
       {/* L1 (full card only) — project identity + status/actions + top-right close. */}

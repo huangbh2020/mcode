@@ -18,7 +18,6 @@ import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { cn } from "@renderer/lib/cn.js";
 import {
-  IconArrowBackUp,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
@@ -42,6 +41,8 @@ import {
   useSessionStore,
   orchRunningAnchors,
   backgroundActivityKey,
+  activeTabsModeSplitRoot,
+  isCenterEditorFocused,
 } from "@renderer/stores/sessionStore.js";
 import { NewSessionMenu } from "./NewSessionMenu.js";
 import { ProjectAvatar } from "./ProjectAvatar.js";
@@ -106,22 +107,33 @@ export function UnifiedTabsBar() {
   const reorderTab = useSessionStore((s) => s.reorderTab);
   const groupTabsByProject = useSessionStore((s) => s.groupTabsByProject);
   const splitGroupsBySession = useSessionStore((s) => s.splitGroupsBySession);
+  const activeSplitRootId = useSessionStore((s) => s.activeSplitRootId);
+
+  const activeRootId = useMemo(
+    () =>
+      activeTabsModeSplitRoot({
+        activeSessionId: activeId,
+        activeSplitRootId,
+        openTabs: tabs,
+        splitGroupsBySession,
+      }),
+    [activeId, activeSplitRootId, tabs, splitGroupsBySession],
+  );
 
   const isTabActive = useCallback(
-    (id: string) => {
-      if (id === activeId) return true;
-      const members = splitGroupsBySession[id];
-      return !!activeId && !!members?.includes(activeId);
-    },
-    [activeId, splitGroupsBySession],
+    (id: string) => id === activeRootId,
+    [activeRootId],
   );
+  const editorFocused = useSessionStore(isCenterEditorFocused);
 
   const displayedIdFor = useCallback(
     (id: string) => {
-      if (activeId && splitGroupsBySession[id]?.includes(activeId)) return activeId;
+      if (id === activeRootId && activeId && splitGroupsBySession[id]?.includes(activeId)) {
+        return activeId;
+      }
       return id;
     },
-    [activeId, splitGroupsBySession],
+    [activeRootId, activeId, splitGroupsBySession],
   );
 
   const activateSessionTab = useCallback((id: string) => {
@@ -131,11 +143,9 @@ export function UnifiedTabsBar() {
     if (st.rightPeekOpen) st.setRightPeekOpen(false);
     if (st.planTabActiveBySession[id]) st.setPlanTabActive(id, false);
     if (st.centerTabFocus !== "chat") st.setCenterTabFocus("chat");
-    const alreadyActive =
-      st.activeSessionId === id ||
-      (!!st.activeSessionId && !!st.splitGroupsBySession[id]?.includes(st.activeSessionId));
-    if (!alreadyActive) {
-      void st.selectSession(id);
+    const currentRoot = activeTabsModeSplitRoot(st);
+    if (currentRoot !== id) {
+      void st.selectSession(id, { splitRootId: st.splitGroupsBySession[id] ? id : null });
     }
   }, []);
 
@@ -236,15 +246,6 @@ export function UnifiedTabsBar() {
   useLayoutEffect(() => {
     recomputeScrollState();
   }, [tabs, recomputeScrollState]);
-
-  const activeRootId = useMemo(() => {
-    if (!activeId) return null;
-    if (tabs.includes(activeId)) return activeId;
-    for (const id of tabs) {
-      if (splitGroupsBySession[id]?.includes(activeId)) return id;
-    }
-    return null;
-  }, [activeId, tabs, splitGroupsBySession]);
 
   useEffect(() => {
     if (!activeRootId) return;
@@ -484,6 +485,7 @@ export function UnifiedTabsBar() {
                     session={sess}
                     sessionId={id}
                     isActive={active}
+                    returnToChat={active && editorFocused}
                     running={!!runningBySession[displayId] || orchAnchors[displayId] != null}
                     backgroundActive={
                       !runningBySession[displayId] &&
@@ -1228,8 +1230,6 @@ export function CenterFileSubbar() {
   const reorderIdeFile = useSessionStore((s) => s.reorderIdeFile);
   const clearIdeActiveFile = useSessionStore((s) => s.clearIdeActiveFile);
   const enqueueChatFile = useSessionStore((s) => s.enqueueChatFile);
-  const centerTabFocus = useSessionStore((s) => s.centerTabFocus);
-  const setCenterTabFocus = useSessionStore((s) => s.setCenterTabFocus);
   const multiRow = useSessionStore((s) => s.tabBarMultiRow);
   const setTabBarMultiRow = useSessionStore((s) => s.setTabBarMultiRow);
   const planText = useSessionStore((s) =>
@@ -1263,11 +1263,7 @@ export function CenterFileSubbar() {
     tabsFilePreviewPlacement !== "center-split" &&
     (openFiles.length > 0 || showPlanTab);
 
-  const editorFocused =
-    !widePanelOpen &&
-    tabsFilePreviewPlacement !== "center-split" &&
-    centerTabFocus === "editor" &&
-    ((!!activeFile && tabsFilePreviewPlacement !== "sidebar") || planTabActive);
+  const editorFocused = useSessionStore(isCenterEditorFocused);
 
   // Keep the inner bar mounted across the 180ms height collapse with a frozen
   // snapshot of the outgoing project/session's tabs so chips don't vanish on
@@ -1450,25 +1446,6 @@ export function CenterFileSubbar() {
               multiRow ? "min-h-[33px]" : "h-[33px]",
             )}
           >
-            {/* 左侧独立返回底座（方案 A：强调色胶囊按钮，与文件标签形成形状+色彩双区隔） */}
-            {displayEditorFocused && (
-              <div className="flex h-8 shrink-0 items-center self-start border-r border-edge bg-surface-card/90 px-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (activeId && planTabActive) setPlanTabActive(activeId, false);
-                    setCenterTabFocus("chat");
-                  }}
-                  title={t("layout.backToChat")}
-                  aria-label={t("layout.backToChat")}
-                  className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-accent/35 bg-accent/15 px-2.5 text-[11.5px] font-semibold text-accent-strong transition-all hover:border-accent/55 hover:bg-accent/25 dark:text-accent"
-                >
-                  <IconArrowBackUp size={13} stroke={2.2} className="shrink-0" />
-                  <span>{t("layout.backToChatShort")}</span>
-                </button>
-              </div>
-            )}
-
             {/* 中间可滚动的文件 + Plan 标签轨（含左右箭头、边缘渐隐、底部进度条） */}
             <div className="group/tabs relative flex min-w-0 flex-1 items-stretch">
               {!multiRow && canScrollLeft && (

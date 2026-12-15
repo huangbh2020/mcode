@@ -29,50 +29,80 @@ const MAX_CANDIDATES = 12;
 const SEARCH_LIMIT = 50;
 
 /** Common source-file extensions used to recognise bare filenames like
- *  `FileEditor.tsx`. Kept broad but bounded so version strings (`v1.2`) or
- *  sentences ending in a short dotted token aren't misread as paths. */
+ *  `FileEditor.tsx`. Kept strict (no arbitrary-word wildcard) so dotted code
+ *  identifiers like `formData.classId` or `settingService.user.roleType`
+ *  aren't misread as file paths. Ambiguous extensions that collide with
+ *  ubiquitous JS identifiers (`log`, `map`, `key`, `env`) live in
+ *  {@link SLASH_ONLY_EXTENSIONS} so `console.log` / `arr.map` / `process.env`
+ *  stay plain text while `logs/app.log` still linkifies. */
 const COMMON_EXTENSIONS = new Set([
   // code
-  "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "astro",
-  "py", "rb", "php", "go", "rs", "java", "kt", "swift", "c", "h", "cpp",
+  "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue", "svelte", "astro",
+  "py", "pyi", "rb", "php", "go", "rs", "java", "kt", "kts", "swift", "c", "h", "cpp",
   "cc", "cxx", "hpp", "hh", "cs", "scala", "clj", "ex", "exs", "erl",
-  "elm", "dart", "lua", "r", "jl", "pl", "pm", "tcl",
-  // web / markup
+  "elm", "dart", "lua", "r", "jl", "pl", "pm", "tcl", "zig", "nim", "odin", "sol",
+  "groovy", "hs", "lhs", "ml", "mli", "fs", "fsx", "purs", "wgsl", "glsl", "hlsl",
+  // web / markup / docs
   "html", "htm", "css", "scss", "sass", "less", "styl",
   "json", "jsonc", "json5", "yaml", "yml", "toml", "ini", "cfg", "conf",
-  "xml", "svg", "md", "mdx", "markdown", "rst", "tex",
-  // shell / build
+  "xml", "svg", "md", "mdx", "markdown", "rst", "tex", "txt", "pdf",
+  "hbs", "ejs", "pug", "twig", "erb", "haml", "slim", "xaml",
+  // images / fonts / media
+  "png", "jpg", "jpeg", "gif", "webp", "ico", "avif", "bmp",
+  "woff", "woff2", "ttf", "otf", "mp3", "mp4", "wav", "webm",
+  // shell / build / config / project
   "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd",
-  "dockerfile", "makefile", "cmake", "gradle", "rake",
-  // data
-  "sql", "graphql", "gql", "proto", "csv", "tsv", "env",
+  "dockerfile", "makefile", "cmake", "gradle", "rake", "ninja", "meson",
+  "lock", "wasm", "prisma", "tf", "tfvars", "hcl", "nix", "cue", "bzl", "bazel",
+  "plist", "csproj", "fsproj", "vbproj", "sln", "slnx", "props", "targets",
+  "podspec", "pbxproj",
+  // data / archives
+  "sql", "graphql", "gql", "proto", "csv", "tsv", "jsonl", "ndjson", "parquet",
+  "sqlite", "db", "zip", "tar", "gz", "tgz",
   // config (special filenames handled separately, but cover dotfile exts)
   "gitignore", "editorconfig", "eslintrc", "prettierrc",
 ]);
 
-/** True when `ext` (without the dot, lowercased) looks like a real file
- *  extension rather than a version fragment or sentence punctuation. */
-function looksLikeExtension(ext: string): boolean {
-  if (!ext) return false;
+/** Extensions accepted only when preceded by a path separator (`/` or `\`),
+ *  avoiding false positives on bare code expressions (`console.log`,
+ *  `items.map`, `process.env`, `item.key`). */
+const SLASH_ONLY_EXTENSIONS = new Set([
+  "log", "map", "key", "env", "bin", "dat", "bak", "tmp", "diff", "patch",
+  "pem", "crt", "cer", "pub", "p12", "pfx", "exe", "dll", "so", "dylib",
+  "jar", "war", "apk", "out", "err", "raw",
+]);
+
+/** Common POSIX root directories — used to recognise extensionless absolute
+ *  paths (`/Users/foo/proj/Makefile`) without turning API route literals
+ *  (`/api/v1/users`) into file links. */
+const POSIX_ROOT_PREFIXES = new Set([
+  "Users", "home", "var", "tmp", "etc", "opt", "usr", "mnt",
+  "Volumes", "private", "Library", "Applications", "workspace",
+  "workspaces", "root", "srv",
+]);
+
+/** True when `rawExt` (without the dot) is a recognised file extension. */
+function looksLikeExtension(rawExt: string, allowSlashExtensions: boolean): boolean {
+  if (!rawExt) return false;
+  // Real file extensions are lowercase (`ts`, `json`) or ALL-CAPS (`MD`, `TXT`).
+  // Mixed-case suffixes (`roleType`, `classId`, `Json`) are code identifiers.
+  if (rawExt !== rawExt.toLowerCase() && rawExt !== rawExt.toUpperCase()) return false;
+  const ext = rawExt.toLowerCase();
   if (COMMON_EXTENSIONS.has(ext)) return true;
-  // Allow unknown but plausible extensions: 1-8 alnum chars. This catches
-  // niche formats (.lock, .log, .wasm) while rejecting `v1.2` (the part
-  // after the dot is `2`, fine) — actually `2` is 1 char so guard against
-  // single-char non-letter tails by requiring at least one letter.
-  if (ext.length > 8) return false;
-  if (!/[a-z]/.test(ext)) return false;
-  return /^[a-z0-9]+$/.test(ext);
+  return allowSlashExtensions && SLASH_ONLY_EXTENSIONS.has(ext);
 }
 
-/** Does `token` look like a bare filename with a recognised extension,
- *  e.g. `FileEditor.tsx`? Used to linkify filenames that have no slash. */
-function isBareFilenameWithExt(token: string): boolean {
-  const slash = token.lastIndexOf("/");
+/** Does `token` look like a filename with a recognised extension,
+ *  e.g. `FileEditor.tsx`? */
+function isBareFilenameWithExt(token: string, allowSlashExtensions = false): boolean {
+  const slash = Math.max(token.lastIndexOf("/"), token.lastIndexOf("\\"));
   const name = slash >= 0 ? token.slice(slash + 1) : token;
+  const lowerName = name.toLowerCase();
+  if (lowerName.endsWith(".js.map") || lowerName.endsWith(".css.map")) return true;
   const dot = name.lastIndexOf(".");
   if (dot <= 0) return false; // dot at 0 = dotfile, treat as no ext here
-  const ext = name.slice(dot + 1).toLowerCase();
-  return looksLikeExtension(ext);
+  const rawExt = name.slice(dot + 1);
+  return looksLikeExtension(rawExt, allowSlashExtensions);
 }
 
 /**
@@ -467,6 +497,20 @@ function splitTrailingLineCol(token: string): { token: string; line?: number; co
   };
 }
 
+/** True when the matched token sits inside a URL (`https://...`, `wss://...`)
+ *  or email/SSH-style `@` token (`foo@bar.com`, `@scope/pkg/file.ts`). */
+function hasUrlOrEmailPrefix(text: string, start: number): boolean {
+  let i = start - 1;
+  while (i >= 0 && !/[\s"'`<>()[\]{}。，、；：!?,）】》」』=]/.test(text[i])) {
+    i -= 1;
+  }
+  const prefix = text.slice(i + 1, start);
+  if (!prefix) return false;
+  if (/[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(prefix)) return true;
+  if (/^mailto:/i.test(prefix)) return true;
+  return prefix.includes("@");
+}
+
 /**
  * Split a string into plain-text and path-token segments. Pure & synchronous
  * — safe to call during render on every text node. Only linkifies tokens that
@@ -520,18 +564,28 @@ export function splitTextByPathTokens(text: string): TextSegment[] {
         }
       }
     }
-    // Validate the candidate so we don't linkify version strings etc.
+    // An absolute POSIX match (`/KB/KC/KD`) immediately preceded by a word or
+    // path char (`KA/KB/KC/KD`, `https://host/a/b/c`, `//unc/a/b`) is a tail
+    // slice of a slash-separated token or URL, never an independent root path.
+    if (token.startsWith("/") && start > 0 && /[A-Za-z0-9._\-@~/\\]/.test(text[start - 1])) {
+      continue;
+    }
+    // Same guard for Windows drive letters inside identifiers (`myVarC:/a/b`).
+    if (/^[A-Za-z]:[\\/]/.test(token) && start > 0 && /[A-Za-z0-9._\-]/.test(text[start - 1])) {
+      continue;
+    }
+    // Validate the candidate so we don't linkify version strings or identifiers.
     if (!isLikelyPathToken(token)) {
       continue; // skip — but don't consume; regex will advance naturally
     }
-    // Also reject if the match is immediately preceded by a URL scheme.
-    if (start >= 4 && /https?:\/\//i.test(text.slice(Math.max(0, start - 8), start + token.length))) {
+    // Reject matches embedded inside URLs (`https://...`, `wss://...`) or
+    // `@`-prefixed tokens (`foo@bar.com`, `@scope/pkg/a.ts`).
+    if (hasUrlOrEmailPrefix(text, start)) {
       continue;
     }
-    // Reject if preceded by `@` (email-style `foo@bar.com` - `bar.com` would
-    // otherwise match as a bare filename). A real file path is never preceded
-    // by `@` in prose.
-    if (start > 0 && text[start - 1] === "@") {
+    // Bare tokens immediately followed by `(` are method/function calls
+    // (`res.json()`, `el.html()`, `el.css()`), not filenames.
+    if (!/[\\/]/.test(token) && text[start + consumed] === "(") {
       continue;
     }
     if (start > last) out.push({ kind: "text", text: text.slice(last, start) });
@@ -549,12 +603,13 @@ function isLikelyPathToken(token: string): boolean {
     const decoded = fileHrefToPath(token);
     return decoded !== token && isLikelyPathToken(decoded);
   }
-  // Absolute POSIX: `/a/b/c` — require depth >= 2 OR an extension, to avoid
-  // matching `/etc` style single-segment refs (rare in model output anyway).
+  // Absolute POSIX: require a recognised extension (with >=2 segments) OR a
+  // real POSIX root prefix when extensionless (depth >= 3), avoiding API
+  // routes like `/api/v1/users`.
   if (token.startsWith("/")) {
     const segs = token.split("/").filter(Boolean);
-    if (segs.length >= 3) return true;
-    if (segs.length >= 2 && isBareFilenameWithExt(segs[segs.length - 1])) return true;
+    if (segs.length >= 2 && isBareFilenameWithExt(segs[segs.length - 1], true)) return true;
+    if (segs.length >= 3 && POSIX_ROOT_PREFIXES.has(segs[0])) return true;
     return false;
   }
   // Windows absolute.
@@ -563,10 +618,10 @@ function isLikelyPathToken(token: string): boolean {
   }
   // Relative with slash + extension.
   if (/[\\/]/.test(token)) {
-    return isBareFilenameWithExt(token);
+    return isBareFilenameWithExt(token, true);
   }
   // Bare filename with extension.
-  return isBareFilenameWithExt(token);
+  return isBareFilenameWithExt(token, false);
 }
 
 /** Build the absolute path a relative token would have under a project root.
