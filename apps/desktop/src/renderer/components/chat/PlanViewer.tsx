@@ -75,6 +75,7 @@ export function PlanViewer({
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [savedNonce, setSavedNonce] = useState(0);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -137,6 +138,7 @@ export function PlanViewer({
         if (isApprovalPending) {
           setPlanApprovalDraft(sessionId, value);
         }
+        setSavedNonce((n) => n + 1);
         setSaveState("saved");
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
         saveTimerRef.current = setTimeout(() => setSaveState("idle"), 1500);
@@ -471,7 +473,7 @@ export function PlanViewer({
         </div>
       </div>
       {/* Body - WYSIWYG editor, Monaco source editor, or rendered read view. */}
-      <div className="relative min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1 [--md-wysiwyg-font-size:var(--chat-font-size)]">
         {mode === "wysiwyg" ? (
           <WysiwygMarkdownEditor
             key={`plan-wysiwyg:${sessionId}:${wysiwygMountKey}`}
@@ -479,10 +481,15 @@ export function PlanViewer({
             projectPath={projectPath}
             dirty={dirty}
             saveState={saveState}
+            savedNonce={savedNonce}
             compact
             onChange={(md) => {
               setDraft(md);
               draftRef.current = md;
+            }}
+            onRevertToClean={() => {
+              setDraft(plan);
+              draftRef.current = plan;
             }}
             onSave={(md) => commitSave(md)}
           />

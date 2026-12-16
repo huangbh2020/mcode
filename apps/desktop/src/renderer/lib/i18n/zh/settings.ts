@@ -314,7 +314,7 @@ export const zh = {
   "settings.appearance.schemeSolarizedLight": "Solarized Light",
   "settings.appearance.schemeGithubLight": "GitHub Light",
   "settings.appearance.globalFontSize": "全局字体大小",
-  "settings.appearance.globalFontSizeDesc": "统一设置左侧项目栏、右侧文件树/Git/终端以及设置面板的字体大小({min}–{max} px)。",
+  "settings.appearance.globalFontSizeDesc": "统一设置左侧项目栏、右侧文件树/Git/终端/Markdown 文档以及设置面板的字体大小({min}–{max} px)。",
   "settings.appearance.chatFontSize": "聊天字体大小",
   "settings.appearance.chatFontSizeDesc": "自定义聊天内容的字体大小({min}–{max} px)。",
   "settings.appearance.userColor": "用户消息背景色",

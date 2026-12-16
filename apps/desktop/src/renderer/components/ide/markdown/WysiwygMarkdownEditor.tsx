@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Extension } from "@tiptap/core";
+import type { Node as PmNode } from "@tiptap/pm/model";
+import type { EditorProps } from "@tiptap/pm/view";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
@@ -66,6 +68,71 @@ const FORMAT_BAR_STORAGE_KEY = "mcode.mdWysiwyg.formatBarOpen";
 const OUTLINE_STORAGE_KEY = "mcode.mdWysiwyg.outlineOpen";
 const NARROW_THRESHOLD_PX = 840;
 const EMPTY_MD_ANNOTATIONS: MdAnnotation[] = [];
+const BLOCK_ADD_BTN_SIZE = 26;
+/** Place the 26px quick-annotate button cleanly in the left gutter (-36..-10px),
+ *  leaving a 10px breathing gap before the prose column & list markers (0px+). */
+const BLOCK_ADD_BTN_LEFT = -36;
+const BLOCK_GUTTER_HIT_LEFT = 48;
+
+interface HoveredBlockMetrics {
+  el: HTMLElement;
+  top: number;
+  left: number;
+  blockTop: number;
+  blockHeight: number;
+}
+
+function computeBlockGutterMetrics(
+  blockEl: HTMLElement,
+  wrapper: HTMLElement,
+): HoveredBlockMetrics {
+  const bRect = blockEl.getBoundingClientRect();
+  const wRect = wrapper.getBoundingClientRect();
+  const blockTop = Math.max(0, Math.round(bRect.top - wRect.top));
+  const blockHeight = Math.round(bRect.height);
+
+  // Code blocks & tables anchor neatly near their top header bar
+  if (
+    blockEl.classList.contains("md-wysiwyg-code-block") ||
+    blockEl.classList.contains("tableWrapper")
+  ) {
+    return {
+      el: blockEl,
+      top: Math.max(0, Math.round(bRect.top - wRect.top + 6)),
+      left: BLOCK_ADD_BTN_LEFT,
+      blockTop,
+      blockHeight,
+    };
+  }
+
+  // For list items and blockquotes, align against the first text paragraph so
+  // multi-line items & nested lists center on line 1.
+  const firstLineEl = blockEl.matches("li, blockquote")
+    ? (blockEl.querySelector<HTMLElement>(":scope > p, :scope > div > p") ?? blockEl)
+    : blockEl;
+  const lineRect = firstLineEl.getBoundingClientRect();
+  const cs = window.getComputedStyle(firstLineEl);
+  const parsedLh = Number.parseFloat(cs.lineHeight);
+  const parsedFs = Number.parseFloat(cs.fontSize) || 14;
+  const firstLineHeight = Number.isFinite(parsedLh) ? parsedLh : parsedFs * 1.5;
+  const padTop = Number.parseFloat(cs.paddingTop) || 0;
+  const visibleFirstLine = Math.min(
+    firstLineHeight,
+    Math.max(BLOCK_ADD_BTN_SIZE, lineRect.height - padTop),
+  );
+  const top = Math.max(
+    0,
+    Math.round(lineRect.top + padTop - wRect.top + (visibleFirstLine - BLOCK_ADD_BTN_SIZE) / 2),
+  );
+
+  return {
+    el: blockEl,
+    top,
+    left: BLOCK_ADD_BTN_LEFT,
+    blockTop,
+    blockHeight,
+  };
+}
 
 function readBoolPref(key: string, fallback: boolean): boolean {
   try {
@@ -167,8 +234,15 @@ export interface WysiwygMarkdownEditorProps {
   dirty?: boolean;
   /** Save feedback state from the host. */
   saveState?: "idle" | "saving" | "saved" | "error";
+  /** Incremented by the host after a successful save so the editor updates its
+   *  clean-document baseline for undo/dirty detection. */
+  savedNonce?: number;
   /** Fires whenever the user edits the document (not on initial hydration). */
   onChange?: (markdown: string) => void;
+  /** Fires when user undo/edits return the document to its exact initial or
+   *  last-saved clean state, allowing the host to clear dirty state and keep
+   *  original disk bytes untouched. */
+  onRevertToClean?: () => void;
   /** Fires on Ctrl+S or clicking the footer Save button. */
   onSave?: (markdown: string) => void;
   /** Compact mode (e.g. PlanViewer) — starts with outline closed and slightly
@@ -186,7 +260,9 @@ export function WysiwygMarkdownEditor({
   scrollMemoryKey,
   dirty = false,
   saveState = "idle",
+  savedNonce = 0,
   onChange,
+  onRevertToClean,
   onSave,
   compact = false,
 }: WysiwygMarkdownEditorProps) {
@@ -259,11 +335,7 @@ export function WysiwygMarkdownEditor({
   const [popoverState, setPopoverState] = useState<ActiveAnnotationPopoverState | null>(null);
   const [hoveredAnnotationId, setHoveredAnnotationId] = useState<string | null>(null);
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
-  const [hoveredBlock, setHoveredBlock] = useState<{
-    el: HTMLElement;
-    top: number;
-    left: number;
-  } | null>(null);
+  const [hoveredBlock, setHoveredBlock] = useState<HoveredBlockMetrics | null>(null);
 
   // Mutual exclusion between Outline and Marginalia Rail so the writing canvas
   // is never squeezed by two right-hand panels at once.
@@ -276,6 +348,8 @@ export function WysiwygMarkdownEditor({
   // Keep latest callbacks in refs so ProseMirror/TipTap closures never go stale.
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const onRevertToCleanRef = useRef(onRevertToClean);
+  onRevertToCleanRef.current = onRevertToClean;
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
   const baseDirRef = useRef(baseDir);
@@ -286,6 +360,8 @@ export function WysiwygMarkdownEditor({
   annotationsEnabledRef.current = annotationsEnabled;
   const editorInstanceRef = useRef<Editor | null>(null);
   const hydratedRef = useRef(false);
+  const dirtyAtMountRef = useRef(dirty);
+  const cleanDocRef = useRef<PmNode | null>(null);
 
   // Measure pane width to switch Outline / Marginalia between docked & floating overlay
   const prevNarrowRef = useRef<boolean | null>(null);
@@ -499,6 +575,13 @@ export function WysiwygMarkdownEditor({
     () => [
       StarterKit.configure({
         codeBlock: false,
+        // TrailingNode auto-appends an empty paragraph on the very first
+        // ProseMirror transaction (even a mount-time decoration sync or a
+        // plain click) whenever a .md file ends with a list/code/table/heading,
+        // which spuriously mutates the doc and marks view-only files dirty.
+        // Users can still append below a trailing non-paragraph block via
+        // gapcursor, Mod+Enter in code blocks, or clicking below the prose.
+        trailingNode: false,
         link: {
           openOnClick: false,
           autolink: true,
@@ -549,12 +632,12 @@ export function WysiwygMarkdownEditor({
     [baseDir, projectPath, keyboardExtension],
   );
 
-  const editor = useEditor({
-    extensions,
-    content: initialContent,
-    contentType: "markdown",
-    editable: !readOnly,
-    editorProps: {
+  // Memoize editorProps so @tiptap/react's useEditor (whose effect runs after
+  // every render and shallow-compares options) never sees a fresh object and
+  // avoids calling editor.setOptions() / view.setProps() on every keystroke or
+  // block hover (which disrupts IME composition and selection/scroll stability).
+  const editorProps = useMemo<EditorProps>(
+    () => ({
       attributes: {
         class: "md-wysiwyg-prose outline-none",
         spellcheck: "false",
@@ -628,7 +711,16 @@ export function WysiwygMarkdownEditor({
         window.open(href, "_blank", "noopener,noreferrer");
         return true;
       },
-    },
+    }),
+    [],
+  );
+
+  const editor = useEditor({
+    extensions,
+    content: initialContent,
+    contentType: "markdown",
+    editable: !readOnly,
+    editorProps,
     onCreate: ({ editor: ed }) => {
       // Do NOT write editorInstanceRef.current here: under React StrictMode,
       // useEditor's useState initializer spawns a discarded EditorInstanceManager
@@ -636,13 +728,33 @@ export function WysiwygMarkdownEditor({
       // with a destroyed instance. useEffect([editor]) owns the committed ref.
       if (ed === editorInstanceRef.current) {
         hydratedRef.current = true;
+        if (!dirtyAtMountRef.current && cleanDocRef.current === null) {
+          cleanDocRef.current = ed.state.doc;
+        }
         setStats(computeDocStats(ed.getText()));
       }
     },
-    onUpdate: ({ editor: ed }) => {
+    onUpdate: ({ editor: ed, transaction }) => {
       if (!hydratedRef.current) return;
-      const md = ed.getMarkdown();
+      // Ignore pure plugin normalization transactions (e.g. prosemirror-tables
+      // fixTables normalizing a ragged Markdown table on click) where the
+      // triggering transaction itself did not change the document.
+      if (!transaction.docChanged) {
+        if (cleanDocRef.current && transaction.before.eq(cleanDocRef.current)) {
+          cleanDocRef.current = ed.state.doc;
+        }
+        return;
+      }
+      setHoveredBlock((prev) => (prev ? null : prev));
       setStats(computeDocStats(ed.getText()));
+      // If user undo/edits returned the document to the exact clean snapshot,
+      // clear dirty state instead of writing re-serialized Markdown over the
+      // untouched disk baseline.
+      if (cleanDocRef.current && ed.state.doc.eq(cleanDocRef.current)) {
+        onRevertToCleanRef.current?.();
+        return;
+      }
+      const md = ed.getMarkdown();
       onChangeRef.current?.(md);
     },
   });
@@ -653,9 +765,19 @@ export function WysiwygMarkdownEditor({
     editorInstanceRef.current = editor;
     if (editor && !editor.isDestroyed) {
       hydratedRef.current = true;
+      if (!dirtyAtMountRef.current && cleanDocRef.current === null) {
+        cleanDocRef.current = editor.state.doc;
+      }
       setStats(computeDocStats(editor.getText()));
     }
   }, [editor]);
+
+  // Snapshot the saved ProseMirror doc whenever the host reports a successful save.
+  useEffect(() => {
+    if (savedNonce > 0 && editor && !editor.isDestroyed) {
+      cleanDocRef.current = editor.state.doc;
+    }
+  }, [savedNonce, editor]);
 
   // Sync readOnly prop dynamically if needed (emitUpdate=false so mounting
   // or toggling readOnly never emits a spurious onUpdate / dirty state).
@@ -927,10 +1049,12 @@ export function WysiwygMarkdownEditor({
     setMdAnnotationRailOpen,
   ]);
 
-  // Hover tracking for annotation emphasis + left-gutter "+" block quick-annotate
+  // Hover tracking for annotation emphasis + left-gutter quick-annotate button
   const handleCanvasMouseMove = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       if (!annotationsEnabled) return;
+      // Don't jump the gutter button while dragging a text selection
+      if (e.buttons !== 0) return;
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (target.closest("[data-no-annotate='true']")) {
@@ -946,18 +1070,62 @@ export function WysiwygMarkdownEditor({
 
       const wrapper = scrollInnerRef.current;
       if (!wrapper) return;
-      const blockEl = target.closest<HTMLElement>(WYSIWYG_ANNOTATABLE_BLOCK_SELECTOR);
+      const wRect = wrapper.getBoundingClientRect();
+
+      let blockEl = target.closest<HTMLElement>(WYSIWYG_ANNOTATABLE_BLOCK_SELECTOR);
       if (!blockEl || !wrapper.contains(blockEl)) {
+        // When moving into the left gutter or list-marker margin, resolve the
+        // block on this row so crossing the gap never dismisses the button.
+        const inLeftGutter =
+          e.clientX >= wRect.left - BLOCK_GUTTER_HIT_LEFT && e.clientX <= wRect.left + 44;
+        if (inLeftGutter && wRect.width > 0) {
+          const probeX = wRect.left + Math.min(48, wRect.width * 0.35);
+          const hits = document.elementsFromPoint(probeX, e.clientY);
+          for (const hit of hits) {
+            if (!(hit instanceof HTMLElement)) continue;
+            const candidate = hit.closest<HTMLElement>(WYSIWYG_ANNOTATABLE_BLOCK_SELECTOR);
+            if (candidate && wrapper.contains(candidate)) {
+              blockEl = candidate;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!blockEl || !wrapper.contains(blockEl)) {
+        setHoveredBlock((prev) => {
+          if (!prev || !prev.el.isConnected) return null;
+          if (e.clientX >= wRect.left - BLOCK_GUTTER_HIT_LEFT && e.clientX <= wRect.left + 4) {
+            const curRect = prev.el.getBoundingClientRect();
+            if (e.clientY >= curRect.top - 4 && e.clientY <= curRect.bottom + 4) {
+              return prev;
+            }
+          }
+          return null;
+        });
+        return;
+      }
+
+      // Skip empty paragraphs since block-annotating whitespace is a no-op
+      if (!(blockEl.textContent ?? "").trim()) {
         setHoveredBlock((prev) => (prev ? null : prev));
         return;
       }
+
+      const nextBlock = blockEl;
+      const metrics = computeBlockGutterMetrics(nextBlock, wrapper);
       setHoveredBlock((prev) => {
-        if (prev?.el === blockEl) return prev;
-        const bRect = blockEl.getBoundingClientRect();
-        const wRect = wrapper.getBoundingClientRect();
-        const top = Math.max(0, bRect.top - wRect.top + 3);
-        const left = Math.max(2, bRect.left - wRect.left - 28);
-        return { el: blockEl, top, left };
+        if (
+          prev &&
+          prev.el === nextBlock &&
+          Math.abs(prev.top - metrics.top) <= 1 &&
+          Math.abs(prev.left - metrics.left) <= 1 &&
+          Math.abs(prev.blockTop - metrics.blockTop) <= 1 &&
+          Math.abs(prev.blockHeight - metrics.blockHeight) <= 1
+        ) {
+          return prev;
+        }
+        return metrics;
       });
     },
     [annotationsEnabled],
@@ -1140,17 +1308,35 @@ export function WysiwygMarkdownEditor({
           onMouseMove={handleCanvasMouseMove}
           onMouseLeave={handleCanvasMouseLeave}
           onClick={(e) => {
-            // Clicking empty whitespace beneath the prose focuses at end of doc
-            if (e.target === e.currentTarget && editor && !readOnly) {
-              editor.commands.focus("end");
+            // Only focus at the end when clicking genuinely BELOW the prose
+            // column (never when clicking left/right margins, top padding, or
+            // finishing a drag-selection outside the 780px column).
+            if (e.target !== e.currentTarget || !editor || readOnly) return;
+            const domSel = window.getSelection();
+            if (domSel && !domSel.isCollapsed) return;
+            const inner = scrollInnerRef.current;
+            if (!inner || e.clientY <= inner.getBoundingClientRect().bottom) return;
+            const lastChild = editor.state.doc.lastChild;
+            if (lastChild && lastChild.type.name !== "paragraph") {
+              editor
+                .chain()
+                .insertContentAt(editor.state.doc.content.size, { type: "paragraph" })
+                .focus("end", { scrollIntoView: false })
+                .run();
+            } else {
+              editor.commands.focus("end", { scrollIntoView: false });
             }
           }}
           className={cn(
-            "relative min-w-0 flex-1 overflow-y-auto outline-none",
+            "relative min-w-0 flex-1 overflow-y-auto [overflow-anchor:none] outline-none",
             compact
-              ? "px-6 pt-5 pb-[20vh]"
+              ? annotationsEnabled
+                ? "pl-11 pr-6 pt-5 pb-[20vh]"
+                : "px-6 pt-5 pb-[20vh]"
               : isNarrow
-                ? "pl-9 pr-5 pt-6 pb-[30vh]"
+                ? annotationsEnabled
+                  ? "pl-12 pr-5 pt-6 pb-[30vh]"
+                  : "pl-9 pr-5 pt-6 pb-[30vh]"
                 : "px-12 pt-8 pb-[35vh]",
           )}
         >
@@ -1159,6 +1345,8 @@ export function WysiwygMarkdownEditor({
               <MarkdownBlockAddButton
                 top={hoveredBlock.top}
                 left={hoveredBlock.left}
+                blockTop={hoveredBlock.blockTop}
+                blockHeight={hoveredBlock.blockHeight}
                 onClick={handleBlockQuickAnnotate}
               />
             )}

@@ -181,6 +181,7 @@ export {
   IconRocket,
   // Communication
   IconMessage,
+  IconMessagePlus,
   IconMessages,
   IconMail,
   IconBell,

@@ -66,6 +66,7 @@ export function useScrollMemory(key: string): (node: HTMLDivElement | null) => v
     el.addEventListener("wheel", onIntent, { passive: true });
     el.addEventListener("pointerdown", onIntent);
     el.addEventListener("touchstart", onIntent, { passive: true });
+    el.addEventListener("keydown", onIntent);
 
     const timers: ReturnType<typeof setTimeout>[] = [];
     const stopRetries = () => {
@@ -88,6 +89,7 @@ export function useScrollMemory(key: string): (node: HTMLDivElement | null) => v
       el.removeEventListener("wheel", onIntent);
       el.removeEventListener("pointerdown", onIntent);
       el.removeEventListener("touchstart", onIntent);
+      el.removeEventListener("keydown", onIntent);
       stopRetries();
     };
   }, [holder, key]);

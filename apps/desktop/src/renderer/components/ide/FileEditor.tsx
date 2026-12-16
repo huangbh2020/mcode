@@ -6,6 +6,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { dirname, extname, relativePath } from "@renderer/lib/path.js";
 import { useSessionStore, selectActiveEnvPath } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
+import type { FileViewMode } from "@contracts/ipc";
 import type { TurnFileEntry } from "@renderer/lib/turnFiles.js";
 import { ideDirtyTracker, useDirtyFiles } from "./OpenTabsBar.js";
 import {
@@ -114,8 +115,20 @@ export function FileEditor({
   // View mode is scoped to the active project's bucket.
   const pid = useSessionStore((s) => s.activeProjectId);
   const { t } = useI18n();
+  const markdown = isMarkdown(filePath);
+  const image = isImage(filePath);
+  const video = isVideo(filePath);
+  const pdf = isPdf(filePath);
+  const unsupported = isUnsupported(filePath);
+  const html = isHtml(filePath);
+  const isExternal = !isUnderKnownProject(filePath);
+  const defaultViewMode: FileViewMode = markdown
+    ? "wysiwyg"
+    : image || video || pdf || unsupported
+      ? "preview"
+      : "edit";
   const viewMode = useSessionStore((s) =>
-    pid ? s.ideFileViewModeByProject[pid]?.[filePath] ?? "edit" : "edit",
+    pid ? s.ideFileViewModeByProject[pid]?.[filePath] ?? defaultViewMode : defaultViewMode,
   );
   const setViewMode = useSessionStore((s) => s.setIdeFileViewMode);
   const editorMode = useSessionStore((s) => s.ideEditorMode);
@@ -140,14 +153,6 @@ export function FileEditor({
   // which would show unrelated working-tree content.
   const historyOnly = diffAfter != null;
 
-  const markdown = isMarkdown(filePath);
-  const image = isImage(filePath);
-  const video = isVideo(filePath);
-  const pdf = isPdf(filePath);
-  const unsupported = isUnsupported(filePath);
-  const html = isHtml(filePath);
-  const isExternal = !isUnderKnownProject(filePath);
-
   // Effective mode:
   //  - diff: history pairs (forced) OR explicitly requested with a snapshot.
   //  - wysiwyg: unified WYSIWYG Markdown editor + inline AI review annotations
@@ -161,7 +166,9 @@ export function FileEditor({
         ? "wysiwyg"
         : viewMode === "preview"
           ? "preview"
-          : "edit";
+          : viewMode === "diff"
+            ? defaultViewMode
+            : "edit";
 
   // Diff-hunk navigation bridge (toolbar 上一处/下一处差异): the toolbar
   // buttons drive the DiffPane's Monaco widget through this handle, and the
@@ -1714,6 +1721,7 @@ function WysiwygMarkdownPane({
   const { t } = useI18n();
   const [content, setContent] = useState<string | null>(() => getLatestContent(filePath) ?? null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [savedNonce, setSavedNonce] = useState(0);
   const initialContentRef = useRef(content);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [externalChange, setExternalChange] = useState(false);
@@ -1838,6 +1846,15 @@ function WysiwygMarkdownPane({
     [filePath, isExternal],
   );
 
+  const handleRevertToClean = useCallback(() => {
+    if (isExternal) return;
+    const baseline = getBaseline(filePath);
+    if (baseline !== undefined) {
+      setTextDraft(filePath, baseline, baseline);
+    }
+    ideDirtyTracker.set(filePath, false);
+  }, [filePath, isExternal]);
+
   const handleSave = useCallback(
     async (md: string) => {
       if (isExternal) return;
@@ -1847,6 +1864,7 @@ function WysiwygMarkdownPane({
         updateBaseline(filePath, md);
         ideDirtyTracker.set(filePath, false);
         setExternalChange(false);
+        setSavedNonce((n) => n + 1);
         setSaveState("saved");
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
         saveTimerRef.current = setTimeout(() => setSaveState("idle"), 1500);
@@ -1895,7 +1913,9 @@ function WysiwygMarkdownPane({
         scrollMemoryKey={`ide-wysiwyg:${filePath}`}
         dirty={isDirty}
         saveState={saveState}
+        savedNonce={savedNonce}
         onChange={handleChange}
+        onRevertToClean={handleRevertToClean}
         onSave={(md) => void handleSave(md)}
       />
       {externalChange && (

@@ -304,6 +304,77 @@ check(
   ),
 );
 
+/* ── resolveEffortLevels: antigravity-acp folded vs non-folded vs unloaded ── */
+const AGY_LEVELS: ThinkingLevelOption[] = [
+  { value: "default", label: "Default" },
+  { value: "minimal", label: "Minimal" },
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "xhigh", label: "XHigh" },
+  { value: "max", label: "Max" },
+];
+const agyVariants = {
+  "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+  "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+};
+check(
+  "antigravity: folded family exposes default + declared variants",
+  eq(
+    resolveEffortLevels({
+      providerLevels: AGY_LEVELS,
+      customModels: [],
+      customModelId: null,
+      model: "gemini-4-neon",
+      providerId: "antigravity-acp",
+      antigravityModelVariants: agyVariants,
+    })?.map((l) => l.value),
+    ["default", "low", "medium", "high", "xhigh"],
+  ),
+);
+check(
+  "antigravity: non-folded model with loaded catalog narrows to default",
+  eq(
+    resolveEffortLevels({
+      providerLevels: AGY_LEVELS,
+      customModels: [],
+      customModelId: null,
+      model: "gemini-pro-orchestrator-neon",
+      providerId: "antigravity-acp",
+      antigravityModelVariants: agyVariants,
+    })?.map((l) => l.value),
+    ["default"],
+  ),
+);
+check(
+  "antigravity: empty/unloaded variants map keeps provider ladder (never wipes persisted effort)",
+  coerceEffortValue(
+    "high",
+    resolveEffortLevels({
+      providerLevels: AGY_LEVELS,
+      customModels: [],
+      customModelId: null,
+      model: "gemini-4-neon",
+      providerId: "antigravity-acp",
+      antigravityModelVariants: {},
+    }),
+  ) === "high",
+);
+check(
+  "antigravity: undefined variants (different account not loaded yet) keeps provider ladder",
+  coerceEffortValue(
+    "high",
+    resolveEffortLevels({
+      providerLevels: AGY_LEVELS,
+      customModels: [],
+      customModelId: null,
+      model: "gemini-4-neon",
+      providerId: "antigravity-acp",
+      antigravityModelVariants: undefined,
+    }),
+  ) === "high",
+);
+
 /* ── BridgeRegistry.ensureCurrent: in-place rebuild on config drift ──
  * The scenario from the 2026-09-28 log: a session reuses a bridge across
  * turns while the user edits the model's thinking declaration — the reused

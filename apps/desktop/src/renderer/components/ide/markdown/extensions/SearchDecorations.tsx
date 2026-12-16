@@ -237,7 +237,10 @@ export const SearchDecorations = Extension.create({
 
 export function updateEditorSearch(editor: Editor, meta: SearchMeta): SearchPluginState | null {
   if (editor.isDestroyed) return null;
-  const tr = editor.state.tr.setMeta(SEARCH_PLUGIN_KEY, meta);
+  const tr = editor.state.tr
+    .setMeta("addToHistory", false)
+    .setMeta("preventUpdate", true)
+    .setMeta(SEARCH_PLUGIN_KEY, meta);
   editor.view.dispatch(tr);
   return SEARCH_PLUGIN_KEY.getState(editor.state) ?? null;
 }

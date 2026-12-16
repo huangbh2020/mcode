@@ -105,7 +105,7 @@ export function LeftBarTopHeader({ onAddProject }: { onAddProject: () => void })
       <div
         role="tablist"
         aria-label={t("layout.projectViewMode")}
-        className="flex min-w-0 flex-1 items-center rounded-lg bg-surface-muted p-[2px] text-xs"
+        className="flex min-w-0 flex-1 items-center rounded-lg bg-surface-muted p-[2px] [font-size:var(--rp-fs-sm)]"
         style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
       >
         <button
@@ -126,7 +126,7 @@ export function LeftBarTopHeader({ onAddProject }: { onAddProject: () => void })
           {openTabCount > 0 && (
             <span
               className={cn(
-                "shrink-0 rounded-full px-1.5 text-[10px] leading-[15px] tabular-nums",
+                "shrink-0 rounded-full px-1.5 [font-size:var(--rp-fs-xxs)] leading-[1.5] tabular-nums",
                 mode === "stream"
                   ? "bg-accent/12 text-accent"
                   : "bg-surface-hover text-content-subtle",
@@ -910,7 +910,7 @@ function StreamSidebarBase() {
   };
 
   const menuItemClass = cn(
-    "flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs outline-none select-none",
+    "flex w-full items-center gap-2 px-3 py-1.5 text-left [font-size:var(--rp-fs-sm)] outline-none select-none",
     "text-content-muted data-[highlighted]:bg-surface-muted",
   );
 
@@ -949,7 +949,7 @@ function StreamSidebarBase() {
           <Menu.Root open={scopeOpen} onOpenChange={setScopeOpen}>
             <Menu.Trigger
               className={cn(
-                "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs transition-colors",
+                "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left [font-size:var(--rp-fs-sm)] transition-colors",
                 "text-content-muted hover:bg-surface-hover/70 hover:text-content",
               )}
               title={t("layout.switchProject")}
@@ -974,7 +974,7 @@ function StreamSidebarBase() {
                 </>
               ) : (
                 <>
-                  <span className="shrink-0 text-[11px] text-content-subtle">
+                  <span className="shrink-0 [font-size:var(--rp-fs-xs)] text-content-subtle">
                     {t("layout.sidebar.scopePrefix")}
                   </span>
                   <span className="min-w-0 truncate font-medium text-content-muted">
@@ -1018,7 +1018,7 @@ function StreamSidebarBase() {
                 {knownGroups.length > 0 && (
                   <>
                     <Menu.Separator className="my-1 h-px bg-edge" />
-                    <div className="px-3 py-1 text-[10px] uppercase tracking-wide text-content-subtle">
+                    <div className="px-3 py-1 [font-size:var(--rp-fs-xxs)] uppercase tracking-wide text-content-subtle">
                       {t("layout.stream.scopeGroupCap")}
                     </div>
                     {/* Each group stays directly selectable (filters the
@@ -1081,7 +1081,7 @@ function StreamSidebarBase() {
               <button
                 type="button"
                 onClick={() => void startSession(scopedProjectId)}
-                className="inline-flex items-center gap-1 rounded-md bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent transition-colors hover:bg-accent/15"
+                className="inline-flex items-center gap-1 rounded-md bg-accent/10 px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-accent/15"
               >
                 <IconPlus size={12} />
                 {t("layout.newSessionHere")}
@@ -1091,7 +1091,7 @@ function StreamSidebarBase() {
               <button
                 type="button"
                 onClick={() => setScope(null)}
-                className="rounded-md bg-surface-muted px-2.5 py-1 text-xs font-medium text-accent transition-colors hover:bg-surface-hover"
+                className="rounded-md bg-surface-muted px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-surface-hover"
               >
                 {t("layout.stream.showAllOpen", { n: allStreamPool.length })}
               </button>
@@ -1153,7 +1153,7 @@ function StreamSidebarBase() {
                     >
                       <div
                         className={cn(
-                          "group flex items-center gap-1.5 bg-surface-card-header px-2 py-1.5 text-xs transition-colors",
+                          "group flex items-center gap-1.5 bg-surface-card-header px-2 py-1.5 [font-size:var(--rp-fs-sm)] transition-colors",
                           !collapsed && "border-b border-edge/65",
                         )}
                         style={headerTint ? { backgroundImage: headerTint } : undefined}
@@ -1174,7 +1174,7 @@ function StreamSidebarBase() {
                             style={{ backgroundColor: projectColor }}
                             aria-hidden
                           />
-                          <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-content">
+                          <span className="min-w-0 flex-1 truncate [font-size:var(--rp-fs-sm)] font-semibold text-content">
                             {projectName}
                           </span>
                         </button>
@@ -1197,7 +1197,7 @@ function StreamSidebarBase() {
                             aria-expanded={histOpen && !collapsed}
                             title={t("layout.stream.historyDrawer", { n: historyCountLabel })}
                             className={cn(
-                              "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10.5px] tabular-nums transition-colors",
+                              "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 [font-size:var(--rp-fs-xs)] tabular-nums transition-colors",
                               histOpen && !collapsed
                                 ? "bg-surface-hover/85 text-content"
                                 : "text-content-subtle hover:bg-surface-hover/75 hover:text-content",
@@ -1231,7 +1231,7 @@ function StreamSidebarBase() {
 
                           {hasHistory && histOpen && (
                             <div className="border-t border-dashed border-edge/60 bg-surface-muted/70 px-1.5 py-1.5">
-                              <div className="flex items-center justify-between px-1.5 pb-1 text-[10px] text-content-subtle">
+                              <div className="flex items-center justify-between px-1.5 pb-1 [font-size:var(--rp-fs-xxs)] text-content-subtle">
                                 <span>{t("layout.stream.historyDrawer", { n: historyCountLabel })}</span>
                               </div>
                               <ul className="space-y-0.5">
@@ -1248,7 +1248,7 @@ function StreamSidebarBase() {
                                 <button
                                   type="button"
                                   onClick={() => void loadMoreSessions(projectId)}
-                                  className="mt-0.5 w-full rounded-md py-1 text-center text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-accent"
+                                  className="mt-0.5 w-full rounded-md py-1 text-center [font-size:var(--rp-fs-xs)] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-accent"
                                 >
                                   {t("layout.loadMore")}
                                 </button>
@@ -1262,7 +1262,7 @@ function StreamSidebarBase() {
                 })}
               </div>
             ) : (
-              <div className="px-3 py-5 text-center text-xs text-content-subtle">
+              <div className="px-3 py-5 text-center [font-size:var(--rp-fs-sm)] text-content-subtle">
                 {t("layout.stream.emptyInProgress")}
               </div>
             )}
@@ -1274,14 +1274,14 @@ function StreamSidebarBase() {
                     type="button"
                     onClick={() => setDormantSectionOpen((prev) => !prev)}
                     aria-expanded={dormantSectionOpen}
-                    className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11px] text-content-subtle transition-colors hover:bg-surface-hover/50 hover:text-content"
+                    className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left [font-size:var(--rp-fs-xs)] text-content-subtle transition-colors hover:bg-surface-hover/50 hover:text-content"
                   >
                     <IconChevronRight
                       size={11}
                       className={cn("shrink-0 opacity-75 transition-transform", dormantSectionOpen && "rotate-90")}
                     />
                     <span className="min-w-0 flex-1 truncate">{t("layout.stream.otherProjects")}</span>
-                    <span className="shrink-0 text-[10px] tabular-nums opacity-75">{dormantSections.length}</span>
+                    <span className="shrink-0 [font-size:var(--rp-fs-xxs)] tabular-nums opacity-75">{dormantSections.length}</span>
                   </button>
                 )}
 
@@ -1297,7 +1297,7 @@ function StreamSidebarBase() {
 
                       return (
                         <div key={projectId} className="min-w-0">
-                          <div className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors hover:bg-surface-hover/50">
+                          <div className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 [font-size:var(--rp-fs-sm)] transition-colors hover:bg-surface-hover/50">
                             <button
                               type="button"
                               onClick={() => toggleDormantExpanded(projectId)}
@@ -1314,11 +1314,11 @@ function StreamSidebarBase() {
                                 style={{ backgroundColor: projectColor }}
                                 aria-hidden
                               />
-                              <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-content-muted group-hover:text-content">
+                              <span className="min-w-0 flex-1 truncate [font-size:var(--rp-fs-sm)] font-medium text-content-muted group-hover:text-content">
                                 {projectName}
                               </span>
                               {completed.length > 0 && (
-                                <span className="shrink-0 text-[10px] tabular-nums text-content-subtle">
+                                <span className="shrink-0 [font-size:var(--rp-fs-xxs)] tabular-nums text-content-subtle">
                                   {t("layout.stream.historyCountShort", { n: historyCountLabel })}
                                 </span>
                               )}
@@ -1340,7 +1340,7 @@ function StreamSidebarBase() {
                           {expanded && (
                             <div className="ml-[9px] border-l-[1.5px] border-edge/50 pl-2 pt-0.5">
                               {completed.length === 0 ? (
-                                <div className="py-1.5 pl-1.5 text-[11px] text-content-subtle">
+                                <div className="py-1.5 pl-1.5 [font-size:var(--rp-fs-xs)] text-content-subtle">
                                   {t("layout.stream.emptyCompleted")}
                                 </div>
                               ) : (
@@ -1359,7 +1359,7 @@ function StreamSidebarBase() {
                                     <button
                                       type="button"
                                       onClick={() => void loadMoreSessions(projectId)}
-                                      className="mt-0.5 w-full rounded-md py-1 text-center text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-accent"
+                                      className="mt-0.5 w-full rounded-md py-1 text-center [font-size:var(--rp-fs-xs)] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-accent"
                                     >
                                       {t("layout.loadMore")}
                                     </button>
@@ -1655,7 +1655,7 @@ function StreamCard({
       const dur = formatRunningDuration(now - status.startedAt);
       return (
         <span
-          className="inline-flex items-center rounded-[5px] bg-accent/15 px-1.5 py-[2px] font-mono text-[10.5px] font-semibold leading-none tabular-nums text-accent-strong"
+          className="inline-flex items-center rounded-[5px] bg-accent/15 px-1.5 py-[2px] font-mono [font-size:var(--rp-fs-xs)] font-semibold leading-none tabular-nums text-accent-strong"
           title={t("layout.stream.statusWorking", { dur })}
         >
           {dur}
@@ -1664,34 +1664,34 @@ function StreamCard({
     }
     if (status.kind === "background") {
       return (
-        <span className="inline-flex items-center rounded-[5px] bg-warning/15 px-1.5 py-[2px] text-[10.5px] font-semibold leading-none text-warning">
+        <span className="inline-flex items-center rounded-[5px] bg-warning/15 px-1.5 py-[2px] [font-size:var(--rp-fs-xs)] font-semibold leading-none text-warning">
           {t("layout.stream.statusBackground")}
         </span>
       );
     }
     if (status.kind === "input") {
       return (
-        <span className="inline-flex items-center rounded-[5px] bg-warning/15 px-1.5 py-[2px] text-[10.5px] font-semibold leading-none text-[#b45309] dark:text-[#fbbf24]">
+        <span className="inline-flex items-center rounded-[5px] bg-warning/15 px-1.5 py-[2px] [font-size:var(--rp-fs-xs)] font-semibold leading-none text-[#b45309] dark:text-[#fbbf24]">
           {t("layout.stream.statusInput")}
         </span>
       );
     }
     if (status.kind === "failed") {
       return (
-        <span className="inline-flex items-center rounded-[5px] bg-danger/15 px-1.5 py-[2px] text-[10.5px] font-semibold leading-none text-danger">
+        <span className="inline-flex items-center rounded-[5px] bg-danger/15 px-1.5 py-[2px] [font-size:var(--rp-fs-xs)] font-semibold leading-none text-danger">
           {t("layout.stream.statusFailed")}
         </span>
       );
     }
     if (status.kind === "done") {
       return (
-        <span className="inline-flex items-center rounded-[5px] bg-success/15 px-1.5 py-[2px] text-[10.5px] font-semibold leading-none text-success">
+        <span className="inline-flex items-center rounded-[5px] bg-success/15 px-1.5 py-[2px] [font-size:var(--rp-fs-xs)] font-semibold leading-none text-success">
           {t("layout.stream.statusDone")}
         </span>
       );
     }
     return (
-      <span className="text-[10.5px] tabular-nums text-content-subtle/85">
+      <span className="[font-size:var(--rp-fs-xs)] tabular-nums text-content-subtle/85">
         {formatRelativeTime(session.updatedAt)}
       </span>
     );
@@ -1806,7 +1806,7 @@ function StreamCard({
       {leftStatusIcon}
 
       <div className="flex min-w-0 flex-1 flex-col gap-[2px]">
-        <div className="flex h-[17px] min-w-0 items-center gap-1">
+        <div className="flex min-h-[17px] min-w-0 items-center gap-1">
           {session.kind === "automation" && (
             <IconClock size={11} className="shrink-0 text-accent" aria-label={t("layout.automation")} />
           )}
@@ -1815,7 +1815,7 @@ function StreamCard({
           )}
           <span
             className={cn(
-              "min-w-0 flex-1 truncate text-[12.5px] leading-[17px]",
+              "min-w-0 flex-1 truncate [font-size:var(--rp-fs-md)] leading-[1.35]",
               active
                 ? "font-semibold text-content"
                 : !isIdle
@@ -1835,7 +1835,7 @@ function StreamCard({
                 e.stopPropagation();
                 openSchedPanel(session.id);
               }}
-              className="flex shrink-0 items-center gap-0.5 rounded border border-accent/55 px-1 text-[9.5px] font-bold leading-[1.5] text-accent hover:bg-accent/10"
+              className="flex shrink-0 items-center gap-0.5 rounded border border-accent/55 px-1 [font-size:var(--rp-fs-xxs)] font-bold leading-[1.5] text-accent hover:bg-accent/10"
               title={t("automation.parentBadge", { n: parentTaskCount })}
             >
               <IconClock size={9} />
@@ -1844,19 +1844,19 @@ function StreamCard({
           )}
         </div>
 
-        <div className="flex h-[15px] min-w-0 items-center gap-1.5 text-[10.5px] text-content-subtle">
+        <div className="flex min-h-[15px] min-w-0 items-center gap-1.5 [font-size:var(--rp-fs-xs)] text-content-subtle">
           <span className="flex shrink-0 items-center" title={providerLabel || undefined}>
             <ProviderIcon size={11} className={cn("shrink-0", providerColor)} />
           </span>
           {session.worktreePath ? (
             <span className="flex min-w-0 items-center gap-1 text-accent-strong">
               <IconGitFork size={10} className="shrink-0" />
-              <span className="min-w-0 truncate font-mono text-[10px]" title={session.worktreePath}>
+              <span className="min-w-0 truncate font-mono [font-size:var(--rp-fs-xxs)]" title={session.worktreePath}>
                 {worktreeBranch || session.worktreePath.split(/[/\\/]/).pop()}
               </span>
               {worktreeUnmerged && (
                 <span
-                  className="flex shrink-0 items-center gap-1 text-[9.5px] text-[#b45309] dark:text-[#fbbf24]"
+                  className="flex shrink-0 items-center gap-1 [font-size:var(--rp-fs-xxs)] text-[#b45309] dark:text-[#fbbf24]"
                   title={t("layout.stream.unmerged")}
                 >
                   <span className="h-[5px] w-[5px] rounded-full bg-[#d97706] dark:bg-[#f59e0b]" aria-hidden />
@@ -1902,7 +1902,7 @@ function HistorySessionRow({
         onContext(e.clientX, e.clientY);
       }}
       title={`${session.title}\n${formatFullTime(session.updatedAt)}`}
-      className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] text-content-muted transition-colors hover:bg-surface-hover/80 hover:text-content"
+      className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 [font-size:var(--rp-fs-sm)] text-content-muted transition-colors hover:bg-surface-hover/80 hover:text-content"
     >
       <span className="flex shrink-0 items-center" title={providerLabel || undefined}>
         <ProviderIcon size={11} className={cn("shrink-0", providerColor)} />
@@ -1911,7 +1911,7 @@ function HistorySessionRow({
         <IconPinnedFilled size={9} className="shrink-0 text-accent/70" aria-label={t("layout.pinned")} />
       )}
       <span className="min-w-0 flex-1 truncate">{session.title}</span>
-      <span className="shrink-0 text-[10px] tabular-nums text-content-subtle">
+      <span className="shrink-0 [font-size:var(--rp-fs-xxs)] tabular-nums text-content-subtle">
         {formatRelativeTime(session.updatedAt)}
       </span>
     </li>

@@ -141,7 +141,7 @@ function LocalImageView({ node, updateAttributes, deleteNode, editor, selected, 
       </div>
 
       {alt && !editingMeta && (
-        <span contentEditable={false} className="mt-1 text-[11.5px] text-content-subtle">
+        <span contentEditable={false} className="mt-1 text-[0.8em] text-content-subtle">
           {alt}
         </span>
       )}

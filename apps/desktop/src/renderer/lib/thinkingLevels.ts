@@ -171,8 +171,15 @@ export function resolveEffortLevels(args: {
   }
 
   // Antigravity: folded families list explicit effort variants; non-folded
-  // models have no variants entry → default-only (hidden slider).
-  if (providerId === "antigravity-acp" && antigravityModelVariants) {
+  // models have no variants entry → default-only (hidden slider). An empty
+  // variants map means the account's catalog hasn't loaded yet (or failed to
+  // load) — fall back to the provider ladder so coercion never wipes a valid
+  // persisted effort to "default" before the model catalog arrives.
+  if (
+    providerId === "antigravity-acp" &&
+    antigravityModelVariants &&
+    Object.keys(antigravityModelVariants).length > 0
+  ) {
     if (model in antigravityModelVariants) {
       const allowed = new Set(["default", ...(antigravityModelVariants[model] ?? [])]);
       return providerLevels.filter((l) => allowed.has(l.value));

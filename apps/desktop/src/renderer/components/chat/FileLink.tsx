@@ -123,15 +123,21 @@ export function FileLink({
 
   /** Open a resolved candidate: on desktop, HTML files referenced in prose
    *  (no `plain` tool-row flag and no explicit `:line` target) preview in the
-   *  built-in browser first; other files open in the IDE editor. The mobile
-   *  shell has no editor column, so it opens the read-only fullscreen viewer. */
+   *  built-in browser first; Markdown files open in Document (WYSIWYG) mode
+   *  even if previously viewed in diff/source; other files open in the IDE
+   *  editor. The mobile shell has no editor column, so it opens the read-only
+   *  fullscreen viewer. */
   const openCandidatePath = (c: ResolvedCandidate) => {
     const store = useSessionStore.getState();
     if (isElectron) {
       if (!plain && line == null && /\.html?$/i.test(c.path)) {
         store.openUrlInBrowser(localPathToFileUrl(c.path));
       } else {
-        store.openFileInIde(c.path, { line, endLine, column });
+        const viewMode =
+          !plain && line == null && /\.(?:md|markdown)$/i.test(c.path)
+            ? ("wysiwyg" as const)
+            : undefined;
+        store.openFileInIde(c.path, { line, endLine, column, viewMode });
       }
     } else {
       // Mobile viewer has no editor gutter to jump to.

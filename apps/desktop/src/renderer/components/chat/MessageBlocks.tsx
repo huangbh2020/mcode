@@ -4783,6 +4783,25 @@ const Collapsible = memo(function Collapsible({
     if (open) return "";
     return buildThinkingPreview(rawBody, running) || hint;
   }, [open, rawBody, running, hint]);
+  const previewBoxRef = useRef<HTMLSpanElement>(null);
+
+  // 折叠态高度严格锁定为 2 行（h-[3.2em] + leading-[1.6]）：流式阶段贴底滚动展示最新两行，
+  // 收尾后回到顶部并由内层 line-clamp-2 截断，杜绝少于/多于 2 行造成的高度跳动。
+  useLayoutEffect(() => {
+    const el = previewBoxRef.current;
+    if (!el || open) return;
+    el.scrollTop = running ? Math.max(0, el.scrollHeight - el.clientHeight) : 0;
+  }, [open, running, preview]);
+
+  useEffect(() => {
+    const el = previewBoxRef.current;
+    if (!el || open || !running || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, running]);
 
   return (
     <div className="px-2 py-1 [font-size:var(--chat-fs-sm)]">
@@ -4809,9 +4828,21 @@ const Collapsible = memo(function Collapsible({
             holdFold(true);
             toggleHoldPosition(e, setOpen);
           }}
-          className="mt-0.5 block w-full text-left line-clamp-2 text-[12.5px] leading-relaxed text-content-subtle transition-colors hover:text-content-muted"
+          className="mt-0.5 block w-full text-left text-[12.5px] leading-[1.6] text-content-subtle transition-colors hover:text-content-muted"
         >
-          {preview}
+          <span
+            ref={previewBoxRef}
+            className="block h-[3.2em] w-full overflow-hidden"
+          >
+            <span
+              className={cn(
+                "w-full break-words",
+                running ? "block" : "line-clamp-2",
+              )}
+            >
+              {preview}
+            </span>
+          </span>
         </button>
       )}
     </div>

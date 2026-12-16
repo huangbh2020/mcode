@@ -15,8 +15,8 @@ import {
   IconCheck,
   IconColumns3,
   IconFileText,
+  IconMessagePlus,
   IconPencil,
-  IconPlus,
   IconRotateClockwise,
   IconSparkles,
   IconTrash,
@@ -696,31 +696,78 @@ export function MarkdownGutterDots({
   );
 }
 
-/** Subtle "+" quick-annotate affordance floated in the left gutter beside the
- *  currently hovered Markdown block so users immediately discover inline
- *  annotations without having to drag-select text first. */
+/** Quick-annotate affordance floated in the dedicated left gutter beside the
+ *  currently hovered Markdown block. Positioned strictly outside the prose
+ *  column with an invisible hover bridge so it never overlaps text or flickers
+ *  when moving the pointer from the block into the gutter. */
 export function MarkdownBlockAddButton({
   top,
   left,
+  blockTop,
+  blockHeight,
   onClick,
 }: {
   top: number;
   left: number;
+  blockTop: number;
+  blockHeight: number;
   onClick: () => void;
 }) {
   const { t } = useI18n();
+  const [buttonHovered, setButtonHovered] = useState(false);
+
+  // Reset hover state if the target block shifts (e.g. sliding down the gutter)
+  useEffect(() => {
+    setButtonHovered(false);
+  }, [top, blockTop]);
+
+  // Flip tooltip below only for the very first block near the top padding edge
+  const placeTooltipBelow = top < 28;
+
   return (
-    <button
-      type="button"
-      data-no-annotate="true"
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={onClick}
-      style={{ top, left }}
-      title={t("ide.mdAnnotate.blockAddTitle")}
-      aria-label={t("ide.mdAnnotate.blockAddTitle")}
-      className="absolute z-10 flex h-5 w-5 items-center justify-center rounded-md border border-edge/80 bg-surface/90 text-content-subtle opacity-80 shadow-2xs transition-all hover:scale-105 hover:border-amber-500/60 hover:bg-amber-500/12 hover:text-amber-500 hover:opacity-100"
-    >
-      <IconPlus size={12} />
-    </button>
+    <>
+      {buttonHovered && blockHeight > 0 && (
+        <div
+          aria-hidden="true"
+          style={{ top: blockTop, left: -6, height: Math.max(18, blockHeight) }}
+          className="pointer-events-none absolute z-10 w-[2px] rounded-full bg-amber-500/65 transition-opacity duration-150 dark:bg-amber-400/65"
+        />
+      )}
+      <div
+        data-no-annotate="true"
+        style={{ top, left }}
+        className="absolute z-20 pr-2.5"
+      >
+        <button
+          type="button"
+          data-no-annotate="true"
+          onMouseDown={(e) => e.preventDefault()}
+          onMouseEnter={() => setButtonHovered(true)}
+          onMouseLeave={() => setButtonHovered(false)}
+          onClick={onClick}
+          aria-label={t("ide.mdAnnotate.blockAddTitle")}
+          className={cn(
+            "flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-lg border transition-all duration-150",
+            "border-amber-500/45 bg-amber-500/12 text-amber-600 shadow-xs",
+            "dark:border-amber-400/40 dark:bg-amber-400/15 dark:text-amber-400",
+            "hover:scale-105 hover:border-amber-500 hover:bg-amber-500 hover:text-white hover:shadow-md",
+            "dark:hover:border-amber-400 dark:hover:bg-amber-400 dark:hover:text-zinc-950",
+            "active:scale-95",
+          )}
+        >
+          <IconMessagePlus size={15} stroke={1.9} />
+        </button>
+        <span
+          role="tooltip"
+          className={cn(
+            "pointer-events-none absolute left-0 z-30 whitespace-nowrap rounded-md border border-edge bg-surface/95 px-2 py-0.5 text-[11px] font-medium text-content shadow-md backdrop-blur-sm transition-all duration-150",
+            placeTooltipBelow ? "top-full mt-1.5" : "bottom-full mb-1.5",
+            buttonHovered ? "translate-y-0 opacity-100" : "translate-y-0.5 opacity-0",
+          )}
+        >
+          {t("ide.mdAnnotate.blockAddTitle")}
+        </span>
+      </div>
+    </>
   );
 }

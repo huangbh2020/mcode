@@ -35,7 +35,7 @@ function MathBlockView({ node, updateAttributes, editor, selected, getPos }: Nod
 
   useEffect(() => {
     if (editing) {
-      requestAnimationFrame(() => textareaRef.current?.focus());
+      requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
     }
   }, [editing]);
 
@@ -44,13 +44,17 @@ function MathBlockView({ node, updateAttributes, editor, selected, getPos }: Nod
     [editing, draft, latex],
   );
 
-  const commit = () => {
+  const commit = (refocusEditor: boolean) => {
     const next = draft.trim();
-    updateAttributes({ latex: next });
+    if (next !== latex) {
+      updateAttributes({ latex: next });
+    }
     setEditing(false);
-    const pos = typeof getPos === "function" ? getPos() : undefined;
-    if (typeof pos === "number") {
-      editor.commands.focus(pos + node.nodeSize);
+    if (refocusEditor) {
+      const pos = typeof getPos === "function" ? getPos() : undefined;
+      if (typeof pos === "number") {
+        editor.commands.focus(pos + node.nodeSize);
+      }
     }
   };
 
@@ -69,7 +73,7 @@ function MathBlockView({ node, updateAttributes, editor, selected, getPos }: Nod
             <span className="font-mono font-medium">$$ LaTeX</span>
             <button
               type="button"
-              onClick={commit}
+              onClick={() => commit(true)}
               className="rounded bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent/25"
             >
               {t("ide.mdWysiwyg.mathDone")}
@@ -79,11 +83,11 @@ function MathBlockView({ node, updateAttributes, editor, selected, getPos }: Nod
             ref={textareaRef}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            onBlur={commit}
+            onBlur={() => commit(false)}
             onKeyDown={(e) => {
               if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                 e.preventDefault();
-                commit();
+                commit(true);
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 setDraft(latex);
@@ -245,19 +249,23 @@ function InlineMathView({ node, updateAttributes, editor, selected, getPos }: No
 
   useEffect(() => {
     if (editing) {
-      requestAnimationFrame(() => inputRef.current?.focus());
+      requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
     }
   }, [editing]);
 
   const rendered = useMemo(() => renderKatexHtml(latex, false), [latex]);
 
-  const commit = () => {
+  const commit = (refocusEditor: boolean) => {
     const next = draft.trim();
-    updateAttributes({ latex: next });
+    if (next !== latex) {
+      updateAttributes({ latex: next });
+    }
     setEditing(false);
-    const pos = typeof getPos === "function" ? getPos() : undefined;
-    if (typeof pos === "number") {
-      editor.commands.focus(pos + node.nodeSize);
+    if (refocusEditor) {
+      const pos = typeof getPos === "function" ? getPos() : undefined;
+      if (typeof pos === "number") {
+        editor.commands.focus(pos + node.nodeSize);
+      }
     }
   };
 
@@ -274,11 +282,11 @@ function InlineMathView({ node, updateAttributes, editor, selected, getPos }: No
             type="text"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            onBlur={commit}
+            onBlur={() => commit(false)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
-                commit();
+                commit(true);
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 setDraft(latex);

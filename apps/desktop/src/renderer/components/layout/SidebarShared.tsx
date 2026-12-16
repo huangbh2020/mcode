@@ -102,7 +102,7 @@ export function SessionContextMenu({
   const isPinned = !!session?.pinnedAt;
   const isWorktree = !!session?.worktreePath;
   const itemClass = cn(
-    "flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs outline-none select-none",
+    "flex w-full items-center gap-2 px-3 py-1.5 text-left [font-size:var(--rp-fs-sm)] outline-none select-none",
     "text-content-muted data-[highlighted]:bg-surface-muted",
   );
 

@@ -3140,10 +3140,18 @@ export interface SessionState {
    *  anchor behavior). Plain opens bump ideFocusNonce so App opens the right
    *  panel if it's collapsed; diff opens don't — they render in the center
    *  editor and shouldn't drag the right panel (files tab + tree reveal) into
-   *  view. */
+   *  view. `opts.viewMode` explicitly overrides the initial/remembered view mode
+   *  when neither `diff` nor `line` is requested. */
   openFileInIde: (
     filePath: string,
-    opts?: { diff?: boolean; before?: string; line?: number; column?: number; endLine?: number },
+    opts?: {
+      diff?: boolean;
+      before?: string;
+      line?: number;
+      column?: number;
+      endLine?: number;
+      viewMode?: FileViewMode;
+    },
   ) => void;
   /** Clear a consumed pending reveal (called by EditPane after applying it). */
   clearIdePendingReveal: () => void;
@@ -5030,6 +5038,33 @@ function applySessionDeletedState(s: SessionState, id: string): Partial<SessionS
   };
 }
 
+/** Return the Antigravity model-variant map for `accountId` ONLY when that
+ *  exact account's catalog is loaded (either active in the top-level slot or
+ *  cached in `antigravityModelsByAccount`). Returning `undefined` when the
+ *  target account isn't loaded yet prevents `coerceSlotsForProvider` from
+ *  validating a session's model against ANOTHER account's catalog (which may
+ *  lack that model — e.g. Neon vs Hydrogen-only accounts — and would otherwise
+ *  coerce a valid persisted effort back to `"default"`). */
+function resolveAntigravityVariantsForAccount(
+  s: Pick<
+    SessionState,
+    | "antigravityModelsLoaded"
+    | "antigravityModelsAccountId"
+    | "antigravityModelVariants"
+    | "antigravityModelsByAccount"
+  >,
+  accountId: string,
+): Record<string, string[]> | undefined {
+  if (s.antigravityModelsLoaded && s.antigravityModelsAccountId === accountId) {
+    return s.antigravityModelVariants;
+  }
+  const cached = s.antigravityModelsByAccount[accountId];
+  if (cached && cached.models.length > 0 && !cached.error) {
+    return cached.variants;
+  }
+  return undefined;
+}
+
 /** Coerce the composer's effort / permissionMode view slots onto a provider's
  *  declared option lists. Level/mode ids are provider-namespaced exactly like
  *  model ids — claude's acceptEdits/plan/bypassPermissions are not codex
@@ -5103,8 +5138,15 @@ function buildSessionConfigPatch(
   "providerId" | "model" | "effort" | "permissionMode" | "customModelId"
 > {
   const bindingCustomModelId = sanitizeBinding(s, sess.providerId, sess.customModelId);
+  const antigravityModelVariants =
+    sess.providerId === "antigravity-acp"
+      ? resolveAntigravityVariantsForAccount(
+          s,
+          sess.antigravityAccountId ?? resolveSessionAntigravityAccountId(s, sess.id, sess.projectId),
+        )
+      : s.antigravityModelVariants;
   const coerced = coerceSlotsForProvider(
-    { ...s, effort: sess.effort, permissionMode: sess.permissionMode },
+    { ...s, effort: sess.effort, permissionMode: sess.permissionMode, antigravityModelVariants },
     sess.providerId,
     {
       customModelId: bindingCustomModelId,
@@ -9117,7 +9159,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             permissionMode: remembered.permissionMode ?? s0.permissionMode,
             piModelMaps: s0.piModelMaps,
             opencodeModelVariants: s0.opencodeModelVariants,
-            antigravityModelVariants: s0.antigravityModelVariants,
+            antigravityModelVariants:
+              s0.providerId === "antigravity-acp"
+                ? resolveAntigravityVariantsForAccount(
+                    s0,
+                    resolveSessionAntigravityAccountId(s0, null, projectId),
+                  )
+                : s0.antigravityModelVariants,
           },
           s0.providerId,
           { customModelId, model },
@@ -14425,7 +14473,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // resolving Claude's ladder for a pi session.
       const customModelId = sanitizeBinding(s, s.providerId, s.customModelId);
       const coerced = coerceSlotsForProvider(
-        s,
+        {
+          ...s,
+          antigravityModelVariants:
+            s.providerId === "antigravity-acp"
+              ? resolveAntigravityVariantsForAccount(
+                  s,
+                  resolveSessionAntigravityAccountId(s, sessionId),
+                )
+              : s.antigravityModelVariants,
+        },
         s.providerId,
         {
           customModelId,
@@ -14749,7 +14806,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
       validateComposerSelection(set, get);
       const latest = get();
-      const coerced = coerceSlotsForProvider(latest, latest.providerId);
+      const coerced = coerceSlotsForProvider(
+        {
+          ...latest,
+          antigravityModelVariants:
+            latest.providerId === "antigravity-acp"
+              ? resolveAntigravityVariantsForAccount(
+                  latest,
+                  resolveSessionAntigravityAccountId(latest, latest.activeSessionId),
+                )
+              : latest.antigravityModelVariants,
+        },
+        latest.providerId,
+      );
       if (coerced.effort !== latest.effort || coerced.permissionMode !== latest.permissionMode) {
         set(coerced);
         const sid = latest.activeSessionId;
@@ -14819,7 +14888,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           permissionMode: remembered?.permissionMode ?? s.permissionMode,
           piModelMaps: s.piModelMaps,
           opencodeModelVariants: s.opencodeModelVariants,
-          antigravityModelVariants: s.antigravityModelVariants,
+          antigravityModelVariants:
+            id === "antigravity-acp"
+              ? resolveAntigravityVariantsForAccount(
+                  s,
+                  resolveSessionAntigravityAccountId(s, s.activeSessionId),
+                )
+              : s.antigravityModelVariants,
         },
         id,
         restored,
@@ -15000,7 +15075,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // onto "default" — the boot-time counterpart of setProvider's coercion.
       const s = get();
       if (!(s.providerId === "claude-sdk" && s.customModelId && !s.customModelsLoaded)) {
-        set(coerceSlotsForProvider(s, s.providerId));
+        set(
+          coerceSlotsForProvider(
+            {
+              ...s,
+              antigravityModelVariants:
+                s.providerId === "antigravity-acp"
+                  ? resolveAntigravityVariantsForAccount(
+                      s,
+                      resolveSessionAntigravityAccountId(s, s.activeSessionId),
+                    )
+                  : s.antigravityModelVariants,
+            },
+            s.providerId,
+          ),
+        );
       }
     } catch (err) {
       console.error("reloadProviders failed:", err);
@@ -17075,6 +17164,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // and is only consumed by the EditPane — force "edit" so a stale "diff"
     // or "preview" view-mode for this file doesn't swallow the reveal.
     else if (opts?.line != null) viewMode[canonicalPath] = "edit";
+    // Caller-requested view mode (e.g. clicking a Markdown link in chat prose
+    // explicitly intends Document/WYSIWYG mode even if the file was previously
+    // viewed in diff or source).
+    else if (opts?.viewMode) viewMode[canonicalPath] = opts.viewMode;
     // Files that render as a read-only preview default to "preview" on FIRST
     // open (no prior view-mode for this file): Markdown (rendered), images
     // (data-URL `<img>`), videos (`<video>` via app-resource://), PDFs

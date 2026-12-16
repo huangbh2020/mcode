@@ -3907,11 +3907,12 @@ html.sketch.dark body::after {
 
 /* ───────────── Markdown WYSIWYG Editor (Typora / Feishu editorial prose) ───────────── */
 .md-wysiwyg-prose {
-  font-size: 14.5px;
+  font-size: var(--md-wysiwyg-font-size, var(--right-panel-font-size, 14px));
   line-height: 1.78;
   color: rgb(var(--content));
   word-break: break-word;
   caret-color: rgb(var(--accent));
+  overflow-anchor: none;
 }
 
 .md-wysiwyg-prose > :first-child {
@@ -4052,8 +4053,8 @@ html.sketch.dark body::after {
 }
 
 .md-wysiwyg-prose ul[data-type="taskList"] li > label input[type="checkbox"] {
-  width: 14px;
-  height: 14px;
+  width: 1em;
+  height: 1em;
   accent-color: rgb(var(--accent));
   cursor: pointer;
 }

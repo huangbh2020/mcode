@@ -311,7 +311,7 @@ export const en = {
   "settings.appearance.schemeSolarizedLight": "Solarized Light",
   "settings.appearance.schemeGithubLight": "GitHub Light",
   "settings.appearance.globalFontSize": "Global font size",
-  "settings.appearance.globalFontSizeDesc": "Font size for the left project bar, the right file tree/Git/terminal panes and the settings pages ({min}–{max} px).",
+  "settings.appearance.globalFontSizeDesc": "Font size for the left project bar, the right file tree/Git/terminal/Markdown docs and the settings pages ({min}–{max} px).",
   "settings.appearance.chatFontSize": "Chat font size",
   "settings.appearance.chatFontSizeDesc": "Font size for chat content ({min}–{max} px).",
   "settings.appearance.userColor": "User message background",

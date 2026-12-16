@@ -152,7 +152,7 @@ function CodeBlockMermaidView({ node, updateAttributes, editor }: NodeViewProps)
       <div className={cn(isMermaid && mermaidMode === "split" && "grid grid-cols-1 md:grid-cols-2 md:divide-x md:divide-edge/70")}>
         <pre
           className={cn(
-            "m-0 overflow-x-auto bg-transparent px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-content",
+            "m-0 overflow-x-auto bg-transparent px-3.5 py-3 font-mono text-[0.86em] leading-[1.6] text-content",
             isMermaid && mermaidMode === "chart" && "hidden",
           )}
         >

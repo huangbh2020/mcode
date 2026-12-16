@@ -277,11 +277,24 @@ export function syncAnnotationDecorations(
   activeId: string | null,
 ): string[] {
   if (editor.isDestroyed) return [];
-  const tr = editor.state.tr.setMeta(ANNOTATION_PLUGIN_KEY, {
-    annotations,
-    hoveredId,
-    activeId,
-  } satisfies AnnotationMeta);
+  const prev = ANNOTATION_PLUGIN_KEY.getState(editor.state);
+  if (
+    prev &&
+    prev.hoveredId === hoveredId &&
+    prev.activeId === activeId &&
+    (prev.annotations === annotations ||
+      (prev.annotations.length === 0 && annotations.length === 0))
+  ) {
+    return prev.unmatchedIds;
+  }
+  const tr = editor.state.tr
+    .setMeta("addToHistory", false)
+    .setMeta("preventUpdate", true)
+    .setMeta(ANNOTATION_PLUGIN_KEY, {
+      annotations,
+      hoveredId,
+      activeId,
+    } satisfies AnnotationMeta);
   editor.view.dispatch(tr);
   return ANNOTATION_PLUGIN_KEY.getState(editor.state)?.unmatchedIds ?? [];
 }
