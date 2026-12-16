@@ -20,6 +20,13 @@ export const en = {
   "browser.clearHistory": "Clear history…",
   "browser.exitPick": "Exit element picking",
   "browser.pickElement": "Pick page element",
+  "browser.pickModeTitle": "Element pick mode",
+  "browser.pickModeAnnotate": "Annotate mode",
+  "browser.pickModeAnnotateShort": "Annotate",
+  "browser.pickModeAnnotateDesc": "Add notes to elements, then batch-send to chat",
+  "browser.pickModeInstant": "Instant to chat",
+  "browser.pickModeInstantShort": "Instant",
+  "browser.pickModeInstantDesc": "Click an element to add it straight to chat",
   "browser.collapseDeviceToolbar": "Collapse device toolbar",
   "browser.deviceToolbar": "Device toolbar (resize)",
   "browser.moreMenu": "More",
@@ -44,7 +51,8 @@ export const en = {
   "browser.selectProjectFirst": "Select a project first",
   "browser.pickSidebarHint": "Click an element to annotate in place, then click \"Add to chat\" · Esc to exit",
   "browser.pickOverlayHint": "Click an element to annotate in place, then click \"Add to chat\" · Esc to exit",
-  "browser.addedToInput": "Added to input",
+  "browser.pickInstantHint": "Click an element to add it directly to chat · Esc to exit",
+  "browser.addedToInput": "Added to chat",
   "browser.pickedToList": "Added to annotation list",
 
   /* ── basic auth prompt ── */

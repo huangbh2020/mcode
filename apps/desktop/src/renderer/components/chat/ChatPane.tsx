@@ -1631,6 +1631,37 @@ function composeSendAttachments(tags: ReadonlyArray<ContentTag>): SendAttachment
   }));
 }
 
+/** Rewrite leading `/schedule` or `/browser` built-in command prefixes into
+ *  explicit natural-language instructions for the model while keeping
+ *  `displayText` as the user's original `/command ...` text (rendered as an
+ *  inline command pill in the stream). */
+function formatBuiltInSlashSend(
+  text: string,
+  prompt: string,
+  hasAttachments: boolean,
+): { prompt: string; displayText: string | undefined } {
+  if (/^\/schedule\b/i.test(text)) {
+    const body = prompt.replace(/^\/schedule\s*/i, "");
+    return {
+      prompt: `请为我创建或调整以下定时任务（/schedule）：\n${body}`,
+      displayText: text,
+    };
+  }
+  if (/^\/browser\b/i.test(text)) {
+    const body = prompt.replace(/^\/browser\s*/i, "");
+    return {
+      prompt: body
+        ? `请使用应用内浏览器（/browser）完成以下操作：\n${body}`
+        : "请使用应用内浏览器（/browser）协助我查看或操作网页，如果未提供网址或需求，请先询问我目标 URL 和具体需求。",
+      displayText: text,
+    };
+  }
+  return {
+    prompt,
+    displayText: hasAttachments ? text : undefined,
+  };
+}
+
 // Memoized so that in tabs mode (where every open tab's ChatPane is mounted
 // simultaneously and backgrounded via CSS), switching tabs only re-renders
 // the two panes whose `isActive` actually flipped — the N-2 backgrounded
@@ -3510,18 +3541,14 @@ function ChatPaneForSession({
     [],
   );
 
-  /** Built-in command confirm (`/compact` / `/init` / `/browser` / `/sidechat`).
-   *  Unlike skills (which become inline pills), built-in commands have bespoke
-   *  behavior:
+  /** Built-in command confirm (`/compact` / `/init` / `/browser` / `/sidechat` / `/schedule` / `/orch`).
+   *  Unlike skills (which become inline sky-blue pills), built-in commands have
+   *  bespoke behavior:
    *  - `compact`: immediately send `/compact` as a turn to the agent so it
    *    summarizes and releases context. No-op while a turn is running.
-   *  - `init`: insert an atomic `/init` pill into the editor (same visual
-   *    treatment as a skill pill) so the user can append extra instructions
-   *    before sending. The agent recognizes `/init` and generates AGENTS.md.
-   *  - `browser`: replace the trigger token with an editable prompt template
-   *    that asks the agent to open a URL with the browser tools. The user fills
-   *    in the URL (+ optional intent like "截图" / "移动端") and sends. This
-   *    surfaces the browser feature — without it users don't know it exists.
+   *  - `init` / `schedule` / `browser`: insert an atomic inline command pill
+   *    (`⌘ /name`) into the editor so the user can type their instruction right
+   *    after the pill without dumping template text.
    *  - `sidechat`: pure navigation — open the right-panel quick-ask tab. No
    *    prompt is inserted; deliberately NOT gated on sessionBusy, since asking
    *    beside a RUNNING turn is the feature's whole point. */
@@ -3570,27 +3597,11 @@ function ChatPaneForSession({
         }
         return;
       }
-      if (cmd.kind === "browser") {
-        // Fill the editor with a template the user edits before sending. Clear
-        // the `/browser` trigger token first so it isn't left in the text.
-        setPickerKind(null);
-        clearTriggerToken();
-        triggerStartRef.current = null;
-        const template = t("chat.slash.browserTemplate");
-        if (editorRef.current) {
-          editorRef.current.setText(template);
-          setValue(template);
-          // Focus + place the caret on the URL line so the user types the
-          // address immediately (the most common next action).
-          requestAnimationFrame(() => editorRef.current?.focus());
-        }
-        return;
-      }
-      // `init` / `schedule`: replace the `/query` trigger token with an inline
-      // command pill (visually distinct from skill pills). Order matters: read
-      // the trigger range + caret and insert the pill BEFORE closing the picker,
-      // mirroring handleSlashPick - closing first can blur the editor and make
-      // getCaretOffset return -1.
+      // `init` / `schedule` / `browser`: replace the `/query` trigger token
+      // with an inline command pill (visually distinct from skill pills). Order
+      // matters: read the trigger range + caret and insert the pill BEFORE
+      // closing the picker, mirroring handleSlashPick - closing first can blur
+      // the editor and make getCaretOffset return -1.
       const start = triggerStartRef.current;
       if (start === null || !editorRef.current) {
         setPickerKind(null);
@@ -4250,13 +4261,11 @@ function ChatPaneForSession({
     // stream. A blocked send (e.g. the "尚未配置模型" dialog raised inside
     // sendPrompt) must leave the typed text + tags intact so nothing is lost
     // while the user goes to configure a model.
-    let promptToSend = prompt;
-    let displayTextToSend: string | undefined = attachments.length > 0 ? text : undefined;
-    if (/^\/schedule\b/i.test(text)) {
-      const scheduleBody = prompt.replace(/^\/schedule\s*/i, "");
-      promptToSend = `请为我创建或调整以下定时任务（/schedule）：\n${scheduleBody}`;
-      displayTextToSend = text;
-    }
+    const { prompt: promptToSend, displayText: displayTextToSend } = formatBuiltInSlashSend(
+      text,
+      prompt,
+      attachments.length > 0,
+    );
     const sent = await sendPrompt(
       promptToSend,
       attachments.length > 0 ? attachments : undefined,
@@ -4311,16 +4320,14 @@ function ChatPaneForSession({
     const images = await preparePendingImages();
     if (images === null) return;
     const attachments = composeSendAttachments(tags);
-    let enqueuePromptText = prompt;
-    let enqueueDisplayText = text;
-    if (/^\/schedule\b/i.test(text)) {
-      const scheduleBody = prompt.replace(/^\/schedule\s*/i, "");
-      enqueuePromptText = `请为我创建或调整以下定时任务（/schedule）：\n${scheduleBody}`;
-      enqueueDisplayText = text;
-    }
+    const { prompt: enqueuePromptText, displayText: enqueueDisplayOverride } = formatBuiltInSlashSend(
+      text,
+      prompt,
+      attachments.length > 0,
+    );
     enqueuePrompt(sessionId, {
       prompt: enqueuePromptText,
-      displayText: enqueueDisplayText,
+      displayText: enqueueDisplayOverride ?? text,
       attachments: attachments.length > 0 ? attachments : undefined,
       skillNames: skillNames.length > 0 ? skillNames : undefined,
       images: images ?? undefined,
@@ -5686,7 +5693,9 @@ function ChatPaneForSession({
       {empty && (
         <div
           className={cn(
-            "flex items-center justify-center overflow-y-auto px-[var(--chat-gutter)] pb-6 pt-6",
+            resolvedSession?.kind === "side"
+              ? "flex items-center justify-center overflow-y-auto px-[var(--chat-gutter)] pb-6 pt-6"
+              : "overflow-y-auto px-[var(--chat-gutter)] pb-6 pt-5",
             composerPortalTarget ? "absolute inset-0" : "min-h-0 flex-1",
           )}
         >
@@ -5729,7 +5738,16 @@ function ChatPaneForSession({
               </div>
             </div>
           ) : (
-            <EmptyThreadWelcome projectName={projectName} />
+            <EmptyThreadWelcome
+              projectName={projectName}
+              sessionId={sessionId}
+              onFillPrompt={(prompt) => {
+                if (!editorRef.current) return;
+                editorRef.current.setText(prompt);
+                setValue(prompt);
+                requestAnimationFrame(() => editorRef.current?.focus());
+              }}
+            />
           )}
         </div>
       )}

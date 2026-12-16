@@ -26,13 +26,22 @@ import { useI18n } from "@renderer/lib/i18n/index.js";
  * reaches that handler).
  */
 class RenderErrorBoundary extends Component<
-  { children: ReactNode },
+  { children: ReactNode; resetKey?: string | null; fullPane?: boolean },
   { error: Error | null }
 > {
   state: { error: Error | null } = { error: null };
 
   static getDerivedStateFromError(error: unknown): { error: Error | null } {
     return { error: error instanceof Error ? error : new Error(String(error)) };
+  }
+
+  componentDidUpdate(prevProps: { resetKey?: string | null }): void {
+    // Auto-recover when the host switches to a different target (e.g. another
+    // file in a persistent editor) without forcing a full remount on normal
+    // healthy switches.
+    if (this.state.error !== null && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
   }
 
   componentDidCatch(error: unknown, info: ErrorInfo): void {
@@ -46,7 +55,11 @@ class RenderErrorBoundary extends Component<
 
   render() {
     if (this.state.error) {
-      return <RenderErrorFallback message={this.state.error.message} />;
+      const card = <RenderErrorFallback message={this.state.error.message} />;
+      if (this.props.fullPane) {
+        return <div className="flex h-full w-full items-center justify-center p-6">{card}</div>;
+      }
+      return card;
     }
     return this.props.children;
   }

@@ -26,7 +26,10 @@
 /** Cap the outerHTML we forward so a giant subtree can't blow up the prompt. */
 const PICKER_HTML_CAP = 2000;
 
-export function buildPickerInjectScript(locale: "zh" | "en" = "zh"): string {
+export function buildPickerInjectScript(
+  locale: "zh" | "en" = "zh",
+  behavior: "annotate" | "instant" = "annotate",
+): string {
   const strings =
     locale === "en"
       ? {
@@ -55,6 +58,7 @@ export function buildPickerInjectScript(locale: "zh" | "en" = "zh"): string {
 
   var cap = ${PICKER_HTML_CAP};
   var STR = ${JSON.stringify(strings)};
+  var currentBehavior = ${JSON.stringify(behavior)};
   var isDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
 
   // Shadow DOM host so page CSS never leaks in or out.
@@ -64,12 +68,19 @@ export function buildPickerInjectScript(locale: "zh" | "en" = "zh"): string {
   var root = host.attachShadow({ mode: 'open' });
   (document.documentElement || document.body).appendChild(host);
 
-  // Hover highlight overlay (blue).
+  // Hover highlight overlay (blue in annotate mode, emerald in instant mode).
   var hoverOverlay = document.createElement('div');
+  function applyHoverTheme() {
+    var border = currentBehavior === 'instant' ? '#10b981' : '#4f8cff';
+    var bg = currentBehavior === 'instant' ? 'rgba(16,185,129,0.14)' : 'rgba(79,140,255,0.12)';
+    hoverOverlay.style.borderColor = border;
+    hoverOverlay.style.background = bg;
+  }
   hoverOverlay.style.cssText =
     'position:fixed;pointer-events:none;display:none;' +
     'border:2px solid #4f8cff;background:rgba(79,140,255,0.12);' +
     'border-radius:3px;transition:all 0.04s ease-out;';
+  applyHoverTheme();
   root.appendChild(hoverOverlay);
 
   // Container for persistent pinned markers (#1, #2, ...).
@@ -492,6 +503,30 @@ export function buildPickerInjectScript(locale: "zh" | "en" = "zh"): string {
     e.stopPropagation();
     e.stopImmediatePropagation();
 
+    if (currentBehavior === 'instant') {
+      var selector = buildSelector(el);
+      var html = el.outerHTML || '';
+      if (html.length > cap) html = html.slice(0, cap) + '\\u2026';
+      var preview = previewFor(el, selector);
+      var p = rectOf(el);
+      var flashBox = document.createElement('div');
+      flashBox.style.cssText =
+        'position:fixed;pointer-events:none;border:2px solid #10b981;' +
+        'background:rgba(16,185,129,0.22);border-radius:4px;' +
+        'box-shadow:0 0 0 2px rgba(16,185,129,0.25);transition:opacity 0.35s ease-out;' +
+        'left:' + p.left + 'px;top:' + p.top + 'px;width:' + p.width + 'px;height:' + p.height + 'px;';
+      root.appendChild(flashBox);
+      setTimeout(function () { flashBox.style.opacity = '0'; }, 80);
+      setTimeout(function () { if (flashBox.parentNode) flashBox.parentNode.removeChild(flashBox); }, 450);
+      sendToBridge({
+        selector: selector,
+        outerHTML: html,
+        url: location.href,
+        preview: preview,
+      });
+      return;
+    }
+
     // If a popover is already open and the user typed a note or was editing,
     // auto-save it before switching to the newly clicked element.
     if (activeDraft) {
@@ -566,6 +601,14 @@ export function buildPickerInjectScript(locale: "zh" | "en" = "zh"): string {
     return false;
   };
 
+  window.__mcodePickerSetBehavior = function (nextBehavior) {
+    currentBehavior = nextBehavior === 'instant' ? 'instant' : 'annotate';
+    applyHoverTheme();
+    if (currentBehavior === 'instant' && activeDraft) {
+      closePopover();
+    }
+  };
+
   window.__mcodePickerRemove = function () {
     document.removeEventListener('mouseover', onOver, true);
     document.removeEventListener('mousemove', onMove, true);
@@ -579,6 +622,7 @@ export function buildPickerInjectScript(locale: "zh" | "en" = "zh"): string {
     delete window.__mcodePickerRemove;
     delete window.__mcodePickerSyncPins;
     delete window.__mcodePickerFocusPin;
+    delete window.__mcodePickerSetBehavior;
   };
 
   return 'mcode-picker-injected';

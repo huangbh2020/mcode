@@ -16,6 +16,7 @@ import { OpenTabsBar } from "./OpenTabsBar.js";
 import { basename } from "@renderer/lib/path.js";
 import { MiddleEllipsis } from "@renderer/components/ui/middle-ellipsis.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { RenderErrorBoundary } from "@renderer/components/chat/RenderErrorBoundary.js";
 
 const EMPTY_OPEN_FILES: string[] = [];
 
@@ -171,15 +172,17 @@ export function FilesPanel() {
   // Editor column body: active file editor or empty placeholder.
   const editorBody = activeFile ? (
     <div className="ide-empty-fade-in min-h-0 flex-1 overflow-hidden">
-      <Suspense
-        fallback={
-          <div className="flex h-full items-center justify-center gap-1.5 text-[11px] text-content-subtle">
-            {t("layout.loadingEditor")}
-          </div>
-        }
-      >
-        <FileEditor filePath={activeFile} projectPath={projectPath} />
-      </Suspense>
+      <RenderErrorBoundary resetKey={activeFile} fullPane>
+        <Suspense
+          fallback={
+            <div className="flex h-full items-center justify-center gap-1.5 text-[11px] text-content-subtle">
+              {t("layout.loadingEditor")}
+            </div>
+          }
+        >
+          <FileEditor filePath={activeFile} projectPath={projectPath} />
+        </Suspense>
+      </RenderErrorBoundary>
     </div>
   ) : (
     <div className="ide-empty-fade-in flex min-h-0 flex-1 flex-col items-center justify-center select-none p-6 text-center text-content-subtle">

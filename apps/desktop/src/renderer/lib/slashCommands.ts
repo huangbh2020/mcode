@@ -29,12 +29,12 @@ export type { SkillSource } from "@contracts/ipc";
  *  commands are fixed entries with bespoke behavior handled by the composer:
  *  - `compact`: immediately sends `/compact` to the agent (summarize + release
  *    context). Disabled while a turn is running.
- *  - `init`: fills the editor with an editable AGENTS.md-generation prompt so
- *    the user can tweak it before sending.
- *  - `browser`: fills the editor with a browser-control prompt template so the
- *    user can fill in a URL + intent (snapshot / click / screenshot / device),
- *    then send. Surfaces the agent browser feature to users who otherwise
- *    wouldn't know it exists.
+ *  - `init`: inserts an inline `/init` command pill so the user can append
+ *    extra instructions before sending.
+ *  - `browser`: inserts an inline `/browser` command pill (matching `/init` and
+ *    `/schedule`) so the user can type the target URL or browser task directly
+ *    after the pill; on send, the leading `/browser` is rewritten into a clear
+ *    in-app browser instruction while keeping the user's message bubble clean.
  *  - `sidechat`: opens the right-panel quick-ask tab (pure navigation — no
  *    prompt is inserted; the composer is left empty). Available even while a
  *    turn is running, which is the feature's core scenario: ask about the

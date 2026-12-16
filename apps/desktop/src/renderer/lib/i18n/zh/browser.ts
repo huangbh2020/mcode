@@ -23,6 +23,13 @@ export const zh = {
   "browser.clearHistory": "清空历史记录…",
   "browser.exitPick": "退出元素选择",
   "browser.pickElement": "选择页面元素",
+  "browser.pickModeTitle": "元素选择模式",
+  "browser.pickModeAnnotate": "批注模式",
+  "browser.pickModeAnnotateShort": "批注",
+  "browser.pickModeAnnotateDesc": "选中元素后填写批注，汇总添加到聊天框",
+  "browser.pickModeInstant": "直达聊天框",
+  "browser.pickModeInstantShort": "直达聊天",
+  "browser.pickModeInstantDesc": "选中元素后立即添加到聊天框",
   "browser.collapseDeviceToolbar": "收起设备工具栏",
   "browser.deviceToolbar": "设备工具栏 (切换尺寸)",
   "browser.moreMenu": "更多",
@@ -47,7 +54,8 @@ export const zh = {
   "browser.selectProjectFirst": "请先选择一个项目",
   "browser.pickSidebarHint": "点击页面元素就地填写修改意见，完成后点击「添加到聊天框」 · 按 Esc 退出",
   "browser.pickOverlayHint": "点击页面元素就地填写修改意见，完成后点击「添加到聊天框」 · 按 Esc 退出",
-  "browser.addedToInput": "已添加到输入框",
+  "browser.pickInstantHint": "点击页面元素立即添加到聊天框 · 按 Esc 退出",
+  "browser.addedToInput": "已添加到聊天框",
   "browser.pickedToList": "已加入待批注列表",
 
   /* ── basic auth prompt ── */

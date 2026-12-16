@@ -671,7 +671,7 @@ export function ModelDropdown({
             antigravityModelsAccountId !== antigravityActiveAccountId) &&
           !antigravityModelsLoading
         ) {
-          void reloadAntigravityAvailableModels(true, antigravityActiveAccountId);
+          void reloadAntigravityAvailableModels(false, antigravityActiveAccountId);
         }
       }
     }
@@ -1067,8 +1067,22 @@ export function ModelDropdown({
                   {!hasGroups && !agyLoading && builtinModels.length > 0 && (
                     <>
                       <div className="pb-1">
-                        <div className="px-3 py-1 text-xs uppercase tracking-wide text-content-subtle">
-                          {isAntigravity ? t("chat.model.list") : t("chat.model.builtin")}
+                        <div className="flex items-center justify-between px-3 py-1">
+                          <span className="text-xs uppercase tracking-wide text-content-subtle">
+                            {isAntigravity ? t("chat.model.list") : t("chat.model.builtin")}
+                          </span>
+                          {isAntigravity && (
+                            <button
+                              type="button"
+                              onClick={() => void reloadAntigravityAvailableModels(true, antigravityActiveAccountId)}
+                              disabled={agyLoading}
+                              title={t("chat.agyAccount.refreshModels")}
+                              aria-label={t("chat.agyAccount.refreshModels")}
+                              className="inline-flex h-5 w-5 items-center justify-center rounded text-content-subtle transition-colors hover:bg-surface-hover hover:text-content disabled:opacity-50"
+                            >
+                              <IconRefresh size={12} className={cn(agyLoading && "animate-spin")} />
+                            </button>
+                          )}
                         </div>
                         {builtinModels.map((b) => {
                           const active = !activeCustom && model === b.id;

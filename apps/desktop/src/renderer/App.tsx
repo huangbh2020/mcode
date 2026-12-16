@@ -19,6 +19,7 @@ import {
   AUTO_PEEK_IDLE_MS,
 } from "./components/layout/LeftPanelPeek.js";
 import { ChatPane } from "./components/chat/ChatPane.js";
+import { RenderErrorBoundary } from "./components/chat/RenderErrorBoundary.js";
 import { RightPanel } from "./components/layout/RightPanel.js";
 import { ModelConfigPrompt } from "./components/chat/ModelConfigPrompt.js";
 import { RuntimeUpdatePrompt } from "./components/settings/RuntimeUpdatePrompt.js";
@@ -1559,33 +1560,37 @@ function EditorColumn({
       )}
       <div data-file-editor={showPlan ? "true" : undefined} className="min-h-0 flex-1">
         {showPlan ? (
-          <Suspense
-            fallback={
-              <div className="flex h-full items-center justify-center gap-1.5 text-[11px] text-content-subtle">
-                {t("layout.loadingEditor")}
-              </div>
-            }
-          >
-            <PlanViewer
-              plan={effectivePlanText!}
-              sessionId={effectivePlanSessionId!}
-              isApprovalPending={effectivePlanApprovalPending}
-              onClose={() => effectivePlanSessionId && closePlanDrawer(effectivePlanSessionId)}
-            />
-          </Suspense>
+          <RenderErrorBoundary resetKey={effectivePlanSessionId} fullPane>
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center gap-1.5 text-[11px] text-content-subtle">
+                  {t("layout.loadingEditor")}
+                </div>
+              }
+            >
+              <PlanViewer
+                plan={effectivePlanText!}
+                sessionId={effectivePlanSessionId!}
+                isApprovalPending={effectivePlanApprovalPending}
+                onClose={() => effectivePlanSessionId && closePlanDrawer(effectivePlanSessionId)}
+              />
+            </Suspense>
+          </RenderErrorBoundary>
         ) : filePath && projectPath ? (
-          <Suspense
-            fallback={
-              <div className="flex h-full items-center justify-center gap-1.5 text-[11px] text-content-subtle">
-                {t("layout.loadingEditor")}
-              </div>
-            }
-          >
-            {/* NOT keyed by filePath: the editor is persistent and swaps
-                models on file switches (see EditPane / editorModelCache) —
-                a full remount per file would stutter. */}
-            <FileEditor filePath={filePath} projectPath={projectPath} />
-          </Suspense>
+          <RenderErrorBoundary resetKey={filePath} fullPane>
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center gap-1.5 text-[11px] text-content-subtle">
+                  {t("layout.loadingEditor")}
+                </div>
+              }
+            >
+              {/* NOT keyed by filePath: the editor is persistent and swaps
+                  models on file switches (see EditPane / editorModelCache) —
+                  a full remount per file would stutter. */}
+              <FileEditor filePath={filePath} projectPath={projectPath} />
+            </Suspense>
+          </RenderErrorBoundary>
         ) : (
           <div className="flex h-full items-center justify-center text-[11px] text-content-subtle">
             {t("layout.noProjectPath")}

@@ -23,6 +23,7 @@ import {
   type PickedElement,
   type BrowserDevicePreset,
   type BrowserOrientation,
+  type BrowserPickBehavior,
   type BrowserBookmarkEntry,
   type BrowserHistoryEntry,
   type BrowserAuthRequest,
@@ -89,6 +90,9 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
   const removeBrowserPickedElement = useSessionStore((s) => s.removeBrowserPickedElement);
   const clearBrowserPickedElements = useSessionStore((s) => s.clearBrowserPickedElements);
   const setActiveBrowserPickedId = useSessionStore((s) => s.setActiveBrowserPickedId);
+  const pickBehavior = useSessionStore((s) => s.browserPickBehavior);
+  const setPickBehavior = useSessionStore((s) => s.setBrowserPickBehavior);
+  const locale = useSessionStore((s) => s.locale);
   const enqueueChatElementAnnotations = useSessionStore((s) => s.enqueueChatElementAnnotations);
   const setBrowserTabCount = useSessionStore((s) => s.setBrowserTabCount);
   const deviceToolbarOpen = useSessionStore((s) => s.browserDeviceToolbarOpen);
@@ -1016,16 +1020,49 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
     [findMatchCase],
   );
 
+  const pickBehaviorRef = useRef(pickBehavior);
+  pickBehaviorRef.current = pickBehavior;
+
   const handleTogglePickMode = useCallback(() => {
     const tab = activeTabIdRef.current
       ? tabsRef.current.find((item) => item.id === activeTabIdRef.current)
       : null;
     if (!tab?.browserId) return;
     const next = !tab.pickMode;
-    void api.browser.setPickMode({ browserId: tab.browserId, enabled: next }).then((res) => {
-      if (res.ok) patchTabInStore(tab.browserId, { pickMode: next });
-    });
-  }, [patchTabInStore]);
+    void api.browser
+      .setPickMode({
+        browserId: tab.browserId,
+        enabled: next,
+        locale,
+        behavior: pickBehaviorRef.current,
+      })
+      .then((res) => {
+        if (res.ok) patchTabInStore(tab.browserId, { pickMode: next });
+      });
+  }, [locale, patchTabInStore]);
+
+  const handleSelectPickBehavior = useCallback(
+    (nextBehavior: BrowserPickBehavior) => {
+      setPickBehavior(nextBehavior);
+      const tab = activeTabIdRef.current
+        ? tabsRef.current.find((item) => item.id === activeTabIdRef.current)
+        : null;
+      if (!tab?.browserId) return;
+      void api.browser
+        .setPickMode({
+          browserId: tab.browserId,
+          enabled: true,
+          locale,
+          behavior: nextBehavior,
+        })
+        .then((res) => {
+          if (res.ok && !tab.pickMode) {
+            patchTabInStore(tab.browserId, { pickMode: true });
+          }
+        });
+    },
+    [locale, patchTabInStore, setPickBehavior],
+  );
 
   const handleDeviceMenuOpenChange = useCallback(
     (menuOpen: boolean) => {
@@ -1397,9 +1434,22 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
       } else if (msg.type === "pickResult") {
         const el = msg.payload as PickedElement;
         if (el && typeof el.selector === "string") {
-          upsertBrowserPickedElement(el);
-          setFlashPreview(el);
-          setPickFlash((n) => n + 1);
+          if (pickBehaviorRef.current === "instant" && !el.pickId) {
+            if (!useSessionStore.getState().activeSessionId) {
+              useToastStore.getState().push({
+                kind: "warning",
+                title: t("browser.noSessionToast"),
+              });
+              return;
+            }
+            enqueueChatElement(el);
+            setFlashPreview(el);
+            setPickFlash((n) => n + 1);
+          } else {
+            upsertBrowserPickedElement(el);
+            setFlashPreview(el);
+            setPickFlash((n) => n + 1);
+          }
         }
       } else if (msg.type === "findResult") {
         const p = msg.payload as BrowserFindResultPayload;
@@ -1504,6 +1554,7 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
         canGoBack={activeTab?.canGoBack ?? false}
         canGoForward={activeTab?.canGoForward ?? false}
         pickMode={activeTab?.pickMode ?? false}
+        pickBehavior={pickBehavior}
         deviceToolbarOpen={deviceToolbarOpen}
         zoomFactor={activeTab?.zoomFactor ?? 1}
         consoleErrorCount={consoleEntries.length}
@@ -1516,6 +1567,8 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
         onReload={() => handleReload(false)}
         onStop={handleStop}
         onTogglePickMode={handleTogglePickMode}
+        onSelectPickBehavior={handleSelectPickBehavior}
+        onPickMenuOpenChange={handleDeviceMenuOpenChange}
         onToggleDeviceToolbar={handleToggleDeviceToolbar}
         onToggleConsole={() => setConsoleOpen((v) => !v)}
         onZoomIn={handleZoomIn}
@@ -1589,29 +1642,72 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
             <div className="flex min-w-0 flex-1 items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
               <span className="font-semibold">✓</span>
               <span className="shrink-0 font-medium">
-                {mode === "sidebar" ? t("browser.addedToInput") : t("browser.pickedToList")}
+                {pickBehavior === "instant" && !flashPreview.pickId
+                  ? t("browser.addedToInput")
+                  : t("browser.pickedToList")}
               </span>
               <span className="min-w-0 truncate font-mono text-[10px] opacity-80">
                 {flashPreview.preview || flashPreview.selector}
               </span>
             </div>
           ) : (
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-accent">
+            <div
+              className={cn(
+                "flex min-w-0 flex-1 items-center gap-1.5",
+                pickBehavior === "instant"
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : "text-accent",
+              )}
+            >
               <IconTarget size={12} className="shrink-0" />
               <span className="min-w-0 truncate">
-                {mode === "sidebar" ? t("browser.pickSidebarHint") : t("browser.pickOverlayHint")}
+                {pickBehavior === "instant"
+                  ? t("browser.pickInstantHint")
+                  : mode === "sidebar"
+                    ? t("browser.pickSidebarHint")
+                    : t("browser.pickOverlayHint")}
               </span>
             </div>
           )}
           {activeTab?.pickMode && (
-            <button
-              type="button"
-              onClick={handleTogglePickMode}
-              className="flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/20"
-            >
-              <IconX size={11} />
-              <span>{t("browser.pickBannerExit")}</span>
-            </button>
+            <>
+              <div className="flex shrink-0 items-center rounded border border-edge bg-surface/80 p-0.5 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => handleSelectPickBehavior("annotate")}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 font-medium transition-colors",
+                    pickBehavior === "annotate"
+                      ? "bg-accent text-white"
+                      : "text-content-muted hover:text-content",
+                  )}
+                  title={t("browser.pickModeAnnotateDesc")}
+                >
+                  {t("browser.pickModeAnnotateShort")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectPickBehavior("instant")}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 font-medium transition-colors",
+                    pickBehavior === "instant"
+                      ? "bg-emerald-600 text-white"
+                      : "text-content-muted hover:text-content",
+                  )}
+                  title={t("browser.pickModeInstantDesc")}
+                >
+                  {t("browser.pickModeInstantShort")}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={handleTogglePickMode}
+                className="flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/20"
+              >
+                <IconX size={11} />
+                <span>{t("browser.pickBannerExit")}</span>
+              </button>
+            </>
           )}
         </div>
       )}

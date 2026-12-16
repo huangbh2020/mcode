@@ -270,13 +270,6 @@ export const zh = {
   "chat.slash.switchTab": "切 tab",
   "chat.slash.insert": "插入",
   "chat.slash.count": "{n} 条",
-  "chat.slash.browserTemplate":
-    "请用应用内浏览器打开这个网页:\n" +
-    "URL: https://\n\n" +
-    "我的需求:(可选,例如:截图看看页面布局 / 读取页面内容 / 用移动端打开测试响应式)\n" +
-    "- 截图:截取页面可视区域\n" +
-    "- 快照:读取页面结构化内容(链接/按钮/文本)\n" +
-    "- 移动端:用 device=iphone 或 android 打开",
 
   // ── file mention / attach picker ──
   "chat.mention.searchPlaceholder": "搜索项目文件…",
@@ -448,6 +441,7 @@ export const zh = {
   "chat.agyAccount.loadingModels": "正在获取该账号的模型列表…",
   "chat.agyAccount.loadingModelsShort": "加载模型中…",
   "chat.agyAccount.retryModels": "重新获取",
+  "chat.agyAccount.refreshModels": "刷新模型列表",
   "chat.agyAccount.dialogTitle": "保存当前 Google 凭证",
   "chat.agyAccount.dialogSubtitle": "捕获本机当前 agy 登录状态，便于多账号一键切换",
   "chat.agyAccount.probing": "正在检测本机 agy 登录状态…",

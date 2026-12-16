@@ -61,6 +61,7 @@ import type {
   BrowserOpResult,
   BrowserDevicePreset,
   BrowserOrientation,
+  BrowserPickBehavior,
   BrowserShortcutAction,
   BrowserViewport,
   PickedElement,
@@ -1269,12 +1270,29 @@ class BrowserManagerImpl {
     id: string,
     enabled: boolean,
     locale: "zh" | "en" = "zh",
+    behavior: BrowserPickBehavior = "annotate",
   ): Promise<BrowserOpResult> {
     const live = this.get(id);
     if (!live) return { ok: false, error: "浏览器不存在或已关闭" };
-    if (enabled === live.pickMode) return { ok: true }; // idempotent
+    if (enabled && live.pickMode) {
+      // Already active: switch behavior in-place without tearing down staged pins.
+      try {
+        await live.view.webContents.executeJavaScript(
+          `window.__mcodePickerSetBehavior && window.__mcodePickerSetBehavior(${JSON.stringify(behavior)});`,
+          true,
+        );
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        log.warn(`browser setPickMode behavior switch failed: ${id} ${msg}`);
+        return { ok: false, error: `无法切换拾取模式: ${msg}` };
+      }
+    }
+    if (!enabled && !live.pickMode) return { ok: true }; // idempotent
     try {
-      const script = enabled ? buildPickerInjectScript(locale) : PICKER_REMOVE_SCRIPT;
+      const script = enabled
+        ? buildPickerInjectScript(locale, behavior)
+        : PICKER_REMOVE_SCRIPT;
       await live.view.webContents.executeJavaScript(script, true);
       live.pickMode = enabled;
       return { ok: true };

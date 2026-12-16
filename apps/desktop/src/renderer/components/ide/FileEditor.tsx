@@ -252,6 +252,7 @@ export function FileEditor({
           />
         ) : effectiveMode === "wysiwyg" && markdown ? (
           <WysiwygMarkdownPane
+            key={filePath}
             filePath={filePath}
             projectPath={projectPath}
             isExternal={isExternal}
@@ -1045,21 +1046,40 @@ function EditPane({
     if (!reveal || reveal.filePath !== readyCtxRef.current?.path) return;
     const ed = editorRef.current;
     if (!ed) return;
+    // Wait until Monaco has actually swapped to the target file's model.
+    // On cached file switches, the follow effect updates readyCtxRef.current
+    // before <Editor path={readyPath} /> re-renders with the new model; running
+    // reveal against the outgoing (potentially shorter) model would either
+    // highlight the wrong file or throw out-of-bounds line errors.
+    const initialModel = ed.getModel();
+    if (!initialModel || initialModel.isDisposed()) return;
+    const expectedUri = monacoRef.current
+      ? monacoRef.current.Uri.parse(filePathToUri(reveal.filePath)).toString()
+      : null;
+    if (expectedUri && initialModel.uri.toString() !== expectedUri) return;
     // An explicit jump outranks the mount-time scroll restore.
     cancelMountReassertRef.current?.();
     const doReveal = () => {
+      const model = ed.getModel();
+      if (!model || model.isDisposed()) return;
+      if (expectedUri && model.uri.toString() !== expectedUri) return;
+      // Clamp line/column to the live model's bounds: AI-cited `#L103-L125`
+      // anchors frequently overestimate line counts (or go stale after edits),
+      // and Monaco's getLineMaxColumn throws BugIndicatingError when out of range.
+      const lineCount = Math.max(1, model.getLineCount());
+      const startLine = Math.min(Math.max(1, reveal.line), lineCount);
       if (reveal.endLine != null && reveal.endLine > reveal.line) {
         // GitHub-style `#L133-L152` anchor: center the whole range in the
         // viewport, select it (the caret lands at the selection's end, Monaco
         // native), and paint a persistent whole-line highlight — the selection
         // alone vanishes on the first click elsewhere, the anchor is meant to
         // stay visible while the user reads the cited lines.
-        const model = ed.getModel();
+        const endLine = Math.min(Math.max(startLine, reveal.endLine), lineCount);
         const range = {
-          startLineNumber: reveal.line,
+          startLineNumber: startLine,
           startColumn: 1,
-          endLineNumber: reveal.endLine,
-          endColumn: model ? model.getLineMaxColumn(reveal.endLine) : 1,
+          endLineNumber: endLine,
+          endColumn: model.getLineMaxColumn(endLine),
         };
         ed.setSelection(range);
         ed.revealRangeInCenter(range);
@@ -1072,8 +1092,9 @@ function EditPane({
           },
         ]);
       } else {
-        ed.revealLineInCenter(reveal.line);
-        ed.setPosition({ lineNumber: reveal.line, column: reveal.column });
+        const col = Math.min(Math.max(1, reveal.column), model.getLineMaxColumn(startLine));
+        ed.revealLineInCenter(startLine);
+        ed.setPosition({ lineNumber: startLine, column: col });
         // A non-range reveal supersedes a previous anchor highlight.
         revealDecorationsRef.current?.clear();
       }
@@ -1693,6 +1714,7 @@ function WysiwygMarkdownPane({
   const { t } = useI18n();
   const [content, setContent] = useState<string | null>(() => getLatestContent(filePath) ?? null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const initialContentRef = useRef(content);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [externalChange, setExternalChange] = useState(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1714,8 +1736,11 @@ function WysiwygMarkdownPane({
 
     const cached = getLatestContent(filePath);
     if (cached !== undefined) {
-      setContent(cached);
-      setReloadNonce((n) => n + 1);
+      if (initialContentRef.current !== cached) {
+        initialContentRef.current = cached;
+        setContent(cached);
+        setReloadNonce((n) => n + 1);
+      }
       // Verify freshness against disk without blocking the instant warm render.
       api.file
         .readFile({ filePath })
@@ -1728,6 +1753,7 @@ function WysiwygMarkdownPane({
           } else {
             setTextDraft(filePath, disk, disk);
             ideDirtyTracker.set(filePath, false);
+            initialContentRef.current = disk;
             setContent(disk);
             setReloadNonce((n) => n + 1);
           }
@@ -1740,6 +1766,7 @@ function WysiwygMarkdownPane({
       };
     }
 
+    initialContentRef.current = null;
     setContent(null);
     api.file
       .readFile({ filePath })
@@ -1747,12 +1774,14 @@ function WysiwygMarkdownPane({
         if (cancelled) return;
         setTextDraft(filePath, disk, disk);
         ideDirtyTracker.set(filePath, false);
+        initialContentRef.current = disk;
         setContent(disk);
         setReloadNonce((n) => n + 1);
       })
       .catch(() => {
         if (cancelled) return;
         setTextDraft(filePath, "", "");
+        initialContentRef.current = "";
         setContent("");
         setReloadNonce((n) => n + 1);
       });
@@ -1780,6 +1809,7 @@ function WysiwygMarkdownPane({
         } else {
           setTextDraft(filePath, disk, disk);
           ideDirtyTracker.set(filePath, false);
+          initialContentRef.current = disk;
           setContent(disk);
           setReloadNonce((n) => n + 1);
         }
@@ -1834,6 +1864,7 @@ function WysiwygMarkdownPane({
       .then(({ content: disk }) => {
         setTextDraft(filePath, disk, disk);
         ideDirtyTracker.set(filePath, false);
+        initialContentRef.current = disk;
         setContent(disk);
         setReloadNonce((n) => n + 1);
       })

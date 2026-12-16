@@ -6,9 +6,12 @@ import {
   IconArrowBackUp,
   IconChevronLeft,
   IconChevronRight,
+  IconChevronDown,
   IconRefresh,
   IconX,
   IconTarget,
+  IconBolt,
+  IconPencil,
   IconLoader2,
   IconDeviceMobile,
   IconArrowsMaximize,
@@ -30,7 +33,11 @@ import {
   IconZoomOut,
   IconAlertCircle,
 } from "@renderer/lib/icons.js";
-import type { BrowserBookmarkEntry, BrowserHistoryEntry } from "@contracts/ipc";
+import type {
+  BrowserBookmarkEntry,
+  BrowserHistoryEntry,
+  BrowserPickBehavior,
+} from "@contracts/ipc";
 import type { BrowserMode } from "./BrowserPanel.js";
 import { formatBytes, type DownloadBarItem } from "./DownloadBar.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
@@ -42,6 +49,7 @@ export interface BrowserToolbarProps {
   canGoBack: boolean;
   canGoForward: boolean;
   pickMode: boolean;
+  pickBehavior: BrowserPickBehavior;
   deviceToolbarOpen: boolean;
   zoomFactor: number;
   consoleErrorCount: number;
@@ -54,6 +62,8 @@ export interface BrowserToolbarProps {
   onReload: () => void;
   onStop: () => void;
   onTogglePickMode: () => void;
+  onSelectPickBehavior: (behavior: BrowserPickBehavior) => void;
+  onPickMenuOpenChange: (open: boolean) => void;
   onToggleDeviceToolbar: () => void;
   onToggleConsole: () => void;
   onZoomIn: () => void;
@@ -303,6 +313,7 @@ export function BrowserToolbar({
   canGoBack,
   canGoForward,
   pickMode,
+  pickBehavior,
   deviceToolbarOpen,
   zoomFactor,
   consoleErrorCount,
@@ -315,6 +326,8 @@ export function BrowserToolbar({
   onReload,
   onStop,
   onTogglePickMode,
+  onSelectPickBehavior,
+  onPickMenuOpenChange,
   onToggleDeviceToolbar,
   onToggleConsole,
   onZoomIn,
@@ -383,9 +396,11 @@ export function BrowserToolbar({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [highlight, setHighlight] = useState(-1);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [pickMenuOpen, setPickMenuOpen] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [clearCookiesConfirmOpen, setClearCookiesConfirmOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
+  const pickRef = useRef<HTMLDivElement | null>(null);
 
   const filteredHistory = useMemo(() => {
     const q = draft.trim().toLowerCase();
@@ -421,6 +436,35 @@ export function BrowserToolbar({
     },
     [onMoreMenuOpenChange],
   );
+
+  const setPickModeMenuOpen = useCallback(
+    (open: boolean) => {
+      setPickMenuOpen((prev) => {
+        if (prev === open) return prev;
+        onPickMenuOpenChange(open);
+        return open;
+      });
+    },
+    [onPickMenuOpenChange],
+  );
+
+  useEffect(() => {
+    if (!pickMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (pickRef.current && !pickRef.current.contains(e.target as Node)) {
+        setPickModeMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPickModeMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pickMenuOpen, setPickModeMenuOpen]);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -726,14 +770,115 @@ export function BrowserToolbar({
         </button>
       )}
 
-      {/* Element picker toggle */}
-      <ToolButton
-        onClick={onTogglePickMode}
-        active={pickMode}
-        title={pickMode ? t("browser.exitPick") : t("browser.pickElement")}
-      >
-        <IconTarget size={16} />
-      </ToolButton>
+      {/* Element picker split button (toggle + mode selector) */}
+      <div className="relative flex shrink-0 items-center" ref={pickRef}>
+        <button
+          type="button"
+          onClick={onTogglePickMode}
+          title={`${pickMode ? t("browser.exitPick") : t("browser.pickElement")} (${
+            pickBehavior === "instant"
+              ? t("browser.pickModeInstant")
+              : t("browser.pickModeAnnotate")
+          })`}
+          aria-label={pickMode ? t("browser.exitPick") : t("browser.pickElement")}
+          className={cn(
+            "relative flex h-7 w-7 items-center justify-center rounded-l transition-colors",
+            pickMode
+              ? pickBehavior === "instant"
+                ? "bg-emerald-500/20 text-emerald-500"
+                : "bg-accent/20 text-accent"
+              : "text-content-muted hover:bg-surface-hover hover:text-content",
+          )}
+        >
+          <IconTarget size={16} />
+          {pickBehavior === "instant" && (
+            <span
+              className="pointer-events-none absolute bottom-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-1 ring-surface"
+              aria-hidden="true"
+            />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setPickModeMenuOpen(!pickMenuOpen)}
+          title={t("browser.pickModeTitle")}
+          aria-label={t("browser.pickModeTitle")}
+          aria-expanded={pickMenuOpen}
+          className={cn(
+            "flex h-7 w-4 items-center justify-center rounded-r border-l border-edge/50 transition-colors",
+            pickMenuOpen || pickMode
+              ? pickMode && pickBehavior === "instant"
+                ? "bg-emerald-500/20 text-emerald-500"
+                : "bg-accent/15 text-accent"
+              : "text-content-muted hover:bg-surface-hover hover:text-content",
+          )}
+        >
+          <IconChevronDown size={11} />
+        </button>
+
+        {pickMenuOpen && (
+          <div
+            className={cn(
+              "absolute right-0 top-full z-30 mt-1 flex w-60 flex-col gap-0.5",
+              "rounded-md border border-edge bg-surface p-1 shadow-xl",
+            )}
+          >
+            <div className="px-2 py-1 text-[10px] font-medium text-content-muted">
+              {t("browser.pickModeTitle")}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setPickModeMenuOpen(false);
+                onSelectPickBehavior("annotate");
+              }}
+              className={cn(
+                "flex w-full items-start gap-2 rounded px-2 py-1.5 text-left transition-colors",
+                pickBehavior === "annotate"
+                  ? "bg-accent/10 text-content"
+                  : "text-content-muted hover:bg-surface-hover hover:text-content",
+              )}
+            >
+              <IconPencil size={14} className="mt-0.5 shrink-0 text-accent" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1 text-xs font-medium text-content">
+                  <span>{t("browser.pickModeAnnotate")}</span>
+                  {pickBehavior === "annotate" && <IconCheck size={13} className="shrink-0 text-accent" />}
+                </div>
+                <div className="mt-0.5 text-[10px] leading-snug text-content-muted">
+                  {t("browser.pickModeAnnotateDesc")}
+                </div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPickModeMenuOpen(false);
+                onSelectPickBehavior("instant");
+              }}
+              className={cn(
+                "flex w-full items-start gap-2 rounded px-2 py-1.5 text-left transition-colors",
+                pickBehavior === "instant"
+                  ? "bg-emerald-500/10 text-content"
+                  : "text-content-muted hover:bg-surface-hover hover:text-content",
+              )}
+            >
+              <IconBolt size={14} className="mt-0.5 shrink-0 text-emerald-500" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1 text-xs font-medium text-content">
+                  <span>{t("browser.pickModeInstant")}</span>
+                  {pickBehavior === "instant" && (
+                    <IconCheck size={13} className="shrink-0 text-emerald-500" />
+                  )}
+                </div>
+                <div className="mt-0.5 text-[10px] leading-snug text-content-muted">
+                  {t("browser.pickModeInstantDesc")}
+                </div>
+              </div>
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* Device toolbar + DevTools — shown directly when toolbar has room,
           tucked into More menu when sidebar is narrow. */}

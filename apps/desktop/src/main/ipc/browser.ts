@@ -198,7 +198,12 @@ export function registerBrowserHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.BROWSER_SET_PICK_MODE, async (_evt, raw) => {
     try {
       const input = BrowserSetPickModeSchema.parse(raw);
-      return await BrowserManager.setPickMode(input.browserId, input.enabled, input.locale);
+      return await BrowserManager.setPickMode(
+        input.browserId,
+        input.enabled,
+        input.locale,
+        input.behavior,
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { ok: false as const, error: msg };

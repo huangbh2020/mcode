@@ -264,13 +264,6 @@ export const en = {
   "chat.slash.switchTab": "switch tabs",
   "chat.slash.insert": "insert",
   "chat.slash.count": "{n} items",
-  "chat.slash.browserTemplate":
-    "Please open this page with the in-app browser:\n" +
-    "URL: https://\n\n" +
-    "What I need (optional, e.g. screenshot the layout / read the page content / open in mobile view to test responsiveness)\n" +
-    "- Screenshot: capture the visible viewport\n" +
-    "- Snapshot: read the page's structured content (links/buttons/text)\n" +
-    "- Mobile: open with device=iphone or android",
 
   // ── file mention / attach picker ──
   "chat.mention.searchPlaceholder": "Search project files…",
@@ -442,6 +435,7 @@ export const en = {
   "chat.agyAccount.loadingModels": "Loading models for this account…",
   "chat.agyAccount.loadingModelsShort": "Loading models…",
   "chat.agyAccount.retryModels": "Retry",
+  "chat.agyAccount.refreshModels": "Refresh model list",
   "chat.agyAccount.dialogTitle": "Save Current Google Login",
   "chat.agyAccount.dialogSubtitle": "Capture the local agy credential for quick multi-account switching",
   "chat.agyAccount.probing": "Checking local agy login status…",

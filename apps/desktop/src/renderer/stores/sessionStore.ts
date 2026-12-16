@@ -119,6 +119,7 @@ import {
   SESSION_WORKTREE_DEFAULT_SETTING_KEY,
   WORKTREE_NAMES_SETTING_KEY,
   PROJECT_COLORS_SETTING_KEY,
+  ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY,
   TERMINAL_POSITION_SETTING_KEY,
   TERMINAL_CLI_ENABLED_SETTING_KEY,
   type TerminalPosition,
@@ -162,6 +163,7 @@ import {
   type BrowserSearchEngine,
   type BrowserDevicePreset,
   type BrowserOrientation,
+  type BrowserPickBehavior,
   type OpenCodeModelOption,
   type AntigravityModelOption,
   type AntigravityAccountPublic,
@@ -1748,6 +1750,8 @@ export interface SessionState {
   antigravityAccounts: AntigravityAccountPublic[];
   antigravityAccountsLoaded: boolean;
   antigravityActiveAccountId: string;
+  /** Per-project Antigravity account preference (`projectId → accountId`). */
+  antigravityAccountByProject: Record<string, string>;
   /** Monotonic counter bumped whenever an Antigravity account switch occurs. */
   antigravityAccountVersion: number;
   /** Whether each composer config list has landed (initDeferred reloads run
@@ -1899,6 +1903,10 @@ export interface SessionState {
   browserPickedElements: BrowserElementAnnotation[];
   /** Currently expanded/editing item in `browserPickedElements`. */
   activeBrowserPickedId: string | null;
+  /** Preferred behavior when picking elements in the embedded browser:
+   *  `annotate` opens the in-page popover to write notes; `instant` sends the
+   *  element straight to the chat input box. */
+  browserPickBehavior: BrowserPickBehavior;
   /** Per-session ephemeral queue of browser element annotation batches pushed
    *  from the browser panel. ChatPane drains via
    *  {@link drainChatElementAnnotationQueue}. */
@@ -2928,6 +2936,7 @@ export interface SessionState {
   removeBrowserPickedElement: (id: string) => void;
   clearBrowserPickedElements: () => void;
   setActiveBrowserPickedId: (id: string | null) => void;
+  setBrowserPickBehavior: (behavior: BrowserPickBehavior) => void;
   enqueueChatElementAnnotations: (items: BrowserElementAnnotation[]) => void;
   drainChatElementAnnotationQueue: (sessionId?: string) => BrowserElementAnnotation[][];
 
@@ -4232,6 +4241,8 @@ export function resolveSessionAntigravityAccountId(
   s: Pick<
     SessionState,
     | "antigravityActiveAccountId"
+    | "antigravityAccountByProject"
+    | "activeProjectId"
     | "sessionsByProject"
     | "archivedSessionsByProject"
     | "pinnedSessions"
@@ -4240,10 +4251,20 @@ export function resolveSessionAntigravityAccountId(
     | "sideChatsByParent"
   >,
   sessionId?: string | null,
+  projectIdOverride?: string | null,
 ): string {
   if (sessionId) {
     const row = findAnySessionById(s, sessionId);
     if (row?.antigravityAccountId) return row.antigravityAccountId;
+    const rowProjectId = row?.projectId ?? projectIdOverride ?? s.activeProjectId;
+    if (rowProjectId && s.antigravityAccountByProject[rowProjectId]) {
+      return s.antigravityAccountByProject[rowProjectId];
+    }
+  } else {
+    const pid = projectIdOverride ?? s.activeProjectId;
+    if (pid && s.antigravityAccountByProject[pid]) {
+      return s.antigravityAccountByProject[pid];
+    }
   }
   return s.antigravityActiveAccountId || "default";
 }
@@ -5193,7 +5214,7 @@ function syncConfigFromSession(
   // thread that is perfectly usable.
   const targetAgyAccountId =
     sess.providerId === "antigravity-acp"
-      ? (sess.antigravityAccountId ?? get().antigravityActiveAccountId)
+      ? resolveSessionAntigravityAccountId(get(), sessionId, sess.projectId)
       : undefined;
   void get().ensureProviderModelsLoaded(sess.providerId, targetAgyAccountId);
   return true;
@@ -7480,14 +7501,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   // File search dialog (opened from the Files panel search button / Cmd+Shift+F
   // / command palette). Pure in-memory, mirrors commandPaletteOpen.
   searchDialogOpen: false,
-  // Layout panel visibility — lifted from App.tsx useState. Right panel
-  // starts hidden by default (the titlebar toggle / command palette reopens
-  // it). NOT persisted.
+  // Layout panel visibility — lifted from App.tsx useState. Both sidebars
+  // start open by default (the titlebar toggle / command palette hides or
+  // reopens them). NOT persisted.
   leftOpen: true,
   // Hover-peek drawer starts parked (the aside is either in-flow or hidden).
   leftPeekOpen: false,
   rightPeekOpen: false,
-  rightOpen: false,
+  rightOpen: true,
   bottomTerminalOpen: false,
   terminalPosition: "right",
   // Terminal-CLI enable map — empty = all enabled (absent key semantics).
@@ -7559,6 +7580,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   antigravityAccounts: EMPTY_ANTIGRAVITY_ACCOUNTS,
   antigravityAccountsLoaded: false,
   antigravityActiveAccountId: "default",
+  antigravityAccountByProject: {},
   antigravityAccountVersion: 0,
   providersLoaded: false,
   customModelsLoaded: false,
@@ -7591,6 +7613,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   chatAnnotationQueueBySession: {},
   browserPickedElements: [],
   activeBrowserPickedId: null,
+  browserPickBehavior: (() => {
+    try {
+      const raw = localStorage.getItem("mcode.browser.pickBehavior");
+      return raw === "instant" ? "instant" : "annotate";
+    } catch {
+      return "annotate";
+    }
+  })(),
   chatElementAnnotationQueueBySession: {},
   promptQueueBySession: {},
   composerDraftBySession: {},
@@ -7711,6 +7741,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           SESSION_WORKTREE_DEFAULT_SETTING_KEY,
           WORKTREE_NAMES_SETTING_KEY,
           PROJECT_COLORS_SETTING_KEY,
+          ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY,
           LEFTBAR_EXPANDED_PROJECTS_SETTING_KEY,
           LEFTBAR_EXPANDED_WORKTREES_SETTING_KEY,
           LEFTBAR_ARCHIVED_OPEN_SETTING_KEY,
@@ -7754,6 +7785,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (value) set({ projectColors: JSON.parse(value) as Record<string, string> });
     } catch (err) {
       console.error("apply(projectColors) failed:", err);
+    }
+
+    // Per-project Antigravity account preferences (`projectId → accountId`).
+    try {
+      const value = fp[ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY];
+      if (value) {
+        const parsed = JSON.parse(value) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          set({ antigravityAccountByProject: parsed as Record<string, string> });
+        }
+      }
+    } catch (err) {
+      console.error("apply(antigravityAccountByProject) failed:", err);
     }
 
     // Left-bar tree expansion state (issue #13): restore the exact
@@ -8779,6 +8823,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     void api.setting.set({ key: UI_LAST_PROJECT_SETTING_KEY, value: projectId });
     if (next) {
       await get().selectSession(next.id);
+    } else if (get().providerId === "antigravity-acp") {
+      const targetAccountId = resolveSessionAntigravityAccountId(get(), null, projectId);
+      void get().ensureProviderModelsLoaded("antigravity-acp", targetAccountId);
     }
     // Skills are project-scoped (project's .claude/skills overlays the global
     // dir), so refresh the composer `/` menu for the newly active project.
@@ -9089,7 +9136,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       title: overrides?.title,
       permissionMode,
       ...(effectiveProviderId === "antigravity-acp"
-        ? { antigravityAccountId: s0.antigravityActiveAccountId }
+        ? { antigravityAccountId: resolveSessionAntigravityAccountId(s0, null, projectId) }
         : {}),
       // Working-environment intent from the composer chip — materialized on
       // the first turn (see sendTurn's resolveSessionCwd), never here. An
@@ -14802,7 +14849,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const projectId = sess.projectId;
     const boundAgyAccountId =
       id === "antigravity-acp"
-        ? (sess.antigravityAccountId ?? get().antigravityActiveAccountId)
+        ? resolveSessionAntigravityAccountId(get(), sid, projectId)
         : undefined;
 
     set((s) => {
@@ -15033,7 +15080,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const targetAccountId =
       requestedAccountId ?? resolveSessionAntigravityAccountId(get(), get().activeSessionId);
     const cached = !force ? get().antigravityModelsByAccount[targetAccountId] : undefined;
-    if (cached) {
+    if (cached && cached.models.length > 0 && !cached.error) {
       set({
         antigravityAvailableModels: cached.models,
         antigravityModelVariants: cached.variants,
@@ -15064,8 +15111,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         if (m.variants && m.variants.length > 0) variants[m.id] = m.variants;
       }
       const entry = { models, variants, error: res.error ?? null };
+      const shouldCache = models.length > 0 && !res.error;
       set((s) => {
-        const nextByAccount = { ...s.antigravityModelsByAccount, [resolvedAccountId]: entry };
+        const nextByAccount = shouldCache
+          ? { ...s.antigravityModelsByAccount, [resolvedAccountId]: entry }
+          : s.antigravityModelsByAccount;
         const currentActiveAccount = resolveSessionAntigravityAccountId(s, s.activeSessionId);
         if (seq !== antigravityModelsReqSeq && currentActiveAccount !== resolvedAccountId) {
           return { antigravityModelsByAccount: nextByAccount };
@@ -15125,6 +15175,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const res = await api.antigravity.selectAccount({ accountId, ...(sessionId ? { sessionId } : {}) });
       if (!res.ok) return { ok: false, error: res.error };
 
+      const targetProjectId =
+        (sessionId ? findAnySessionById(get(), sessionId)?.projectId : null) ??
+        get().activeProjectId;
+      let nextProjectAccounts: Record<string, string> | undefined;
+      if (targetProjectId && get().antigravityAccountByProject[targetProjectId] !== res.activeAccountId) {
+        nextProjectAccounts = {
+          ...get().antigravityAccountByProject,
+          [targetProjectId]: res.activeAccountId,
+        };
+        void api.setting
+          .set({ key: ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY, value: JSON.stringify(nextProjectAccounts) })
+          .catch(() => {});
+      }
+
       if (sessionId) {
         patchSessionAntigravityAccount(set, sessionId, res.activeAccountId);
         const isActiveSession = get().activeSessionId === sessionId;
@@ -15132,6 +15196,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         const cached = get().antigravityModelsByAccount[res.activeAccountId];
         set((s) => ({
           antigravityAccountVersion: s.antigravityAccountVersion + 1,
+          ...(nextProjectAccounts ? { antigravityAccountByProject: nextProjectAccounts } : {}),
           ...(isActiveSession && cached
             ? {
                 antigravityAvailableModels: cached.models,
@@ -15153,7 +15218,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               : {}),
         }));
         if (isActiveSession && !cached && (accountChanged || get().antigravityAvailableModels.length === 0)) {
-          void get().reloadAntigravityAvailableModels(true, res.activeAccountId);
+          void get().reloadAntigravityAvailableModels(false, res.activeAccountId);
         }
         return { ok: true };
       }
@@ -15166,6 +15231,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       set((s) => ({
         antigravityActiveAccountId: res.activeAccountId,
         antigravityAccountVersion: s.antigravityAccountVersion + 1,
+        ...(nextProjectAccounts ? { antigravityAccountByProject: nextProjectAccounts } : {}),
         ...(activeUsesGlobal && cached
           ? {
               antigravityAvailableModels: cached.models,
@@ -15187,7 +15253,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             : {}),
       }));
       if (shouldReload && !cached) {
-        void get().reloadAntigravityAvailableModels(true, res.activeAccountId);
+        void get().reloadAntigravityAvailableModels(false, res.activeAccountId);
       }
       useAntigravityUsageStore.getState().onAccountChanged(res.activeAccountId);
       return { ok: true };
@@ -15211,8 +15277,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       };
     });
 
-    if (opts?.sessionId && !opts.reauthAccountId) {
-      await get().selectAntigravityAccount(accountId, opts.sessionId);
+    if (!opts?.reauthAccountId) {
+      if (opts?.sessionId) {
+        await get().selectAntigravityAccount(accountId, opts.sessionId);
+      } else {
+        const pid = get().activeProjectId;
+        if (pid && get().antigravityAccountByProject[pid] !== accountId) {
+          const nextProjectAccounts = { ...get().antigravityAccountByProject, [pid]: accountId };
+          set({ antigravityAccountByProject: nextProjectAccounts });
+          void api.setting
+            .set({ key: ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY, value: JSON.stringify(nextProjectAccounts) })
+            .catch(() => {});
+        }
+      }
     }
 
     useAntigravityUsageStore.getState().onAccountChanged(targetAccountId);
@@ -15241,6 +15318,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       set((s) => {
         const nextByAccount = { ...s.antigravityModelsByAccount };
         delete nextByAccount[accountId];
+        let projectAccountsChanged = false;
+        const nextProjectAccounts: Record<string, string> = {};
+        for (const [pid, accId] of Object.entries(s.antigravityAccountByProject)) {
+          if (accId === accountId) {
+            projectAccountsChanged = true;
+          } else {
+            nextProjectAccounts[pid] = accId;
+          }
+        }
+        if (projectAccountsChanged) {
+          void api.setting
+            .set({ key: ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY, value: JSON.stringify(nextProjectAccounts) })
+            .catch(() => {});
+        }
         const clearList = (list: Session[]) =>
           list.some((x) => x.antigravityAccountId === accountId)
             ? list.map((x) => (x.antigravityAccountId === accountId ? { ...x, antigravityAccountId: null } : x))
@@ -15261,6 +15352,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         return {
           antigravityActiveAccountId: res.activeAccountId,
           antigravityModelsByAccount: nextByAccount,
+          ...(projectAccountsChanged ? { antigravityAccountByProject: nextProjectAccounts } : {}),
           antigravityAccountVersion: s.antigravityAccountVersion + 1,
           sessionsByProject,
           archivedSessionsByProject,
@@ -15273,7 +15365,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       useAntigravityUsageStore.getState().onAccountChanged(accountId);
       if (globalChanged || get().antigravityModelsAccountId === accountId) {
         const activeAccount = resolveSessionAntigravityAccountId(get(), get().activeSessionId);
-        void get().reloadAntigravityAvailableModels(true, activeAccount);
+        void get().reloadAntigravityAvailableModels(false, activeAccount);
       }
       return { ok: true };
     } catch (err) {
@@ -15929,6 +16021,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   setActiveBrowserPickedId: (id) => {
     set({ activeBrowserPickedId: id });
+  },
+
+  setBrowserPickBehavior: (behavior) => {
+    set({ browserPickBehavior: behavior });
+    try {
+      localStorage.setItem("mcode.browser.pickBehavior", behavior);
+    } catch {
+      // ignore storage errors
+    }
   },
 
   enqueueChatElementAnnotations: (items) => {

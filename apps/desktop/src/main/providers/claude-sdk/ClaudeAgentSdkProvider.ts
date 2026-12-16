@@ -170,12 +170,19 @@ function buildTurnUserMessage(req: StartTurnRequest): ClaudeUserInputMessage {
   if (req.prompt.trim()) {
     let text = req.prompt;
     // Claude CLI interprets leading slash in prompt as an internal CLI command.
-    // Unrecognized slash commands (like /schedule) are treated as CLI commands,
-    // resulting in immediate exit with 0 tokens and no model output.
-    // Rewrite leading /schedule to an explicit natural language instruction so it reaches the model safely.
-    if (/^\/schedule\b/i.test(text.trim())) {
-      const body = text.trim().replace(/^\/schedule\s*/i, "");
+    // Unrecognized slash commands (like /schedule or /browser) are treated as
+    // CLI commands, resulting in immediate exit with 0 tokens and no model
+    // output. Rewrite them to explicit natural-language instructions so they
+    // reach the model safely.
+    const trimmed = text.trim();
+    if (/^\/schedule\b/i.test(trimmed)) {
+      const body = trimmed.replace(/^\/schedule\s*/i, "");
       text = `请为我创建或调整以下定时任务（/schedule）：\n${body}`;
+    } else if (/^\/browser\b/i.test(trimmed)) {
+      const body = trimmed.replace(/^\/browser\s*/i, "");
+      text = body
+        ? `请使用应用内浏览器（/browser）完成以下操作：\n${body}`
+        : "请使用应用内浏览器（/browser）协助我查看或操作网页，如果未提供网址或需求，请先询问我目标 URL 和具体需求。";
     }
     content.push({ type: "text", text });
   }

@@ -657,10 +657,11 @@ export function WysiwygMarkdownEditor({
     }
   }, [editor]);
 
-  // Sync readOnly prop dynamically if needed
+  // Sync readOnly prop dynamically if needed (emitUpdate=false so mounting
+  // or toggling readOnly never emits a spurious onUpdate / dirty state).
   useEffect(() => {
-    if (editor && !editor.isDestroyed) {
-      editor.setEditable(!readOnly);
+    if (editor && !editor.isDestroyed && editor.isEditable !== !readOnly) {
+      editor.setEditable(!readOnly, false);
     }
   }, [editor, readOnly]);
 

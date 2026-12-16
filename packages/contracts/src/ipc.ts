@@ -446,6 +446,10 @@ export const WORKTREE_NAMES_SETTING_KEY = "worktree.names";
  *  what is a display-only concern (same trade as worktree.names). */
 export const PROJECT_COLORS_SETTING_KEY = "project.colors";
 
+/** Settings key for per-project Antigravity account preference ("antigravity.projectAccounts") —
+ *  a JSON map of projectId → accountId. */
+export const ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY = "antigravity.projectAccounts";
+
 /** zod schema for the auto-archive rules persisted under AUTO_ARCHIVE_SETTING_KEY. */
 export const AutoArchiveConfigSchema = z.object({
   /** Master switch — when false, the AutoArchiver is a no-op. */
@@ -5252,10 +5256,14 @@ export const BrowserSetBoundsSchema = z.object({
 });
 export type BrowserSetBoundsInput = z.infer<typeof BrowserSetBoundsSchema>;
 
+export const BrowserPickBehaviorSchema = z.enum(["annotate", "instant"]);
+export type BrowserPickBehavior = z.infer<typeof BrowserPickBehaviorSchema>;
+
 export const BrowserSetPickModeSchema = z.object({
   browserId: z.string().min(1),
   enabled: z.boolean(),
   locale: z.enum(["zh", "en"]).optional(),
+  behavior: BrowserPickBehaviorSchema.optional(),
 });
 export type BrowserSetPickModeInput = z.infer<typeof BrowserSetPickModeSchema>;
 

@@ -31,6 +31,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import {
+  IconAlertCircle,
   IconArchive,
   IconInbox,
   IconListTree,
@@ -41,7 +42,6 @@ import {
   IconFolder,
   IconFolderPlus,
   IconFocus,
-  IconGitBranch,
   IconGitFork,
   IconLoader2,
   IconMoon,
@@ -1105,47 +1105,59 @@ function StreamSidebarBase() {
                   const collapsed = !!streamCollapsedProjects[projectId];
                   const projectName = project?.name ?? "?";
                   const projectColor = project ? projectDisplayColor(project, projectColors) : "#71717a";
-                  const triplet = hexToTriplet(projectColor);
-                  const railColor = triplet ? `rgb(${triplet} / 0.28)` : undefined;
+                  const colorTriplet = hexToTriplet(projectColor);
+                  const headerTint = colorTriplet
+                    ? `linear-gradient(90deg, rgb(${colorTriplet} / 0.13) 0%, rgb(${colorTriplet} / 0.03) 42%, transparent 78%)`
+                    : undefined;
                   const hasMoreHistory = !!sessionsHasMoreByProject[projectId];
                   const hasHistory = completed.length > 0 || hasMoreHistory;
                   const histOpen = !!historyDrawerOpenById[projectId];
                   const historyCountLabel = `${completed.length}${hasMoreHistory ? "+" : ""}`;
 
-                  // Surface highest-priority attention dot when the project section is collapsed.
-                  let collapsedDot: { cls: string; title: string } | null = null;
-                  if (collapsed) {
+                  // Surface highest-priority status dot on the project card header
+                  // so users can scan active/attention projects at a glance.
+                  let headerDot: { cls: string; title: string } | null = null;
+                  {
                     let rank = 0;
                     for (const s of inProgress) {
                       const st = statusOf(s, statusSignals);
                       if (st.kind === "input" && rank < 5) {
                         rank = 5;
-                        collapsedDot = { cls: "bg-[#d97706] dark:bg-[#f59e0b]", title: t("layout.stream.statusInput") };
+                        headerDot = { cls: "bg-[#d97706] dark:bg-[#f59e0b]", title: t("layout.stream.statusInput") };
                       } else if (st.kind === "failed" && rank < 4) {
                         rank = 4;
-                        collapsedDot = { cls: "bg-danger", title: t("layout.stream.statusFailed") };
+                        headerDot = { cls: "bg-danger", title: t("layout.stream.statusFailed") };
                       } else if (st.kind === "working" && rank < 3) {
                         rank = 3;
-                        collapsedDot = {
+                        headerDot = {
                           cls: "apple-live-dot bg-[#0369a1] dark:bg-[#38bdf8]",
                           title: t("layout.stream.statusWorking", { dur: "" }).trim(),
                         };
                       } else if (st.kind === "background" && rank < 2) {
                         rank = 2;
-                        collapsedDot = {
+                        headerDot = {
                           cls: "bg-warning/80",
                           title: t("layout.stream.statusBackground"),
                         };
                       } else if (st.kind === "done" && rank < 1) {
                         rank = 1;
-                        collapsedDot = { cls: "bg-accent", title: t("layout.stream.statusDone") };
+                        headerDot = { cls: "bg-success", title: t("layout.stream.statusDone") };
                       }
                     }
                   }
 
                   return (
-                    <section key={projectId} className="flex min-w-0 flex-col gap-0.5">
-                      <div className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs transition-colors hover:bg-surface-hover/50">
+                    <section
+                      key={projectId}
+                      className="flex min-w-0 flex-col overflow-hidden rounded-[10px] border border-edge/75 bg-surface-card shadow-[0_1px_3px_rgb(15_23_42/0.05)] dark:bg-surface-card-well dark:shadow-[0_2px_8px_rgb(0_0_0/0.22)]"
+                    >
+                      <div
+                        className={cn(
+                          "group flex items-center gap-1.5 bg-surface-card-header px-2 py-1.5 text-xs transition-colors",
+                          !collapsed && "border-b border-edge/65",
+                        )}
+                        style={headerTint ? { backgroundImage: headerTint } : undefined}
+                      >
                         <button
                           type="button"
                           onClick={() => toggleStreamProjectCollapsed(projectId)}
@@ -1158,28 +1170,43 @@ function StreamSidebarBase() {
                             className={cn("shrink-0 text-content-subtle/75 transition-transform", !collapsed && "rotate-90")}
                           />
                           <span
-                            className="h-2 w-2 shrink-0 rounded-full"
+                            className="h-[7px] w-[7px] shrink-0 rounded-full"
                             style={{ backgroundColor: projectColor }}
                             aria-hidden
                           />
-                          <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-content-muted transition-colors group-hover:text-content">
+                          <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-content">
                             {projectName}
                           </span>
                         </button>
 
-                        {collapsedDot && (
+                        {headerDot && (
                           <span
-                            className={cn("h-1.5 w-1.5 shrink-0 rounded-full", collapsedDot.cls)}
-                            title={collapsedDot.title}
+                            className={cn("h-[7px] w-[7px] shrink-0 rounded-full", headerDot.cls)}
+                            title={headerDot.title}
                           />
                         )}
 
-                        <span
-                          className="shrink-0 px-0.5 text-[10.5px] font-semibold tabular-nums text-content-subtle"
-                          title={t("layout.stream.inProgressBadge", { n: inProgress.length })}
-                        >
-                          {inProgress.length}
-                        </span>
+                        {hasHistory && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (collapsed) setStreamProjectCollapsed(projectId, false);
+                              toggleHistoryDrawer(projectId);
+                            }}
+                            aria-expanded={histOpen && !collapsed}
+                            title={t("layout.stream.historyDrawer", { n: historyCountLabel })}
+                            className={cn(
+                              "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10.5px] tabular-nums transition-colors",
+                              histOpen && !collapsed
+                                ? "bg-surface-hover/85 text-content"
+                                : "text-content-subtle hover:bg-surface-hover/75 hover:text-content",
+                            )}
+                          >
+                            <IconClock size={11} className="shrink-0 opacity-85" />
+                            <span>{historyCountLabel}</span>
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -1188,7 +1215,7 @@ function StreamSidebarBase() {
                             if (collapsed) setStreamProjectCollapsed(projectId, false);
                             void startSession(projectId);
                           }}
-                          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle opacity-0 transition-opacity hover:bg-surface-hover hover:text-accent group-hover:opacity-100"
+                          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle opacity-70 transition-all hover:bg-surface-hover hover:text-accent hover:opacity-100 group-hover:opacity-100"
                           title={t("layout.newSessionHere")}
                           aria-label={t("layout.newSessionHere")}
                         >
@@ -1197,55 +1224,38 @@ function StreamSidebarBase() {
                       </div>
 
                       {!collapsed && (
-                        <div
-                          className="ml-[9px] flex flex-col gap-0.5 border-l-[1.5px] border-edge/65 pl-2"
-                          style={railColor ? { borderLeftColor: railColor } : undefined}
-                        >
-                          <ul className="space-y-0.5">
+                        <>
+                          <ul className="space-y-0.5 p-1">
                             {inProgress.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
                           </ul>
 
-                          {hasHistory && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => toggleHistoryDrawer(projectId)}
-                                aria-expanded={histOpen}
-                                className="mt-0.5 inline-flex items-center gap-1 self-start rounded px-1.5 py-0.5 text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover/45 hover:text-content"
-                              >
-                                <IconChevronRight
-                                  size={10}
-                                  className={cn("shrink-0 opacity-75 transition-transform", histOpen && "rotate-90")}
-                                />
+                          {hasHistory && histOpen && (
+                            <div className="border-t border-dashed border-edge/60 bg-surface-muted/70 px-1.5 py-1.5">
+                              <div className="flex items-center justify-between px-1.5 pb-1 text-[10px] text-content-subtle">
                                 <span>{t("layout.stream.historyDrawer", { n: historyCountLabel })}</span>
-                              </button>
-
-                              {histOpen && (
-                                <div className="pl-0.5 pt-0.5">
-                                  <ul className="space-y-0.5">
-                                    {completed.map((s) => (
-                                      <HistorySessionRow
-                                        key={s.id}
-                                        session={s}
-                                        onSelect={() => void openSession(s.id)}
-                                        onContext={(x, y) => setCtxMenu({ session: s, x, y })}
-                                      />
-                                    ))}
-                                  </ul>
-                                  {hasMoreHistory && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void loadMoreSessions(projectId)}
-                                      className="mt-0.5 w-full rounded-md py-1 text-center text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-accent"
-                                    >
-                                      {t("layout.loadMore")}
-                                    </button>
-                                  )}
-                                </div>
+                              </div>
+                              <ul className="space-y-0.5">
+                                {completed.map((s) => (
+                                  <HistorySessionRow
+                                    key={s.id}
+                                    session={s}
+                                    onSelect={() => void openSession(s.id)}
+                                    onContext={(x, y) => setCtxMenu({ session: s, x, y })}
+                                  />
+                                ))}
+                              </ul>
+                              {hasMoreHistory && (
+                                <button
+                                  type="button"
+                                  onClick={() => void loadMoreSessions(projectId)}
+                                  className="mt-0.5 w-full rounded-md py-1 text-center text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-accent"
+                                >
+                                  {t("layout.loadMore")}
+                                </button>
                               )}
-                            </>
+                            </div>
                           )}
-                        </div>
+                        </>
                       )}
                     </section>
                   );
@@ -1567,85 +1577,150 @@ function StreamCard({
   const [hovered, setHovered] = useState(false);
   // True while this card is the active HTML5 drag source (split-view drag).
   const [dragging, setDragging] = useState(false);
-  const idle = pendingConfirm === null && status.kind !== "working";
-  const showActions = idle && hovered;
+  const showHoverActions = pendingConfirm === null && hovered && (canCloseTab || status.kind !== "working");
   const { Icon: ProviderIcon, color: providerColor, label: providerLabel, dot: providerDot } =
     getProviderIcon(session.providerId);
 
-  // In-flight recede: a running row that ISN'T the active one dims — the
-  // prominence budget stays with rows that need a human (T3 semantics).
-  const recede = status.kind === "working" && !active;
-
-  // The meta line (L3) only ever carries content for a worktree-bound
-  // session (fork + branch) or a local session whose project root is a git
-  // repo (checked-out branch). A local session in a NON-git project has
-  // neither — the card degrades to two lines and the provider icon moves up
-  // next to the title instead of orphaning an empty row.
-  const hasMetaLine = session.worktreePath != null || localBranch != null;
+  const isIdle = status.kind === "time";
 
   // 定时任务(v2):任务会话时钟 + 发起者徽标。automations 用渲染期快照 ——
   // automation.event 会驱动列表重渲染,徽标计数随之更新(行本身已有订阅链)。
   const automations = useSessionStore.getState().automations;
   const openSchedPanel = useSessionStore.getState().openSchedPanel;
   const isTask = session.kind === "automation";
-  const ownTask = isTask ? automations.find((a) => a.taskSessionId === session.id) : undefined;
   const parentTaskCount = !isTask
     ? automations.filter((a) => a.parentSessionId === session.id && !a.deletedAt).length
     : 0;
 
-  const statusLabel = (() => {
+  const leftStatusIcon = (() => {
     if (status.kind === "working") {
       return (
-        <span className="flex items-center gap-1 font-semibold text-[#0369a1] dark:text-[#38bdf8]">
-          <IconLoader2 size={11} className="animate-spin" />
-          {t("layout.stream.statusWorking", { dur: formatRunningDuration(now - status.startedAt) })}
+        <span
+          className="flex h-4 w-4 shrink-0 items-center justify-center text-[#0369a1] dark:text-[#38bdf8]"
+          title={t("layout.stream.statusWorking", { dur: formatRunningDuration(now - status.startedAt) })}
+        >
+          <IconLoader2 size={13} className="animate-spin" />
+        </span>
+      );
+    }
+    if (status.kind === "input") {
+      return (
+        <span
+          className="flex h-4 w-4 shrink-0 items-center justify-center text-[#b45309] dark:text-[#fbbf24]"
+          title={t("layout.stream.statusInput")}
+        >
+          <IconAlertCircle size={13} />
+        </span>
+      );
+    }
+    if (status.kind === "failed") {
+      return (
+        <span
+          className="flex h-4 w-4 shrink-0 items-center justify-center text-danger"
+          title={t("layout.stream.statusFailed")}
+        >
+          <IconAlertCircle size={13} />
+        </span>
+      );
+    }
+    if (status.kind === "done") {
+      return (
+        <span
+          className="flex h-4 w-4 shrink-0 items-center justify-center text-success"
+          title={t("layout.stream.statusDone")}
+        >
+          <IconCheck size={13} />
         </span>
       );
     }
     if (status.kind === "background") {
       return (
-        <span className="flex items-center gap-1 font-medium text-warning">
-          <span className="h-1.5 w-1.5 rounded-full bg-warning/80" />
+        <span
+          className="flex h-4 w-4 shrink-0 items-center justify-center"
+          title={t("layout.stream.statusBackground")}
+        >
+          <span className="h-[7px] w-[7px] rounded-full bg-warning/85" />
+        </span>
+      );
+    }
+    return (
+      <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden>
+        <span className="h-[7px] w-[7px] rounded-full border-[1.5px] border-content-subtle/60" />
+      </span>
+    );
+  })();
+
+  const statusChip = (() => {
+    if (status.kind === "working") {
+      const dur = formatRunningDuration(now - status.startedAt);
+      return (
+        <span
+          className="inline-flex items-center rounded-[5px] bg-accent/15 px-1.5 py-[2px] font-mono text-[10.5px] font-semibold leading-none tabular-nums text-accent-strong"
+          title={t("layout.stream.statusWorking", { dur })}
+        >
+          {dur}
+        </span>
+      );
+    }
+    if (status.kind === "background") {
+      return (
+        <span className="inline-flex items-center rounded-[5px] bg-warning/15 px-1.5 py-[2px] text-[10.5px] font-semibold leading-none text-warning">
           {t("layout.stream.statusBackground")}
         </span>
       );
     }
     if (status.kind === "input") {
       return (
-        <span className="font-semibold text-[#b45309] dark:text-[#fbbf24]">
+        <span className="inline-flex items-center rounded-[5px] bg-warning/15 px-1.5 py-[2px] text-[10.5px] font-semibold leading-none text-[#b45309] dark:text-[#fbbf24]">
           {t("layout.stream.statusInput")}
         </span>
       );
     }
     if (status.kind === "failed") {
-      return <span className="font-semibold text-danger">{t("layout.stream.statusFailed")}</span>;
+      return (
+        <span className="inline-flex items-center rounded-[5px] bg-danger/15 px-1.5 py-[2px] text-[10.5px] font-semibold leading-none text-danger">
+          {t("layout.stream.statusFailed")}
+        </span>
+      );
     }
     if (status.kind === "done") {
       return (
-        <span className="flex items-center gap-1 font-semibold text-accent-strong">
-          <IconCheck size={12} />
+        <span className="inline-flex items-center rounded-[5px] bg-success/15 px-1.5 py-[2px] text-[10.5px] font-semibold leading-none text-success">
           {t("layout.stream.statusDone")}
         </span>
       );
     }
     return (
-      <span className="text-content-subtle/80">
+      <span className="text-[10.5px] tabular-nums text-content-subtle/85">
         {formatRelativeTime(session.updatedAt)}
       </span>
     );
   })();
 
-  const statusOrActionsSlot = (
-    <span className="ml-auto flex h-4 min-w-8 shrink-0 items-center justify-end text-[10.5px]">
-      {!showActions && statusLabel}
-      {showActions && (
+  const rightSlot = (
+    <span className="flex shrink-0 items-center justify-end">
+      {!showHoverActions && pendingConfirm === null && statusChip}
+      {showHoverActions && (
         <span className="flex items-center gap-0.5">
-          <HoverIconButton onClick={() => setPendingConfirm("archive")} title={t("layout.archive")} className="opacity-100">
-            <IconArchive size={12} />
-          </HoverIconButton>
-          <HoverIconButton onClick={() => setPendingConfirm("delete")} title={t("common.delete")} danger className="opacity-100">
-            <IconTrash size={12} />
-          </HoverIconButton>
+          {canCloseTab && (
+            <HoverIconButton
+              onClick={onCloseTab}
+              title={t("layout.stream.finishSession")}
+              className="opacity-100 hover:bg-accent/15 hover:text-accent-strong"
+            >
+              <IconX size={12} />
+            </HoverIconButton>
+          )}
+          {status.kind !== "working" && (
+            <>
+              <HoverIconButton onClick={() => setPendingConfirm("archive")} title={t("layout.archive")} className="opacity-100">
+                <IconArchive size={12} />
+              </HoverIconButton>
+              <HoverIconButton onClick={() => setPendingConfirm("delete")} title={t("common.delete")} danger className="opacity-100">
+                <IconTrash size={12} />
+              </HoverIconButton>
+            </>
+          )}
         </span>
       )}
       {pendingConfirm === "archive" && (
@@ -1687,49 +1762,11 @@ function StreamCard({
     </span>
   );
 
-  const branchMeta = hasMetaLine ? (
-    session.worktreePath ? (
-      <span className="flex min-w-0 items-center gap-1">
-        <IconGitFork size={10} className="shrink-0 text-accent/80" />
-        <span className="min-w-0 truncate font-mono text-[9.5px]" title={session.worktreePath}>
-          {worktreeBranch || session.worktreePath.split(/[/\\/]/).pop()}
-        </span>
-        {worktreeUnmerged && (
-          <span className="flex shrink-0 items-center gap-1 text-[9.5px] text-[#b45309] dark:text-[#fbbf24]" title={t("layout.stream.unmerged")}>
-            <span className="h-[5px] w-[5px] rounded-full bg-[#d97706] dark:bg-[#f59e0b]" aria-hidden />
-            {t("layout.stream.unmerged")}
-          </span>
-        )}
-      </span>
-    ) : (
-      <span className="flex min-w-0 items-center gap-1" title={localBranch ?? undefined}>
-        <IconGitBranch size={10} className="shrink-0 text-content-subtle/80" />
-        <span className="min-w-0 truncate font-mono text-[9.5px]">{localBranch}</span>
-      </span>
-    )
-  ) : null;
-
-  // Dedicated top-right finish button: completes & moves the session from
-  // "进行中" into the project's history drawer (closes tab without deleting).
-  const closeButton = canCloseTab && pendingConfirm === null && (hovered || active) && (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation();
-        onCloseTab();
-      }}
-      title={t("layout.stream.finishSession")}
-      aria-label={t("layout.stream.finishSession")}
-      className={cn(
-        "inline-flex h-[18px] shrink-0 items-center gap-0.5 rounded px-1 text-[10.5px] font-medium text-content-subtle transition-colors",
-        "hover:bg-success/12 hover:text-success",
-        !hovered && active && "opacity-60",
-      )}
-    >
-      <IconCheck size={11} />
-      <span>{t("layout.stream.finishShort")}</span>
-    </button>
-  );
+  // Unused props kept on signature for compatibility with callers
+  void projectName;
+  void projectColor;
+  void showProjectIdentity;
+  void localBranch;
 
   return (
     <li
@@ -1755,88 +1792,85 @@ function StreamCard({
       }}
       title={`${session.title}\n${formatFullTime(session.updatedAt)}`}
       className={cn(
-        "sk-session-card group relative flex cursor-pointer flex-col gap-[3px] rounded-lg border px-2.5 py-1.5 transition-colors",
+        "sk-session-card group relative flex cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-[6px] transition-colors",
         active
-          ? "sk-session-card-active border-edge/75 bg-surface-card text-content shadow-[0_1px_2px_rgb(var(--content)/0.05)]"
-          : "border-transparent text-content-muted hover:bg-surface-hover/50 hover:text-content",
-        recede && "opacity-75 transition-opacity hover:opacity-100",
-        // Lifted look while this card is the drag source.
+          ? "sk-session-card-active bg-surface text-content shadow-[0_1px_2px_rgb(15_23_42/0.07)] ring-1 ring-inset ring-edge/50 dark:bg-surface-card-item/85 dark:shadow-[0_1px_3px_rgb(0_0_0/0.22)] dark:ring-white/[0.06]"
+          : "hover:bg-surface-hover/55",
         dragging && "opacity-40",
       )}
     >
       {active && (
-        <span className="sk-session-active-bar absolute bottom-1.5 left-[2px] top-1.5 w-[2.5px] rounded-full bg-accent" />
+        <span className="sk-session-active-bar absolute bottom-[7px] left-[3px] top-[7px] w-[2px] rounded-full bg-accent/90" />
       )}
 
-      {/* L1 (full card only) — project identity + status/actions + top-right close. */}
-      {showProjectIdentity && (
-        <div className="flex h-4 min-w-0 items-center gap-1.5">
-          <ProjectAvatar name={projectName} color={projectColor} />
-          <span className="min-w-0 flex-1 truncate text-[10.5px] font-medium text-content-subtle">
-            {projectName}
+      {leftStatusIcon}
+
+      <div className="flex min-w-0 flex-1 flex-col gap-[2px]">
+        <div className="flex h-[17px] min-w-0 items-center gap-1">
+          {session.kind === "automation" && (
+            <IconClock size={11} className="shrink-0 text-accent" aria-label={t("layout.automation")} />
+          )}
+          {session.kind === "terminal" && (
+            <IconTerminal size={11} className="shrink-0 text-accent" aria-label={t("layout.terminalSession")} />
+          )}
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-[12.5px] leading-[17px]",
+              active
+                ? "font-semibold text-content"
+                : !isIdle
+                  ? "font-medium text-content"
+                  : "font-normal text-content-muted group-hover:text-content",
+            )}
+          >
+            {session.title}
           </span>
-          {pinned && <IconPinnedFilled size={10} className="shrink-0 text-accent/70" aria-label={t("layout.pinned")} />}
-          {statusOrActionsSlot}
-          {closeButton && (
-            <span className={cn("flex shrink-0 items-center", showActions && "ml-0.5 border-l border-edge/60 pl-1")}>
-              {closeButton}
-            </span>
+          {pinned && (
+            <IconPinnedFilled size={10} className="shrink-0 text-accent/75" aria-label={t("layout.pinned")} />
+          )}
+          {parentTaskCount > 0 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openSchedPanel(session.id);
+              }}
+              className="flex shrink-0 items-center gap-0.5 rounded border border-accent/55 px-1 text-[9.5px] font-bold leading-[1.5] text-accent hover:bg-accent/10"
+              title={t("automation.parentBadge", { n: parentTaskCount })}
+            >
+              <IconClock size={9} />
+              {parentTaskCount}
+            </button>
           )}
         </div>
-      )}
 
-      {/* Title row (top-right close lives here on the standard 2-line card) */}
-      <div className="flex min-w-0 items-center gap-1.5 [font-size:var(--right-panel-font-size)]">
-        {session.kind === "automation" && (
-          <IconClock size={12} className="shrink-0 text-accent" aria-label={t("layout.automation")} />
-        )}
-        {session.kind === "terminal" && (
-          <IconTerminal size={12} className="shrink-0 text-accent" aria-label={t("layout.terminalSession")} />
-        )}
-        <span className="min-w-0 flex-1 truncate">{session.title}</span>
-        {parentTaskCount > 0 && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              openSchedPanel(session.id);
-            }}
-            className="flex shrink-0 items-center gap-0.5 rounded border border-accent/55 px-1 text-[9.5px] font-bold leading-[1.5] text-accent hover:bg-accent/10"
-            title={t("automation.parentBadge", { n: parentTaskCount })}
-          >
-            <IconClock size={9} />
-            {parentTaskCount}
-          </button>
-        )}
-        {showProjectIdentity && !hasMetaLine && (
-          <span className="flex shrink-0 items-center" title={providerLabel || undefined}>
-            <ProviderIcon size={12} className={cn("shrink-0", providerColor)} />
-          </span>
-        )}
-        {!showProjectIdentity && closeButton}
-      </div>
-
-      {/* Compact meta + status row (grouped / single-project cards) */}
-      {!showProjectIdentity && (
-        <div className="flex h-4 min-w-0 items-center gap-1.5 text-[10.5px] text-content-subtle">
+        <div className="flex h-[15px] min-w-0 items-center gap-1.5 text-[10.5px] text-content-subtle">
           <span className="flex shrink-0 items-center" title={providerLabel || undefined}>
             <ProviderIcon size={11} className={cn("shrink-0", providerColor)} />
           </span>
-          {pinned && <IconPinnedFilled size={10} className="shrink-0 text-accent/70" aria-label={t("layout.pinned")} />}
-          {branchMeta}
-          {statusOrActionsSlot}
+          {session.worktreePath ? (
+            <span className="flex min-w-0 items-center gap-1 text-accent-strong">
+              <IconGitFork size={10} className="shrink-0" />
+              <span className="min-w-0 truncate font-mono text-[10px]" title={session.worktreePath}>
+                {worktreeBranch || session.worktreePath.split(/[/\\/]/).pop()}
+              </span>
+              {worktreeUnmerged && (
+                <span
+                  className="flex shrink-0 items-center gap-1 text-[9.5px] text-[#b45309] dark:text-[#fbbf24]"
+                  title={t("layout.stream.unmerged")}
+                >
+                  <span className="h-[5px] w-[5px] rounded-full bg-[#d97706] dark:bg-[#f59e0b]" aria-hidden />
+                  {t("layout.stream.unmerged")}
+                </span>
+              )}
+            </span>
+          ) : (
+            providerLabel && <span className="min-w-0 truncate">{providerLabel}</span>
+          )}
         </div>
-      )}
+      </div>
 
-      {/* L3 (full card only) — worktree/branch + provider icon. */}
-      {showProjectIdentity && hasMetaLine && (
-        <div className="flex h-3.5 min-w-0 items-center gap-1.5 text-[10.5px] text-content-subtle">
-          {branchMeta}
-          <span className="ml-auto flex shrink-0 items-center" title={providerLabel || undefined}>
-            <ProviderIcon size={12} className={cn("shrink-0", providerColor)} />
-          </span>
-        </div>
-      )}
+      {rightSlot}
     </li>
   );
 }

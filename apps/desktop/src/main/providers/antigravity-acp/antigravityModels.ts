@@ -26,6 +26,7 @@ import {
 import { compareVersions } from "@main/lib/claudeExecutable.js";
 import { killProcessTree } from "@main/lib/procTree.js";
 import { log } from "@main/lib/logger.js";
+import { SettingRepo } from "@main/store/repositories.js";
 import {
   ACP_PROTOCOL_VERSION,
   AcpAuthRequiredError,
@@ -46,7 +47,14 @@ export const ANTIGRAVITY_EFFORT_ORDER = [
 const LEVEL_SUFFIX_RE = /^(.+)-(minimal|low|medium|high|xhigh|max)$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CONVERSATION_SUFFIXES = [".db", ".db-wal", ".db-shm", ".db-journal"] as const;
-const CACHE_MS = 5 * 60_000;
+const MODEL_CATALOG_CACHE_KEY = "antigravity.modelCatalogCache.v1";
+
+interface PersistedAccountModelCatalog {
+  rawRows: RawAntigravityModelEntry[];
+  savedAt: number;
+}
+
+type PersistedModelCatalogMap = Record<string, PersistedAccountModelCatalog>;
 
 export interface RawAntigravityModelEntry {
   modelId: string;
@@ -81,12 +89,96 @@ const cachedCatalogByAccount = new Map<
 
 const inFlightByAccount = new Map<string, Promise<AntigravityModelListResult>>();
 
+function readPersistedCatalogMap(): PersistedModelCatalogMap {
+  try {
+    const raw = SettingRepo.get(MODEL_CATALOG_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed as PersistedModelCatalogMap;
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedCatalogMap(map: PersistedModelCatalogMap): void {
+  try {
+    SettingRepo.set(MODEL_CATALOG_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore when DB is not initialized (e.g. standalone smoke scripts).
+  }
+}
+
+function readPersistedAccountCatalog(accountId: string): PersistedAccountModelCatalog | null {
+  const map = readPersistedCatalogMap();
+  const entry = map[accountId];
+  if (!entry || typeof entry !== "object" || !Array.isArray(entry.rawRows)) return null;
+  const rawRows = entry.rawRows.filter(
+    (r): r is RawAntigravityModelEntry =>
+      Boolean(r) &&
+      typeof r === "object" &&
+      typeof r.modelId === "string" &&
+      r.modelId.length > 0 &&
+      typeof r.name === "string" &&
+      r.name.length > 0,
+  );
+  if (rawRows.length === 0) return null;
+  return {
+    rawRows,
+    savedAt: typeof entry.savedAt === "number" ? entry.savedAt : Date.now(),
+  };
+}
+
+function writePersistedAccountCatalog(
+  accountId: string,
+  rawRows: ReadonlyArray<RawAntigravityModelEntry>,
+): void {
+  if (rawRows.length === 0) return;
+  const map = readPersistedCatalogMap();
+  map[accountId] = {
+    rawRows: rawRows.map((r) => ({ modelId: r.modelId, name: r.name })),
+    savedAt: Date.now(),
+  };
+  writePersistedCatalogMap(map);
+}
+
+function hydrateFromPersisted(
+  accountId: string,
+  revision: number,
+): {
+  at: number;
+  revision: number;
+  result: AntigravityModelListResult;
+  parsed?: ParsedModelCatalog;
+} | undefined {
+  const existing = cachedCatalogByAccount.get(accountId);
+  if (existing) return existing;
+  const persisted = readPersistedAccountCatalog(accountId);
+  if (!persisted) return undefined;
+  const parsed = buildAntigravityModelCatalog(persisted.rawRows);
+  if (parsed.options.length === 0) return undefined;
+  const entry = {
+    at: persisted.savedAt,
+    revision,
+    result: { installed: true, models: parsed.options, loggedIn: true, accountId },
+    parsed,
+  };
+  cachedCatalogByAccount.set(accountId, entry);
+  return entry;
+}
+
 export function invalidateAntigravityModelsCache(accountId?: string): void {
   if (accountId) {
     cachedCatalogByAccount.delete(accountId);
+    const map = readPersistedCatalogMap();
+    if (accountId in map) {
+      delete map[accountId];
+      writePersistedCatalogMap(map);
+    }
     return;
   }
   cachedCatalogByAccount.clear();
+  writePersistedCatalogMap({});
 }
 
 /** 非侵入式读取已缓存的 Antigravity 模型清单（绝不隐式拉起 agy acp 探测）。 */
@@ -158,8 +250,7 @@ export function buildAntigravityModelCatalog(
   return { options, familyWireMap, rawIds };
 }
 
-/** Parse `agy models` stdout into raw rows and fold `<family>-<level>` groups. */
-export function parseAntigravityModelListing(stdout: string): ParsedModelCatalog {
+function parseAntigravityModelRows(stdout: string): RawAntigravityModelEntry[] {
   const rawRows: RawAntigravityModelEntry[] = [];
   for (const line of stdout.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -168,7 +259,12 @@ export function parseAntigravityModelListing(stdout: string): ParsedModelCatalog
     if (parts.length !== 2 || !parts[0] || !parts[1]) continue;
     rawRows.push({ modelId: parts[0], name: parts[1] });
   }
-  return buildAntigravityModelCatalog(rawRows);
+  return rawRows;
+}
+
+/** Parse `agy models` stdout into raw rows and fold `<family>-<level>` groups. */
+export function parseAntigravityModelListing(stdout: string): ParsedModelCatalog {
+  return buildAntigravityModelCatalog(parseAntigravityModelRows(stdout));
 }
 
 /** Update the cached catalog when a live ACP session returns `availableModels`. */
@@ -186,6 +282,7 @@ export function hydrateAntigravityModelCatalog(
     result: { installed: true, models: parsed.options, loggedIn: true, accountId },
     parsed,
   });
+  writePersistedAccountCatalog(accountId, availableModels);
 }
 
 /**
@@ -383,6 +480,7 @@ async function fetchAntigravityModels(
               result,
               parsed,
             });
+            writePersistedAccountCatalog(launchCtx.accountId, rawRows);
           }
           return result;
         }
@@ -406,7 +504,8 @@ async function fetchAntigravityModels(
       // 2. Fallback path: `agy models` CLI output.
       try {
         const stdout = await execModels(exePath, launchCtx.env);
-        const parsed = parseAntigravityModelListing(stdout);
+        const rawRows = parseAntigravityModelRows(stdout);
+        const parsed = buildAntigravityModelCatalog(rawRows);
         const result: AntigravityModelListResult = {
           installed: true,
           models: parsed.options,
@@ -420,6 +519,7 @@ async function fetchAntigravityModels(
             result,
             parsed,
           });
+          writePersistedAccountCatalog(launchCtx.accountId, rawRows);
         }
         return result;
       } catch (err) {
@@ -457,9 +557,13 @@ export async function listAntigravityModels(
   } = await import("./antigravityAccounts.js");
   const targetAccountId = resolveAntigravityAccountId(requestedAccountId);
   const currentRev = getAntigravityProfileRevision(targetAccountId);
-  const cached = cachedCatalogByAccount.get(targetAccountId);
-  if (!force && cached && cached.revision === currentRev && Date.now() - cached.at < CACHE_MS) {
-    return cached.result;
+  if (!force) {
+    const cached =
+      cachedCatalogByAccount.get(targetAccountId) ??
+      hydrateFromPersisted(targetAccountId, currentRev);
+    if (cached && cached.revision === currentRev && cached.result.models.length > 0) {
+      return cached.result;
+    }
   }
   const existing = inFlightByAccount.get(targetAccountId);
   if (!force && existing) {
@@ -484,8 +588,10 @@ export async function getCachedAntigravityCatalog(
   } = await import("./antigravityAccounts.js");
   const targetAccountId = resolveAntigravityAccountId(requestedAccountId);
   const currentRev = getAntigravityProfileRevision(targetAccountId);
-  const cached = cachedCatalogByAccount.get(targetAccountId);
-  if (force || !cached || cached.revision !== currentRev || Date.now() - cached.at >= CACHE_MS) {
+  const cached =
+    cachedCatalogByAccount.get(targetAccountId) ??
+    (!force ? hydrateFromPersisted(targetAccountId, currentRev) : undefined);
+  if (force || !cached || cached.revision !== currentRev) {
     await listAntigravityModels(force, targetAccountId);
   }
   return cachedCatalogByAccount.get(targetAccountId)?.parsed;

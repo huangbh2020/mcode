@@ -285,9 +285,17 @@ export function createMainWindow(): BrowserWindow {
   // even when launched from the Start Menu (no stderr sink). The renderer's
   // own errors never go through the main-process `log`, so without this a
   // blank-screen bug leaves no trace on disk after the app quits.
-  mainWindow.webContents.on("console-message", (_e, level, message, line, sourceId) => {
-    const tag = ["LOG", "WARN", "ERROR"][level] ?? "LOG";
-    const line2 = `[renderer:${tag}] ${message} (${sourceId}:${line})`;
+  // Use Electron 37's structured `event` payload (`level` is "debug" | "info" |
+  // "warning" | "error") — the legacy 4-level numeric signature (0..3) caused
+  // level=3 ("error") to fall off a 3-element array and be silently dropped.
+  mainWindow.webContents.on("console-message", (event) => {
+    const tag =
+      event.level === "error"
+        ? "ERROR"
+        : event.level === "warning"
+          ? "WARN"
+          : "LOG";
+    const line2 = `[renderer:${tag}] ${event.message} (${event.sourceId}:${event.lineNumber})`;
     process.stderr.write(`${line2}\n`);
     if (tag === "ERROR") log.error(line2);
     else if (tag === "WARN") log.warn(line2);
