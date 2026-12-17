@@ -142,6 +142,7 @@ export const en = {
   "chatStream.attachment.openInIde": "Open in editor",
   "chatStream.attachment.typeCode": "File",
   "chatStream.attachment.typePaste": "Clipboard snippet",
+  "chatStream.attachment.typeSession": "Session",
   "chatStream.attachment.typeImage": "Image",
 
   // ── Markdown ──
@@ -165,6 +166,7 @@ export const en = {
   "chatStream.diff.vsCurrentDisk": "Pre-turn vs current file ({n} edits)",
   "chatStream.diff.loadingFile": "Loading file diff…",
   "chatStream.diff.changesOnly": "Changes only",
+  "chatStream.diff.hiddenLines": "Show {n} unchanged lines",
   "chatStream.diff.newFileContent": "New file content",
 
   // ── TurnFilesCard ──
@@ -480,11 +482,21 @@ export const en = {
   "chatStream.fork.dialogDesc": "Create an independent session branching from context up to this point without affecting current conversation.",
   "chatStream.fork.titleLabel": "New Session Title",
   "chatStream.fork.titlePlaceholder": "Enter new session title…",
+  "chatStream.fork.providerLabel": "Target Provider",
+  "chatStream.fork.providerSameBadge": "Same provider · native context",
+  "chatStream.fork.providerCrossBadge": "Cross-provider · history carryover",
+  "chatStream.fork.crossProviderHint": "Copies conversation history and carries it into the first turn of {provider} as text context. Backend prompt cache, thinking traces, and background processes are not transferred.",
+  "chatStream.fork.workspaceLabel": "Workspace",
+  "chatStream.fork.workspaceInheritLabel": "Stay in current worktree (Recommended)",
+  "chatStream.fork.workspaceInheritHint": "Keep working inside the source session's Git Worktree checkout",
+  "chatStream.fork.workspaceMainLabel": "Switch back to project root",
+  "chatStream.fork.workspaceMainHint": "Run the new session in the main project directory instead of the worktree",
   "chatStream.fork.useWorktreeLabel": "Enable workspace isolation (Git Worktree)",
   "chatStream.fork.useWorktreeHint": "Run in an isolated git worktree so file edits won't touch main directory",
   "chatStream.fork.confirm": "Fork Session",
   "chatStream.fork.failed": "Failed to fork session",
   "chatStream.fork.successToast": "Session forked successfully",
+  "chatStream.fork.crossProviderSuccessToast": "Forked into a new {provider} session",
   "chatStream.backToTurnTop": "Back to top",
   "chatStream.backToTurnTopTooltip": "Scroll to the start of this response",
 

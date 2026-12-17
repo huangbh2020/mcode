@@ -744,6 +744,7 @@ const session: Api["session"] = {
   listPinned: () => rpc("session:listPinned"),
   listAll: (input) => rpc("session:listAll", input),
   fork: (input) => rpc("session:fork", input),
+  contextPreview: (input) => rpc("session:contextPreview", input),
 };
 
 const provider: Api["provider"] = {

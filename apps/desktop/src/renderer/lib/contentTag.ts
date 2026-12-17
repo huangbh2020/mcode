@@ -67,8 +67,10 @@ export const TAG_THRESHOLD_LINES = 3;
  *  file dragged in from the file tree (path reference only - no content
  *  is read), "element" for a DOM element picked from the embedded browser
  *  (selector + outerHTML inlined so the model can see it), "annotation"
- *  for a batch of Markdown preview review annotations. */
-export type ContentTagKind = "paste" | "file" | "element" | "annotation";
+ *  for a batch of Markdown preview review annotations, "session" for an
+ *  explicitly referenced historical conversation (assembled main-side via
+ *  `referencedSessions` without bloating the prompt or UI bubble). */
+export type ContentTagKind = "paste" | "file" | "element" | "annotation" | "session";
 
 /** One content tag. `id` is the React key + removal handle. `content` is the
  *  full pasted text (for paste) or the `@path` reference string (for file),
@@ -81,6 +83,14 @@ export interface ContentTag {
   content: string;
   /** Absolute path of the dragged file. Only set when kind === "file". */
   filePath?: string;
+  /** Structured metadata when kind === "session". */
+  sessionMeta?: {
+    sessionId: string;
+    title: string;
+    providerId: string;
+    projectId: string;
+    untilMessageId?: string;
+  };
   /** Structured summary metadata when kind === "annotation". */
   annotationMeta?: {
     count: number;
@@ -269,7 +279,11 @@ export function composePromptWithTags(
   const parts: string[] = [];
   let pasteIdx = 0;
   for (const tag of tags) {
-    if (tag.kind === "file") {
+    if (tag.kind === "session") {
+      // Historical session references are loaded and assembled in main via
+      // `referencedSessions` — never inlined into the raw composer prompt text.
+      continue;
+    } else if (tag.kind === "file") {
       parts.push(tag.content); // already "@path"
     } else if (tag.kind === "element" || tag.kind === "annotation") {
       // Element & annotation content are already fully-formatted delimited blocks.
@@ -281,8 +295,62 @@ export function composePromptWithTags(
       );
     }
   }
+  if (parts.length === 0) return textTrimmed;
   const tagBlock = parts.join("\n\n");
   return textTrimmed ? `${textTrimmed}\n\n${tagBlock}` : tagBlock;
+}
+
+export interface SessionRefSource {
+  sessionId: string;
+  title: string;
+  providerId: string;
+  projectId: string;
+  untilMessageId?: string;
+}
+
+/** Build a ContentTag referencing a historical session. */
+export function makeSessionTag(src: SessionRefSource): ContentTag {
+  const title = src.title.trim() || "Chat";
+  const preview =
+    title.length > TAG_PREVIEW_CHARS ? title.slice(0, TAG_PREVIEW_CHARS) + "…" : title;
+  return {
+    id: cryptoRandomId(),
+    kind: "session",
+    preview,
+    content: title,
+    sessionMeta: {
+      sessionId: src.sessionId,
+      title,
+      providerId: src.providerId,
+      projectId: src.projectId,
+      ...(src.untilMessageId ? { untilMessageId: src.untilMessageId } : {}),
+    },
+  };
+}
+
+const MAX_REFERENCED_SESSIONS = 5;
+
+/** Append session-reference tags, skipping duplicates and self-references (capped at 5). */
+export function appendUniqueSessionTags(
+  prev: ReadonlyArray<ContentTag>,
+  sessions: ReadonlyArray<SessionRefSource>,
+  currentSessionId?: string | null,
+): ContentTag[] {
+  const seen = new Set(
+    prev
+      .filter((t) => t.kind === "session" && t.sessionMeta?.sessionId)
+      .map((t) => t.sessionMeta!.sessionId),
+  );
+  let sessionCount = seen.size;
+  const next = [...prev];
+  for (const s of sessions) {
+    if (!s.sessionId || s.sessionId === currentSessionId || seen.has(s.sessionId)) continue;
+    if (sessionCount >= MAX_REFERENCED_SESSIONS) break;
+    seen.add(s.sessionId);
+    sessionCount += 1;
+    next.push(makeSessionTag(s));
+  }
+  return next;
 }
 
 /** Append file tags, skipping paths already present (by absolute filePath). */

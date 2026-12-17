@@ -4096,6 +4096,7 @@ html.sketch.dark body::after {
 .md-wysiwyg-prose .tableWrapper {
   margin: 1em 0;
   overflow-x: auto;
+  overflow-y: hidden;
   border-radius: 6px;
 }
 
@@ -4137,16 +4138,6 @@ html.sketch.dark body::after {
   position: absolute;
   inset: 0;
   background: rgb(var(--accent) / 0.14);
-  pointer-events: none;
-}
-
-.md-wysiwyg-prose .column-resize-handle {
-  position: absolute;
-  top: 0;
-  right: -2px;
-  bottom: -2px;
-  width: 4px;
-  background: rgb(var(--accent) / 0.6);
   pointer-events: none;
 }
 

@@ -127,7 +127,7 @@ function DiffContent({ path, before }: { path: string; before: string | undefine
   const diff = lineDiff(before, after);
   return (
     <div className="pb-safe-3 min-h-0 flex-1 overflow-auto p-2">
-      <DiffView diff={diff} scrollClassName="max-h-none h-full" />
+      <DiffView diff={diff} filePath={path} dedent={false} scrollClassName="max-h-none h-full" />
     </div>
   );
 }

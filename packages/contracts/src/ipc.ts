@@ -1168,6 +1168,13 @@ export const SendTurnImageSchema = z.object({
 });
 export type SendTurnImage = z.infer<typeof SendTurnImageSchema>;
 
+export const ReferencedSessionInputSchema = z.object({
+  sessionId: z.string().min(1),
+  /** Optional cutoff message id (include up to this message's turn). */
+  untilMessageId: z.string().min(1).optional(),
+});
+export type ReferencedSessionInput = z.infer<typeof ReferencedSessionInputSchema>;
+
 export const SendTurnSchema = z.object({
   sessionId: z.string(),
   prompt: z.string(),
@@ -1176,6 +1183,10 @@ export const SendTurnSchema = z.object({
    *  blocks (NOT paths — the model server can't read the local filesystem).
    *  Sent alongside `prompt`; an image-only turn passes an empty prompt. */
   images: z.array(SendTurnImageSchema).max(20).optional(),
+  /** Historical sessions explicitly referenced in this turn. Main loads their
+   *  persisted messages from SQLite and prepends bounded `<referenced_sessions>`
+   *  context into the prompt sent to the provider (without polluting UI bubbles). */
+  referencedSessions: z.array(ReferencedSessionInputSchema).max(5).optional(),
   /** Override session-scoped settings for this turn (reflects current UI state). */
   model: z.string().optional(),
   effort: z.string().optional(),
@@ -1598,6 +1609,9 @@ export const SessionListAllSchema = z.object({
    *  main compares with its normPathKey twin, since stored paths and
    *  porcelain output differ in separators/casing surface). */
   worktreeKey: z.string().optional(),
+  /** When true, restrict to `kind = 'chat'` sessions with at least one
+   *  persisted message (used by the session-reference picker). */
+  chatOnly: z.boolean().optional(),
 });
 export type SessionListAllInput = z.infer<typeof SessionListAllSchema>;
 
@@ -1607,6 +1621,10 @@ export type SessionListAllInput = z.infer<typeof SessionListAllSchema>;
 export const SessionSearchSchema = z.object({
   query: z.string(),
   limit: z.number().int().positive().optional(),
+  /** Optional project scope for narrowing session search (e.g. session reference picker). */
+  projectIds: z.array(z.string()).optional(),
+  /** When true, restrict to `kind = 'chat'` sessions with at least one persisted message. */
+  chatOnly: z.boolean().optional(),
 });
 export type SessionSearchInput = z.infer<typeof SessionSearchSchema>;
 
@@ -1661,12 +1679,43 @@ export const ForkSessionSchema = z.object({
   messageId: z.string().optional(),
   title: z.string().optional(),
   useWorktree: z.boolean().optional(),
+  /** When the source session already lives in a materialized git worktree,
+   *  true keeps the forked session inside that same worktree checkout instead
+   *  of reverting to the project root. Ignored when `useWorktree` is true. */
+  inheritWorktree: z.boolean().optional(),
   /** "chat" (default) = full visible forked main session;
    *  "side" = hidden side chat inheriting the parent's model transcript
    *  without copying parent UI messages into the side chat pane. */
   kind: z.enum(["chat", "side"]).optional(),
+  /** Target provider id for cross-provider fork. Omit or pass the source
+   *  session's providerId for a same-provider fork. */
+  providerId: z.string().optional(),
+  /** Initial model / effort / permissionMode / customModelId / antigravityAccountId
+   *  for the forked session (typically seeded from the renderer's remembered slots
+   *  for the target provider; validated & sanitized in main). */
+  model: z.string().optional(),
+  effort: z.string().optional(),
+  permissionMode: z.string().optional(),
+  customModelId: z.string().nullable().optional(),
+  antigravityAccountId: z.string().nullable().optional(),
 });
 export type ForkSessionInput = z.infer<typeof ForkSessionSchema>;
+
+export const SessionContextPreviewSchema = z.object({
+  sessionId: z.string().min(1),
+  untilMessageId: z.string().min(1).optional(),
+});
+export type SessionContextPreviewInput = z.infer<typeof SessionContextPreviewSchema>;
+
+export interface SessionContextPreviewResult {
+  sessionId: string;
+  title: string;
+  providerId: string;
+  messageCount: number;
+  charCount: number;
+  previewText: string;
+  truncated: boolean;
+}
 
 export const SessionMessagesSchema = z.object({
   sessionId: z.string(),
@@ -5685,8 +5734,13 @@ export interface RpcMap {
   /** Full session row (heavy payloads included) by id — the mobile
    *  companion's on-demand detail fetch after slim list loads. */
   "session.get": (input: SessionGetInput) => Promise<{ session: Session | null }>;
-  /** Fork an existing session (optionally up to a specific messageId) into a new session. */
+  /** Fork an existing session (optionally up to a specific messageId, optionally
+   *  targeting a different provider) into a new session. */
   "session.fork": (input: ForkSessionInput) => Promise<{ session: Session }>;
+  /** Compact formatted preview of a session's context for session-reference chips. */
+  "session.contextPreview": (
+    input: SessionContextPreviewInput,
+  ) => Promise<SessionContextPreviewResult | null>;
   "session.messages": (
     input: SessionMessagesInput,
   ) => Promise<{ messages: MessageRecord[]; hasMore: boolean }>;
@@ -6470,6 +6524,7 @@ export const IPC = {
   SESSION_SEARCH_BOOKMARKS: "session:searchBookmarks",
   SESSION_GET: "session:get",
   SESSION_FORK: "session:fork",
+  SESSION_CONTEXT_PREVIEW: "session:contextPreview",
   SESSION_MESSAGES: "session:messages",
   SESSION_SAVE_MESSAGES: "session:saveMessages",
   SESSION_UPSERT_MESSAGES: "session:upsertMessages",

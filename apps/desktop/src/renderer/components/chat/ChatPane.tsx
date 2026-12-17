@@ -34,7 +34,7 @@ import {
 import { ConfirmDialog } from "@renderer/components/ui/confirm-dialog.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
 import { isElectron } from "@renderer/lib/platform.js";
-import { useSessionStore, resolveTurnModel, isSessionChatOnScreen, EMPTY_MESSAGES, EMPTY_TODOS, EMPTY_SUBAGENTS, EMPTY_CHAT_QUEUE, EMPTY_ELEMENT_QUEUE, EMPTY_ANNOTATION_QUEUE, EMPTY_ELEMENT_ANNOTATION_QUEUE, EMPTY_PROMPT_QUEUE, EMPTY_BOOKMARKS, EMPTY_USAGE, EMPTY_BASH_TASKS, EMPTY_SERVICES, type Block, type ChatMessage, type TodoItem, type TurnMeta, type QueuedPrompt, type StreamRateSnapshot } from "@renderer/stores/sessionStore.js";
+import { useSessionStore, resolveTurnModel, isSessionChatOnScreen, EMPTY_MESSAGES, EMPTY_TODOS, EMPTY_SUBAGENTS, EMPTY_CHAT_QUEUE, EMPTY_SESSION_REF_QUEUE, EMPTY_ELEMENT_QUEUE, EMPTY_ANNOTATION_QUEUE, EMPTY_ELEMENT_ANNOTATION_QUEUE, EMPTY_PROMPT_QUEUE, EMPTY_BOOKMARKS, EMPTY_USAGE, EMPTY_BASH_TASKS, EMPTY_SERVICES, type Block, type ChatMessage, type TodoItem, type TurnMeta, type QueuedPrompt, type PromptAttachment, type StreamRateSnapshot } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { api, isWebTransport } from "@renderer/lib/api.js";
 import { findNormalizedTextRange, highlightRange } from "@renderer/lib/textFind.js";
@@ -49,6 +49,7 @@ import type { PromptImage } from "@renderer/stores/sessionStore.js";
 import {
   type ContentTag,
   appendUniqueFileTags,
+  appendUniqueSessionTags,
   composePromptWithTags,
   isImageFilePath,
   makeContentTag,
@@ -90,6 +91,7 @@ import { ComposerEditor, type ComposerEditorHandle, type FilePillEntry } from ".
 import { ContentTagChip } from "./ContentTagChip.js";
 import { TagPopover } from "./TagPopover.js";
 import { FileMentionPicker, type FileMentionPickerMode } from "./FileMentionPicker.js";
+import { SessionReferencePicker } from "./SessionReferencePicker.js";
 import { EmptyThreadWelcome } from "./EmptyThreadWelcome.js";
 import { SlashCommandPicker } from "./SlashCommandPicker.js";
 import { ActivityCluster, ComposerSpeedBadge, type ActivityClusterHandle } from "./ActivityCluster.js";
@@ -1611,24 +1613,31 @@ interface SettledPrefixCache {
 
 /** Attachment record shape handed to the store's sendPrompt — shared by the
  *  send and enqueue paths so both assemble identical payloads. */
-type SendAttachment = {
-  preview: string;
-  content: string;
-  attachmentKind?: "paste" | "file" | "quote";
-  filePath?: string;
-};
+type SendAttachment = PromptAttachment;
 
 /** Stream-facing attachment records from the composer tags. Element tags fold
  *  into "paste" for display purposes (they're inline content blocks, same as
- *  a paste); the "element" kind only matters inside the composer's
- *  ContentTag, not in the persisted attachment record. */
+ *  a paste); session tags keep their structured reference metadata so main
+ *  assembles `<referenced_sessions>` and the stream renders a jumpable card. */
 function composeSendAttachments(tags: ReadonlyArray<ContentTag>): SendAttachment[] {
-  return tags.map((t) => ({
-    preview: t.preview,
-    content: t.content,
-    attachmentKind: t.kind === "file" ? "file" : "paste",
-    filePath: t.filePath,
-  }));
+  return tags.map((t) => {
+    if (t.kind === "session" && t.sessionMeta) {
+      return {
+        preview: t.preview,
+        content: t.sessionMeta.title,
+        attachmentKind: "session" as const,
+        referencedSessionId: t.sessionMeta.sessionId,
+        referencedProviderId: t.sessionMeta.providerId,
+        ...(t.sessionMeta.untilMessageId ? { untilMessageId: t.sessionMeta.untilMessageId } : {}),
+      };
+    }
+    return {
+      preview: t.preview,
+      content: t.content,
+      attachmentKind: t.kind === "file" ? ("file" as const) : ("paste" as const),
+      filePath: t.filePath,
+    };
+  });
 }
 
 /** Rewrite leading `/schedule` or `/browser` built-in command prefixes into
@@ -2703,6 +2712,8 @@ function ChatPaneForSession({
   // "attach" mode: opened by the bottom-left + button (not by typing @). Same
   // UI as mention but multi-select and not tied to a textarea token.
   const [attachPickerOpen, setAttachPickerOpen] = useState(false);
+  const [sessionRefPickerOpen, setSessionRefPickerOpen] = useState(false);
+  const [sessionRefAnchor, setSessionRefAnchor] = useState<DOMRect | null>(null);
   const [attachPickerQuery, setAttachPickerQuery] = useState("");
   const [attachAnchor, setAttachAnchor] = useState<DOMRect | null>(null);
   // Content tags: long/multi-line pastes promoted to chips above the
@@ -3434,6 +3445,20 @@ function ChatPaneForSession({
     setTags((prev) => appendUniqueFileTags(prev, paths));
   }, [chatFileQueue, drainChatFileQueue, sessionId]);
 
+  const chatSessionRefQueue = useSessionStore((s) =>
+    sessionId
+      ? s.chatSessionRefQueueBySession[sessionId] ?? EMPTY_SESSION_REF_QUEUE
+      : EMPTY_SESSION_REF_QUEUE,
+  );
+  const drainChatSessionRefQueue = useSessionStore((s) => s.drainChatSessionRefQueue);
+  useEffect(() => {
+    if (chatSessionRefQueue.length === 0) return;
+    const refs = drainChatSessionRefQueue(sessionId);
+    if (refs.length === 0) return;
+    setTags((prev) => appendUniqueSessionTags(prev, refs, sessionId));
+    requestAnimationFrame(() => editorRef.current?.focus());
+  }, [chatSessionRefQueue, drainChatSessionRefQueue, sessionId]);
+
   // Element-pick drain: the embedded browser panel enqueues picked DOM
   // elements (selector + outerHTML + url) into chatElementQueueBySession;
   // materialize them as element tags here. Same one-shot hand-off pattern as
@@ -3630,6 +3655,13 @@ function ChatPaneForSession({
     setAttachPickerOpen(true);
   }, [inputBlocked]);
 
+  const openSessionRefPicker = useCallback(() => {
+    if (inputBlocked) return;
+    const rect = editorRef.current?.getRect();
+    if (rect) setSessionRefAnchor(rect);
+    setSessionRefPickerOpen(true);
+  }, [inputBlocked]);
+
   /** 在光标处插入触发字符(`/` 或 `@`),交给 recomputePicker 打开对应的
    *  内联选择器 — 与手动输入走完全相同的链路,选中插入 / 关闭等行为全部
    *  复用。触发字符必须位于行首或空白之后才会被识别,光标前是普通字符时
@@ -3662,6 +3694,26 @@ function ChatPaneForSession({
       requestAnimationFrame(() => editorRef.current?.focus());
     },
     [addFileTags, inlineFileMention],
+  );
+
+  const handleSessionRefPick = useCallback(
+    (picked: Session[]) => {
+      setTags((prev) =>
+        appendUniqueSessionTags(
+          prev,
+          picked.map((s) => ({
+            sessionId: s.id,
+            title: s.title,
+            providerId: s.providerId,
+            projectId: s.projectId,
+          })),
+          sessionId,
+        ),
+      );
+      setSessionRefPickerOpen(false);
+      requestAnimationFrame(() => editorRef.current?.focus());
+    },
+    [sessionId],
   );
 
   // Paste-to-card threshold (user-configurable). When a paste exceeds this
@@ -4208,7 +4260,16 @@ function ChatPaneForSession({
     // content as a delimited block (see composePromptWithTags). An image-only
     // send yields an empty prompt (the images ARE the prompt).
     const prompt = composePromptWithTags(text, tags);
-    if (!prompt && pendingImages.length === 0) return;
+    if (!prompt && pendingImages.length === 0) {
+      if (tags.some((tg) => tg.kind === "session")) {
+        useToastStore.getState().push({
+          kind: "info",
+          title: t("chat.sessionRef.promptRequired"),
+        });
+        editorRef.current?.focus();
+      }
+      return;
+    }
     // ── 定时任务拦截(v2「任务即会话」)──
     // chip 里配置了触发规则的发送 → 创建任务会话(当前会话留回执消息),
     // 不进本会话的普通回合。文件 tag → @path 引用,技能 → skills allowlist。
@@ -4314,7 +4375,16 @@ function ChatPaneForSession({
       return;
     }
     const prompt = composePromptWithTags(text, tags);
-    if (!prompt && pendingImages.length === 0) return;
+    if (!prompt && pendingImages.length === 0) {
+      if (tags.some((tg) => tg.kind === "session")) {
+        useToastStore.getState().push({
+          kind: "info",
+          title: t("chat.sessionRef.promptRequired"),
+        });
+        editorRef.current?.focus();
+      }
+      return;
+    }
     // Downsize the images NOW (not at drain time) so the queue holds only
     // sendable payloads.
     const images = await preparePendingImages();
@@ -4347,12 +4417,7 @@ function ChatPaneForSession({
     (draft: {
       idPrefix: string;
       text: string;
-      attachments?: {
-        preview: string;
-        content: string;
-        attachmentKind?: "paste" | "file" | "quote";
-        filePath?: string;
-      }[];
+      attachments?: PromptAttachment[];
       images?: { data: string; mimeType: string }[];
     }) => {
       setRecallActive(false);
@@ -4362,13 +4427,29 @@ function ChatPaneForSession({
       editorRef.current?.setText(draft.text);
       setValue(draft.text);
       if (draft.attachments && draft.attachments.length > 0) {
-        const restored: ContentTag[] = draft.attachments.map((a, i) => ({
-          id: `${draft.idPrefix}-${i}`,
-          kind: a.attachmentKind === "file" ? "file" : "paste",
-          preview: a.preview,
-          content: a.content,
-          filePath: a.filePath,
-        }));
+        const restored: ContentTag[] = draft.attachments.map((a, i) =>
+          a.attachmentKind === "session" && a.referencedSessionId
+            ? {
+                id: `${draft.idPrefix}-${i}`,
+                kind: "session",
+                preview: a.preview,
+                content: a.content,
+                sessionMeta: {
+                  sessionId: a.referencedSessionId,
+                  title: a.content || a.preview,
+                  providerId: a.referencedProviderId ?? "claude-sdk",
+                  projectId: "",
+                  ...(a.untilMessageId ? { untilMessageId: a.untilMessageId } : {}),
+                },
+              }
+            : {
+                id: `${draft.idPrefix}-${i}`,
+                kind: a.attachmentKind === "file" ? "file" : "paste",
+                preview: a.preview,
+                content: a.content,
+                filePath: a.filePath,
+              },
+        );
         setTags(restored);
       } else {
         setTags([]);
@@ -4451,23 +4532,34 @@ function ChatPaneForSession({
     setEditingMessageId(null);
     // Re-inline the surviving attachment blocks so composePromptWithTags can
     // fold them back into the prompt.
-    const tags: ContentTag[] = attBlocks.map((ab, i) => ({
-      id: `edit-tag-${i}`,
-      // "quote" (side-chat reference) re-inlines as a paste block — only
-      // the composer's ContentTag has no quote kind; the persisted record
-      // keeps it for display.
-      kind: ab.attachmentKind === "file" ? "file" : "paste",
-      preview: ab.preview,
-      content: ab.content,
-      filePath: ab.filePath,
-    }));
+    const tags: ContentTag[] = attBlocks.map((ab, i) =>
+      ab.attachmentKind === "session" && ab.referencedSessionId
+        ? {
+            id: `edit-tag-${i}`,
+            kind: "session",
+            preview: ab.preview,
+            content: ab.content,
+            sessionMeta: {
+              sessionId: ab.referencedSessionId,
+              title: ab.content || ab.preview,
+              providerId: ab.referencedProviderId ?? "claude-sdk",
+              projectId: "",
+              ...(ab.untilMessageId ? { untilMessageId: ab.untilMessageId } : {}),
+            },
+          }
+        : {
+            id: `edit-tag-${i}`,
+            // "quote" (side-chat reference) re-inlines as a paste block — only
+            // the composer's ContentTag has no quote kind; the persisted record
+            // keeps it for display.
+            kind: ab.attachmentKind === "file" ? "file" : "paste",
+            preview: ab.preview,
+            content: ab.content,
+            filePath: ab.filePath,
+          },
+    );
     const prompt = composePromptWithTags(text, tags);
-    const attachments = tags.map((t) => ({
-      preview: t.preview,
-      content: t.content,
-      attachmentKind: t.kind === "file" ? ("file" as const) : ("paste" as const),
-      filePath: t.filePath,
-    }));
+    const attachments = composeSendAttachments(tags);
     // Preserve the original message's skill pills (if any) so the edited
     // message keeps rendering them as inline pills after resend. The text
     // editor only edits prose; skills survive as /name text + this list.
@@ -6305,6 +6397,7 @@ function ChatPaneForSession({
                     attachDisabled={inputBlocked}
                     onPickFiles={openAttachPicker}
                     onPickImages={() => void handlePickImages()}
+                    onPickSessions={openSessionRefPicker}
                     onSlashCommand={() => insertTriggerChar("/")}
                   />
                 )}
@@ -6447,6 +6540,18 @@ function ChatPaneForSession({
             onPick={handleAttachPick}
             onClose={() => setAttachPickerOpen(false)}
           />
+          {/* Historical-session reference picker opened from the + menu. */}
+          <SessionReferencePicker
+            open={sessionRefPickerOpen}
+            projectId={currentSession?.projectId ?? useSessionStore.getState().activeProjectId}
+            currentSessionId={sessionId}
+            anchorRect={sessionRefAnchor}
+            excludeSessionIds={tags
+              .filter((t) => t.kind === "session" && t.sessionMeta?.sessionId)
+              .map((t) => t.sessionMeta!.sessionId)}
+            onPick={handleSessionRefPick}
+            onClose={() => setSessionRefPickerOpen(false)}
+          />
           {/* Message context menu: orchestration dispatch entry points
               (派发并跟踪 / 移交). See handleMessageContextMenu. */}
           <Menu.Root open={!!msgCtx} onOpenChange={(o) => !o && setMsgCtx(null)}>
@@ -6524,6 +6629,8 @@ function ChatPaneForSession({
         sessionId={sessionId}
         messageId={forkTarget?.messageId}
         initialTitle={currentSession?.title}
+        sourceProviderId={currentSession?.providerId}
+        sourceWorktreePath={currentSession?.worktreePath}
       />
     </div>
     </StreamAnchorPauseContext.Provider>

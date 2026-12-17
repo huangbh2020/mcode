@@ -58,6 +58,8 @@ export const en = {
   "layout.deleteForever": "Delete permanently",
   "layout.deleteShort": "Del",
   "layout.copySessionTitle": "Copy session title",
+  "layout.referenceInCurrentSession": "Reference in current session",
+  "layout.referenceInNewSession": "Reference in new session",
   "layout.openInFileManager": "Open in file manager",
   "layout.openInSplitView": "Open in split view",
   "layout.split.closePane": "Close this pane",

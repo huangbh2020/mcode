@@ -454,9 +454,16 @@ export const SessionRepo = {
     offset?: number;
     projectIds?: string[];
     worktreeKey?: string;
+    chatOnly?: boolean;
   }): Session[] {
     if (opts?.projectIds && opts.projectIds.length === 0) return [];
-    const where = ["archived = 0", "pinned_at IS NULL", "kind IN ('chat', 'automation', 'terminal')"];
+    const where = opts?.chatOnly
+      ? [
+          "archived = 0",
+          "kind = 'chat'",
+          "EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id)",
+        ]
+      : ["archived = 0", "pinned_at IS NULL", "kind IN ('chat', 'automation', 'terminal')"];
     const params: BindValue[] = [];
     if (opts?.projectIds) {
       where.push(`project_id IN (${opts.projectIds.map(() => "?").join(", ")})`);
@@ -490,9 +497,15 @@ export const SessionRepo = {
   /** Count matching {@link listAll}'s filter — the aggregate `total` for
    *  stream pagination. Takes the same scope filters so a scoped view's
    *  "show more" counts its own set. */
-  countAll(opts?: { projectIds?: string[]; worktreeKey?: string }): number {
+  countAll(opts?: { projectIds?: string[]; worktreeKey?: string; chatOnly?: boolean }): number {
     if (opts?.projectIds && opts.projectIds.length === 0) return 0;
-    const where = ["archived = 0", "pinned_at IS NULL", "kind IN ('chat', 'automation', 'terminal')"];
+    const where = opts?.chatOnly
+      ? [
+          "archived = 0",
+          "kind = 'chat'",
+          "EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id)",
+        ]
+      : ["archived = 0", "pinned_at IS NULL", "kind IN ('chat', 'automation', 'terminal')"];
     const params: BindValue[] = [];
     if (opts?.projectIds) {
       where.push(`project_id IN (${opts.projectIds.map(() => "?").join(", ")})`);
@@ -513,17 +526,34 @@ export const SessionRepo = {
     return n;
   },
 
-  /** Cross-project title-substring search (Ctrl+K unified search). Scans all
-   *  non-archived sessions across every project, newest first. Desktop-scale
-   *  session counts make a full-table LIKE scan cheap; no FTS index needed. */
-  searchByTitle(query: string, opts?: { limit?: number }): Session[] {
+  /** Cross-project title-substring search (Ctrl+K unified search & session
+   *  reference picker). Scans non-archived sessions newest first. */
+  searchByTitle(
+    query: string,
+    opts?: { limit?: number; projectIds?: string[]; chatOnly?: boolean },
+  ): Session[] {
+    if (opts?.projectIds && opts.projectIds.length === 0) return [];
     const q = `%${query.trim()}%`;
     const limit = opts?.limit ?? 30;
+    const where: string[] = [
+      "archived = 0",
+      opts?.chatOnly ? "kind = 'chat'" : "kind IN ('chat', 'automation', 'terminal')",
+      "title LIKE ?",
+    ];
+    const params: BindValue[] = [v(q)];
+    if (opts?.chatOnly) {
+      where.push("EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id)");
+    }
+    if (opts?.projectIds) {
+      where.push(`project_id IN (${opts.projectIds.map(() => "?").join(", ")})`);
+      for (const id of opts.projectIds) params.push(v(id));
+    }
+    params.push(v(limit));
     const rows = getDb()
       .prepare(
-        `SELECT * FROM sessions WHERE archived = 0 AND kind IN ('chat', 'automation', 'terminal') AND title LIKE ? ORDER BY updated_at DESC, created_at DESC LIMIT ?`,
+        `SELECT * FROM sessions WHERE ${where.join(" AND ")} ORDER BY updated_at DESC, created_at DESC LIMIT ?`,
       )
-      .all(v(q), v(limit)) as unknown as SessionRow[];
+      .all(...params) as unknown as SessionRow[];
     return rows.map(rowToSession);
   },
 

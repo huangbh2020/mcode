@@ -53,6 +53,7 @@ export function ComposerToolbar({
   attachDisabled = false,
   onPickFiles,
   onPickImages,
+  onPickSessions,
   onSlashCommand,
 }: {
   sessionId: string;
@@ -68,6 +69,7 @@ export function ComposerToolbar({
    *  AttachMenuButton took in ChatPane). */
   onPickFiles?: () => void;
   onPickImages?: () => void;
+  onPickSessions?: () => void;
   onSlashCommand?: () => void;
 }) {
   const { t } = useI18n();
@@ -146,6 +148,7 @@ export function ComposerToolbar({
             disabled={attachDisabled}
             onPickFiles={onPickFiles}
             onPickImages={onPickImages}
+            onPickSessions={onPickSessions}
             onSlashCommand={onSlashCommand}
           />
           <span className="composer-minipill-mid" aria-hidden />

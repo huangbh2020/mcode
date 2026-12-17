@@ -34,6 +34,7 @@ import {
   SessionGetSchema,
   SessionListAllSchema,
   ForkSessionSchema,
+  SessionContextPreviewSchema,
   SessionMessagesSchema,
   SaveMessagesSchema,
   UpsertMessagesSchema,
@@ -92,6 +93,7 @@ import { log } from "@main/lib/logger.js";
 import { broadcastSessionChanged, broadcastSessionDeleted } from "@main/lib/sessionSync.js";
 import { createOrReuseSession } from "@main/lib/sessionStart.js";
 import { forkSession } from "@main/lib/sessionFork.js";
+import { buildSessionContextPreview } from "@main/lib/sessionContextPreview.js";
 import { CustomModelStore } from "@main/lib/secretStore.js";
 import { CodexModelsStore } from "@main/lib/codexModelsStore.js";
 import { listAvailablePiModels } from "@main/ipc/piModels.js";
@@ -187,9 +189,11 @@ const HANDLERS: Record<string, RpcHandler> = {
   "session:search": (raw) => {
     const input = SessionSearchSchema.parse(raw);
     // Slimmed like project:sessions — search results are list rows.
-    const sessions = SessionRepo.searchByTitle(input.query, { limit: input.limit }).map(
-      toSlimSession,
-    );
+    const sessions = SessionRepo.searchByTitle(input.query, {
+      limit: input.limit,
+      projectIds: input.projectIds,
+      chatOnly: input.chatOnly,
+    }).map(toSlimSession);
     return { sessions };
   },
 
@@ -211,11 +215,20 @@ const HANDLERS: Record<string, RpcHandler> = {
     return forkSession(input);
   },
 
+  "session:contextPreview": (raw) => {
+    const input = SessionContextPreviewSchema.parse(raw);
+    return buildSessionContextPreview(input);
+  },
+
   "session:listAll": (raw) => {
     const input = SessionListAllSchema.parse(raw);
     const limit = input.limit ?? 10;
     const offset = input.offset ?? 0;
-    const scope = { projectIds: input.projectIds, worktreeKey: input.worktreeKey };
+    const scope = {
+      projectIds: input.projectIds,
+      worktreeKey: input.worktreeKey,
+      chatOnly: input.chatOnly,
+    };
     const sessions = SessionRepo.listAll({ limit, offset, ...scope }).map(toSlimSession);
     const total = SessionRepo.countAll(scope);
     const hasMore = offset + sessions.length < total;

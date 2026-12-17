@@ -159,10 +159,107 @@ export interface HighlightedCodeToken {
   color?: string;
 }
 
+const FILE_EXT_TO_SHIKI_LANG: Record<string, string> = {
+  ts: "typescript",
+  mts: "typescript",
+  cts: "typescript",
+  tsx: "tsx",
+  js: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  jsx: "jsx",
+  json: "json",
+  jsonc: "json",
+  json5: "json",
+  md: "markdown",
+  markdown: "markdown",
+  mdx: "markdown",
+  py: "python",
+  go: "go",
+  rs: "rust",
+  java: "java",
+  kt: "kotlin",
+  kts: "kotlin",
+  swift: "swift",
+  c: "c",
+  h: "c",
+  cpp: "cpp",
+  cc: "cpp",
+  cxx: "cpp",
+  hpp: "cpp",
+  hh: "cpp",
+  cs: "csharp",
+  rb: "ruby",
+  php: "php",
+  sh: "shell",
+  bash: "bash",
+  zsh: "shell",
+  fish: "shell",
+  ps1: "shell",
+  cmd: "shell",
+  bat: "shell",
+  yml: "yaml",
+  yaml: "yaml",
+  toml: "toml",
+  ini: "ini",
+  cfg: "ini",
+  conf: "ini",
+  env: "ini",
+  html: "html",
+  htm: "html",
+  xml: "xml",
+  svg: "xml",
+  css: "css",
+  scss: "scss",
+  less: "less",
+  sql: "sql",
+  vue: "vue",
+  svelte: "svelte",
+  graphql: "graphql",
+  gql: "graphql",
+  dockerfile: "dockerfile",
+  diff: "diff",
+  patch: "diff",
+};
+
+/** Resolve a file path (basename or extension) to a canonical Shiki language id. */
+export function shikiLangForFilePath(filePath: string | undefined): string {
+  if (!filePath) return "text";
+  const norm = filePath.replace(/\\/g, "/");
+  const base = (norm.slice(norm.lastIndexOf("/") + 1) || norm).toLowerCase();
+  if (base === "dockerfile" || base.startsWith("dockerfile.")) return "dockerfile";
+  if (base === "makefile" || base === "gnumakefile") return "makefile";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return "text";
+  const ext = base.slice(dot + 1);
+  return resolveLang(FILE_EXT_TO_SHIKI_LANG[ext] ?? ext);
+}
+
+/** Synchronous Shiki line tokenization when the shared highlighter singleton
+ *  is already warmed up. Returns `null` if the highlighter has not finished
+ *  loading yet or if the language resolves to plain text. */
+export function highlightCodeLinesSync(
+  code: string,
+  lang: string,
+  isDark: boolean,
+): HighlightedCodeToken[][] | null {
+  if (!highlighterInstance) return null;
+  const resolved = resolveLang(lang);
+  if (resolved === "text") return null;
+  const theme: BundledTheme = isDark ? "github-dark-default" : "github-light";
+  const result = highlighterInstance.codeToTokens(code, {
+    lang: resolved as BundledLanguage,
+    theme,
+  });
+  return result.tokens.map((line) =>
+    line.map((tok) => ({ content: tok.content, color: tok.color })),
+  );
+}
+
 /** Highlight raw source code into per-line Shiki tokens (reusing the shared
- *  singleton highlighter). Used by the mobile FileViewer so files containing
- *  triple backticks never break markdown code fences and render with true
- *  line numbers. */
+ *  singleton highlighter). Used by the mobile FileViewer and inline chat
+ *  DiffView so files containing triple backticks never break markdown code
+ *  fences and render with true line numbers. */
 export async function highlightCodeLines(
   code: string,
   lang: string,

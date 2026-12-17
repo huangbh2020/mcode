@@ -5,8 +5,9 @@
  * it resolves a provider from the registry and constructs a ProviderContext that bridges
  * events to the renderer and async approval/user-input requests via ApprovalBridge.
  */
+import { app } from "electron";
 import { sendToRenderer } from "@main/window.js";
-import { IPC } from "@contracts/ipc";
+import { IPC, type ReferencedSessionInput } from "@contracts/ipc";
 import type { RuntimeEvent, PermissionMode, ContextSnapshot, TurnUsageRecord, TurnFileEntry, UserMessageEvent, UpstreamIssueEvent, SubagentTranscriptBlock, SubagentSnapshot, BashTaskSnapshot, SessionRevisedEvent } from "@contracts/runtime";
 import type { Session, MessageRecord } from "@contracts/session";
 import type { ProviderContext, TurnHandle, StartTurnRequest, UserInputAnswers, PlanApprovalDecision, RevisionGuiPrompt } from "@contracts/provider";
@@ -18,7 +19,15 @@ import { getFileSnapshot, dropFileSnapshot, setFilePreListener } from "@main/lib
 import { restoreFiles } from "@main/lib/fileSnapshot.js";
 import { extractMutatedFilePaths, registerExternalArtifact } from "@main/lib/externalArtifacts.js";
 import { expandTilde } from "@main/lib/bashWriteGuard.js";
-import { isAbsolute, resolve } from "node:path";
+import { addReadGuardAllowedRoot } from "@main/lib/readGuard.js";
+import {
+  buildCarryoverSection,
+  buildReferencedSessionsSection,
+  composeTurnPromptWithContext,
+  sliceMessagesUntil,
+  type ReferencedSessionPayload,
+} from "@main/lib/historyCarryover.js";
+import { isAbsolute, join, resolve } from "node:path";
 import { BridgeRegistry } from "@main/providers/bridge/bridgeRegistry.js";
 import type { BridgeHandle } from "@main/providers/bridge/bridgeServer.js";
 import { mobileEventBus } from "@main/mobile/MobileEventBus.js";
@@ -111,9 +120,28 @@ interface SessionRuntime {
   activeTurnEvents: RuntimeEvent[];
   /** Approximate character budget consumed by activeTurnEvents (safety cap). */
   activeTurnEventChars: number;
+  /** Whether `handle.done` has settled. Used alongside `handle.isRunning()`
+   *  because `interrupt()` flips `isRunning()` to false immediately while
+   *  the provider's cleanup is still unwinding toward `turn.done`. */
+  handleSettled: boolean;
+  /** Monotonic turn-start sequence per session; lets `interrupt()` abort a
+   *  turn that is still inside async setup / `provider.startTurn`. */
+  turnStartSeq: number;
+  interruptedBeforeStartSeq: number;
+  inFlightStart?: Promise<void>;
 }
 
 const approvalBridge = new ApprovalBridge();
+
+function resolveSessionContextsDir(): string | undefined {
+  try {
+    const dir = join(app.getPath("userData"), "session-contexts");
+    addReadGuardAllowedRoot(dir);
+    return dir;
+  } catch {
+    return undefined;
+  }
+}
 
 /** How long the turn.done handler waits before settling a stashed pending
  *  turn-end record with whatever snapshot is known. Must exceed the adapter's
@@ -573,6 +601,9 @@ class RuntimeManager {
       lastBashTasks: [],
       activeTurnEvents: [],
       activeTurnEventChars: 0,
+      handleSettled: true,
+      turnStartSeq: 0,
+      interruptedBeforeStartSeq: 0,
     });
   }
 
@@ -666,6 +697,8 @@ class RuntimeManager {
       cwd: string;
       skills?: string[];
       images?: { data: string; mimeType: string }[];
+      /** Historical sessions explicitly referenced in this turn (Phase 2). */
+      referencedSessions?: ReferencedSessionInput[];
       /** The originating client's user message (id / createdAt / display
        *  blocks). Echoed to every client as a `user.message` RuntimeEvent so
        *  a prompt typed on one device (phone ⇄ PC) renders on the others in
@@ -690,6 +723,21 @@ class RuntimeManager {
       log.warn(`sendTurn: no runtime bound for session ${session.id}`);
       return;
     }
+    if (rt.inFlightStart) {
+      log.info(`sendTurn: session ${session.id} startTurn in flight, waiting...`);
+      const WAIT_MS = 2500;
+      const settled = await Promise.race([
+        rt.inFlightStart.then(
+          () => true,
+          () => true,
+        ),
+        new Promise<false>((resolve) => setTimeout(() => resolve(false), WAIT_MS)),
+      ]);
+      if (!settled) {
+        log.warn(`sendTurn: session ${session.id} startTurn still in flight after ${WAIT_MS}ms wait, rejecting`);
+        throw new Error(`session ${session.id} is currently running`);
+      }
+    }
     if (rt.handle?.isRunning()) {
       // 上一轮的 SDK 生成器可能处于 flushFinal() 收尾阶段（异步微任务尚未
       // 落地 `finished = true`），而渲染进程在收到 turn.done 后立即通过
@@ -708,7 +756,26 @@ class RuntimeManager {
         throw new Error(`session ${session.id} is currently running`);
       }
       log.info(`sendTurn: session ${session.id} handle finished, proceeding`);
+    } else if (rt.handle && !rt.handleSettled) {
+      // Previous handle was aborted (isRunning() flips false immediately on
+      // ac.abort()) or just finished, while its finally/finalize() is still
+      // emitting turn.done. Wait briefly so the old turn's turn.done lands
+      // BEFORE we reset turnStartedAt / activeTurnEvents for the new turn.
+      log.info(`sendTurn: session ${session.id} waiting for closing handle to settle...`);
+      const WAIT_MS = 2500;
+      await Promise.race([
+        rt.handle.done.catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, WAIT_MS)),
+      ]);
     }
+
+    const seq = ++rt.turnStartSeq;
+    let resolveInFlight!: () => void;
+    const inFlightPromise = new Promise<void>((resolve) => {
+      resolveInFlight = resolve;
+    });
+    rt.inFlightStart = inFlightPromise;
+    try {
 
     const provider = providerRegistry.resolve(session.providerId);
 
@@ -919,9 +986,82 @@ class RuntimeManager {
       } satisfies UserMessageEvent);
     }
 
+    // Unified context assembly for two provider-neutral scenarios:
+    //   1. Carryover (Phase 1): session has no live backend `providerSessionId`
+    //      yet, but already has persisted SQLite history (e.g. cross-provider
+    //      fork or non-Claude fork). Inject `<restored_conversation_context>`
+    //      into the model prompt once; once the backend replies with its own
+    //      session id, subsequent turns resume natively.
+    //   2. Explicit session references (Phase 2): load 1..5 referenced
+    //      historical sessions from SQLite and inject `<referenced_sessions>`.
+    // Neither wrapper ever touches `input.userMessage` or session titles.
+    const overflowDir = resolveSessionContextsDir();
+    let carryoverSection: string | null = null;
+    let historyCarryoverApplied = false;
+    if (!rt.providerSessionId) {
+      const persistedPrior = rt.ctx.getPersistedMessages?.() ?? [];
+      if (persistedPrior.length > 0) {
+        const parentRow = session.parentSessionId ? SessionRepo.get(session.parentSessionId) : null;
+        const isCrossFork = Boolean(parentRow && parentRow.providerId !== session.providerId);
+        const built = buildCarryoverSection(persistedPrior, {
+          reason: isCrossFork ? "cross-provider-fork" : "fork-or-fresh",
+          sourceProviderId: isCrossFork ? parentRow?.providerId : undefined,
+          overflowDir,
+          sessionId: session.id,
+          title: session.title,
+        });
+        if (built) {
+          carryoverSection = built.section;
+          historyCarryoverApplied = true;
+          log.info(
+            `runtime: carrying over ${built.messageCount} persisted message(s) into fresh ${session.providerId} session ${session.id} (crossFork=${isCrossFork}, truncated=${built.truncated})`,
+          );
+        }
+      }
+    }
+
+    let referencedSection: string | null = null;
+    if (input.referencedSessions && input.referencedSessions.length > 0) {
+      const seenRefIds = new Set<string>();
+      const payloads: ReferencedSessionPayload[] = [];
+      for (const ref of input.referencedSessions) {
+        const refId = ref.sessionId;
+        if (!refId || refId === session.id || seenRefIds.has(refId)) continue;
+        seenRefIds.add(refId);
+        const refSession = SessionRepo.get(refId);
+        if (!refSession || refSession.kind === "terminal") {
+          log.warn(`sendTurn: skipping unavailable or terminal referenced session ${refId}`);
+          continue;
+        }
+        const allRefMessages = MessageRepo.listBySession(refId).messages;
+        const sliced = sliceMessagesUntil(allRefMessages, ref.untilMessageId);
+        if (sliced.length === 0) continue;
+        payloads.push({
+          sessionId: refSession.id,
+          title: refSession.title,
+          providerId: refSession.providerId,
+          messages: sliced,
+        });
+      }
+      if (payloads.length > 0) {
+        const builtRef = buildReferencedSessionsSection(payloads, { overflowDir });
+        if (builtRef) {
+          referencedSection = builtRef.section;
+          log.info(
+            `runtime: injecting ${builtRef.count} referenced session(s) into turn for session ${session.id} (${session.providerId})`,
+          );
+        }
+      }
+    }
+
+    const effectivePrompt = composeTurnPromptWithContext(input.prompt, {
+      carryover: carryoverSection,
+      referencedSessions: referencedSection,
+    });
+
     const req: StartTurnRequest = {
       sessionId: session.id,
-      prompt: input.prompt,
+      prompt: effectivePrompt,
       cwd: input.cwd,
       model: modelForReq,
       effort: session.effort !== "default" ? session.effort : undefined,
@@ -942,22 +1082,53 @@ class RuntimeManager {
       // 会话内编排拆解(composer 自动编排开关)→ provider 注入规划者提示
       // 与 orch_submit_plan 工具;不支持该能力的 provider 忽略。
       orchestration: input.orchestration,
+      historyCarryoverApplied: historyCarryoverApplied || undefined,
     };
+
+    if (rt.interruptedBeforeStartSeq >= seq) {
+      log.info(`sendTurn: session ${session.id} interrupted before startTurn, skipping launch`);
+      rt.ctx.emit({ type: "turn.done", sessionId: session.id, reason: "interrupted" });
+      return;
+    }
 
     const handle = await provider.startTurn(req, rt.ctx);
     rt.handle = handle;
+    rt.handleSettled = false;
     // Remember the cwd for the rewind path (see rewindTurn below).
     rt.lastCwd = input.cwd;
 
     // Run in background; errors are caught inside the provider's done loop.
-    handle.done.catch((err) => {
-      log.error(`turn failed: ${(err as Error).message}`);
-    });
+    handle.done
+      .catch((err) => {
+        log.error(`turn failed: ${(err as Error).message}`);
+      })
+      .finally(() => {
+        if (rt.handle === handle) {
+          rt.handleSettled = true;
+        }
+      });
+
+    if (rt.interruptedBeforeStartSeq >= seq) {
+      log.info(`sendTurn: session ${session.id} interrupted during startTurn, aborting newly started handle`);
+      try {
+        handle.interrupt();
+      } catch {
+        /* ignore */
+      }
+    }
+    } finally {
+      if (rt.inFlightStart === inFlightPromise) {
+        rt.inFlightStart = undefined;
+      }
+      resolveInFlight();
+    }
   }
 
   interrupt(sessionId: string): void {
     const rt = this.sessions.get(sessionId);
-    if (!rt?.handle) return;
+    if (!rt) return;
+    rt.interruptedBeforeStartSeq = rt.turnStartSeq;
+    if (!rt.handle) return;
     rt.handle.interrupt();
   }
 

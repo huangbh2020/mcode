@@ -79,6 +79,7 @@ export async function executeSendTurn(
     cwd,
     skills: input.skills,
     images: input.images,
+    referencedSessions: input.referencedSessions,
     userMessage: input.userMessage,
     orchestration: input.orchestration,
   });

@@ -1,7 +1,5 @@
 import {
   memo,
-  lazy,
-  Suspense,
   useState,
   useMemo,
   useEffect,
@@ -23,6 +21,7 @@ import {
   IconRobot,
   IconClipboard,
   IconFile,
+  IconMessages,
   IconPhoto,
   // Tool-kind icons (left glyph of each action card).
   IconBrain,
@@ -49,6 +48,7 @@ import { useNow } from "@renderer/hooks/useNow.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { api } from "@renderer/lib/api.js";
+import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import type { Block, TurnMeta } from "@renderer/stores/sessionStore.js";
 import { Markdown } from "./Markdown.js";
 import { DiffView } from "./DiffView.js";
@@ -70,8 +70,6 @@ import { basename, formatPathWithMaxDirsText, resolveRelativePath, sameEditPath 
 import { isElectron } from "@renderer/lib/platform.js";
 import { toolDisplayName } from "@renderer/lib/toolNames.js";
 import { BUILT_IN_COMMANDS } from "@renderer/lib/slashCommands.js";
-
-const LazyInlineMonacoDiff = lazy(() => import("./InlineMonacoDiff.js"));
 
 /** Open a file's full Git-style side-by-side diff in the center editor or
  *  floating diff dialog (mirroring TurnFilesCard's review flow). */
@@ -117,9 +115,10 @@ async function openFullDiffInIde(filePath: string, before: string): Promise<void
   store.openFileInIde(filePath, { diff: true, before });
 }
 
-/** Git-style diff block used inside Edit/Write drawers: renders Monaco DiffEditor
- *  (side-by-side by default with unified/line-number toggles) on desktop,
- *  with DiffView as Suspense fallback and mobile/web renderer. */
+/** Lightweight unified diff block used inside Edit/Write drawers: renders the
+ *  pure-DOM DiffView with Shiki syntax coloring, word-level intra-line
+ *  highlights, common-indent dedenting, and a hover action to open the full
+ *  side-by-side Monaco DiffEditor in the IDE pane. */
 function GitStyleDiffBlock({
   filePath,
   original,
@@ -127,6 +126,8 @@ function GitStyleDiffBlock({
   fallbackDiff,
   label,
   onOpenInEditor,
+  fullFile = false,
+  startLine,
 }: {
   filePath: string;
   original: string;
@@ -134,24 +135,33 @@ function GitStyleDiffBlock({
   fallbackDiff?: ReturnType<typeof lineDiff>;
   label?: string;
   onOpenInEditor?: () => void;
+  /** True when `original`/`modified` represent full file snapshots (so real
+   *  file line numbers are meaningful). Partial Edit hunks omit line numbers. */
+  fullFile?: boolean;
+  /** Optional 1-based starting line number when `fallbackDiff` was pre-trimmed. */
+  startLine?: number;
 }) {
-  const computedFallback = useMemo(
-    () => fallbackDiff ?? analyzeCompactDiff(original, modified).diff,
-    [fallbackDiff, original, modified],
-  );
-  if (!isElectron) {
-    return <DiffView diff={computedFallback} />;
-  }
+  const { diff, effectiveStartLine } = useMemo(() => {
+    if (original === modified) {
+      return { diff: [] as ReturnType<typeof lineDiff>, effectiveStartLine: 1 };
+    }
+    if (fallbackDiff) {
+      return { diff: fallbackDiff, effectiveStartLine: startLine ?? 1 };
+    }
+    const analyzed = analyzeCompactDiff(original, modified);
+    return { diff: analyzed.diff, effectiveStartLine: analyzed.startLine };
+  }, [fallbackDiff, original, modified, startLine]);
+
   return (
-    <Suspense fallback={<DiffView diff={computedFallback} />}>
-      <LazyInlineMonacoDiff
-        filePath={filePath}
-        original={original}
-        modified={modified}
-        label={label}
-        onOpenInEditor={onOpenInEditor}
-      />
-    </Suspense>
+    <DiffView
+      diff={diff}
+      filePath={filePath}
+      label={label}
+      onOpenInEditor={onOpenInEditor}
+      showLineNumbers={fullFile ? undefined : false}
+      startLine={effectiveStartLine}
+      dedent={!fullFile}
+    />
   );
 }
 
@@ -222,6 +232,7 @@ function MissingHunkFileDiff({
       original={pre.before}
       modified={after}
       label={label}
+      fullFile
       onOpenInEditor={() => void openFullDiffInIde(readPath, pre.before)}
     />
   );
@@ -1196,6 +1207,9 @@ function AttachmentRow({ blocks }: { blocks: Extract<Block, { kind: "attachment"
             content={b.content}
             attachmentKind={b.attachmentKind}
             filePath={b.filePath}
+            referencedSessionId={b.referencedSessionId}
+            referencedProviderId={b.referencedProviderId}
+            untilMessageId={b.untilMessageId}
           />
         ))}
       </div>
@@ -2501,20 +2515,30 @@ function AttachmentCard({
   content,
   attachmentKind,
   filePath,
+  referencedSessionId,
+  referencedProviderId,
+  untilMessageId,
 }: {
   preview: string;
   content: string;
   /** "quote" = a side-chat's reference to its parent session's latest output
-   *  — rendered like a paste (inline content block, popover to expand). */
-  attachmentKind?: "paste" | "file" | "quote";
+   *  — rendered like a paste (inline content block, popover to expand).
+   *  "session" = an explicit reference to a historical session. */
+  attachmentKind?: "paste" | "file" | "quote" | "session";
   filePath?: string;
+  referencedSessionId?: string;
+  referencedProviderId?: string;
+  untilMessageId?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const { t } = useI18n();
   const isFile = attachmentKind === "file";
+  const isSession = attachmentKind === "session";
   const isImage = isFile && !!filePath && isImageFilePath(filePath);
+  const sessionProviderIcon =
+    isSession && referencedProviderId ? getProviderIcon(referencedProviderId) : null;
 
   // Non-image file cards open the file in the IDE editor (per-type view
   // handled by the editor: markdown rendered, text edited). Paste cards AND
@@ -2570,13 +2594,27 @@ function AttachmentCard({
   };
 
   // TagPopover expects a ContentTag; build a minimal one from the attachment.
-  const tag: ContentTag = {
-    id: "attachment",
-    kind: attachmentKind === "file" ? "file" : "paste",
-    preview,
-    content,
-    filePath,
-  };
+  const tag: ContentTag = isSession && referencedSessionId
+    ? {
+        id: "attachment",
+        kind: "session",
+        preview,
+        content,
+        sessionMeta: {
+          sessionId: referencedSessionId,
+          title: content || preview,
+          providerId: referencedProviderId ?? "claude-sdk",
+          projectId: "",
+          ...(untilMessageId ? { untilMessageId } : {}),
+        },
+      }
+    : {
+        id: "attachment",
+        kind: attachmentKind === "file" ? "file" : "paste",
+        preview,
+        content,
+        filePath,
+      };
 
   return (
     <div className="[font-size:var(--chat-fs-sm)]">
@@ -2584,7 +2622,9 @@ function AttachmentCard({
         ref={btnRef}
         onClick={handleClick}
         title={
-          isFile && !isImage
+          isSession
+            ? (open ? t("chat.tag.hidePreview") : t("chat.tag.viewSession"))
+            : isFile && !isImage
             ? (filePath ?? preview)
             : open
               ? isImage
@@ -2601,7 +2641,13 @@ function AttachmentCard({
             : "border-edge/70 bg-surface-card text-content hover:bg-surface-hover/80 hover:border-edge shadow-2xs",
         )}
       >
-        {isFile ? (
+        {isSession ? (
+          sessionProviderIcon ? (
+            <sessionProviderIcon.Icon size={12} className={cn("shrink-0 opacity-90", sessionProviderIcon.color)} />
+          ) : (
+            <IconMessages size={12} className="shrink-0 text-accent opacity-90" />
+          )
+        ) : isFile ? (
           isImage ? (
             <IconPhoto size={12} className="shrink-0 text-violet-500 opacity-90" />
           ) : (
@@ -2643,7 +2689,10 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
   const rowRef = useRef<HTMLDivElement>(null);
   const { t } = useI18n();
   const isFile = block.attachmentKind === "file";
+  const isSession = block.attachmentKind === "session";
   const isImage = isFile && !!block.filePath && isImageFilePath(block.filePath);
+  const sessionProviderIcon =
+    isSession && block.referencedProviderId ? getProviderIcon(block.referencedProviderId) : null;
 
   const refuseExternal = () => {
     useToastStore.getState().push({
@@ -2683,19 +2732,36 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
     setOpen(true);
   };
 
-  const tag: ContentTag = {
-    id: "attachment",
-    kind: block.attachmentKind === "file" ? "file" : "paste",
-    preview: block.preview,
-    content: block.content,
-    filePath: block.filePath,
-  };
+  const tag: ContentTag =
+    isSession && block.referencedSessionId
+      ? {
+          id: "attachment",
+          kind: "session",
+          preview: block.preview,
+          content: block.content,
+          sessionMeta: {
+            sessionId: block.referencedSessionId,
+            title: block.content || block.preview,
+            providerId: block.referencedProviderId ?? "claude-sdk",
+            projectId: "",
+            ...(block.untilMessageId ? { untilMessageId: block.untilMessageId } : {}),
+          },
+        }
+      : {
+          id: "attachment",
+          kind: block.attachmentKind === "file" ? "file" : "paste",
+          preview: block.preview,
+          content: block.content,
+          filePath: block.filePath,
+        };
 
-  const typeLabel = isFile
-    ? isImage
-      ? t("chatStream.attachment.typeImage")
-      : t("chatStream.attachment.typeCode")
-    : t("chatStream.attachment.typePaste");
+  const typeLabel = isSession
+    ? t("chatStream.attachment.typeSession")
+    : isFile
+      ? isImage
+        ? t("chatStream.attachment.typeImage")
+        : t("chatStream.attachment.typeCode")
+      : t("chatStream.attachment.typePaste");
 
   return (
     <div ref={rowRef} className="relative">
@@ -2724,14 +2790,22 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
           <div
             className={cn(
               "flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[11px]",
-              isFile
+              isSession
+                ? "bg-accent/10 text-accent"
+                : isFile
                 ? isImage
                   ? "bg-violet-500/10 text-violet-500"
                   : "bg-blue-500/10 text-blue-500"
                 : "bg-emerald-500/10 text-emerald-500",
             )}
           >
-            {isFile ? (
+            {isSession ? (
+              sessionProviderIcon ? (
+                <sessionProviderIcon.Icon size={12} className={sessionProviderIcon.color} />
+              ) : (
+                <IconMessages size={12} />
+              )
+            ) : isFile ? (
               isImage ? (
                 <IconPhoto size={12} />
               ) : (
@@ -3490,6 +3564,8 @@ function WriteToolCard({
               original={before}
               modified={content}
               fallbackDiff={diff}
+              startLine={compactWrite?.startLine}
+              fullFile
               label={before === "" ? t("chatStream.diff.newFile") : t("chatStream.diff.vsPreTurn")}
               onOpenInEditor={preEntry ? () => void openFullDiffInIde(preEntry.absPath, before) : undefined}
             />
@@ -3529,6 +3605,7 @@ function computeFileOpStats(
   diffPairs?: Array<{ oldString: string; newString: string }>;
   writeContent?: string;
   writeBefore?: string;
+  writeStartLine?: number;
   rawInput?: unknown;
 } | null {
   const edit = isEditToolName(block.toolName) ? getNormalizedEditInput(block.input) : null;
@@ -3553,7 +3630,7 @@ function computeFileOpStats(
   if (write) {
     const before = lookupBefore(beforeMap, write.filePath);
     if (before !== undefined) {
-      const { diff, adds, dels } = analyzeCompactDiff(before, write.content);
+      const { diff, adds, dels, startLine } = analyzeCompactDiff(before, write.content);
       return {
         filePath: write.filePath,
         adds,
@@ -3562,6 +3639,7 @@ function computeFileOpStats(
         diffPairs: [{ oldString: before, newString: write.content }],
         writeContent: write.content,
         writeBefore: before,
+        writeStartLine: startLine,
       };
     }
     const lineCount = write.content ? write.content.split("\n").length : 0;
@@ -4155,6 +4233,7 @@ interface AggregatedEditOp {
   diffPairs?: Array<{ oldString: string; newString: string }>;
   writeContent?: string;
   writeBefore?: string;
+  writeStartLine?: number;
   rawInput?: unknown;
 }
 
@@ -4195,6 +4274,7 @@ function EditRunGroup({
           diffPairs: stats.diffPairs,
           writeContent: stats.writeContent,
           writeBefore: stats.writeBefore,
+          writeStartLine: stats.writeStartLine,
           rawInput: stats.rawInput,
         },
       };
@@ -4289,6 +4369,8 @@ function EditRunGroup({
                     original={pair.oldString}
                     modified={pair.newString}
                     fallbackDiff={op.diffs?.[dIdx]}
+                    fullFile={op.writeBefore !== undefined}
+                    startLine={op.writeStartLine}
                     label={
                       op.writeBefore !== undefined
                         ? op.writeBefore === ""

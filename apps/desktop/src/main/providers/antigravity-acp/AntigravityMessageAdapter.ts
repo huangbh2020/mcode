@@ -1265,10 +1265,12 @@ export class AntigravityMessageAdapter {
       /* snapshot freeze errors must not prevent turn.done */
     }
 
+    const finalReason =
+      reason === "error" ? reason : this.deps.abortSignal?.aborted ? "interrupted" : reason;
     this.deps.ctx.emit({
       type: "turn.done",
       sessionId: this.deps.sessionId,
-      reason,
+      reason: finalReason,
     });
   }
 }

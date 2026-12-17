@@ -61,6 +61,8 @@ export const zh = {
   "layout.deleteForever": "彻底删除",
   "layout.deleteShort": "删",
   "layout.copySessionTitle": "复制会话标题",
+  "layout.referenceInCurrentSession": "引用到当前会话",
+  "layout.referenceInNewSession": "在新会话中引用",
   "layout.openInFileManager": "在文件管理器中打开",
   "layout.openInSplitView": "分屏打开",
   "layout.split.closePane": "关闭此分屏",

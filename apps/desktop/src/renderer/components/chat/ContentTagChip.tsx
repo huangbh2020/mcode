@@ -1,7 +1,8 @@
 import { forwardRef } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { IconClipboard, IconFile, IconCode, IconMessage, IconPhoto, IconX } from "@renderer/lib/icons.js";
+import { IconClipboard, IconFile, IconCode, IconMessage, IconMessages, IconPhoto, IconX } from "@renderer/lib/icons.js";
+import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { isImageFile, type ContentTag } from "@renderer/lib/contentTag.js";
 
 /**
@@ -32,8 +33,14 @@ export const ContentTagChip = forwardRef<
   const isFile = tag.kind === "file";
   const isElement = tag.kind === "element";
   const isAnnotation = tag.kind === "annotation";
+  const isSession = tag.kind === "session";
+  const sessionProviderIcon = isSession && tag.sessionMeta?.providerId
+    ? getProviderIcon(tag.sessionMeta.providerId)
+    : null;
   const labelText =
-    isAnnotation && tag.annotationMeta
+    isSession && tag.sessionMeta
+      ? tag.sessionMeta.title
+      : isAnnotation && tag.annotationMeta
       ? tag.annotationMeta.fileCount <= 1
         ? t("chat.tag.annotationsSummarySingle", {
             count: tag.annotationMeta.count,
@@ -73,7 +80,9 @@ export const ContentTagChip = forwardRef<
         type="button"
         onClick={onToggle}
         title={
-          isFile
+          isSession
+            ? (open ? t("chat.tag.hidePreview") : t("chat.tag.viewSession"))
+            : isFile
             ? (tag.filePath ?? tag.preview)
             : isAnnotation
               ? (open ? t("chat.tag.hidePreview") : t("chat.tag.viewAnnotations"))
@@ -83,7 +92,13 @@ export const ContentTagChip = forwardRef<
         }
         className="flex items-center gap-1.5"
       >
-        {isFile ? (
+        {isSession ? (
+          sessionProviderIcon ? (
+            <sessionProviderIcon.Icon size={12} className={cn("shrink-0 opacity-90", sessionProviderIcon.color)} />
+          ) : (
+            <IconMessages size={12} className="shrink-0 text-accent opacity-90" />
+          )
+        ) : isFile ? (
           isImageFile(tag) ? (
             <IconPhoto size={12} className="shrink-0 text-violet-500 opacity-90" />
           ) : (

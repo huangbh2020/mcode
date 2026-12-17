@@ -660,7 +660,16 @@ export type Block =
     /** Display names of the tool calls that never got a result
      *  ("dangling-tools" only). */
     pendingToolNames: string[] }
-  | { kind: "attachment"; preview: string; content: string; attachmentKind?: "paste" | "file" | "quote"; filePath?: string }
+  | {
+      kind: "attachment";
+      preview: string;
+      content: string;
+      attachmentKind?: "paste" | "file" | "quote" | "session";
+      filePath?: string;
+      referencedSessionId?: string;
+      referencedProviderId?: string;
+      untilMessageId?: string;
+    }
   | {
       kind: "plan";
       /** Stable id for the in-turn live plan block — "current" while the turn
@@ -935,8 +944,21 @@ export interface QueuedPrompt {
 export interface PromptAttachment {
   preview: string;
   content: string;
-  attachmentKind?: "paste" | "file" | "quote";
+  attachmentKind?: "paste" | "file" | "quote" | "session";
   filePath?: string;
+  referencedSessionId?: string;
+  referencedProviderId?: string;
+  untilMessageId?: string;
+}
+
+/** One-shot hand-off item for queuing a historical session reference into a
+ *  ChatPane composer (e.g. from sidebar context menu). */
+export interface QueuedSessionReference {
+  sessionId: string;
+  title: string;
+  providerId: string;
+  projectId: string;
+  untilMessageId?: string;
 }
 
 /** Execution target picked in the plan-approval sheet's 执行方式 row.
@@ -1887,6 +1909,11 @@ export interface SessionState {
    *  NOT persisted - it's a one-shot hand-off channel, not session data. */
   chatFileQueueBySession: Record<string, string[]>;
 
+  /** Per-session ephemeral queue of historical sessions referenced via sidebar
+   *  context menu ("Reference in current/new session"). ChatPane drains via
+   *  {@link drainChatSessionRefQueue} and converts them into session tags. */
+  chatSessionRefQueueBySession: Record<string, QueuedSessionReference[]>;
+
   /** Per-session ephemeral queue of DOM elements picked from the embedded
    *  browser panel. The owning ChatPane drains its session's queue via
    *  {@link drainChatElementQueue} and converts each to an element tag. Same
@@ -2345,8 +2372,16 @@ export interface SessionState {
   reorderProjects: (orderedIds: string[]) => Promise<void>;
   deleteSession: (id: string) => Promise<void>;
   archiveSession: (id: string, archived: boolean) => Promise<void>;
-  /** Fork an existing session (or up to a specific messageId) into a new session. */
-  forkSession: (input: { sessionId: string; messageId?: string; title?: string; useWorktree?: boolean }) => Promise<Session>;
+  /** Fork an existing session (optionally up to a specific messageId, optionally
+   *  targeting a different provider) into a new session. */
+  forkSession: (input: {
+    sessionId: string;
+    messageId?: string;
+    title?: string;
+    useWorktree?: boolean;
+    inheritWorktree?: boolean;
+    providerId?: string;
+  }) => Promise<Session>;
   /** Rename a session (persist a user-edited title). Updates the row in
    *  `sessionsByProject` if it's in the loaded page slice, so the left bar
    *  + tab strip reflect the new title immediately. The store does NOT trim
@@ -2379,7 +2414,7 @@ export interface SessionState {
   applySessionTitleUpdate: (sessionId: string, title: string) => void;
   sendPrompt: (
     prompt: string,
-    attachments?: { preview: string; content: string; attachmentKind?: "paste" | "file" | "quote"; filePath?: string }[],
+    attachments?: PromptAttachment[],
     /** Text shown in the user message's text block. Defaults to `prompt`,
      *  but when attachments are present the caller passes just the typed
      *  text (without the inlined attachment content) so the card + text
@@ -2424,7 +2459,7 @@ export interface SessionState {
     sessionId: string,
     messageId: string,
     newPrompt: string,
-    attachments?: { preview: string; content: string; attachmentKind?: "paste" | "file" | "quote"; filePath?: string }[],
+    attachments?: PromptAttachment[],
     displayText?: string,
     skillsUsed?: string[],
     images?: PromptImage[],
@@ -2914,6 +2949,11 @@ export interface SessionState {
    *  the paths so the caller can turn them into tags. Returns an empty array
    *  if no active session or queue is empty. */
   drainChatFileQueue: (sessionId?: string) => string[];
+  /** Enqueue a historical session reference into the active (or specified)
+   *  session's composer as a session tag. */
+  enqueueChatSessionRef: (ref: QueuedSessionReference, targetSessionId?: string) => void;
+  /** Read and clear a session's pending session-reference queue. */
+  drainChatSessionRefQueue: (sessionId?: string) => QueuedSessionReference[];
 
   /** Enqueue a DOM element picked from the embedded browser to be added to the
    *  active session's composer as an element tag. The owning ChatPane drains
@@ -3511,6 +3551,7 @@ export const EMPTY_TODOS: TodoItem[] = [];
 export const EMPTY_TURN_FILES: TurnFileEntry[] = [];
 /** Stable empty chat-file queue reference (selector must return a stable array). */
 export const EMPTY_CHAT_QUEUE: string[] = [];
+export const EMPTY_SESSION_REF_QUEUE: QueuedSessionReference[] = [];
 /** Stable empty chat-element queue reference (selector must return a stable array). */
 export const EMPTY_ELEMENT_QUEUE: PickedElement[] = [];
 export const EMPTY_ANNOTATION_QUEUE: MdAnnotation[][] = [];
@@ -4697,6 +4738,8 @@ function dropSessionBuckets(s: SessionState, id: string) {
   delete bookmarksBySession[id];
   const chatFileQueueBySession = { ...s.chatFileQueueBySession };
   delete chatFileQueueBySession[id];
+  const chatSessionRefQueueBySession = { ...s.chatSessionRefQueueBySession };
+  delete chatSessionRefQueueBySession[id];
   const chatElementQueueBySession = { ...s.chatElementQueueBySession };
   delete chatElementQueueBySession[id];
   const chatAnnotationQueueBySession = { ...s.chatAnnotationQueueBySession };
@@ -4759,6 +4802,7 @@ function dropSessionBuckets(s: SessionState, id: string) {
     liveBeforeBySession,
     bookmarksBySession,
     chatFileQueueBySession,
+    chatSessionRefQueueBySession,
     chatElementQueueBySession,
     chatAnnotationQueueBySession,
     chatElementAnnotationQueueBySession,
@@ -7285,6 +7329,11 @@ const CONTENT_FROZEN_EVENTS = new Set<RuntimeEvent["type"]>([
  *  fast resend cleared interruptedBySession) from a genuine main-side abort. */
 const pendingInterruptCount = new Map<string, number>();
 
+/** Per-session active count of `sendQueuedPromptNow` calls. Prevents
+ *  `drainPromptQueueIfIdle` from auto-draining another queued item while
+ *  `sendQueuedPromptNow` is interrupting the current turn. */
+const sendingQueuedNowCount = new Map<string, number>();
+
 /* ─── Pane-width persistence (debounced) ───
  * A drag fires many mousemove events; each calls an adjust* action that
  * updates the store synchronously (instant UI). The DB write is debounced so
@@ -7651,6 +7700,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   liveBeforeBySession: {},
   bookmarksBySession: {},
   chatFileQueueBySession: {},
+  chatSessionRefQueueBySession: {},
   chatElementQueueBySession: {},
   chatAnnotationQueueBySession: {},
   browserPickedElements: [],
@@ -10451,16 +10501,80 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   forkSession: async (input) => {
-    const { session } = await api.session.fork(input);
+    const s = get();
+    const sourceRow = findSession(
+      s.sessionsByProject,
+      s.archivedSessionsByProject,
+      s.pinnedSessions,
+      s.streamSessions,
+      input.sessionId,
+    );
+    const targetProviderId = input.providerId ?? sourceRow?.providerId;
+    let slotOverrides: {
+      providerId?: string;
+      model?: string;
+      effort?: string;
+      permissionMode?: string;
+      customModelId?: string | null;
+      antigravityAccountId?: string | null;
+    } = {};
+
+    if (targetProviderId && sourceRow && targetProviderId !== sourceRow.providerId) {
+      const remembered = s.lastModelByProvider[targetProviderId];
+      const restored =
+        isValidRememberedModel(s, targetProviderId, remembered) && remembered.model !== "default"
+          ? {
+              model: remembered.model,
+              customModelId: sanitizeBinding(s, targetProviderId, remembered.customModelId),
+            }
+          : { model: "default", customModelId: null };
+      const agyAccountId =
+        targetProviderId === "antigravity-acp"
+          ? (s.antigravityActiveAccountId || null)
+          : null;
+      const coerced = coerceSlotsForProvider(
+        {
+          providers: s.providers,
+          customModels: s.customModels,
+          customModelId: restored.customModelId,
+          model: restored.model,
+          effort: remembered?.effort ?? sourceRow.effort,
+          permissionMode: remembered?.permissionMode ?? sourceRow.permissionMode,
+          piModelMaps: s.piModelMaps,
+          opencodeModelVariants: s.opencodeModelVariants,
+          antigravityModelVariants:
+            targetProviderId === "antigravity-acp"
+              ? resolveAntigravityVariantsForAccount(s, agyAccountId ?? "default")
+              : s.antigravityModelVariants,
+        },
+        targetProviderId,
+        restored,
+      );
+      slotOverrides = {
+        providerId: targetProviderId,
+        model: restored.model,
+        customModelId: restored.customModelId,
+        effort: coerced.effort,
+        permissionMode: coerced.permissionMode,
+        antigravityAccountId: agyAccountId,
+      };
+    } else if (input.providerId) {
+      slotOverrides = { providerId: input.providerId };
+    }
+
+    const { session } = await api.session.fork({
+      ...input,
+      ...slotOverrides,
+    });
     const projectId = session.projectId;
-    set((s) => {
-      const list = s.sessionsByProject[projectId] ?? [];
+    set((cur) => {
+      const list = cur.sessionsByProject[projectId] ?? [];
       const nextList = [session, ...list.filter((x) => x.id !== session.id)];
       return {
-        sessionsByProject: { ...s.sessionsByProject, [projectId]: nextList },
+        sessionsByProject: { ...cur.sessionsByProject, [projectId]: nextList },
         sessions: nextList,
         activeProjectId: projectId,
-        ...projectBrowserSwitchPatch(s, projectId),
+        ...projectBrowserSwitchPatch(cur, projectId),
       };
     });
     await get().openTab(session.id);
@@ -10712,6 +10826,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           content: a.content,
           attachmentKind: a.attachmentKind,
           filePath: a.filePath,
+          ...(a.referencedSessionId ? { referencedSessionId: a.referencedSessionId } : {}),
+          ...(a.referencedProviderId ? { referencedProviderId: a.referencedProviderId } : {}),
+          ...(a.untilMessageId ? { untilMessageId: a.untilMessageId } : {}),
         });
       }
     }
@@ -10813,6 +10930,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           : undefined;
       let updated;
       try {
+        const referencedSessions = attachments
+          ?.filter(
+            (a): a is PromptAttachment & { referencedSessionId: string } =>
+              a.attachmentKind === "session" && typeof a.referencedSessionId === "string" && a.referencedSessionId.length > 0,
+          )
+          .map((a) => ({
+            sessionId: a.referencedSessionId,
+            ...(a.untilMessageId ? { untilMessageId: a.untilMessageId } : {}),
+          }));
         ({ session: updated } = await api.claude.sendTurn({
           sessionId,
           prompt,
@@ -10830,6 +10956,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           // User-attached images inlined into the provider request (base64
           // content blocks — never paths).
           images: images && images.length > 0 ? images : undefined,
+          referencedSessions:
+            referencedSessions && referencedSessions.length > 0 ? referencedSessions : undefined,
           // Cross-client echo: main re-broadcasts this bubble to every OTHER
           // client (phone ⇄ PC) as a `user.message` event keyed by the id.
           // The local copy appended above makes the echo a no-op here.
@@ -10980,6 +11108,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           content: a.content,
           attachmentKind: a.attachmentKind,
           filePath: a.filePath,
+          ...(a.referencedSessionId ? { referencedSessionId: a.referencedSessionId } : {}),
+          ...(a.referencedProviderId ? { referencedProviderId: a.referencedProviderId } : {}),
+          ...(a.untilMessageId ? { untilMessageId: a.untilMessageId } : {}),
         });
       }
     }
@@ -11062,6 +11193,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           : undefined;
       let updated;
       try {
+        const referencedSessions = attachments
+          ?.filter(
+            (a): a is PromptAttachment & { referencedSessionId: string } =>
+              a.attachmentKind === "session" && typeof a.referencedSessionId === "string" && a.referencedSessionId.length > 0,
+          )
+          .map((a) => ({
+            sessionId: a.referencedSessionId,
+            ...(a.untilMessageId ? { untilMessageId: a.untilMessageId } : {}),
+          }));
         ({ session: updated } = await api.claude.sendTurn({
           sessionId,
           // Carries the preserved plan payload (if any) — the bubble's text
@@ -11076,6 +11216,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           skills: skillsUsed && skillsUsed.length > 0 ? skillsUsed : undefined,
           // Preserved user-attached images from the pre-edit message.
           images: preservedImages.length > 0 ? preservedImages : undefined,
+          referencedSessions:
+            referencedSessions && referencedSessions.length > 0 ? referencedSessions : undefined,
           // Cross-client echo (same as sendPrompt): other clients append the
           // re-sent bubble by id. Their stale pre-edit tail is a separate
           // cross-client sync concern; this at least surfaces the new prompt.
@@ -11170,7 +11312,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   interrupt: async (sessionIdArg) => {
     const sessionId = sessionIdArg ?? get().activeSessionId;
     if (!sessionId) return;
-    await api.claude.interrupt({ sessionId });
+    // Mark interrupted state and track pendingInterruptCount SYNCHRONOUSLY
+    // BEFORE awaiting the IPC. Main emits `turn.done{interrupted}` on abort,
+    // which can reach ingestEvent before the invoke promise resolves; without
+    // updating these flags up front, that turn.done can trigger
+    // drainPromptQueueIfIdle (starting a duplicate turn) and then be
+    // clobbered when interrupt() resumes and flips runningBySession to false.
     if (get().runningBySession[sessionId]) {
       pendingInterruptCount.set(sessionId, (pendingInterruptCount.get(sessionId) ?? 0) + 1);
     }
@@ -11272,6 +11419,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
     // User stopped the turn — drop any live upstream-retry hint with it.
     clearUpstreamIssue(set, sessionId);
+    await api.claude.interrupt({ sessionId });
   },
 
   stopBashTask: async (sessionId, taskId) => {
@@ -15997,6 +16145,36 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     return queued;
   },
 
+  enqueueChatSessionRef: (ref, targetSessionId) => {
+    const sessionId = targetSessionId ?? get().activeSessionId;
+    if (!sessionId || sessionId === ref.sessionId) return;
+    set((s) => {
+      const prev = s.chatSessionRefQueueBySession[sessionId] ?? [];
+      if (prev.some((x) => x.sessionId === ref.sessionId)) {
+        return s.displayMode === "tabs" ? { centerTabFocus: "chat" as const } : {};
+      }
+      return {
+        chatSessionRefQueueBySession: {
+          ...s.chatSessionRefQueueBySession,
+          [sessionId]: [...prev, ref],
+        },
+        ...(s.displayMode === "tabs" ? { centerTabFocus: "chat" as const } : {}),
+      };
+    });
+  },
+
+  drainChatSessionRefQueue: (sessionIdArg?: string) => {
+    const sessionId = sessionIdArg ?? get().activeSessionId;
+    if (!sessionId) return [];
+    const queued = get().chatSessionRefQueueBySession[sessionId];
+    if (!queued || queued.length === 0) return [];
+    set((s) => {
+      const { [sessionId]: _drop, ...rest } = s.chatSessionRefQueueBySession;
+      return { chatSessionRefQueueBySession: rest };
+    });
+    return queued;
+  },
+
   enqueueChatElement: (element) => {
     const sessionId = get().activeSessionId;
     if (!sessionId) return;
@@ -16321,7 +16499,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   drainPromptQueueIfIdle: (sessionId) => {
+    // Do not drain while sendQueuedPromptNow is interrupting + dispatching a
+    // specific item, or after the user explicitly stopped the session.
+    if ((sendingQueuedNowCount.get(sessionId) ?? 0) > 0) return;
     const s = get();
+    if (s.interruptedBySession[sessionId]) return;
     // Only drain when fully idle: no running turn AND no running background
     // subagent (a backgrounded task keeps the session logically busy even
     // after the parent turn's stream closed).
@@ -16376,25 +16558,62 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   sendQueuedPromptNow: async (sessionId, id) => {
-    const q = get().promptQueueBySession[sessionId] ?? EMPTY_PROMPT_QUEUE;
+    const s0 = get();
+    const q = s0.promptQueueBySession[sessionId] ?? EMPTY_PROMPT_QUEUE;
     const item = q.find((x) => x.id === id);
     if (!item) return;
-    // If the session is busy (running turn or running background subagent),
-    // interrupt it first so this prompt can fire immediately as a new turn.
-    // interrupt() awaits the IPC and synchronously clears runningBySession +
-    // demotes running subagents, so sendPrompt's busy guard lets us through.
-    const agents = get().subagentsBySession[sessionId] ?? EMPTY_SUBAGENTS;
-    const busy =
-      get().runningBySession[sessionId] || agents.some((a) => a.status === "running");
-    if (busy) {
-      await get().interrupt(sessionId);
+    // Check send-time model guard BEFORE removing from queue or interrupting
+    // the running turn so an unconfigured session keeps both untouched.
+    const nonActiveRow = findNonActiveSendRow(s0, sessionId);
+    if (!(nonActiveRow ? resolveSendModelForRow(s0, nonActiveRow) : resolveSendModel(s0))) {
+      if (!nonActiveRow) raiseModelGuard();
+      return;
     }
-    // Drop only this item; the rest of the queue is preserved.
+    // Drop only this item synchronously BEFORE interrupting so neither a rapid
+    // double-click nor a concurrent drainPromptQueueIfIdle can dispatch it.
+    // Hold the send-now guard while interrupting + dispatching so an earlier
+    // queued item isn't auto-drained ahead of this targeted send.
     get().removeQueuedPrompt(sessionId, id);
-    // Reuse the normal send path. sendPrompt clears the interruptedBySession
-    // sentinel, so the old turn's late turn.done{interrupted} is filtered by
-    // the existing race guard (sendPrompt / editAndResendMessage rely on it).
-    await get().sendPrompt(item.prompt, item.attachments, item.displayText, item.skillNames, item.images, item.displayBlocks, sessionId);
+    sendingQueuedNowCount.set(sessionId, (sendingQueuedNowCount.get(sessionId) ?? 0) + 1);
+    let dispatched = false;
+    try {
+      // If the session is busy (running turn or running background subagent),
+      // interrupt it first so this prompt can fire immediately as a new turn.
+      // interrupt() synchronously clears runningBySession + demotes running
+      // subagents before awaiting IPC, so sendPrompt's busy guard lets us
+      // through cleanly.
+      const agents = get().subagentsBySession[sessionId] ?? EMPTY_SUBAGENTS;
+      const busy =
+        get().runningBySession[sessionId] || agents.some((a) => a.status === "running");
+      if (busy) {
+        await get().interrupt(sessionId);
+      }
+      // Reuse the normal send path. sendPrompt clears the interruptedBySession
+      // sentinel, so the old turn's late turn.done{interrupted} is filtered by
+      // the existing race guard (sendPrompt / editAndResendMessage rely on it).
+      const sent = await get().sendPrompt(
+        item.prompt,
+        item.attachments,
+        item.displayText,
+        item.skillNames,
+        item.images,
+        item.displayBlocks,
+        sessionId,
+      );
+      dispatched = sent === true;
+    } finally {
+      const cur = sendingQueuedNowCount.get(sessionId) ?? 0;
+      if (cur <= 1) sendingQueuedNowCount.delete(sessionId);
+      else sendingQueuedNowCount.set(sessionId, cur - 1);
+      if (!dispatched) {
+        set((st) => ({
+          promptQueueBySession: {
+            ...st.promptQueueBySession,
+            [sessionId]: [item, ...(st.promptQueueBySession[sessionId] ?? [])],
+          },
+        }));
+      }
+    }
   },
 
   reorderPromptQueue: (sessionId, newOrder) => {

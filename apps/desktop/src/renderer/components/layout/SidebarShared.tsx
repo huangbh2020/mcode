@@ -19,9 +19,11 @@ import {
   IconGitFork,
   IconGitMerge,
   IconLayoutColumns,
+  IconMessages,
   IconPencil,
   IconPin,
   IconPinnedFilled,
+  IconPlus,
   IconTrash,
   IconX,
 } from "@renderer/lib/icons.js";
@@ -66,6 +68,12 @@ export interface SessionContextMenuProps {
   onRename: (session: Session) => void;
   onCopyTitle: (session: Session) => void;
   onFork?: (session: Session) => void;
+  /** Reference this historical session in the currently active chat composer. */
+  onReferenceInCurrent?: (session: Session) => void;
+  /** Start a new chat session (user can pick any provider) pre-attached with this session reference. */
+  onReferenceInNew?: (session: Session) => void;
+  /** Currently active session id — used to hide "Reference in current" when right-clicking the active session itself. */
+  activeSessionId?: string | null;
   onOpenFolder: (session: Session) => void;
   onTogglePin: (session: Session) => void;
   /** "New session in this worktree" — present only for materialized
@@ -89,7 +97,7 @@ export interface SessionContextMenuProps {
 }
 
 export function SessionContextMenu({
-  ctxMenu, onClose, onRename, onCopyTitle, onFork, onOpenFolder, onTogglePin,
+  ctxMenu, onClose, onRename, onCopyTitle, onFork, onReferenceInCurrent, onReferenceInNew, activeSessionId, onOpenFolder, onTogglePin,
   onNewWorktreeSession, onMergeWorktree, onRenameWorktree, onRemoveWorktree, onOpenInSplit,
   onCloseTab,
 }: SessionContextMenuProps) {
@@ -143,13 +151,34 @@ export function SessionContextMenu({
               <IconCopy size={14} className="shrink-0" />
               {t("layout.copySessionTitle")}
             </Menu.Item>
-            {onFork && (
+            {onFork && session?.kind === "chat" && (
               <Menu.Item
                 onClick={() => session && onFork(session)}
                 className={itemClass}
               >
                 <IconGitFork size={14} className="shrink-0" />
                 {t("chatStream.fork.button")}
+              </Menu.Item>
+            )}
+            {onReferenceInCurrent &&
+              session?.kind === "chat" &&
+              activeSessionId &&
+              activeSessionId !== session.id && (
+                <Menu.Item
+                  onClick={() => onReferenceInCurrent(session)}
+                  className={itemClass}
+                >
+                  <IconMessages size={14} className="shrink-0" />
+                  {t("layout.referenceInCurrentSession")}
+                </Menu.Item>
+              )}
+            {onReferenceInNew && session?.kind === "chat" && (
+              <Menu.Item
+                onClick={() => onReferenceInNew(session)}
+                className={itemClass}
+              >
+                <IconPlus size={14} className="shrink-0" />
+                {t("layout.referenceInNewSession")}
               </Menu.Item>
             )}
             {onOpenInSplit && (

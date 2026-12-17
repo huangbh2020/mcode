@@ -643,7 +643,7 @@ export class AntigravityAcpProvider implements AgentProvider {
             reason: missReason,
             notice: formatAntigravityCarryoverNotice(missReason),
           };
-        } else {
+        } else if (!req.historyCarryoverApplied) {
           pendingCarryover = { reason: "fork-or-fresh", notice: null };
         }
       }

@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { IconCommand, IconFileText, IconPhoto, IconPlus } from "@renderer/lib/icons.js";
+import { IconCommand, IconFileText, IconMessages, IconPhoto, IconPlus } from "@renderer/lib/icons.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 
 /**
@@ -29,6 +29,7 @@ export function AttachMenuButton({
   segment = false,
   onPickFiles,
   onPickImages,
+  onPickSessions,
   onSlashCommand,
 }: {
   disabled: boolean;
@@ -41,6 +42,8 @@ export function AttachMenuButton({
   onPickFiles: () => void;
   /** Open the OS image picker (same action as the old photo button). */
   onPickImages: () => void;
+  /** Open the historical-session reference picker. */
+  onPickSessions?: () => void;
   /** Insert a `/` trigger into the editor, opening the command picker. */
   onSlashCommand: () => void;
 }) {
@@ -98,6 +101,18 @@ export function AttachMenuButton({
               <IconPhoto size={14} className="shrink-0 opacity-80" />
               <span className="font-medium">{t("chat.addImage")}</span>
             </Menu.Item>
+            {onPickSessions && (
+              <Menu.Item
+                onClick={onPickSessions}
+                className={cn(
+                  "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] outline-none select-none",
+                  "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
+                )}
+              >
+                <IconMessages size={14} className="shrink-0 opacity-80" />
+                <span className="font-medium">{t("chat.attachSessions")}</span>
+              </Menu.Item>
+            )}
             <div className="my-1 border-t border-edge" />
             <Menu.Item
               onClick={onSlashCommand}

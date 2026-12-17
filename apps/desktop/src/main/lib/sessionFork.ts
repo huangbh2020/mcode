@@ -11,6 +11,7 @@ import { uid } from "@main/utils.js";
 import { log } from "@main/lib/logger.js";
 import { ProjectRepo, SessionRepo, MessageRepo } from "@main/store/repositories.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
+import { providerRegistry } from "@main/providers/registry.js";
 import { broadcastSessionChanged } from "@main/lib/sessionSync.js";
 import { MCODE_CONFIG_DIR } from "@main/providers/claude-sdk/customEnv.js";
 import { findClaudeProjectDir } from "@main/lib/claudeCli.js";
@@ -21,6 +22,7 @@ import {
   planTailCut,
   serializeTranscript,
 } from "@main/lib/claudeTranscript.js";
+import { sanitizeForkedSessionSettings } from "@main/lib/sessionForkSanitize.js";
 
 function extractUserRowText(content: unknown): string {
   if (!Array.isArray(content)) return typeof content === "string" ? content : "";
@@ -49,6 +51,22 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
     throw new Error(`Project not found: ${source.projectId}`);
   }
 
+  const targetProviderId = input.providerId?.trim() || source.providerId;
+  const targetProvider = providerRegistry.get(targetProviderId);
+  if (!targetProvider) {
+    throw new Error(`Unknown provider: ${targetProviderId}`);
+  }
+  const isCrossProvider = targetProvider.id !== source.providerId;
+  if (source.kind === "terminal" && isCrossProvider) {
+    throw new Error("终端会话不支持跨供应商分叉（无结构化聊天记录）。");
+  }
+
+  const sanitized = sanitizeForkedSessionSettings({
+    source,
+    targetProvider,
+    input,
+  });
+
   // List all messages in order
   const allMessages = MessageRepo.listBySession(source.id).messages;
 
@@ -75,8 +93,11 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
   const newSessionId = uid("sess_");
   let newClaudeSessionId: string | null = null;
 
-  // Clone Claude CLI transcript if available so the new session inherits full model context
-  if (source.providerId === "claude-sdk" && source.claudeSessionId) {
+  // Clone Claude CLI transcript ONLY on same-provider Claude forks so the new
+  // session inherits lossless native context. Cross-provider forks (and other
+  // providers) leave `claudeSessionId = null` and rely on RuntimeManager's
+  // unified SQLite history carryover on the first turn.
+  if (!isCrossProvider && source.providerId === "claude-sdk" && source.claudeSessionId) {
     try {
       const cwd = source.worktreePath || project.path;
       const dir = findClaudeProjectDir(join(MCODE_CONFIG_DIR, "projects"), cwd);
@@ -147,7 +168,7 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
   }
 
   const isSide = input.kind === "side";
-  const hasParentContext = newClaudeSessionId !== null;
+  const hasParentContext = newClaudeSessionId !== null || (!isSide && keepMessages.length > 0);
 
   // Side chat reuse: if the parent already has an unused "Quick ask" shell,
   // re-aim its transcript & settings to this fresh fork snapshot instead of
@@ -158,54 +179,59 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
       SessionRepo.updateClaudeSessionId(fresh.id, newClaudeSessionId);
       SessionRepo.updateHasParentContext(fresh.id, hasParentContext);
       SessionRepo.updateSettings(fresh.id, {
-        providerId: source.providerId,
-        model: source.model,
-        effort: source.effort,
-        permissionMode: source.permissionMode,
-        customModelId: source.customModelId ?? null,
-        antigravityAccountId: source.antigravityAccountId ?? null,
+        providerId: sanitized.providerId,
+        model: sanitized.model,
+        effort: sanitized.effort,
+        permissionMode: sanitized.permissionMode,
+        customModelId: sanitized.customModelId,
+        antigravityAccountId: sanitized.antigravityAccountId,
       });
       const updated = SessionRepo.get(fresh.id) ?? {
         ...fresh,
+        providerId: sanitized.providerId,
         claudeSessionId: newClaudeSessionId,
         hasParentContext,
       };
       runtimeManager.bindSession(updated);
       log.info(
-        `side chat forked (reused): ${updated.id} from ${source.id} (transcript=${newClaudeSessionId ? "cloned" : "none"})`,
+        `side chat forked (reused): ${updated.id} from ${source.id} (provider=${sanitized.providerId}, transcript=${newClaudeSessionId ? "cloned" : "none"})`,
       );
       return { session: updated };
     }
   }
 
   const now = Date.now();
-  const defaultTitle = isSide ? "Quick ask" : `${source.title || "Chat"} (分叉)`;
+  const defaultTitle = isSide
+    ? "Quick ask"
+    : isCrossProvider
+      ? `${source.title || "Chat"} (${targetProvider.displayName})`
+      : `${source.title || "Chat"} (分叉)`;
   const newSession: Session = {
     id: newSessionId,
     projectId: source.projectId,
-    providerId: source.providerId,
+    providerId: sanitized.providerId,
     claudeSessionId: newClaudeSessionId,
     kind: isSide ? "side" : "chat",
     parentSessionId: source.id,
     hasParentContext,
     title: input.title?.trim() || defaultTitle,
     status: "idle",
-    model: source.model,
-    effort: source.effort,
-    permissionMode: source.permissionMode,
-    customModelId: source.customModelId,
-    antigravityAccountId: source.antigravityAccountId ?? null,
+    model: sanitized.model,
+    effort: sanitized.effort,
+    permissionMode: sanitized.permissionMode,
+    customModelId: sanitized.customModelId,
+    antigravityAccountId: sanitized.antigravityAccountId,
     archived: false,
     pinnedAt: null,
-    contextSnapshot: isSide ? null : source.contextSnapshot,
+    contextSnapshot: isSide || isCrossProvider ? null : source.contextSnapshot,
     todos: isSide ? null : source.todos ? JSON.parse(JSON.stringify(source.todos)) : null,
     subagents: null,
     planDraft: isSide ? null : source.planDraft ? JSON.parse(JSON.stringify(source.planDraft)) : null,
-    usageHistory: isSide ? null : source.usageHistory ? JSON.parse(JSON.stringify(source.usageHistory)) : null,
+    usageHistory: isSide || isCrossProvider ? null : source.usageHistory ? JSON.parse(JSON.stringify(source.usageHistory)) : null,
     turnFiles: null,
-    envMode: isSide ? (source.envMode ?? "local") : input.useWorktree ? "worktree" : "local",
-    wtStyle: isSide ? (source.wtStyle ?? null) : input.useWorktree ? (source.wtStyle ?? "detached") : null,
-    worktreePath: isSide ? (source.worktreePath ?? null) : null,
+    envMode: sanitized.envMode,
+    wtStyle: sanitized.wtStyle,
+    worktreePath: sanitized.worktreePath,
     bookmarks: null,
     subagentTranscripts: null,
     createdAt: now,
@@ -225,11 +251,13 @@ export async function forkSession(input: ForkSessionInput): Promise<{ session: S
     MessageRepo.replaceAll(newSessionId, clonedMessages);
     runtimeManager.bindSession(newSession);
     broadcastSessionChanged(newSession);
-    log.info(`session ${source.id} forked to ${newSession.id} (${clonedMessages.length} messages copied)`);
+    log.info(
+      `session ${source.id} (${source.providerId}) forked to ${newSession.id} (${newSession.providerId}, ${clonedMessages.length} messages copied, nativeTranscript=${newClaudeSessionId ? "yes" : "carryover"})`,
+    );
   } else {
     runtimeManager.bindSession(newSession);
     log.info(
-      `side chat forked: ${newSession.id} from ${source.id} (transcript=${newClaudeSessionId ? "cloned" : "none"})`,
+      `side chat forked: ${newSession.id} from ${source.id} (provider=${newSession.providerId}, transcript=${newClaudeSessionId ? "cloned" : "none"})`,
     );
   }
 

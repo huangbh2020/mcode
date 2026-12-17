@@ -58,8 +58,8 @@ v2 **不动 v1 的任何行为**。设置页的「插件」面板（两层页签
 
 ```
 Renderer (React 19, sandbox)
-  PluginsPanel v2（设置页）          PluginPanelHost（右栏 "plugins" 全局 tab）
-        │  IPC (zod)                       │  <webview> guest
+  PluginsPanel v2（设置页）          PluginPanelHost（右栏 "plugins" 全局 tab ‖ 主编辑区合成 Tab）
+        │  IPC (zod)                       │  <webview> guest（单实例承载）
         ▼                                  ▼  mcode-plugin-frame://<key>/panel.html
 Main (Node.js)
   ├── pluginApp/                       ── 新模块目录（main/pluginApp/）
@@ -114,7 +114,15 @@ webview guest (origin: mcode-plugin-frame://<key>)
     "syntaxes": [{ "id": "gleam", "extensions": [".gleam"], "path": "syntaxes/gleam.monarch.json" }]
   },
   // P2 追加：
-  "panels": [{ "id": "todos", "title": { "zh": "待办", "en": "Todos" }, "entry": "panel.html" }],
+  "panels": [
+    {
+      "id": "todos",
+      "title": { "zh": "待办", "en": "Todos" },
+      "entry": "panel.html",
+      "allowMainTab": true,                // 可选，默认 false：允许在主编辑区作为 Tab 打开（宽屏工具类推荐开启）
+      "defaultPlacement": "sidebar"        // 可选，"sidebar"(默认) | "mainTab"；仅 allowMainTab: true 时允许为 "mainTab"
+    }
+  ],
   "customEditors": [{ "id": "scene", "extensions": [".scene"], "entry": "editor.html", "contentKind": "text" }],
   "settings": [{ "key": "apiUrl", "title": { "zh": "服务地址", "en": "Server URL" }, "type": "string", "default": "" }]
 }
@@ -249,9 +257,16 @@ frame 只能加载自己 origin 的资源与 `data:`/`blob:`；任何外连（ht
 - 每个 `.ts/.tsx` 文件转译前查 1MB 帽，超限直接返回 413 语义的错误页
 - dev 热重载依赖 `no-cache`；生产环境按文件 mtime 记忆化（进程内 LRU ≤256 条）
 
-### 5.6 渲染端宿主
+### 5.6 渲染端宿主（右栏面板 + 主编辑区 Tab）
 
-- `components/plugins/PluginPanelHost.tsx`：右栏新增全局 tab `"plugins"`（`RightPanelTabSchema` 追加；全局层，非会话级——面板不跟会话走）→ 列出已启用插件的面板 → 点选渲染对应 webview
+- **右栏统一入口**：`components/plugins/PluginPanelHost.tsx` 挂在右栏新增全局 tab `"plugins"`（`RightPanelTabSchema` 追加；全局层，非会话级——面板不跟会话走），列出所有已启用插件的面板；默认点选后在右栏渲染对应 `<webview>`
+- **主编辑区 Tab 开关（`allowMainTab`）**：为 SQL 客户端、看板、API 调试台等宽屏工具提供主区承载，复用 Mcode 现有的合成 Tab 骨架（先例：`OpenTabsBar.tsx` 的 `PLAN_TAB_KEY = "__plan__"`），不新增独立表面（仍属 `surface: "panel"` / `ui:panel` 能力，不增加审批项）：
+  - **清单开关**：`panels[]` 可选声明 `allowMainTab: true`（默认 `false`）与 `defaultPlacement: "sidebar" | "mainTab"`（默认 `"sidebar"`；`allowMainTab` 非 `true` 时配 `"mainTab"` 校验报错）
+  - **用户切换**：对声明了 `allowMainTab: true` 的面板，右栏面板标题栏及列表项提供「在主编辑区作为 Tab 打开 / 移回右栏」切换按钮；`defaultPlacement === "mainTab"` 的面板在右栏点选时默认以主区 Tab 打开
+  - **布局接线**：合成 Tab 键 `plugin-panel:<pluginKey>:<panelId>`，打开列表存 `sessionStore` 全局态（不随项目/会话切换丢失）：
+    - `tabsFilePreviewPlacement` 为 `"center"` / `"sidebar"` 时，挂入 `CenterFileSubbar`（激活时 `centerTabFocus = "editor"` 占满中间宽幅区域；若处于 `widePanelOpen` 宽屏态，显式打开插件主区 Tab 时自动退出 wide 态）
+    - `tabsFilePreviewPlacement` 为 `"center-split"` 时，挂入右侧分栏的 `OpenTabsBar`，天然支持「左侧与 Agent 对话 + 右侧宽幅插件工作台」分屏协作
+  - **单实例互斥与保活**：同一 `(pluginKey, panelId)` 同一时间只挂载**一个** `<webview>` 实例——在主编辑区打开时，右栏该面板位显示轻量占位卡（「已在主编辑区打开」+ 定位/移回按钮），避免双实例竞态与内存翻倍；主区切到聊天或其他文件 Tab 时，已打开的插件 Tab 保持 CSS `hidden` 保活（同 `ChatPane`/`TerminalSessionPane`），点 Tab `×` 关闭或禁用/卸载插件时才销毁 webview 并清理对应 Tab
 - `useSuppressBrowserView` 家族追加 PluginPanelHost 的弹层场景（内嵌浏览器遮挡判定已有全局 portal 检测器兜底，确认覆盖即可）
 - frame 内 `console.error/warn` / 未捕获异常 → `console-message` 事件（main 已转发 renderer console 的同款管道）→ 按 pluginKey 前缀过滤 → `pluginApps:event` 推送 → 设置页「应用扩展」行内日志区（20 条/10s 节流，防刷屏）
 
@@ -272,7 +287,7 @@ frame 只能加载自己 origin 的资源与 `data:`/`blob:`；任何外连（ht
 
 | 方法 | surface | capability | 语义 |
 |---|---|---|---|
-| `app.readContext` | panel | — | 应用信息（版本/pluginApi/locale/主题态） |
+| `app.readContext` | panel | — | 应用信息（版本/pluginApi/locale/主题态/当前面板承载位 `placement: "sidebar" \| "mainTab"`） |
 | `project.list` | panel | `workspace:read` | 已打开项目列表（路径/名称/分支） |
 | `session.list` | panel | `session:read` | 会话列表轻行（id/标题/provider/status——**不含消息**） |
 | `terminal.sendText` | panel | `terminal:send` | 向指定终端写入文本（terminalId 来自 project.readContext） |
@@ -368,7 +383,7 @@ Orca 的 `orca plugin shot`（隐藏窗口截图 + `--act` 驱动 + atom 回滚�
 3. 网络封闭（per-partition webRequest）
 4. `transpiler.ts`：Sucrase + worker 池
 5. `hostApi/`：方法表 + 冻结桥注入 + zod strict 校验 + capability 复查
-6. `PluginPanelHost.tsx` + 右栏 `"plugins"` tab
+6. `PluginPanelHost.tsx` + 右栏 `"plugins"` tab + `allowMainTab` 主编辑区合成 Tab 接线（`CenterFileSubbar` / `OpenTabsBar` / `UnifiedTabbedPane`，单实例互斥 + `hidden` 保活）
 7. 审批卡升级：execution/capability/贡献摘要 diff 展示
 8. `storage:own` / `settings:own` 落库（按 key 命名空间）
 9. 事件面（theme/session/project）
@@ -404,7 +419,7 @@ document 同步协议（§7）+ `FileEditor` preview 槽接线 + bytes 形态。
 
 `scripts/plugin-apps-smoke/run.sh`（沿用 esbuild bundle + 桩 electron/repositories 的既有手法）：
 
-- P1：清单解析（各档/未知键拒/engines 覆盖校验/尺寸帽）、路径逃逸拒、publisher 推导（Git owner/本地/local 保留名）、指纹稳定性与 diff、Monaco 主题 JSON / xterm theme / Monarch 三类数据装载、市场条目分流（v1 清单不误收）
+- P1：清单解析（各档/未知键拒/engines 覆盖校验/尺寸帽/`allowMainTab` 与 `defaultPlacement` 组合校验）、路径逃逸拒、publisher 推导（Git owner/本地/local 保留名）、指纹稳定性与 diff、Monaco 主题 JSON / xterm theme / Monarch 三类数据装载、市场条目分流（v1 清单不误收）
 - P2：协议 handler 真跑（fixture 插件：正常资源 200、`../` 逃逸 403、未安装 key 404、TS 请求转译往返、CSP 头存在）、webRequest 封闭 cancel 断言、host API 门控矩阵（未批 capability → not_permitted、strict 参数 → invalid_params、surface 不符 → 拒）、转译 worker 1MB 帽
 - 红绿验证：去掉 containment 检查 → 逃逸用例全红
 

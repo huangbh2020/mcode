@@ -1118,6 +1118,28 @@ function LeftBarBase() {
           setCtxMenu(null);
           setForkSessionTarget(s);
         }}
+        activeSessionId={activeSessionId}
+        onReferenceInCurrent={(s) => {
+          setCtxMenu(null);
+          useSessionStore.getState().enqueueChatSessionRef({
+            sessionId: s.id,
+            title: s.title,
+            providerId: s.providerId,
+            projectId: s.projectId,
+          });
+        }}
+        onReferenceInNew={(s) => {
+          setCtxMenu(null);
+          void (async () => {
+            await startSession(s.projectId);
+            useSessionStore.getState().enqueueChatSessionRef({
+              sessionId: s.id,
+              title: s.title,
+              providerId: s.providerId,
+              projectId: s.projectId,
+            });
+          })();
+        }}
         onOpenInSplit={(s) => {
           setCtxMenu(null);
           void useSessionStore.getState().addToSplit(s.id);
@@ -1219,6 +1241,8 @@ function LeftBarBase() {
           }}
           sessionId={forkSessionTarget.id}
           initialTitle={forkSessionTarget.title}
+          sourceProviderId={forkSessionTarget.providerId}
+          sourceWorktreePath={forkSessionTarget.worktreePath}
         />
       )}
 

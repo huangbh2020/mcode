@@ -1,14 +1,16 @@
 /**
  * ForkSessionDialog — modal to branch off an independent exploratory session
- * with cloned model context and optional Git Worktree isolation.
+ * with cloned or carried-over model context, optional target provider switching
+ * (e.g. Claude → Antigravity), and Git Worktree workspace options.
  */
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Dialog } from "@renderer/components/ui/dialog.js";
 import { Button } from "@renderer/components/ui/button.js";
-import { IconGitFork, IconLoader2 } from "@renderer/lib/icons.js";
+import { IconGitFork, IconInfoCircle, IconLoader2 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
+import { ProviderDropdown } from "./ProviderDropdown.js";
 
 export interface ForkSessionDialogProps {
   open: boolean;
@@ -16,7 +18,13 @@ export interface ForkSessionDialogProps {
   sessionId: string;
   messageId?: string;
   initialTitle?: string;
+  /** Source session's provider id (used to initialize target provider & detect cross-provider fork). */
+  sourceProviderId?: string;
+  /** Source session's materialized worktree path, if any. */
+  sourceWorktreePath?: string | null;
 }
+
+type WorktreeChoice = "local" | "inherit" | "new";
 
 export function ForkSessionDialog({
   open,
@@ -24,19 +32,52 @@ export function ForkSessionDialog({
   sessionId,
   messageId,
   initialTitle,
+  sourceProviderId,
+  sourceWorktreePath,
 }: ForkSessionDialogProps) {
   const { t } = useI18n();
+  const providers = useSessionStore((s) => s.providers);
+  const storeProviderId = useSessionStore((s) => s.providerId);
+  const effectiveSourceProviderId = sourceProviderId ?? storeProviderId;
+
   const [title, setTitle] = useState("");
-  const [useWorktree, setUseWorktree] = useState(false);
+  const [titleTouched, setTitleTouched] = useState(false);
+  const [targetProviderId, setTargetProviderId] = useState(effectiveSourceProviderId);
+  const [worktreeChoice, setWorktreeChoice] = useState<WorktreeChoice>("local");
   const [loading, setLoading] = useState(false);
+
+  const hasSourceWorktree = Boolean(sourceWorktreePath);
+  const isCrossProvider = targetProviderId !== effectiveSourceProviderId;
+
+  const targetProviderName = useMemo(
+    () => providers.find((p) => p.id === targetProviderId)?.displayName ?? targetProviderId,
+    [providers, targetProviderId],
+  );
 
   useEffect(() => {
     if (open) {
-      setTitle(initialTitle ? `${initialTitle} (分叉)` : "");
-      setUseWorktree(false);
+      setTargetProviderId(effectiveSourceProviderId);
+      setTitle(initialTitle ? `${initialTitle} (${t("chatStream.fork.button")})` : "");
+      setTitleTouched(false);
+      setWorktreeChoice(hasSourceWorktree ? "inherit" : "local");
       setLoading(false);
     }
-  }, [open, initialTitle]);
+  }, [open, initialTitle, effectiveSourceProviderId, hasSourceWorktree, t]);
+
+  // Update the default title suffix when switching target provider unless the user manually edited the title.
+  const handleProviderChange = (nextProviderId: string) => {
+    setTargetProviderId(nextProviderId);
+    if (!titleTouched && initialTitle) {
+      const nextCross = nextProviderId !== effectiveSourceProviderId;
+      const nextName =
+        providers.find((p) => p.id === nextProviderId)?.displayName ?? nextProviderId;
+      setTitle(
+        nextCross
+          ? `${initialTitle} (${nextName})`
+          : `${initialTitle} (${t("chatStream.fork.button")})`,
+      );
+    }
+  };
 
   const handleConfirm = async () => {
     if (loading) return;
@@ -46,11 +87,15 @@ export function ForkSessionDialog({
         sessionId,
         messageId,
         title: title.trim() || undefined,
-        useWorktree,
+        providerId: targetProviderId,
+        useWorktree: worktreeChoice === "new",
+        inheritWorktree: worktreeChoice === "inherit",
       });
       useToastStore.getState().push({
         kind: "info",
-        title: t("chatStream.fork.successToast"),
+        title: isCrossProvider
+          ? t("chatStream.fork.crossProviderSuccessToast", { provider: targetProviderName })
+          : t("chatStream.fork.successToast"),
       });
       onOpenChange(false);
     } catch (err) {
@@ -84,6 +129,36 @@ export function ForkSessionDialog({
           </div>
 
           <div className="space-y-4 my-4">
+            {providers.length > 1 && (
+              <div>
+                <label className="block text-xs font-medium text-content mb-1.5">
+                  {t("chatStream.fork.providerLabel")}
+                </label>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-edge bg-surface-muted/40 px-2.5 py-1.5">
+                  <ProviderDropdown
+                    controller={{
+                      providerId: targetProviderId,
+                      onChange: handleProviderChange,
+                      disabled: loading,
+                    }}
+                  />
+                  <span className="text-[11px] text-content-subtle truncate">
+                    {isCrossProvider
+                      ? t("chatStream.fork.providerCrossBadge")
+                      : t("chatStream.fork.providerSameBadge")}
+                  </span>
+                </div>
+                {isCrossProvider && (
+                  <div className="mt-2 flex items-start gap-1.5 rounded-md border border-accent/25 bg-accent/5 px-2.5 py-2 text-[11px] leading-relaxed text-content-muted">
+                    <IconInfoCircle size={14} className="mt-0.5 shrink-0 text-accent" />
+                    <span>
+                      {t("chatStream.fork.crossProviderHint", { provider: targetProviderName })}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-medium text-content mb-1.5">
                 {t("chatStream.fork.titleLabel")}
@@ -91,28 +166,92 @@ export function ForkSessionDialog({
               <input
                 type="text"
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => {
+                  setTitleTouched(true);
+                  setTitle(e.target.value);
+                }}
                 placeholder={t("chatStream.fork.titlePlaceholder")}
                 className="w-full rounded-md border border-edge bg-surface-muted/50 px-3 py-1.5 text-xs text-content placeholder:text-content-subtle focus:border-accent focus:outline-none"
               />
             </div>
 
-            <label className="flex items-start gap-2.5 cursor-pointer rounded-lg border border-edge/60 bg-surface-muted/30 p-2.5 transition-colors hover:bg-surface-hover/50">
-              <input
-                type="checkbox"
-                checked={useWorktree}
-                onChange={(e) => setUseWorktree(e.target.checked)}
-                className="mt-0.5 rounded border-edge text-accent focus:ring-accent"
-              />
-              <div className="flex-1 text-xs">
-                <div className="font-medium text-content">
-                  {t("chatStream.fork.useWorktreeLabel")}
+            {hasSourceWorktree ? (
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-content">
+                  {t("chatStream.fork.workspaceLabel")}
                 </div>
-                <div className="text-[11px] text-content-subtle mt-0.5">
-                  {t("chatStream.fork.useWorktreeHint")}
+                <div className="space-y-1.5">
+                  <label className="flex items-start gap-2.5 cursor-pointer rounded-lg border border-edge/60 bg-surface-muted/30 p-2 transition-colors hover:bg-surface-hover/50">
+                    <input
+                      type="radio"
+                      name="fork-workspace"
+                      checked={worktreeChoice === "inherit"}
+                      onChange={() => setWorktreeChoice("inherit")}
+                      className="mt-0.5 text-accent focus:ring-accent"
+                    />
+                    <div className="flex-1 text-xs">
+                      <div className="font-medium text-content">
+                        {t("chatStream.fork.workspaceInheritLabel")}
+                      </div>
+                      <div className="text-[11px] text-content-subtle mt-0.5">
+                        {t("chatStream.fork.workspaceInheritHint")}
+                      </div>
+                    </div>
+                  </label>
+                  <label className="flex items-start gap-2.5 cursor-pointer rounded-lg border border-edge/60 bg-surface-muted/30 p-2 transition-colors hover:bg-surface-hover/50">
+                    <input
+                      type="radio"
+                      name="fork-workspace"
+                      checked={worktreeChoice === "new"}
+                      onChange={() => setWorktreeChoice("new")}
+                      className="mt-0.5 text-accent focus:ring-accent"
+                    />
+                    <div className="flex-1 text-xs">
+                      <div className="font-medium text-content">
+                        {t("chatStream.fork.useWorktreeLabel")}
+                      </div>
+                      <div className="text-[11px] text-content-subtle mt-0.5">
+                        {t("chatStream.fork.useWorktreeHint")}
+                      </div>
+                    </div>
+                  </label>
+                  <label className="flex items-start gap-2.5 cursor-pointer rounded-lg border border-edge/60 bg-surface-muted/30 p-2 transition-colors hover:bg-surface-hover/50">
+                    <input
+                      type="radio"
+                      name="fork-workspace"
+                      checked={worktreeChoice === "local"}
+                      onChange={() => setWorktreeChoice("local")}
+                      className="mt-0.5 text-accent focus:ring-accent"
+                    />
+                    <div className="flex-1 text-xs">
+                      <div className="font-medium text-content">
+                        {t("chatStream.fork.workspaceMainLabel")}
+                      </div>
+                      <div className="text-[11px] text-content-subtle mt-0.5">
+                        {t("chatStream.fork.workspaceMainHint")}
+                      </div>
+                    </div>
+                  </label>
                 </div>
               </div>
-            </label>
+            ) : (
+              <label className="flex items-start gap-2.5 cursor-pointer rounded-lg border border-edge/60 bg-surface-muted/30 p-2.5 transition-colors hover:bg-surface-hover/50">
+                <input
+                  type="checkbox"
+                  checked={worktreeChoice === "new"}
+                  onChange={(e) => setWorktreeChoice(e.target.checked ? "new" : "local")}
+                  className="mt-0.5 rounded border-edge text-accent focus:ring-accent"
+                />
+                <div className="flex-1 text-xs">
+                  <div className="font-medium text-content">
+                    {t("chatStream.fork.useWorktreeLabel")}
+                  </div>
+                  <div className="text-[11px] text-content-subtle mt-0.5">
+                    {t("chatStream.fork.useWorktreeHint")}
+                  </div>
+                </div>
+              </label>
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-edge/60">

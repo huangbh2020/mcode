@@ -88,7 +88,7 @@ export function lineDiff(oldText: string, newText: string): DiffLine[] {
         midOut.push({ op: "equal", text: midOld[i - 1] });
         i--;
         j--;
-      } else if (lcs[(i - 1) * cols + j] >= lcs[i * cols + (j - 1)]) {
+      } else if (lcs[(i - 1) * cols + j] > lcs[i * cols + (j - 1)]) {
         midOut.push({ op: "delete", text: midOld[i - 1] });
         i--;
       } else {
@@ -188,6 +188,7 @@ export function analyzeCompactDiff(
   dels: number;
   visibleLines: number;
   hasCollapsibleContext: boolean;
+  startLine: number;
 } {
   const oldLines = splitLines(original);
   const newLines = splitLines(modified);
@@ -246,6 +247,231 @@ export function analyzeCompactDiff(
   visibleLines += leadCtx.length + tailCtx.length;
   const hasCollapsibleContext =
     prefix > contextLines + 3 || suffix > contextLines + 3 || hasInnerCollapse;
+  const startLine = Math.max(0, prefix - contextLines) + 1;
 
-  return { diff, adds, dels, visibleLines, hasCollapsibleContext };
+  return { diff, adds, dels, visibleLines, hasCollapsibleContext, startLine };
+}
+
+/** Half-open character range `[start, end)` within a single diff line. */
+export type CharRange = readonly [start: number, end: number];
+
+interface LineToken {
+  text: string;
+  start: number;
+  end: number;
+}
+
+const WORD_TOKEN_RE = /[\p{L}\p{N}_$]+|\s+|[^\s\p{L}\p{N}_$]/gu;
+const INLINE_DIFF_MAX_LINE_LEN = 2000;
+const INLINE_DIFF_CELL_BUDGET = 40_000;
+
+function tokenizeForInlineDiff(line: string): LineToken[] {
+  const tokens: LineToken[] = [];
+  WORD_TOKEN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = WORD_TOKEN_RE.exec(line)) !== null) {
+    tokens.push({ text: m[0], start: m.index, end: m.index + m[0].length });
+  }
+  return tokens;
+}
+
+function mergeRanges(tokens: ReadonlyArray<LineToken>, changedFlags: Uint8Array): CharRange[] {
+  const ranges: CharRange[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (!changedFlags[i]) continue;
+    const tok = tokens[i];
+    const last = ranges[ranges.length - 1];
+    if (last && last[1] === tok.start) {
+      ranges[ranges.length - 1] = [last[0], tok.end];
+    } else {
+      ranges.push([tok.start, tok.end]);
+    }
+  }
+  return ranges;
+}
+
+/** Compute word/token-level changed character ranges between a paired deleted
+ *  line and inserted line. Returns empty ranges when the two lines share too
+ *  little structure (< 25% of non-whitespace length) so completely rewritten
+ *  lines stay visually calm instead of highlighting the entire row. */
+export function inlineWordDiff(
+  oldLine: string,
+  newLine: string,
+): { oldRanges: CharRange[]; newRanges: CharRange[] } {
+  if (
+    oldLine === newLine ||
+    oldLine.length === 0 ||
+    newLine.length === 0 ||
+    oldLine.length > INLINE_DIFF_MAX_LINE_LEN ||
+    newLine.length > INLINE_DIFF_MAX_LINE_LEN
+  ) {
+    return { oldRanges: [], newRanges: [] };
+  }
+
+  const oldToks = tokenizeForInlineDiff(oldLine);
+  const newToks = tokenizeForInlineDiff(newLine);
+  const totalOld = oldToks.length;
+  const totalNew = newToks.length;
+
+  let prefix = 0;
+  const minLen = Math.min(totalOld, totalNew);
+  while (prefix < minLen && oldToks[prefix].text === newToks[prefix].text) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    oldToks[totalOld - 1 - suffix].text === newToks[totalNew - 1 - suffix].text
+  ) {
+    suffix++;
+  }
+
+  const oldChanged = new Uint8Array(totalOld);
+  const newChanged = new Uint8Array(totalNew);
+  let equalNonWsChars = 0;
+
+  for (let i = 0; i < prefix; i++) {
+    if (oldToks[i].text.trim().length > 0) equalNonWsChars += oldToks[i].text.length;
+  }
+  for (let i = 0; i < suffix; i++) {
+    const t = oldToks[totalOld - 1 - i].text;
+    if (t.trim().length > 0) equalNonWsChars += t.length;
+  }
+
+  const m = totalOld - prefix - suffix;
+  const n = totalNew - prefix - suffix;
+
+  if (m === 0) {
+    for (let j = 0; j < n; j++) newChanged[prefix + j] = 1;
+  } else if (n === 0) {
+    for (let i = 0; i < m; i++) oldChanged[prefix + i] = 1;
+  } else if (m * (n + 1) > INLINE_DIFF_CELL_BUDGET) {
+    for (let i = 0; i < m; i++) oldChanged[prefix + i] = 1;
+    for (let j = 0; j < n; j++) newChanged[prefix + j] = 1;
+  } else {
+    const cols = n + 1;
+    const lcs = new Int32Array((m + 1) * cols);
+    for (let i = 1; i <= m; i++) {
+      const oText = oldToks[prefix + i - 1].text;
+      for (let j = 1; j <= n; j++) {
+        if (oText === newToks[prefix + j - 1].text) {
+          // Weight matches by character length so real identifiers win over
+          // coincidental single-character punctuation (`.`, `(`, `)`).
+          lcs[i * cols + j] = lcs[(i - 1) * cols + (j - 1)] + oText.length;
+        } else {
+          const up = lcs[(i - 1) * cols + j];
+          const left = lcs[i * cols + (j - 1)];
+          lcs[i * cols + j] = up > left ? up : left;
+        }
+      }
+    }
+
+    let i = m;
+    let j = n;
+    while (i > 0 && j > 0) {
+      const oTok = oldToks[prefix + i - 1];
+      const nTok = newToks[prefix + j - 1];
+      if (oTok.text === nTok.text) {
+        if (oTok.text.trim().length > 0) equalNonWsChars += oTok.text.length;
+        i--;
+        j--;
+      } else if (lcs[(i - 1) * cols + j] >= lcs[i * cols + (j - 1)]) {
+        oldChanged[prefix + i - 1] = 1;
+        i--;
+      } else {
+        newChanged[prefix + j - 1] = 1;
+        j--;
+      }
+    }
+    while (i > 0) {
+      oldChanged[prefix + i - 1] = 1;
+      i--;
+    }
+    while (j > 0) {
+      newChanged[prefix + j - 1] = 1;
+      j--;
+    }
+  }
+
+  const maxNonWs = Math.max(oldLine.trim().length, newLine.trim().length);
+  if (maxNonWs === 0 || equalNonWsChars / maxNonWs < 0.25) {
+    return { oldRanges: [], newRanges: [] };
+  }
+
+  return {
+    oldRanges: mergeRanges(oldToks, oldChanged),
+    newRanges: mergeRanges(newToks, newChanged),
+  };
+}
+
+/** Pair contiguous delete/insert runs in a flat diff and compute per-row
+ *  intra-line changed character ranges. */
+export function computeInlineHighlights(
+  diff: ReadonlyArray<DiffLine>,
+): ReadonlyArray<ReadonlyArray<CharRange> | undefined> {
+  const out: Array<ReadonlyArray<CharRange> | undefined> = new Array(diff.length);
+  let i = 0;
+  while (i < diff.length) {
+    if (diff[i].op === "equal") {
+      i++;
+      continue;
+    }
+    const delIndices: number[] = [];
+    const insIndices: number[] = [];
+    while (i < diff.length && diff[i].op !== "equal") {
+      if (diff[i].op === "delete") delIndices.push(i);
+      else insIndices.push(i);
+      i++;
+    }
+
+    const pairs = Math.min(delIndices.length, insIndices.length);
+    for (let k = 0; k < pairs; k++) {
+      const dIdx = delIndices[k];
+      const iIdx = insIndices[k];
+      const { oldRanges, newRanges } = inlineWordDiff(diff[dIdx].text, diff[iIdx].text);
+      if (oldRanges.length > 0) out[dIdx] = oldRanges;
+      if (newRanges.length > 0) out[iIdx] = newRanges;
+    }
+  }
+  return out;
+}
+
+/** Strip shared leading whitespace across all non-empty lines of a diff so
+ *  deeply indented snippets (Java/TS method bodies, nested JSX) don't waste
+ *  horizontal space in narrow chat drawers. Only strips when the shared prefix
+ *  is at least 4 spaces or contains a tab so small top-level indents stay as-is. */
+export function dedentDiffLines(diff: ReadonlyArray<DiffLine>): {
+  lines: DiffLine[];
+  stripped: number;
+} {
+  let commonPrefix: string | null = null;
+  for (const d of diff) {
+    if (d.text.trim().length === 0) continue;
+    const match = d.text.match(/^[ \t]+/);
+    if (!match) {
+      commonPrefix = "";
+      break;
+    }
+    const ws = match[0];
+    if (commonPrefix === null) {
+      commonPrefix = ws;
+    } else {
+      let k = 0;
+      const limit = Math.min(commonPrefix.length, ws.length);
+      while (k < limit && commonPrefix[k] === ws[k]) k++;
+      commonPrefix = commonPrefix.slice(0, k);
+      if (commonPrefix.length === 0) break;
+    }
+  }
+
+  if (!commonPrefix || (commonPrefix.length < 4 && !commonPrefix.includes("\t"))) {
+    return { lines: diff as DiffLine[], stripped: 0 };
+  }
+
+  const stripLen = commonPrefix.length;
+  const lines = diff.map((d) => ({
+    op: d.op,
+    text: d.text.length === 0 ? "" : d.text.startsWith(commonPrefix) ? d.text.slice(stripLen) : d.text.trimStart(),
+  }));
+  return { lines, stripped: stripLen };
 }

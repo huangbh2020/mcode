@@ -144,6 +144,11 @@ export interface StartTurnRequest {
    *  agent acts as a run coordinator. Providers without the capability
    *  ignore the flag (orchestration stays usable through the wizard UI). */
   orchestration?: boolean;
+  /** True when RuntimeManager already prepended `<restored_conversation_context>`
+   *  into `prompt` (for a fresh backend session that already has persisted SQLite
+   *  history). Prevents providers with their own resume-miss fallback (e.g.
+   *  Antigravity) from wrapping the prior history a second time. */
+  historyCarryoverApplied?: boolean;
 }
 
 /** Approval request passed from provider → host (for canUseTool-style callbacks). */

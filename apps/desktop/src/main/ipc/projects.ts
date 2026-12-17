@@ -19,6 +19,7 @@ import {
   UpdateBookmarksSchema,
   SessionGetSchema,
   ForkSessionSchema,
+  SessionContextPreviewSchema,
 } from "@contracts/ipc";
 import type { Project } from "@contracts/session";
 import { uid } from "@main/utils.js";
@@ -28,6 +29,7 @@ import { orchestrator } from "@main/orchestrator/OrchestratorService.js";
 import { broadcastSessionChanged, broadcastSessionDeleted } from "@main/lib/sessionSync.js";
 import { scheduleScan } from "@main/lib/piSessionImport.js";
 import { forkSession } from "@main/lib/sessionFork.js";
+import { buildSessionContextPreview } from "@main/lib/sessionContextPreview.js";
 import { log } from "@main/lib/logger.js";
 
 export function registerProjectHandlers(ipcMain: IpcMain): void {
@@ -81,10 +83,14 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
     return { sessions, hasMore, total };
   });
 
-  // Cross-project session title search (Ctrl+K unified search palette).
+  // Cross-project session title search (Ctrl+K unified search palette & session-ref picker).
   ipcMain.handle(IPC.SESSION_SEARCH, (_evt, raw) => {
     const input = SessionSearchSchema.parse(raw);
-    const sessions = SessionRepo.searchByTitle(input.query, { limit: input.limit });
+    const sessions = SessionRepo.searchByTitle(input.query, {
+      limit: input.limit,
+      projectIds: input.projectIds,
+      chatOnly: input.chatOnly,
+    });
     return { sessions };
   });
 
@@ -250,6 +256,11 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
     return forkSession(input);
   });
 
+  ipcMain.handle(IPC.SESSION_CONTEXT_PREVIEW, (_evt, raw) => {
+    const input = SessionContextPreviewSchema.parse(raw);
+    return buildSessionContextPreview(input);
+  });
+
   // Cross-project aggregate (stream sidebar's flat "全部项目" list). Same
   // paging contract as PROJECT_SESSIONS: default page 5, hasMore/total. The
   // optional scope filters make a scoped view's hasMore/total count ITS set
@@ -259,7 +270,11 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
     const input = SessionListAllSchema.parse(raw);
     const limit = input.limit ?? 10;
     const offset = input.offset ?? 0;
-    const scope = { projectIds: input.projectIds, worktreeKey: input.worktreeKey };
+    const scope = {
+      projectIds: input.projectIds,
+      worktreeKey: input.worktreeKey,
+      chatOnly: input.chatOnly,
+    };
     const sessions = SessionRepo.listAll({ limit, offset, ...scope });
     const total = SessionRepo.countAll(scope);
     const hasMore = offset + sessions.length < total;

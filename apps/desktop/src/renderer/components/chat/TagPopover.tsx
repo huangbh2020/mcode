@@ -7,9 +7,12 @@ import {
   IconCheck,
   IconX,
   IconArrowsMaximize,
+  IconExternalLink,
   IconLoader2,
   IconPhotoOff,
 } from "@renderer/lib/icons.js";
+import type { SessionContextPreviewResult } from "@contracts/ipc";
+import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { isImageFile, type ContentTag } from "@renderer/lib/contentTag.js";
 
 /**
@@ -56,8 +59,34 @@ export function TagPopover({
   // Image preview state (file tags whose path is a previewable image). null =
   // loading, "" = error/unreadable, non-empty = valid data URL.
   const isImage = isImageFile(tag);
+  const isSession = tag.kind === "session" && Boolean(tag.sessionMeta?.sessionId);
   const [natural, setNatural] = useState(false);
   const [dataUrl, setDataUrl] = useState<string | null>(null);
+  const [sessionPreview, setSessionPreview] = useState<SessionContextPreviewResult | null | undefined>(
+    undefined,
+  );
+
+  // Lazily load session context preview when the popover opens for a session tag.
+  useEffect(() => {
+    const sid = tag.sessionMeta?.sessionId;
+    if (!isSession || !sid) return;
+    let cancelled = false;
+    setSessionPreview(undefined);
+    api.session
+      .contextPreview({
+        sessionId: sid,
+        untilMessageId: tag.sessionMeta?.untilMessageId,
+      })
+      .then((res) => {
+        if (!cancelled) setSessionPreview(res);
+      })
+      .catch(() => {
+        if (!cancelled) setSessionPreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSession, tag.sessionMeta?.sessionId, tag.sessionMeta?.untilMessageId]);
 
   // Lazily load the image bytes as a data URL when the popover opens for an
   // image tag. Reuses the same IPC the IDE's image preview uses
@@ -96,7 +125,7 @@ export function TagPopover({
     recompute();
     window.addEventListener("resize", recompute);
     return () => window.removeEventListener("resize", recompute);
-  }, [anchorRect.top, dataUrl]);
+  }, [anchorRect.top, dataUrl, sessionPreview]);
 
   // Outside-click + ESC close. Mirrors ModelDropdown's pattern.
   useEffect(() => {
@@ -129,8 +158,9 @@ export function TagPopover({
   }, [copyState]);
 
   const handleCopy = async () => {
+    const textToCopy = isSession ? (sessionPreview?.previewText ?? tag.content) : tag.content;
     try {
-      await navigator.clipboard.writeText(tag.content);
+      await navigator.clipboard.writeText(textToCopy);
       setCopyState("copied");
     } catch {
       setCopyState("failed");
@@ -187,6 +217,89 @@ export function TagPopover({
             }
           />
         )}
+      </div>
+    );
+  }
+
+  if (isSession && tag.sessionMeta) {
+    const refId = tag.sessionMeta.sessionId;
+    return (
+      <div
+        ref={popoverRef}
+        style={style}
+        className="z-30 flex max-h-72 w-[min(30rem,calc(100vw-16px))] flex-col overflow-hidden rounded-md border border-edge bg-surface shadow-2xl"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge bg-surface-muted px-2.5 py-1.5">
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[11px] font-medium text-content">
+              {tag.sessionMeta.title}
+            </div>
+            <div className="text-[10px] text-content-subtle">
+              {sessionPreview
+                ? t("chat.tagPopover.sessionStats", {
+                    messages: sessionPreview.messageCount,
+                    chars: sessionPreview.charCount.toLocaleString(),
+                  }) + (sessionPreview.truncated ? ` · ${t("chat.tagPopover.sessionTruncated")}` : "")
+                : sessionPreview === undefined
+                  ? t("chat.tagPopover.loadingSession")
+                  : t("chat.tagPopover.sessionUnavailable")}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                void useSessionStore.getState().openTab(refId);
+              }}
+              className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-accent transition-colors hover:bg-accent/10"
+              title={t("chat.tagPopover.openSession")}
+            >
+              <IconExternalLink size={11} /> {t("chat.tagPopover.openSession")}
+            </button>
+            <button
+              type="button"
+              onClick={handleCopy}
+              disabled={!sessionPreview?.previewText}
+              className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-content-muted transition-colors hover:bg-surface-hover hover:text-content disabled:opacity-40"
+              title={t("chat.tagPopover.copyFull")}
+            >
+              {copyState === "copied" ? (
+                <>
+                  <IconCheck size={11} /> {t("common.copied")}
+                </>
+              ) : (
+                <>
+                  <IconCopy size={11} /> {t("common.copy")}
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-4 w-4 items-center justify-center rounded text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+              title={t("common.close")}
+              aria-label={t("chat.tagPopover.closePreview")}
+            >
+              <IconX size={11} />
+            </button>
+          </div>
+        </div>
+        <div className="max-h-56 overflow-auto px-3 py-2">
+          {sessionPreview === undefined ? (
+            <div className="flex items-center gap-1.5 py-4 text-[11px] text-content-subtle">
+              <IconLoader2 size={12} className="animate-spin" /> {t("chat.tagPopover.loadingSession")}
+            </div>
+          ) : !sessionPreview || !sessionPreview.previewText ? (
+            <div className="py-4 text-[11px] text-content-subtle">
+              {t("chat.tagPopover.sessionUnavailable")}
+            </div>
+          ) : (
+            <pre className="whitespace-pre-wrap break-words font-mono [font-size:var(--chat-fs-xs)] leading-relaxed text-content">
+              {sessionPreview.previewText}
+            </pre>
+          )}
+        </div>
       </div>
     );
   }

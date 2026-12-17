@@ -147,6 +147,7 @@ export const zh = {
   "chatStream.attachment.openInIde": "在编辑器中打开",
   "chatStream.attachment.typeCode": "文件",
   "chatStream.attachment.typePaste": "剪贴板片段",
+  "chatStream.attachment.typeSession": "引用会话",
   "chatStream.attachment.typeImage": "图片",
 
   // ── Markdown ──
@@ -170,6 +171,7 @@ export const zh = {
   "chatStream.diff.vsCurrentDisk": "本轮修改前 vs 当前文件（{n} 次编辑）",
   "chatStream.diff.loadingFile": "正在读取文件差异…",
   "chatStream.diff.changesOnly": "仅看改动",
+  "chatStream.diff.hiddenLines": "展开 {n} 行未改动代码",
   "chatStream.diff.newFileContent": "新文件内容",
 
   // ── TurnFilesCard ──
@@ -485,11 +487,21 @@ export const zh = {
   "chatStream.fork.dialogDesc": "基于此节点前的上下文创建独立会话进行探索，不影响当前会话与大模型记忆。",
   "chatStream.fork.titleLabel": "新会话名称",
   "chatStream.fork.titlePlaceholder": "输入新会话名称…",
+  "chatStream.fork.providerLabel": "目标供应商",
+  "chatStream.fork.providerSameBadge": "同供应商 · 继承原上下文",
+  "chatStream.fork.providerCrossBadge": "跨供应商 · 结转历史上下文",
+  "chatStream.fork.crossProviderHint": "将复制对话记录并在新会话首轮以文本上下文结转给 {provider}；不继承原供应商底层缓存、思维链与后台进程。",
+  "chatStream.fork.workspaceLabel": "代码工作区",
+  "chatStream.fork.workspaceInheritLabel": "留在当前工作树 (推荐)",
+  "chatStream.fork.workspaceInheritHint": "继续在原会话所在的 Git Worktree 目录中工作，无缝衔接当前代码改动",
+  "chatStream.fork.workspaceMainLabel": "切回项目主目录",
+  "chatStream.fork.workspaceMainHint": "在项目根目录中运行新会话，不继承原工作树",
   "chatStream.fork.useWorktreeLabel": "启用代码工作区隔离 (Git Worktree)",
   "chatStream.fork.useWorktreeHint": "在独立工作树中运行，避免大模型修改主目录代码",
   "chatStream.fork.confirm": "分叉新会话",
   "chatStream.fork.failed": "分叉会话失败",
   "chatStream.fork.successToast": "已成功分叉为新会话",
+  "chatStream.fork.crossProviderSuccessToast": "已成功分叉并切换至 {provider}",
   "chatStream.backToTurnTop": "回到开头",
   "chatStream.backToTurnTopTooltip": "回到本轮回答的开头",
 

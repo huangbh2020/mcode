@@ -593,7 +593,11 @@ export function WysiwygMarkdownEditor({
       }),
       CodeBlockMermaid,
       Table.configure({
-        resizable: true,
+        // GFM Markdown tables have no column-width syntax, so columnResizing
+        // cannot persist dragged widths; disabling it also prevents the hover
+        // resize-handle decoration from triggering tableWrapper scrollbars /
+        // layout jumps and spurious dirty state.
+        resizable: false,
         renderWrapper: true,
       }),
       TableRow,
