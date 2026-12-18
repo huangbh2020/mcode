@@ -48,6 +48,7 @@ import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { Button, Input, Dialog, ConfirmDialog, Switch } from "@renderer/components/ui/index.js";
 import { PanelHeader } from "./PanelHeader.js";
+import { PluginAppsPane } from "./PluginAppsPanel.js";
 import type { PluginState, PluginMarketplaceState } from "@contracts/ipc";
 import {
   IconPuzzle,
@@ -106,7 +107,7 @@ interface PanelOps {
   reload: () => Promise<PluginCollections | null>;
 }
 
-type TabId = "installed" | "market";
+type TabId = "installed" | "market" | "apps";
 
 /* ─────────────────── plugin monogram ─────────────────── */
 
@@ -308,6 +309,7 @@ export function PluginsPanel() {
         loaded={loaded}
         ops={ops}
       />
+      <PluginAppsPane className={tab === "apps" ? "flex" : "hidden"} />
 
       {/* ── Dialogs ── */}
       <PluginReviewDialog
@@ -378,9 +380,11 @@ function PanelTabs({
   marketCount: number;
 }) {
   const { t } = useI18n();
+  const pluginAppsCount = useSessionStore((s) => s.pluginApps.length);
   const items: Array<{ id: TabId; label: string; count: number }> = [
     { id: "installed", label: t("settings.plugins.installedSection"), count: installedCount },
     { id: "market", label: t("settings.plugins.marketplaceSection"), count: marketCount },
+    { id: "apps", label: t("settings.pluginApps.tabLabel"), count: pluginAppsCount },
   ];
 
   return (

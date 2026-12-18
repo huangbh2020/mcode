@@ -58,7 +58,23 @@ import { normWorktreeKey } from "@renderer/lib/worktree.js";
 import { translate } from "@renderer/lib/i18n/core.js";
 import { DEFAULT_GESTURE_SETTINGS } from "@renderer/lib/gestures.js";
 import { DEFAULT_QUICK_REPLIES_CONFIG, parseQuickRepliesConfig } from "@renderer/lib/quickReplies.js";
-import { DEFAULT_EDITOR_THEME_CHOICE, parseEditorThemeChoice, type EditorThemeChoice, type EditorThemeId } from "@renderer/lib/editorThemes.js";
+import {
+  DEFAULT_EDITOR_THEME_CHOICE,
+  parseEditorThemeChoice,
+  setPluginEditorThemes,
+  setPluginSyntaxes,
+  type EditorThemeChoice,
+  type EditorThemeId,
+} from "@renderer/lib/editorThemes.js";
+import {
+  DEFAULT_TERMINAL_THEME_ID,
+  setPluginTerminalThemes,
+} from "@renderer/lib/terminalThemes.js";
+
+/** Retained raw `ui.editorTheme` setting so plugin editor themes restore cleanly
+ *  once `reloadPluginApps` finishes after first-paint hydration. */
+let lastRawEditorThemeSetting: string | null = null;
+let pluginAppsEventSubscribed = false;
 import { sanitizeFontFamily } from "@renderer/lib/theme.js";
 import {
   TABS_FILE_PREVIEW_PLACEMENT_SETTING_KEY,
@@ -118,6 +134,11 @@ import {
   UI_GESTURES_SETTING_KEY,
   UI_CHAT_DENSITY_SETTING_KEY,
   UI_EDITOR_THEME_SETTING_KEY,
+  UI_TERMINAL_THEME_SETTING_KEY,
+  makePluginPanelTabKey,
+  parsePluginPanelTabKey,
+  type PluginAppInfo,
+  type PluginAppLogEntry,
   AUTO_ARCHIVE_SETTING_KEY,
   AUTOMATION_CONFIRMED_PROPOSALS_SETTING_KEY,
   DEFAULT_AUTO_ARCHIVE_CONFIG,
@@ -499,10 +520,12 @@ export function isCenterEditorFocused(
     | "ideActiveFileByProject"
     | "activeSessionId"
     | "planTabActiveBySession"
+    | "activePluginPanelTab"
   >,
 ): boolean {
   if (s.widePanelOpen || s.tabsFilePreviewPlacement === "center-split") return false;
   if (s.centerTabFocus !== "editor") return false;
+  if (s.activePluginPanelTab) return true;
   const activeFile = s.activeProjectId
     ? s.ideActiveFileByProject[s.activeProjectId] ?? null
     : null;
@@ -1394,6 +1417,23 @@ export interface SessionState {
    *  themes themselves are registered by lib/monacoSetup.ts from
    *  lib/editorThemes.ts. Consumed by FileEditor's useMonacoTheme(). */
   editorTheme: EditorThemeChoice;
+  /** Terminal color-scheme choice ("default" or plugin terminal theme id). */
+  terminalTheme: string;
+  /** Plugin Platform v2 installed + dev app extensions. */
+  pluginApps: PluginAppInfo[];
+  pluginAppDevFolders: string[];
+  /** Monotonic counter bumped whenever plugin data contributions refresh. */
+  pluginAppsRevision: number;
+  /** Per-plugin reload nonce bumped on dev hot-reload (`reloadFrame`). */
+  pluginFrameReloadNonceByKey: Record<string, number>;
+  /** Throttled console/worker logs per pluginKey (capped at 100 entries/key). */
+  pluginAppLogsByKey: Record<string, PluginAppLogEntry[]>;
+  /** Global synthetic tab keys (`plugin-panel:<key>:<panelId>`) currently opened in main editor area. */
+  openPluginPanelTabs: string[];
+  /** Active synthetic plugin panel tab in the main editor strip (null = file/plan/chat active). */
+  activePluginPanelTab: string | null;
+  /** Currently selected plugin panel in the right sidebar (`plugin-panel:<key>:<panelId>`). */
+  activeRightPluginPanelKey: string | null;
   /** User's keyboard-shortcut overrides: commandId → Accelerator. Only the
    *  entries the user has rebound live here; every other command falls back
    *  to its compiled-in `defaultAccelerator` (see lib/shortcuts.ts). Persisted
@@ -2744,6 +2784,13 @@ export interface SessionState {
    *  The whole per-mode choice persists to the `settings` table as one JSON
    *  blob; mounted editors re-render live via useMonacoTheme(). */
   setEditorTheme: (mode: "dark" | "light", id: EditorThemeId) => Promise<void>;
+  setTerminalTheme: (id: string) => Promise<void>;
+  reloadPluginApps: () => Promise<void>;
+  clearPluginAppLogs: (pluginKey: string) => void;
+  openPluginPanelTab: (pluginKey: string, panelId: string) => void;
+  closePluginPanelTab: (tabKey: string) => void;
+  setActivePluginPanelTab: (tabKey: string | null) => void;
+  selectRightPluginPanel: (tabKey: string) => void;
   /** Bind (or rebind) a keyboard shortcut for `commandId`. Pass `null` to
    *  clear the override and fall back to the compiled-in default. Persists
    *  the whole override map to the `settings` table as one JSON blob. */
@@ -7607,6 +7654,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   userMessageColor: null,
   accentColor: null,
   editorTheme: DEFAULT_EDITOR_THEME_CHOICE,
+  terminalTheme: DEFAULT_TERMINAL_THEME_ID,
+  pluginApps: [],
+  pluginAppDevFolders: [],
+  pluginAppsRevision: 0,
+  pluginFrameReloadNonceByKey: {},
+  pluginAppLogsByKey: {},
+  openPluginPanelTabs: [],
+  activePluginPanelTab: null,
+  activeRightPluginPanelKey: null,
   shortcutOverrides: {},
   shortcutRecording: false,
   gestureSettings: DEFAULT_GESTURE_SETTINGS,
@@ -8468,6 +8524,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           UI_USER_MSG_COLOR_SETTING_KEY,
           UI_ACCENT_COLOR_SETTING_KEY,
           UI_EDITOR_THEME_SETTING_KEY,
+          UI_TERMINAL_THEME_SETTING_KEY,
           UI_SHORTCUTS_SETTING_KEY,
           UI_PANE_WIDTHS_SETTING_KEY,
           UI_RIGHT_PANEL_TAB_SETTING_KEY,
@@ -8526,7 +8583,47 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // Editor color scheme (per-mode Monaco theme ids; unknown ids inside a
       // corrupt row fall back to the defaults field-by-field).
       if (ds[UI_EDITOR_THEME_SETTING_KEY] != null) {
+        lastRawEditorThemeSetting = ds[UI_EDITOR_THEME_SETTING_KEY];
         set({ editorTheme: parseEditorThemeChoice(ds[UI_EDITOR_THEME_SETTING_KEY]) });
+      }
+      if (ds[UI_TERMINAL_THEME_SETTING_KEY]) {
+        set({ terminalTheme: ds[UI_TERMINAL_THEME_SETTING_KEY] });
+      }
+      if (isElectron && !pluginAppsEventSubscribed) {
+        pluginAppsEventSubscribed = true;
+        api.on.pluginAppsEvent((msg) => {
+          const ev = msg.event;
+          if (ev.kind === "changed") {
+            void get().reloadPluginApps();
+          } else if (ev.kind === "reloadFrame") {
+            set((s) => ({
+              pluginFrameReloadNonceByKey: {
+                ...s.pluginFrameReloadNonceByKey,
+                [ev.pluginKey]: (s.pluginFrameReloadNonceByKey[ev.pluginKey] ?? 0) + 1,
+              },
+            }));
+          } else if (ev.kind === "log") {
+            set((s) => {
+              const prev = s.pluginAppLogsByKey[ev.entry.pluginKey] ?? [];
+              const next = [...prev, ev.entry].slice(-100);
+              return {
+                pluginAppLogsByKey: {
+                  ...s.pluginAppLogsByKey,
+                  [ev.entry.pluginKey]: next,
+                },
+              };
+            });
+          } else if (ev.kind === "workerStatus") {
+            set((s) => ({
+              pluginApps: s.pluginApps.map((p) =>
+                p.key === ev.pluginKey ? { ...p, workerStatus: ev.status } : p,
+              ),
+            }));
+          }
+        });
+      }
+      if (isElectron) {
+        void get().reloadPluginApps();
       }
       // Voice-input prefs. Validate against the schemas so a corrupt row can't
       // crash the store; keep defaults otherwise.
@@ -14466,15 +14563,184 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // editors re-theme live; the DB write is fire-and-forget like the other
     // appearance setters.
     const next = { ...get().editorTheme, [mode]: id };
+    const serialized = JSON.stringify(next);
+    lastRawEditorThemeSetting = serialized;
     set({ editorTheme: next });
     try {
       await api.setting.set({
         key: UI_EDITOR_THEME_SETTING_KEY,
-        value: JSON.stringify(next),
+        value: serialized,
       });
     } catch (err) {
       console.error("setting.set(editorTheme) failed:", err);
     }
+  },
+
+  setTerminalTheme: async (id) => {
+    set({ terminalTheme: id });
+    try {
+      await api.setting.set({
+        key: UI_TERMINAL_THEME_SETTING_KEY,
+        value: id,
+      });
+    } catch (err) {
+      console.error("setting.set(terminalTheme) failed:", err);
+    }
+  },
+
+  reloadPluginApps: async () => {
+    if (!isElectron) return;
+    try {
+      const [{ plugins, devFolders }, contribs] = await Promise.all([
+        api.pluginApps.list(),
+        api.pluginApps.getDataContributions(),
+      ]);
+      setPluginEditorThemes(contribs.editorThemes);
+      setPluginTerminalThemes(contribs.terminalThemes);
+      setPluginSyntaxes(contribs.syntaxes);
+
+      const enabledPanelTabKeys = new Set<string>();
+      const allEnabledPanelKeys: string[] = [];
+      for (const p of plugins) {
+        if (!p.enabled) continue;
+        for (const panel of p.panels) {
+          const tk = makePluginPanelTabKey(p.key, panel.id);
+          allEnabledPanelKeys.push(tk);
+          if (panel.allowMainTab) {
+            enabledPanelTabKeys.add(tk);
+          }
+        }
+      }
+
+      set((s) => {
+        const nextOpenTabs = s.openPluginPanelTabs.filter((k) => enabledPanelTabKeys.has(k));
+        const nextActiveTab =
+          s.activePluginPanelTab && enabledPanelTabKeys.has(s.activePluginPanelTab)
+            ? s.activePluginPanelTab
+            : null;
+        const nextRightPanelKey =
+          s.activeRightPluginPanelKey && allEnabledPanelKeys.includes(s.activeRightPluginPanelKey)
+            ? s.activeRightPluginPanelKey
+            : (allEnabledPanelKeys[0] ?? null);
+        // If the right sidebar was showing "plugins" and no enabled plugin panels
+        // remain, fall back cleanly to "files" instead of showing an empty shell.
+        const nextRightTab =
+          s.rightPanelTab === "plugins" && allEnabledPanelKeys.length === 0
+            ? "files"
+            : s.rightPanelTab;
+        // Re-parse persisted editorTheme now that dynamic plugin themes are registered
+        const nextEditorTheme =
+          lastRawEditorThemeSetting != null
+            ? parseEditorThemeChoice(lastRawEditorThemeSetting)
+            : s.editorTheme;
+        return {
+          pluginApps: plugins,
+          pluginAppDevFolders: devFolders,
+          pluginAppsRevision: s.pluginAppsRevision + 1,
+          openPluginPanelTabs: nextOpenTabs,
+          activePluginPanelTab: nextActiveTab,
+          activeRightPluginPanelKey: nextRightPanelKey,
+          rightPanelTab: nextRightTab,
+          editorTheme: nextEditorTheme,
+        };
+      });
+    } catch (err) {
+      console.error("reloadPluginApps failed:", err);
+    }
+  },
+
+  clearPluginAppLogs: (pluginKey) => {
+    set((s) => {
+      const next = { ...s.pluginAppLogsByKey };
+      delete next[pluginKey];
+      return { pluginAppLogsByKey: next };
+    });
+  },
+
+  openPluginPanelTab: (pluginKey, panelId) => {
+    const tabKey = makePluginPanelTabKey(pluginKey, panelId);
+    set((s) => {
+      const open = s.openPluginPanelTabs.includes(tabKey)
+        ? s.openPluginPanelTabs
+        : [...s.openPluginPanelTabs, tabKey];
+      const activeSess = s.activeSessionId;
+      const nextPlanActive = activeSess
+        ? { ...s.planTabActiveBySession, [activeSess]: false }
+        : s.planTabActiveBySession;
+      return {
+        openPluginPanelTabs: open,
+        activePluginPanelTab: tabKey,
+        planTabActiveBySession: nextPlanActive,
+        widePanelOpen: false,
+        ...(s.tabsFilePreviewPlacement !== "center-split"
+          ? { centerTabFocus: "editor" as const }
+          : {}),
+      };
+    });
+  },
+
+  closePluginPanelTab: (tabKey) => {
+    set((s) => {
+      const nextOpen = s.openPluginPanelTabs.filter((k) => k !== tabKey);
+      const wasActive = s.activePluginPanelTab === tabKey;
+      const nextActive = wasActive ? (nextOpen[nextOpen.length - 1] ?? null) : s.activePluginPanelTab;
+      const pid = s.activeProjectId;
+      const hasFile = pid ? Boolean(s.ideActiveFileByProject[pid]) : false;
+      const hasPlan = s.activeSessionId ? Boolean(s.planTabActiveBySession[s.activeSessionId]) : false;
+      return {
+        openPluginPanelTabs: nextOpen,
+        activePluginPanelTab: nextActive,
+        ...(wasActive && !nextActive && !hasFile && !hasPlan
+          ? { centerTabFocus: "chat" as const }
+          : {}),
+      };
+    });
+  },
+
+  setActivePluginPanelTab: (tabKey) => {
+    set((s) => {
+      if (tabKey === null) {
+        return { activePluginPanelTab: null };
+      }
+      const parsed = parsePluginPanelTabKey(tabKey);
+      if (!parsed) return {};
+      const open = s.openPluginPanelTabs.includes(tabKey)
+        ? s.openPluginPanelTabs
+        : [...s.openPluginPanelTabs, tabKey];
+      const activeSess = s.activeSessionId;
+      const nextPlanActive = activeSess
+        ? { ...s.planTabActiveBySession, [activeSess]: false }
+        : s.planTabActiveBySession;
+      return {
+        openPluginPanelTabs: open,
+        activePluginPanelTab: tabKey,
+        planTabActiveBySession: nextPlanActive,
+        widePanelOpen: false,
+        ...(s.tabsFilePreviewPlacement !== "center-split"
+          ? { centerTabFocus: "editor" as const }
+          : {}),
+      };
+    });
+  },
+
+  selectRightPluginPanel: (tabKey) => {
+    set((s) => {
+      const sid = s.activeSessionId;
+      const curSessTabs = sid ? s.sessionRightTabsBySession[sid] : undefined;
+      const nextSessMap =
+        sid && curSessTabs && curSessTabs.active !== null
+          ? {
+              ...s.sessionRightTabsBySession,
+              [sid]: { ...curSessTabs, active: null },
+            }
+          : s.sessionRightTabsBySession;
+      return {
+        rightOpen: true,
+        rightPanelTab: "plugins",
+        activeRightPluginPanelKey: tabKey,
+        sessionRightTabsBySession: nextSessMap,
+      };
+    });
   },
 
   /** Bind (or rebind) a keyboard shortcut. Optimistic: the in-memory override
@@ -16110,6 +16376,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setPlanTabActive: (sessionId, active) => {
     set((s) => ({
       planTabActiveBySession: { ...s.planTabActiveBySession, [sessionId]: active },
+      ...(active ? { activePluginPanelTab: null } : {}),
       // Activating the plan tab (tab click / restore) focuses the center
       // editor overlay unless we're in side-by-side center-split mode.
       ...(active && s.displayMode === "tabs" && s.tabsFilePreviewPlacement !== "center-split"
@@ -17953,6 +18220,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
     set((s) => ({
       ideActiveFileByProject: { ...s.ideActiveFileByProject, [pid]: filePath },
+      activePluginPanelTab: null,
       // Clicking a file tab (unified bar) focuses the editor view in center placement mode.
       ...(s.displayMode === "tabs" && s.tabsFilePreviewPlacement === "center"
         ? { centerTabFocus: "editor" as const }

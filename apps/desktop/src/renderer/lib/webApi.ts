@@ -1134,6 +1134,8 @@ const on: Api["on"] = {
   desktopEvent: () => () => {},
   // Antigravity in-app OAuth login is desktop-only.
   antigravityLoginEvent: () => () => {},
+  // Plugin Apps v2 is desktop-only.
+  pluginAppsEvent: () => () => {},
 };
 
 /* ────────────────────────── assembly ────────────────────────── */

@@ -1,0 +1,172 @@
+/**
+ * Plugin Platform v2 — Right-sidebar active plugin panel host (§5.6).
+ *
+ * Each enabled plugin panel now has its own plugin-defined icon button directly
+ * in `RightPanel`'s top rail (`activeRightPluginPanelKey` in `sessionStore`),
+ * so this host renders the selected panel directly with a compact action bar
+ * (panel icon + title + reload + `allowMainTab` toggle) and enforces
+ * single-instance mutual exclusion with main-editor tabs.
+ */
+import { useMemo, useState } from "react";
+import { useI18n } from "@renderer/lib/i18n/index.js";
+import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { Button } from "@renderer/components/ui/index.js";
+import {
+  IconExternalLink,
+  IconLayoutSidebarRight,
+  IconPuzzle,
+  IconRefresh,
+} from "@renderer/lib/icons.js";
+import {
+  makePluginPanelTabKey,
+  type LocalizedText,
+  type PluginAppPanel,
+  type ResolvedPluginIcon,
+} from "@contracts/ipc";
+import { PluginIcon } from "./PluginIcon.js";
+import { PluginPanelWebview } from "./PluginPanelWebview.js";
+
+interface FlatPluginPanel {
+  pluginKey: string;
+  pluginName: LocalizedText;
+  panel: PluginAppPanel;
+  icon?: ResolvedPluginIcon;
+  tabKey: string;
+}
+
+function resolveLocalized(text: LocalizedText, locale: "zh" | "en"): string {
+  return typeof text === "string" ? text : locale === "en" ? text.en : text.zh;
+}
+
+export function PluginPanelHost() {
+  const { t, locale } = useI18n();
+  const pluginApps = useSessionStore((s) => s.pluginApps);
+  const activeRightPluginPanelKey = useSessionStore((s) => s.activeRightPluginPanelKey);
+  const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
+  const openPluginPanelTab = useSessionStore((s) => s.openPluginPanelTab);
+  const closePluginPanelTab = useSessionStore((s) => s.closePluginPanelTab);
+  const setActivePluginPanelTab = useSessionStore((s) => s.setActivePluginPanelTab);
+
+  const panels = useMemo<FlatPluginPanel[]>(() => {
+    const out: FlatPluginPanel[] = [];
+    for (const app of pluginApps) {
+      if (!app.enabled) continue;
+      for (const panel of app.panels) {
+        out.push({
+          pluginKey: app.key,
+          pluginName: app.displayName,
+          panel,
+          icon: app.resolvedPanelIcons?.[panel.id] ?? app.resolvedIcon,
+          tabKey: makePluginPanelTabKey(app.key, panel.id),
+        });
+      }
+    }
+    return out;
+  }, [pluginApps]);
+
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const active =
+    panels.find((p) => p.tabKey === activeRightPluginPanelKey) ?? panels[0] ?? null;
+
+  if (!active) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+        <IconPuzzle size={28} className="text-content-subtle/50" />
+        <p className="max-w-xs text-xs text-content-subtle">
+          {t("layout.pluginPanel.empty")}
+        </p>
+      </div>
+    );
+  }
+
+  const isInMainTab = openPluginPanelTabs.includes(active.tabKey);
+  const panelTitle = resolveLocalized(active.panel.title, locale);
+
+  return (
+    <div className="flex h-full w-full flex-col overflow-hidden bg-surface">
+      {/* Compact header for the selected plugin panel */}
+      <div className="flex shrink-0 items-center gap-2 border-b border-edge bg-surface-muted/30 px-2.5 py-1.5">
+        <PluginIcon icon={active.icon} size={14} className="text-accent" />
+        <span
+          className="min-w-0 flex-1 truncate text-xs font-medium text-content"
+          title={`${resolveLocalized(active.pluginName, locale)} — ${panelTitle}`}
+        >
+          {panelTitle}
+        </span>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {!isInMainTab && (
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="flex h-6 w-6 items-center justify-center rounded text-content-subtle hover:bg-surface-hover hover:text-content"
+              title={t("layout.pluginPanel.reload")}
+            >
+              <IconRefresh size={13} />
+            </button>
+          )}
+          {active.panel.allowMainTab && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isInMainTab) {
+                  closePluginPanelTab(active.tabKey);
+                } else {
+                  openPluginPanelTab(active.pluginKey, active.panel.id);
+                }
+              }}
+              className="flex h-6 w-6 items-center justify-center rounded text-content-subtle hover:bg-surface-hover hover:text-content"
+              title={
+                isInMainTab
+                  ? t("layout.pluginPanel.dockToSidebar")
+                  : t("layout.pluginPanel.openInMainTab")
+              }
+            >
+              {isInMainTab ? <IconLayoutSidebarRight size={13} /> : <IconExternalLink size={13} />}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Body: single-instance webview OR placeholder when open in mainTab */}
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {isInMainTab ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+            <IconExternalLink size={24} className="text-accent/70" />
+            <p className="text-xs text-content-muted">
+              {t("layout.pluginPanel.openedInMainTabHint")}
+            </p>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => setActivePluginPanelTab(active.tabKey)}
+              >
+                {t("layout.pluginPanel.focusMainTab")}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => closePluginPanelTab(active.tabKey)}
+              >
+                {t("layout.pluginPanel.dockToSidebar")}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <PluginPanelWebview
+            key={active.tabKey}
+            pluginKey={active.pluginKey}
+            entry={active.panel.entry}
+            surface="panel"
+            targetId={active.panel.id}
+            placement="sidebar"
+            manualReloadNonce={reloadNonce}
+            className="h-full w-full"
+          />
+        )}
+      </div>
+    </div>
+  );
+}

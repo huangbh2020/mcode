@@ -15,6 +15,7 @@ import { createBusyDetector, screenIndicatesActivity, type BusyDetector } from "
 import { TerminalPathPick, type TerminalPathPickState } from "./TerminalPathPick.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { resolveTerminalTheme } from "@renderer/lib/terminalThemes.js";
 import type { TerminalResolvePathResult } from "@contracts/ipc";
 import type { ITheme } from "@xterm/xterm";
 
@@ -475,7 +476,11 @@ export function TerminalView({
       lineHeight: 1.2,
       scrollback: 5000,
       rescaleOverlappingGlyphs: true,
-      theme: buildTheme(document.documentElement.classList.contains("dark")),
+      theme: resolveTerminalTheme(
+        useSessionStore.getState().terminalTheme,
+        document.documentElement.classList.contains("dark"),
+        buildTheme,
+      ),
       allowProposedApi: false,
       // TerminalManager spawns Windows PTYs via node-pty's bundled conpty.dll
       // (1.23+, equivalent to Win11 >= 21376). Without `windowsPty`, xterm
@@ -996,10 +1001,14 @@ export function TerminalView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionKey, projectPath, spawnGen]);
 
-  // Theme updates.
+  // Theme updates (app light/dark + plugin terminal theme selection).
+  const terminalThemeId = useSessionStore((s) => s.terminalTheme);
+  const pluginAppsRevision = useSessionStore((s) => s.pluginAppsRevision);
   useEffect(() => {
-    termRef.current?.options && (termRef.current.options.theme = buildTheme(dark));
-  }, [dark]);
+    if (termRef.current?.options) {
+      termRef.current.options.theme = resolveTerminalTheme(terminalThemeId, dark, buildTheme);
+    }
+  }, [dark, terminalThemeId, pluginAppsRevision]);
 
   // ResizeObserver + active visibility → atomic fit + pty.resize.
   //

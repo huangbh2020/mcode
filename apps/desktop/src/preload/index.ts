@@ -931,6 +931,62 @@ const api = {
       )) as RpcMap["plugins.marketplaceRefresh"],
   },
 
+  /** Plugin Apps v2 (docs/plugin-platform-v2-plan.md): themes/syntaxes/panels/customEditors/trusted-worker. */
+  pluginApps: {
+    list: (() => ipcRenderer.invoke(IPC.PLUGIN_APPS_LIST)) as RpcMap["pluginApps.list"],
+    getDataContributions: (() =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_GET_DATA_CONTRIBUTIONS)) as RpcMap["pluginApps.getDataContributions"],
+    installLocal: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_INSTALL_LOCAL, input)) as RpcMap["pluginApps.installLocal"],
+    installGit: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_INSTALL_GIT, input)) as RpcMap["pluginApps.installGit"],
+    installMarketplace: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_INSTALL_MARKETPLACE, input)) as RpcMap["pluginApps.installMarketplace"],
+    approve: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_APPROVE, input)) as RpcMap["pluginApps.approve"],
+    setEnabled: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_SET_ENABLED, input)) as RpcMap["pluginApps.setEnabled"],
+    remove: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_REMOVE, input)) as RpcMap["pluginApps.remove"],
+    devAdd: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_DEV_ADD, input)) as RpcMap["pluginApps.devAdd"],
+    devRemove: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_DEV_REMOVE, input)) as RpcMap["pluginApps.devRemove"],
+    discoverInProject: ((input) =>
+      ipcRenderer.invoke(
+        IPC.PLUGIN_APPS_DISCOVER_IN_PROJECT,
+        input,
+      )) as RpcMap["pluginApps.discoverInProject"],
+    catalogList: ((input) =>
+      ipcRenderer.invoke(
+        IPC.PLUGIN_APPS_CATALOG_LIST,
+        input ?? {},
+      )) as RpcMap["pluginApps.catalogList"],
+    catalogInstall: ((input) =>
+      ipcRenderer.invoke(
+        IPC.PLUGIN_APPS_CATALOG_INSTALL,
+        input,
+      )) as RpcMap["pluginApps.catalogInstall"],
+    getSettings: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_GET_SETTINGS, input)) as RpcMap["pluginApps.getSettings"],
+    setSettings: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_SET_SETTINGS, input)) as RpcMap["pluginApps.setSettings"],
+    registerFrame: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_REGISTER_FRAME, input)) as RpcMap["pluginApps.registerFrame"],
+    editorOpen: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_EDITOR_OPEN, input)) as RpcMap["pluginApps.editorOpen"],
+    editorClose: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_EDITOR_CLOSE, input)) as RpcMap["pluginApps.editorClose"],
+    editorFlush: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_EDITOR_FLUSH, input)) as RpcMap["pluginApps.editorFlush"],
+    editorSave: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_EDITOR_SAVE, input)) as RpcMap["pluginApps.editorSave"],
+    editorReload: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_EDITOR_RELOAD, input)) as RpcMap["pluginApps.editorReload"],
+    workerAction: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_WORKER_ACTION, input)) as RpcMap["pluginApps.workerAction"],
+  },
+
   // ── Push events (main → renderer) ──
   on: {
     /** Runtimes push events: download/extract progress and done/error per
@@ -942,6 +998,15 @@ const api = {
       ipcRenderer.on(IPC.RUNTIMES_EVENT, listener);
       return () => {
         ipcRenderer.off(IPC.RUNTIMES_EVENT, listener);
+      };
+    },
+    pluginAppsEvent(handler: (msg: Extract<MainToRendererMessage, { channel: "pluginApps:event" }>) => void): () => void {
+      const listener = (_e: unknown, msg: MainToRendererMessage) => {
+        if (msg.channel === IPC.PLUGIN_APPS_EVENT) handler(msg);
+      };
+      ipcRenderer.on(IPC.PLUGIN_APPS_EVENT, listener);
+      return () => {
+        ipcRenderer.off(IPC.PLUGIN_APPS_EVENT, listener);
       };
     },
     /** Subscribe to claude:event push channel. Returns an unsubscribe fn. */

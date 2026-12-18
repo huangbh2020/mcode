@@ -428,4 +428,18 @@ export const en = {
   "layout.quitConfirmButton": "Quit",
   "layout.quitConfirmRemember": "Remember; don't ask again",
   "layout.quitConfirmMore": "…and {n} more",
+
+  /* ── plugin panels (Plugin Platform v2) ── */
+  "layout.tabPlugins": "Extensions",
+  "layout.pluginPanel.empty": "No enabled extension panels yet. Install one or mount a dev folder in Settings → Plugins → App Extensions.",
+  "layout.pluginPanel.openInMainTab": "Open in main editor tab",
+  "layout.pluginPanel.dockToSidebar": "Dock back to sidebar",
+  "layout.pluginPanel.focusMainTab": "Focus main editor tab",
+  "layout.pluginPanel.openedInMainTabHint": "This panel is currently open in a main editor tab",
+  "layout.pluginPanel.reload": "Reload panel",
+  "layout.pluginPanel.openSettings": "Manage app extensions",
+  "layout.pluginEditor.save": "Save",
+  "layout.pluginEditor.reload": "Reload",
+  "layout.pluginEditor.flushTimeout": "Extension editor did not acknowledge flush within 1s; saved latest committed content",
+  "layout.pluginEditor.loadFailed": "Failed to load custom editor",
 } as const;

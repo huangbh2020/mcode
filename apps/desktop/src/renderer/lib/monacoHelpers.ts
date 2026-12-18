@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { getPluginSyntaxes } from "@renderer/lib/editorThemes.js";
 
 /** Tracks the effective Monaco theme by watching the `.dark` class on <html>
  *  and layering the user's editor color-scheme choice (Settings → 外观) on
@@ -114,7 +115,14 @@ export function languageForExt(ext: string): string {
       return "dockerfile";
     case ".vue":
       return "html";
-    default:
+    default: {
+      const lower = ext.toLowerCase();
+      for (const s of getPluginSyntaxes()) {
+        if (s.extensions.some((e) => e.toLowerCase() === lower)) {
+          return s.id;
+        }
+      }
       return "plaintext";
+    }
   }
 }

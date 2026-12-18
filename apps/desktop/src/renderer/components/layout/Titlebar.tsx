@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { cn } from "@renderer/lib/cn.js";
-import { isMac } from "@renderer/lib/platform.js";
+import { isElectron, isMac } from "@renderer/lib/platform.js";
 import {
   IconArrowBackUp,
   IconArrowLeft,
@@ -10,11 +10,13 @@ import {
   IconFolderPlus,
   IconGitFork,
   IconLayoutSidebarRightExpand,
+  IconPuzzle,
   IconSearch,
   IconTerminal2,
   SpinnerIcon,
 } from "@renderer/lib/icons.js";
 import { EditorPlacementMenu } from "@renderer/components/layout/EditorPlacementMenu.js";
+import { PluginAppsDialog } from "@renderer/components/plugins/PluginAppsDialog.js";
 import {
   useSessionStore,
   orchRunningAnchors,
@@ -221,6 +223,9 @@ export function Titlebar({
                 <EditorPlacementMenu variant="titlebar" />
               )}
 
+              {/* 应用扩展管理入口 — 点击弹框打开应用扩展列表页 */}
+              {isElectron && !isBrowserOverlay && <TitlebarPluginAppsButton />}
+
               {terminalPosition === "bottom" && !isBrowserOverlay && (
                 <button
                   onClick={() => setBottomTerminalOpen(!bottomTerminalOpen)}
@@ -269,6 +274,41 @@ export function Titlebar({
         )}
       </div>
     </div>
+  );
+}
+
+/** 顶部工具栏「应用扩展」按钮 — 点击弹框打开应用扩展列表页；有待审批扩展时显示提示圆点。 */
+function TitlebarPluginAppsButton() {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const pendingCount = useSessionStore(
+    (s) => s.pluginApps.filter((p) => p.needsReapproval && !p.error).length,
+  );
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className={cn(
+          "relative flex shrink-0 items-center justify-center rounded-md p-1.5 transition-colors",
+          open
+            ? "bg-accent/15 text-accent"
+            : "text-content-muted hover:bg-surface-hover hover:text-content",
+        )}
+        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+        title={t("settings.pluginApps.tabLabel")}
+        aria-label={t("settings.pluginApps.tabLabel")}
+      >
+        <IconPuzzle size={16} className="shrink-0" />
+        {pendingCount > 0 && (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-500"
+          />
+        )}
+      </button>
+      <PluginAppsDialog open={open} onOpenChange={setOpen} />
+    </>
   );
 }
 

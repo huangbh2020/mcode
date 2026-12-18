@@ -63,6 +63,11 @@ import {
 // Side-effect import: configures Monaco's worker environment + local instance
 // (no CDN). Must run before any <Editor> mounts. See monacoSetup.ts.
 import "@renderer/lib/monacoSetup.js";
+const PluginCustomEditorPane = lazy(() =>
+  import("@renderer/components/plugins/PluginCustomEditorPane.js").then((m) => ({
+    default: m.PluginCustomEditorPane,
+  })),
+);
 // PDF preview — lazy so the pdf.js main library only loads when a PDF opens.
 const PdfPreviewPane = lazy(() => import("./PdfPreviewPane.js"));
 import { useI18n } from "@renderer/lib/i18n/index.js";
@@ -122,9 +127,25 @@ export function FileEditor({
   const unsupported = isUnsupported(filePath);
   const html = isHtml(filePath);
   const isExternal = !isUnderKnownProject(filePath);
+  const pluginApps = useSessionStore((s) => s.pluginApps);
+  const matchedCustomEditor = (() => {
+    // Built-in viewers (.md/.pdf/image/video) always take priority over plugin customEditors (§7).
+    if (markdown || image || video || pdf) return null;
+    const ext = extname(filePath).toLowerCase();
+    if (!ext) return null;
+    for (const app of pluginApps) {
+      if (!app.enabled) continue;
+      for (const ed of app.customEditors) {
+        if (ed.extensions.some((e) => e.toLowerCase() === ext)) {
+          return { pluginKey: app.key, editor: ed };
+        }
+      }
+    }
+    return null;
+  })();
   const defaultViewMode: FileViewMode = markdown
     ? "wysiwyg"
-    : image || video || pdf || unsupported
+    : image || video || pdf || unsupported || matchedCustomEditor != null
       ? "preview"
       : "edit";
   const viewMode = useSessionStore((s) =>
@@ -279,6 +300,21 @@ export function FileEditor({
               }
             >
               <PdfPreviewPane filePath={filePath} />
+            </Suspense>
+          ) : matchedCustomEditor ? (
+            <Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center gap-1.5 text-[11px] text-content-subtle">
+                  <IconLoader2 size={12} className="animate-spin" />
+                </div>
+              }
+            >
+              <PluginCustomEditorPane
+                pluginKey={matchedCustomEditor.pluginKey}
+                editor={matchedCustomEditor.editor}
+                filePath={filePath}
+                readOnly={isExternal}
+              />
             </Suspense>
           ) : unsupported ? (
             <UnsupportedPane filePath={filePath} />

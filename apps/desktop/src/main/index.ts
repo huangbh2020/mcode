@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session } from "electron";
+import { app, BrowserWindow, protocol, session } from "electron";
 import { createMainWindow, setQuitProbe, requestQuit } from "@main/window.js";
 import { registerIpcHandlers } from "@main/ipc/index.js";
 import { shutdownDesktopService } from "@main/desktop/desktopService.js";
@@ -24,6 +24,8 @@ import { initServiceScanner, disposeServiceScanner } from "@main/lib/serviceScan
 import { initPiSessionImport } from "@main/lib/piSessionImport.js";
 import { initChromeRelayFromSettings } from "@main/browser/chromeRelay.js";
 import { registerAppResourceScheme, initAppResourceProtocol } from "@main/lib/appResourceProtocol.js";
+import { registerPluginFrameScheme, initPluginFrameProtocol } from "@main/pluginApp/frameProtocol.js";
+import { initPluginAppsRuntime, disposePluginAppsRuntime } from "@main/ipc/pluginApps.js";
 import { is } from "@main/utils.js";
 import { preloadClaudeCli } from "@main/providers/claude-sdk/claudeCliQuery.js";
 import { logStartup } from "@main/lib/startupTimer.js";
@@ -144,6 +146,7 @@ app.on("second-instance", () => {
 // pipeline honors `stream` (seekable <video>) solely for schemes privileged
 // at session-creation time. The request handler is installed in whenReady.
 registerAppResourceScheme();
+registerPluginFrameScheme(protocol);
 
 app.whenReady().then(async () => {
   logStartup("whenReady entered");
@@ -163,6 +166,8 @@ app.whenReady().then(async () => {
     // Real-Chrome relay: seed the enabled flag from the persisted setting and
     // bring the loopback WS server up when on (needs the DB for the token).
     initChromeRelayFromSettings();
+    // Plugin Platform v2: start dev-folder watchers + worker runtime hooks.
+    initPluginAppsRuntime();
   });
 
   // CSP only in production - in dev, Vite injects inline HMR scripts that a
@@ -183,6 +188,7 @@ app.whenReady().then(async () => {
   // Guarded streaming file protocol (app-resource://) for renderer media —
   // the IDE's video preview loads via this instead of base64 data URLs.
   initAppResourceProtocol();
+  initPluginFrameProtocol(protocol);
 
   // Apply the persisted theme preference. Fire-and-forget: initTheme() awaits
   // DB readiness internally, so the first frame uses the OS-default theme and
@@ -392,6 +398,7 @@ app.on("before-quit", (event) => {
   lspManager.disposeAll();
   orchestrator.disposeAll();
   disposeAutomationScheduler();
+  disposePluginAppsRuntime();
   disposeServiceScanner();
   BrowserManager.disposeAll();
   relayManager.disposeAll();

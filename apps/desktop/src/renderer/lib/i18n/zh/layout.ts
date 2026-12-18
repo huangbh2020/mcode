@@ -430,4 +430,18 @@ export const zh = {
   "layout.quitConfirmButton": "退出",
   "layout.quitConfirmRemember": "记住选择，以后直接退出",
   "layout.quitConfirmMore": "…等 {n} 个会话",
+
+  /* ── plugin panels (Plugin Platform v2) ── */
+  "layout.tabPlugins": "扩展面板",
+  "layout.pluginPanel.empty": "暂无已启用的扩展面板。可在「设置 → 插件 → 应用扩展」中安装或挂载开发文件夹。",
+  "layout.pluginPanel.openInMainTab": "在主编辑区作为 Tab 打开",
+  "layout.pluginPanel.dockToSidebar": "移回右侧边栏",
+  "layout.pluginPanel.focusMainTab": "定位到主编辑区 Tab",
+  "layout.pluginPanel.openedInMainTabHint": "该面板已在主编辑区 Tab 中打开",
+  "layout.pluginPanel.reload": "重新加载面板",
+  "layout.pluginPanel.openSettings": "管理应用扩展",
+  "layout.pluginEditor.save": "保存",
+  "layout.pluginEditor.reload": "重新加载",
+  "layout.pluginEditor.flushTimeout": "插件编辑器未在 1 秒内响应刷新，已按最近提交内容保存",
+  "layout.pluginEditor.loadFailed": "自定义编辑器加载失败",
 } as const;

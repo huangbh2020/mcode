@@ -5,6 +5,7 @@ import { is } from "@main/utils.js";
 import { getEffectiveTheme, getThemeStylePreference, getSketchPalettePreference } from "@main/lib/theme.js";
 import { log } from "@main/lib/logger.js";
 import { logStartup } from "@main/lib/startupTimer.js";
+import { attachPluginWebviewGuard } from "@main/pluginApp/frameProtocol.js";
 import { IPC } from "@contracts/ipc";
 
 let mainWindow: BrowserWindow | null = null;
@@ -199,9 +200,20 @@ export function createMainWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      webviewTag: true,
       additionalArguments: [`--js-flags=--max-old-space-size=${rendererHeapCapMb()}`],
     },
   });
+
+  // Immediately lock down <webview> attachment so only approved
+  // `mcode-plugin-frame://<key>/...` guests with matching per-plugin partition
+  // can ever attach (§5.2).
+  attachPluginWebviewGuard(
+    mainWindow,
+    session,
+    join(__dirname, "../preload/pluginFrame.mjs"),
+    (msg) => log.warn(msg),
+  );
 
   mainWindow.on("ready-to-show", () => {
     logStartup("ready-to-show");

@@ -1,0 +1,2055 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-shell="sidebar">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mcode Todos · 界面重构设计稿</title>
+  <style>
+    /* =========================================================================
+       1. Mcode Design Tokens (aligned with apps/desktop/src/renderer/styles.css)
+       ========================================================================= */
+    :root,
+    html[data-theme="light"] {
+      --bg-stage: #e9ecf2;
+      --surface: #ffffff;
+      --surface-muted: #f3f5f8;
+      --surface-well: #f6f7fa;
+      --surface-hover: #eef1f6;
+      --surface-active: rgba(2, 132, 199, 0.08);
+      --surface-elevated: #ffffff;
+
+      --edge: rgba(203, 208, 218, 0.9);
+      --edge-soft: rgba(218, 222, 230, 0.65);
+      --edge-hair: rgba(226, 230, 237, 0.72);
+
+      --content: #111318;
+      --content-muted: #464c59;
+      --content-subtle: #737b8c;
+      --content-faint: #9aa2b1;
+
+      --accent: #0284c7;
+      --accent-strong: #0369a1;
+      --accent-soft: rgba(2, 132, 199, 0.09);
+      --accent-ring: rgba(2, 132, 199, 0.22);
+
+      --p0: #e11d48;
+      --p0-soft: rgba(225, 29, 72, 0.09);
+      --p1: #d97706;
+      --p1-soft: rgba(217, 119, 6, 0.1);
+      --p2: #0284c7;
+      --p2-soft: rgba(2, 132, 199, 0.09);
+      --p3: #94a3b8;
+
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.09);
+      --success: #059669;
+      --success-soft: rgba(5, 150, 105, 0.1);
+
+      --tree-line: rgba(148, 163, 184, 0.35);
+      --shadow-frame: 0 20px 50px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.06);
+      --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-pop: 0 10px 28px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(203, 208, 218, 0.75);
+      --shadow-float: 0 2px 8px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(203, 208, 218, 0.65);
+      color-scheme: light;
+    }
+
+    html[data-theme="dark"] {
+      --bg-stage: #15171c;
+      --surface: #252932;
+      --surface-muted: #1e2128;
+      --surface-well: #20242c;
+      --surface-hover: #303542;
+      --surface-active: rgba(56, 189, 248, 0.11);
+      --surface-elevated: #2c313c;
+
+      --edge: rgba(68, 75, 92, 0.8);
+      --edge-soft: rgba(68, 75, 92, 0.48);
+      --edge-hair: rgba(68, 75, 92, 0.32);
+
+      --content: #f1f3f8;
+      --content-muted: #c6ccd8;
+      --content-subtle: #8e96a8;
+      --content-faint: #666e80;
+
+      --accent: #38bdf8;
+      --accent-strong: #60ccf9;
+      --accent-soft: rgba(56, 189, 248, 0.12);
+      --accent-ring: rgba(56, 189, 248, 0.25);
+
+      --p0: #fb7185;
+      --p0-soft: rgba(251, 113, 133, 0.12);
+      --p1: #fbbf24;
+      --p1-soft: rgba(251, 191, 36, 0.12);
+      --p2: #38bdf8;
+      --p2-soft: rgba(56, 189, 248, 0.12);
+      --p3: #64748b;
+
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.13);
+      --success: #10b981;
+      --success-soft: rgba(16, 185, 129, 0.13);
+
+      --tree-line: rgba(142, 150, 168, 0.24);
+      --shadow-frame: 0 24px 64px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06);
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.2);
+      --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(82, 90, 110, 0.55);
+      --shadow-float: 0 4px 12px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(82, 90, 110, 0.5);
+      color-scheme: dark;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--content);
+      background: var(--bg-stage);
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+
+    button, input, textarea {
+      font: inherit;
+      color: inherit;
+      background: none;
+      border: none;
+      outline: none;
+    }
+    button { cursor: pointer; }
+
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--edge); border-radius: 99px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--content-subtle); }
+
+    svg.ic { width: 15px; height: 15px; flex-shrink: 0; display: block; }
+    svg.ic-sm { width: 13px; height: 13px; flex-shrink: 0; display: block; }
+    svg.ic-xs { width: 11px; height: 11px; flex-shrink: 0; display: block; }
+
+    /* =========================================================================
+       2. Prototype Stage Toolbar (Only for reviewing the HTML design spec)
+       ========================================================================= */
+    .proto-page {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .proto-bar {
+      height: 48px;
+      flex-shrink: 0;
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--edge-soft);
+    }
+
+    .proto-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .proto-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      letter-spacing: 0.2px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .proto-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--content);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .proto-sub {
+      font-size: 12px;
+      color: var(--content-subtle);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    @media (max-width: 1080px) {
+      .proto-sub { display: none; }
+    }
+
+    .proto-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .seg {
+      display: inline-flex;
+      background: var(--surface-muted);
+      border: 1px solid var(--edge-soft);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .seg button {
+      padding: 3.5px 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--content-subtle);
+      transition: 0.14s;
+    }
+    .seg button:hover { color: var(--content); }
+    .seg button.active {
+      background: var(--surface-elevated);
+      color: var(--content);
+      box-shadow: var(--shadow-card);
+    }
+
+    .proto-stage {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: stretch;
+      justify-content: center;
+      gap: 20px;
+      padding: 18px 24px 22px;
+      overflow: auto;
+    }
+
+    /* Device Frame wrapping the redesigned Todos app */
+    .device-frame {
+      height: 100%;
+      max-height: 760px;
+      background: var(--surface);
+      border-radius: 14px;
+      box-shadow: var(--shadow-frame);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: width 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+      flex-shrink: 0;
+    }
+    html[data-shell="sidebar"] .device-frame { width: 356px; }
+    html[data-shell="medium"] .device-frame { width: 840px; }
+    html[data-shell="wide"] .device-frame { width: 1140px; max-width: calc(100vw - 360px); }
+
+    /* Design Notes Side Panel (Desktop Preview Helper) */
+    .spec-panel {
+      width: 300px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow-y: auto;
+    }
+    @media (max-width: 1100px) {
+      html[data-shell="wide"] .spec-panel { display: none; }
+    }
+    .spec-card {
+      background: var(--surface);
+      border: 1px solid var(--edge-soft);
+      border-radius: 12px;
+      padding: 13px 15px;
+      box-shadow: var(--shadow-card);
+    }
+    .spec-card h3 {
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--content);
+    }
+    .spec-card h3 .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+    .spec-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--content-muted);
+      line-height: 1.5;
+    }
+    .spec-list b { color: var(--content); font-weight: 600; }
+    .spec-tag {
+      display: inline-block;
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 500;
+      margin-right: 4px;
+    }
+
+    /* =========================================================================
+       3. REDESIGNED TODOS APPLICATION UI
+       ========================================================================= */
+    .todo-app {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      position: relative;
+      background: var(--surface);
+      overflow: hidden;
+    }
+
+    /* ── Left Rail (Wide mode only) ── */
+    .rail {
+      width: 204px;
+      flex-shrink: 0;
+      background: var(--surface-muted);
+      border-right: 1px solid var(--edge-soft);
+      display: flex;
+      flex-direction: column;
+      padding: 12px 10px;
+      gap: 14px;
+      overflow-y: auto;
+    }
+    html[data-shell="sidebar"] .rail,
+    html[data-shell="medium"] .rail {
+      display: none;
+    }
+
+    .scope-trigger {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--edge-soft);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--content-muted);
+      transition: 0.14s;
+    }
+    .scope-trigger:hover { border-color: var(--edge); color: var(--content); }
+    .scope-trigger-l { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .scope-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .rail-group-title {
+      padding: 0 8px 5px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--content-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      letter-spacing: 0.3px;
+    }
+    .rail-list { display: flex; flex-direction: column; gap: 1px; }
+    .rail-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 6px 9px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      color: var(--content-muted);
+      text-align: left;
+      transition: background 0.12s, color 0.12s;
+    }
+    .rail-item:hover { background: var(--surface-hover); color: var(--content); }
+    .rail-item.active {
+      background: var(--surface-active);
+      color: var(--accent);
+      font-weight: 550;
+    }
+    .rail-item .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rail-item .cnt {
+      font-size: 11px;
+      color: var(--content-subtle);
+      font-variant-numeric: tabular-nums;
+    }
+    .rail-item.active .cnt { color: var(--accent); }
+    .color-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+
+    .rail-tags { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 6px; }
+    .rail-tag {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      color: var(--content-subtle);
+      background: var(--surface);
+      border: 1px solid var(--edge-soft);
+      transition: 0.12s;
+    }
+    .rail-tag:hover { color: var(--content); border-color: var(--edge); }
+    .rail-tag.active { background: var(--accent-soft); border-color: transparent; color: var(--accent); font-weight: 500; }
+
+    /* ── Center Stream Column ── */
+    .stream-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      position: relative;
+    }
+    html[data-shell="medium"] .stream-col,
+    html[data-shell="wide"] .stream-col {
+      border-right: 1px solid var(--edge-soft);
+    }
+
+    /* Unified Top Header: Clean, Zero Redundancy */
+    .stream-head {
+      padding: 11px 14px 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    html[data-shell="wide"] .stream-head,
+    html[data-shell="medium"] .stream-head {
+      padding: 13px 18px 8px;
+    }
+
+    .head-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    /* View Selector Title (Interactive switcher in Sidebar/Medium; crisp heading in Wide) */
+    .view-switcher-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.2px;
+      color: var(--content);
+      padding: 3px 7px 3px 4px;
+      margin-left: -4px;
+      border-radius: 7px;
+      transition: background 0.12s;
+    }
+    .view-switcher-btn:hover { background: var(--surface-hover); }
+    html[data-shell="wide"] .view-switcher-btn { cursor: default; padding-left: 0; margin-left: 0; }
+    html[data-shell="wide"] .view-switcher-btn:hover { background: transparent; }
+    html[data-shell="wide"] .view-switcher-btn .sw-chevron { display: none; }
+
+    .head-count-pill {
+      font-size: 11px;
+      font-weight: 500;
+      padding: 1px 6px;
+      border-radius: 99px;
+      background: var(--surface-muted);
+      color: var(--content-subtle);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .head-tools {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+
+    .icon-tool {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--content-subtle);
+      transition: background 0.12s, color 0.12s;
+    }
+    .icon-tool:hover { background: var(--surface-hover); color: var(--content); }
+    .icon-tool.active { background: var(--accent-soft); color: var(--accent); }
+    .icon-tool.danger:hover { background: var(--danger-soft); color: var(--danger); }
+
+    /* Compact Underline Navigation Tabs (Medium & Sidebar only — clean & intuitive!) */
+    .nav-tabs {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--edge-soft);
+      flex-shrink: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .nav-tabs::-webkit-scrollbar { display: none; }
+    html[data-shell="wide"] .nav-tabs { display: none; }
+    html[data-shell="medium"] .nav-tabs { padding: 0 18px; gap: 4px; }
+
+    .nav-tab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 8px 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--content-subtle);
+      white-space: nowrap;
+      transition: color 0.14s;
+    }
+    .nav-tab:hover { color: var(--content); }
+    .nav-tab.active {
+      color: var(--content);
+      font-weight: 600;
+    }
+    .nav-tab.active::after {
+      content: "";
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      bottom: 0;
+      height: 2px;
+      border-radius: 2px 2px 0 0;
+      background: var(--accent);
+    }
+    .nav-tab .tab-num {
+      font-size: 10.5px;
+      color: var(--content-faint);
+      font-variant-numeric: tabular-nums;
+      font-weight: 500;
+    }
+    .nav-tab.active .tab-num { color: var(--accent); }
+
+    /* Collapsible Search Drawer (hidden by default; reveals smoothly when clicked or '/' pressed) */
+    .search-drawer {
+      display: none;
+      padding: 8px 14px 2px;
+      flex-shrink: 0;
+    }
+    .search-drawer.open { display: block; }
+    html[data-shell="wide"] .search-drawer,
+    html[data-shell="medium"] .search-drawer {
+      padding: 8px 18px 2px;
+    }
+    .search-box {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: var(--surface-well);
+      border: 1px solid var(--edge);
+    }
+    .search-box:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    .search-box input {
+      flex: 1;
+      min-width: 0;
+      font-size: 12px;
+      color: var(--content);
+    }
+    .search-box input::placeholder { color: var(--content-subtle); }
+    .search-clear {
+      font-size: 11px;
+      color: var(--content-subtle);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .search-clear:hover { background: var(--surface-hover); color: var(--content); }
+
+    /* Progressive Quick-Add Bar (Sleek single-line by default, expands gently on focus) */
+    .qa-wrap {
+      padding: 9px 14px 6px;
+      flex-shrink: 0;
+    }
+    html[data-shell="wide"] .qa-wrap,
+    html[data-shell="medium"] .qa-wrap {
+      padding: 10px 18px 8px;
+    }
+
+    .qa-bar {
+      background: var(--surface-well);
+      border: 1px solid var(--edge-soft);
+      border-radius: 9px;
+      transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+    }
+    .qa-bar:hover { border-color: var(--edge); }
+    .qa-bar.expanded,
+    .qa-bar:focus-within {
+      background: var(--surface-elevated);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    .qa-input-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 10px;
+    }
+    .qa-plus {
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+    .qa-input-row input {
+      flex: 1;
+      min-width: 0;
+      font-size: 12.5px;
+      color: var(--content);
+    }
+    .qa-input-row input::placeholder { color: var(--content-subtle); }
+
+    .qa-inline-hints {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .qa-bar.expanded .qa-inline-hints,
+    .qa-bar:focus-within .qa-inline-hints {
+      display: none;
+    }
+    .qa-kbd {
+      font-size: 10.5px;
+      color: var(--content-faint);
+      padding: 1px 5px;
+      border-radius: 4px;
+      border: 1px solid var(--edge-soft);
+      background: var(--surface);
+    }
+
+    .qa-actions-row {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px 6px;
+      border-top: 1px solid var(--edge-hair);
+    }
+    .qa-bar.expanded .qa-actions-row,
+    .qa-bar:focus-within .qa-actions-row {
+      display: flex;
+    }
+
+    .qa-pills { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+    .micro-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      color: var(--content-muted);
+      transition: 0.12s;
+    }
+    .micro-btn:hover { background: var(--surface-hover); color: var(--content); }
+    .micro-btn.has-val { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+
+    .qa-submit {
+      padding: 3.5px 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--accent);
+      color: #fff;
+      transition: filter 0.12s;
+      white-space: nowrap;
+    }
+    html[data-theme="dark"] .qa-submit { color: #091520; }
+    .qa-submit:hover { filter: brightness(1.08); }
+
+    /* ── Task Stream ── */
+    .stream-scroll {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 2px 10px 24px;
+    }
+    html[data-shell="wide"] .stream-scroll,
+    html[data-shell="medium"] .stream-scroll {
+      padding: 2px 14px 28px;
+    }
+
+    .section-group { margin-bottom: 6px; }
+    .group-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 6px 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--content-subtle);
+      letter-spacing: 0.2px;
+      user-select: none;
+    }
+    .group-head.first { padding-top: 2px; }
+    .group-head.overdue { color: var(--danger); }
+    .group-head-l {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .group-head-cnt {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--content-faint);
+      font-variant-numeric: tabular-nums;
+    }
+    .group-head.overdue .group-head-cnt { color: var(--danger); opacity: 0.75; }
+
+    .collapse-done-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 6px 5px;
+      margin-top: 6px;
+      border-top: 1px solid var(--edge-hair);
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--content-subtle);
+      transition: color 0.12s;
+    }
+    .collapse-done-btn:hover { color: var(--content); }
+    .collapse-done-btn .chv { transition: transform 0.16s; }
+    .collapse-done-btn.open .chv { transform: rotate(90deg); }
+
+    /* Task Row — Crisp, Balanced, Tactile */
+    .task-item { position: relative; }
+    .task-row {
+      position: relative;
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      padding: 6px 7px 6px 5px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 0.12s, box-shadow 0.12s;
+      margin-bottom: 1px;
+    }
+    .task-row:hover {
+      background: var(--surface-well);
+      box-shadow: inset 0 0 0 1px var(--edge-hair);
+    }
+    .task-row.selected {
+      background: var(--surface-active);
+      box-shadow: inset 0 0 0 1px var(--accent-ring);
+    }
+    .task-row.done .task-title {
+      text-decoration: line-through;
+      color: var(--content-subtle);
+    }
+
+    /* Caret */
+    .caret-btn {
+      width: 14px;
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--content-faint);
+      border-radius: 4px;
+      flex-shrink: 0;
+      transition: transform 0.15s, color 0.12s, background 0.12s;
+    }
+    .caret-btn:hover { background: var(--surface-hover); color: var(--content); }
+    .caret-btn.open svg { transform: rotate(90deg); }
+    .caret-btn.empty { visibility: hidden; pointer-events: none; }
+
+    /* Priority Checkbox — Intuitive visual weight per priority */
+    .chk-btn {
+      width: 16px;
+      height: 16px;
+      margin-top: 1px;
+      border-radius: 50%;
+      border: 1.6px solid var(--p3);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: transform 0.14s, background 0.14s, border-color 0.14s;
+    }
+    .chk-btn[data-p="0"] { border-color: var(--p0); background: var(--p0-soft); }
+    .chk-btn[data-p="1"] { border-color: var(--p1); background: var(--p1-soft); }
+    .chk-btn[data-p="2"] { border-color: var(--p2); background: var(--p2-soft); }
+    .chk-btn:hover { transform: scale(1.08); }
+    .chk-btn.checked {
+      background: var(--success) !important;
+      border-color: var(--success) !important;
+      color: #fff;
+    }
+    .chk-btn svg { width: 9.5px; height: 9.5px; opacity: 0; transition: opacity 0.12s; }
+    .chk-btn.checked svg { opacity: 1; }
+
+    .task-body { flex: 1; min-width: 0; }
+    .task-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .task-title {
+      flex: 1;
+      min-width: 0;
+      font-size: 13px;
+      line-height: 1.38;
+      color: var(--content);
+      word-break: break-word;
+    }
+
+    /* Right-aligned compact trailing meta for clean single-line rows */
+    .task-trail {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      margin-top: 1px;
+      transition: opacity 0.1s;
+    }
+    .trail-ic {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      font-size: 11px;
+      color: var(--content-faint);
+    }
+    .date-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.3;
+      padding: 1.5px 6px;
+      border-radius: 5px;
+      color: var(--content-subtle);
+      white-space: nowrap;
+    }
+    .date-tag.today { color: var(--accent); background: var(--accent-soft); }
+    .date-tag.overdue { color: var(--danger); background: var(--danger-soft); }
+    .date-tag.muted { color: var(--content-faint); }
+
+    /* Compact second line for multi-metadata tasks */
+    .task-submeta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 3px;
+      font-size: 11px;
+      line-height: 1.3;
+      color: var(--content-subtle);
+    }
+    .submeta-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3.5px;
+    }
+    .submeta-chip.today { color: var(--accent); font-weight: 500; }
+    .submeta-chip.overdue { color: var(--danger); font-weight: 500; }
+    .submeta-chip.done { color: var(--success); }
+
+    /* SVG Progress Ring */
+    .ring-prog { width: 13px; height: 13px; transform: rotate(-90deg); flex-shrink: 0; }
+    .ring-bg { stroke: var(--edge); fill: none; stroke-width: 2.2; }
+    .ring-fg { stroke: var(--accent); fill: none; stroke-width: 2.2; stroke-linecap: round; }
+    .submeta-chip.done .ring-fg { stroke: var(--success); }
+
+    .tag-dot {
+      padding: 0.5px 5px;
+      border-radius: 4px;
+      background: var(--surface-muted);
+      color: var(--content-subtle);
+      font-size: 10.5px;
+    }
+
+    /* Hover Floating Quick Actions */
+    .row-actions {
+      position: absolute;
+      right: 5px;
+      top: 4px;
+      display: flex;
+      align-items: center;
+      gap: 1px;
+      padding: 1px 2px;
+      border-radius: 6px;
+      background: var(--surface-elevated);
+      box-shadow: var(--shadow-float);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.12s;
+      z-index: 3;
+    }
+    .row-actions button {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--content-subtle);
+    }
+    .row-actions button:hover { background: var(--surface-hover); color: var(--content); }
+    .row-actions button.del:hover { background: var(--danger-soft); color: var(--danger); }
+
+    .task-row:hover .row-actions { opacity: 1; pointer-events: auto; }
+    .task-row:hover .task-trail { opacity: 0; }
+
+    /* Nested Subtasks */
+    .sub-tree {
+      margin-left: 11px;
+      padding-left: 9px;
+      border-left: 1px solid var(--tree-line);
+      margin-top: 1px;
+      margin-bottom: 4px;
+    }
+    .sub-tree .task-row {
+      padding: 4.5px 6px 4.5px 4px;
+    }
+    .add-sub-ghost {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 6px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      color: var(--content-faint);
+      transition: 0.12s;
+    }
+    .add-sub-ghost:hover { color: var(--accent); background: var(--surface-well); }
+
+    /* Kanban View (Wide / Medium) */
+    .kanban-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      padding: 4px 2px 16px;
+      align-items: start;
+    }
+    .kanban-col {
+      background: var(--surface-muted);
+      border-radius: 10px;
+      padding: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .kanban-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 2px 4px 4px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--content-muted);
+    }
+    .kanban-head-l { display: inline-flex; align-items: center; gap: 6px; }
+    .kanban-card {
+      background: var(--surface-elevated);
+      border: 1px solid var(--edge-soft);
+      border-radius: 8px;
+      padding: 8px 10px;
+      cursor: pointer;
+      box-shadow: var(--shadow-card);
+      transition: 0.13s;
+    }
+    .kanban-card:hover { border-color: var(--edge); transform: translateY(-1px); }
+    .kanban-card.selected { border-color: var(--accent); background: var(--surface-active); }
+    .kanban-card-title { font-size: 12.5px; font-weight: 500; color: var(--content); margin-bottom: 5px; }
+
+    /* ── Detail Workbench (Right Column in Wide/Medium; Slide Drawer in Sidebar) ── */
+    .detail-col {
+      width: 390px;
+      max-width: 45%;
+      flex-shrink: 0;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    html[data-shell="sidebar"] .detail-col {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      max-width: 100%;
+      z-index: 20;
+      transform: translateX(100%);
+      transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    html[data-shell="sidebar"] .detail-col.open {
+      transform: translateX(0);
+    }
+
+    .detail-bar {
+      height: 44px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--edge-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .detail-bar-l { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+    .back-btn { display: none; }
+    html[data-shell="sidebar"] .back-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 4px 7px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--content-muted);
+    }
+    html[data-shell="sidebar"] .back-btn:hover { background: var(--surface-hover); color: var(--content); }
+
+    .detail-date-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--content-subtle);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: 0.12s;
+    }
+    .detail-date-pill:hover { background: var(--surface-hover); color: var(--content); }
+    .detail-date-pill.has-val { background: var(--accent-soft); color: var(--accent); }
+    .detail-date-pill.overdue { background: var(--danger-soft); color: var(--danger); }
+
+    .detail-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .detail-title {
+      width: 100%;
+      font-size: 16.5px;
+      font-weight: 600;
+      line-height: 1.4;
+      color: var(--content);
+      resize: none;
+    }
+
+    /* Clean Property Strip */
+    .prop-grid {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--edge-hair);
+    }
+    .prop-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3.5px 8px;
+      border-radius: 6px;
+      background: var(--surface-well);
+      border: 1px solid var(--edge-soft);
+      font-size: 11.5px;
+      color: var(--content-muted);
+      transition: 0.12s;
+    }
+    .prop-pill:hover { border-color: var(--edge); color: var(--content); }
+    .tag-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2.5px 8px;
+      border-radius: 99px;
+      background: var(--surface-muted);
+      font-size: 11px;
+      color: var(--content-muted);
+    }
+    .tag-pill button { font-size: 10px; opacity: 0.6; }
+    .tag-pill button:hover { opacity: 1; color: var(--danger); }
+
+    .detail-block { display: flex; flex-direction: column; gap: 7px; }
+    .block-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--content-subtle);
+    }
+    .block-head-l { display: inline-flex; align-items: center; gap: 5px; }
+
+    .notes-surface {
+      background: var(--surface-well);
+      border: 1px solid var(--edge-soft);
+      border-radius: 9px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: var(--content-muted);
+    }
+
+    .detail-sub-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 6px;
+      border-radius: 7px;
+      transition: background 0.12s;
+    }
+    .detail-sub-row:hover { background: var(--surface-well); }
+    .detail-sub-row.done span { text-decoration: line-through; color: var(--content-subtle); }
+    .detail-sub-row span { flex: 1; font-size: 12.5px; }
+
+    .img-grid-mini {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .img-upload-slot {
+      aspect-ratio: 4/3;
+      border-radius: 8px;
+      border: 1px dashed var(--edge);
+      background: var(--surface-well);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--content-subtle);
+      transition: 0.12s;
+    }
+    .img-upload-slot:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+    /* Popover Menu for View Switcher (Sidebar/Medium) */
+    .pop-menu {
+      position: fixed;
+      z-index: 60;
+      min-width: 170px;
+      background: var(--surface-elevated);
+      border-radius: 10px;
+      box-shadow: var(--shadow-pop);
+      padding: 4px;
+      display: none;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .pop-menu.open { display: flex; }
+    .pop-opt {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 6px 9px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--content-muted);
+      text-align: left;
+    }
+    .pop-opt:hover { background: var(--surface-hover); color: var(--content); }
+    .pop-opt.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+    .pop-opt .cnt { margin-left: auto; font-size: 11px; opacity: 0.7; }
+    .pop-sep { height: 1px; background: var(--edge-hair); margin: 3px 4px; }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%) translateY(10px);
+      background: var(--surface-elevated);
+      color: var(--content);
+      padding: 7px 14px;
+      border-radius: 9px;
+      box-shadow: var(--shadow-pop);
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transition: 0.18s;
+      z-index: 80;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+  <div class="proto-page">
+    <!-- Prototype Review Controls -->
+    <header class="proto-bar">
+      <div class="proto-brand">
+        <span class="proto-badge">HTML 设计稿</span>
+        <span class="proto-title">Mcode Todos · 美观性 / 易用性 / 直觉重构</span>
+        <span class="proto-sub">保留全部既有功能，重塑空间秩序、渐进式输入与层级视觉</span>
+      </div>
+      <div class="proto-controls">
+        <div class="seg" id="shellSeg">
+          <button class="active" data-shell="sidebar">侧栏 356px</button>
+          <button data-shell="medium">双栏 840px</button>
+          <button data-shell="wide">三栏 1140px</button>
+        </div>
+        <div class="seg" id="themeSeg">
+          <button class="active" data-theme="light">浅色 Light</button>
+          <button data-theme="dark">深色 Dark</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="proto-stage">
+      <!-- Interactive Device Frame -->
+      <div class="device-frame">
+        <div class="todo-app" id="todoApp">
+          <!-- Column 1: Left Rail (Wide Mode) -->
+          <aside class="rail" id="railCol"></aside>
+
+          <!-- Column 2: Task Stream -->
+          <section class="stream-col">
+            <div class="stream-head">
+              <div class="head-left">
+                <button class="view-switcher-btn" id="viewSwitcherBtn">
+                  <span id="viewTitle">今天</span>
+                  <span class="head-count-pill" id="viewCountPill">3</span>
+                  <svg class="ic-xs sw-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+                </button>
+              </div>
+              <div class="head-tools">
+                <button class="icon-tool" id="toggleSearchBtn" title="搜索 (/)">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                </button>
+                <button class="icon-tool" id="toggleViewModeBtn" title="切换列表 / 看板" style="display:none">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1.2"/><rect x="10" y="4" width="5" height="11" rx="1.2"/><rect x="17" y="4" width="4" height="14" rx="1.2"/></svg>
+                </button>
+                <button class="icon-tool" id="sortToggleBtn" title="排序：按日期">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Underline Tabs (Sidebar & Medium) -->
+            <div class="nav-tabs" id="navTabs"></div>
+
+            <!-- Collapsible Search Input -->
+            <div class="search-drawer" id="searchDrawer">
+              <div class="search-box">
+                <svg class="ic-xs" style="color:var(--content-subtle)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                <input id="searchInput" type="text" placeholder="搜索任务、备注或 #标签…" />
+                <button class="search-clear" id="searchClearBtn">Esc</button>
+              </div>
+            </div>
+
+            <!-- Progressive Quick-Add Bar -->
+            <div class="qa-wrap">
+              <div class="qa-bar" id="qaBar">
+                <div class="qa-input-row">
+                  <span class="qa-plus">
+                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                  </span>
+                  <input id="qaInput" type="text" placeholder="添加任务，回车创建…" />
+                  <div class="qa-inline-hints">
+                    <span class="qa-kbd">↵</span>
+                  </div>
+                </div>
+                <div class="qa-actions-row">
+                  <div class="qa-pills">
+                    <button class="micro-btn has-val" id="qaDateCycleBtn">
+                      <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+                      <span id="qaDateLabel">今天</span>
+                    </button>
+                    <button class="micro-btn" id="qaPrioCycleBtn">
+                      <span class="color-dot" id="qaPrioDot" style="background:var(--p1)"></span>
+                      <span id="qaPrioLabel">中优先级</span>
+                    </button>
+                    <button class="micro-btn" id="qaListCycleBtn">
+                      <span class="color-dot" style="background:#5b8def"></span>
+                      <span id="qaListLabel">收集箱</span>
+                    </button>
+                  </div>
+                  <button class="qa-submit" id="qaSubmitBtn">添加</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Task List / Kanban -->
+            <div class="stream-scroll" id="streamScroll"></div>
+          </section>
+
+          <!-- Column 3: Detail Workbench -->
+          <aside class="detail-col" id="detailCol"></aside>
+        </div>
+      </div>
+
+      <!-- Design Rationale Notes -->
+      <aside class="spec-panel">
+        <div class="spec-card">
+          <h3><span class="dot"></span>为什么重新设计（解决 3 大痛点）</h3>
+          <ul class="spec-list">
+            <li><span class="spec-tag">首屏效率</span><b>释放 100px+ 首屏空间</b>：收起闲置搜索栏（按需展开）、消除「标题 vs 胶囊」重复、将快速创建栏默认折叠为单行，聚焦即展开选项。</li>
+            <li><span class="spec-tag">视觉直觉</span><b>有层次，不塑料</b>：取消廉价粗框胶囊堆叠，改用底划线导航栏 + 极简任务行；优先级圆圈填充柔和底色（红/琥珀/蓝），一眼分辨轻重。</li>
+            <li><span class="spec-tag">扫描节奏</span><b>安静的完成态</b>：已完成分组默认可折叠；单行任务右对齐微标签，多属性任务展示环形子任务进度 + 克制的副行元信息。</li>
+          </ul>
+        </div>
+        <div class="spec-card">
+          <h3><span class="dot"></span>交互试玩提示</h3>
+          <ul class="spec-list">
+            <li>点击上方切换 <b>侧栏 / 双栏 / 三栏</b> 和 <b>浅色 / 深色</b> 实时对比。</li>
+            <li>点击 <b>添加任务输入框</b> 查看渐进式展开的排期/优先级/清单工具条。</li>
+            <li>点击右上角 <b>🔍 搜索图标</b> 或按 <code class="qa-kbd">/</code> 展开内联搜索。</li>
+            <li>点击任意任务进入 <b>详情工作台</b>（侧栏滑入抽屉，宽屏右侧联动）。</li>
+            <li>点击 <b>已完成</b> 分组行可随时折叠 / 展开历史完成项。</li>
+          </ul>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- View Switcher Popover -->
+  <div class="pop-menu" id="viewPopover"></div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const IC = {
+      check: `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.3L5 8.8l4.5-5.3"/></svg>`,
+      caret: `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg>`,
+      plus: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
+      trash: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>`,
+      doc: `<svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg>`,
+      cal: `<svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>`,
+      back: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>`,
+      expand: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>`,
+      chev: `<svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>`,
+      upload: `<svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>`
+    };
+
+    const state = {
+      nav: "all",
+      viewMode: "list",
+      sortBy: "date",
+      searchOpen: false,
+      search: "",
+      doneCollapsed: false,
+      selectedId: "t2",
+      expandedIds: new Set(["t2"]),
+      qa: { date: "今天", prio: 1, listId: "inbox" },
+      lists: [
+        { id: "inbox", name: "收集箱", color: "#5b8def" },
+        { id: "work", name: "工作研发", color: "#10b981" },
+        { id: "life", name: "个人生活", color: "#a855f7" }
+      ],
+      tasks: [
+        {
+          id: "t4",
+          title: "排查线上接口超时并补充监控告警",
+          priority: 0,
+          done: false,
+          date: "昨天",
+          overdue: true,
+          isToday: false,
+          isRange: false,
+          listId: "work",
+          tags: ["backend"],
+          notes: "重点检查连接池上限与慢查询日志。",
+          children: []
+        },
+        {
+          id: "t1",
+          title: "geo项目优化",
+          priority: 1,
+          done: false,
+          date: "今天",
+          overdue: false,
+          isToday: true,
+          isRange: false,
+          listId: "inbox",
+          tags: [],
+          notes: "",
+          children: []
+        },
+        {
+          id: "t2",
+          title: "官网配置上线",
+          priority: 1,
+          done: false,
+          date: "今天 ~ 12月21日",
+          overdue: false,
+          isToday: true,
+          isRange: true,
+          listId: "inbox",
+          tags: [],
+          notes: "上线前核对 HTTPS 证书、CDN 缓存头与统计埋点。",
+          children: [
+            { id: "s1", title: "检查域名 HTTPS 证书配置", priority: 2, done: true, date: "", notes: "", children: [] },
+            { id: "s2", title: "同步静态资源到 CDN", priority: 1, done: false, date: "今天", isToday: true, notes: "确认缓存策略", children: [] },
+            { id: "s3", title: "验证移动端适配与埋点", priority: 3, done: false, date: "", notes: "", children: [] }
+          ]
+        },
+        {
+          id: "t5",
+          title: "整理 Q1 产品路线图评审材料",
+          priority: 2,
+          done: false,
+          date: "12月23日",
+          overdue: false,
+          isToday: false,
+          isRange: false,
+          listId: "work",
+          tags: ["规划"],
+          notes: "",
+          children: []
+        },
+        {
+          id: "t3",
+          title: "测试任务",
+          priority: 1,
+          done: true,
+          date: "",
+          overdue: false,
+          isToday: false,
+          isRange: false,
+          listId: "inbox",
+          tags: [],
+          notes: "测试详细描述内容，支持 Markdown 预览与全屏读写。",
+          children: []
+        }
+      ]
+    };
+
+    const PRIO_NAMES = ["高优先级", "中优先级", "低优先级", "无优先级"];
+    const PRIO_COLORS = ["var(--p0)", "var(--p1)", "var(--p2)", "var(--p3)"];
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => el.classList.remove("show"), 1800);
+    }
+
+    function findTask(id, list = state.tasks) {
+      for (const t of list) {
+        if (t.id === id) return t;
+        if (t.children?.length) {
+          const hit = findTask(id, t.children);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    }
+
+    function getNavItems() {
+      const open = state.tasks.filter(t => !t.done);
+      return [
+        { id: "today", label: "今天", dot: "#38bdf8", count: open.filter(t => t.isToday || t.overdue).length },
+        { id: "all", label: "全部", dot: "#94a3b8", count: open.length },
+        { id: "inbox", label: "收集箱", dot: "#5b8def", count: open.filter(t => t.listId === "inbox").length },
+        { id: "next7", label: "最近 7 天", dot: "#a78bfa", count: open.filter(t => t.date).length },
+        { id: "completed", label: "已完成", dot: "#10b981", count: state.tasks.filter(t => t.done).length }
+      ];
+    }
+
+    function getFilteredTasks() {
+      const q = state.search.trim().toLowerCase();
+      return state.tasks.filter(t => {
+        if (q) {
+          const hit = t.title.toLowerCase().includes(q)
+            || (t.notes || "").toLowerCase().includes(q)
+            || (t.tags || []).some(tg => ("#" + tg).toLowerCase().includes(q));
+          if (!hit) return false;
+        }
+        if (state.nav === "completed") return t.done;
+        if (state.nav === "today") return !t.done && (t.isToday || t.overdue);
+        if (state.nav === "inbox") return !t.done && t.listId === "inbox";
+        if (state.nav === "next7") return !t.done && Boolean(t.date);
+        if (state.nav.startsWith("list:")) return t.listId === state.nav.slice(5);
+        if (state.nav.startsWith("tag:")) return (t.tags || []).includes(state.nav.slice(4));
+        return true;
+      });
+    }
+
+    function renderRail() {
+      const navs = getNavItems();
+      const allTags = Array.from(new Set(state.tasks.flatMap(t => t.tags || [])));
+      const open = state.tasks.filter(t => !t.done);
+      document.getElementById("railCol").innerHTML = `
+        <button class="scope-trigger">
+          <span class="scope-trigger-l">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            <span>全部项目</span>
+          </span>
+          ${IC.chev}
+        </button>
+
+        <div>
+          <div class="rail-group-title"><span>视图</span></div>
+          <div class="rail-list">
+            ${navs.map(n => `
+              <button class="rail-item ${state.nav === n.id ? "active" : ""}" data-nav="${n.id}">
+                <span class="color-dot" style="background:${n.dot}"></span>
+                <span class="lbl">${n.label}</span>
+                ${n.count ? `<span class="cnt">${n.count}</span>` : ""}
+              </button>
+            `).join("")}
+          </div>
+        </div>
+
+        <div>
+          <div class="rail-group-title"><span>清单</span></div>
+          <div class="rail-list">
+            ${state.lists.filter(l => l.id !== "inbox").map(l => {
+              const cnt = open.filter(t => t.listId === l.id).length;
+              return `
+                <button class="rail-item ${state.nav === "list:" + l.id ? "active" : ""}" data-nav="list:${l.id}">
+                  <span class="color-dot" style="background:${l.color}"></span>
+                  <span class="lbl">${l.name}</span>
+                  ${cnt ? `<span class="cnt">${cnt}</span>` : ""}
+                </button>`;
+            }).join("")}
+          </div>
+        </div>
+
+        ${allTags.length ? `
+          <div>
+            <div class="rail-group-title"><span>标签</span></div>
+            <div class="rail-tags">
+              ${allTags.map(tg => `
+                <button class="rail-tag ${state.nav === "tag:" + tg ? "active" : ""}" data-nav="tag:${tg}">#${tg}</button>
+              `).join("")}
+            </div>
+          </div>
+        ` : ""}
+      `;
+    }
+
+    function renderHeaderAndTabs() {
+      const navs = getNavItems();
+      const current = navs.find(n => n.id === state.nav)
+        || (state.nav.startsWith("list:") ? { label: state.lists.find(l => l.id === state.nav.slice(5))?.name || "清单", count: getFilteredTasks().filter(t => !t.done).length } : null)
+        || (state.nav.startsWith("tag:") ? { label: "#" + state.nav.slice(4), count: getFilteredTasks().filter(t => !t.done).length } : null)
+        || navs[1];
+
+      document.getElementById("viewTitle").textContent = current.label;
+      document.getElementById("viewCountPill").textContent = String(current.count);
+
+      const primaryTabs = navs.slice(0, 4);
+      document.getElementById("navTabs").innerHTML = primaryTabs.map(t => `
+        <button class="nav-tab ${state.nav === t.id ? "active" : ""}" data-nav="${t.id}">
+          <span>${t.label}</span>
+          ${t.count ? `<span class="tab-num">${t.count}</span>` : ""}
+        </button>
+      `).join("") + `
+        <button class="nav-tab ${!primaryTabs.some(x => x.id === state.nav) ? "active" : ""}" id="moreTabsBtn">
+          <span>更多</span>
+          ${IC.chev}
+        </button>
+      `;
+
+      const shell = document.documentElement.dataset.shell;
+      document.getElementById("toggleViewModeBtn").style.display = shell === "sidebar" ? "none" : "inline-flex";
+      document.getElementById("toggleViewModeBtn").classList.toggle("active", state.viewMode === "kanban");
+    }
+
+    function renderProgressRing(done, total) {
+      const r = 4.8;
+      const c = 2 * Math.PI * r;
+      const pct = total ? done / total : 0;
+      const dash = (pct * c).toFixed(2);
+      return `<svg class="ring-prog" viewBox="0 0 14 14"><circle class="ring-bg" cx="7" cy="7" r="${r}"/><circle class="ring-fg" cx="7" cy="7" r="${r}" stroke-dasharray="${dash} ${c.toFixed(2)}"/></svg>`;
+    }
+
+    function renderTaskNode(t, reserveCaret, depth = 0) {
+      const hasKids = (t.children || []).length > 0;
+      const isExpanded = state.expandedIds.has(t.id);
+      const subDone = (t.children || []).filter(k => k.done).length;
+      const subTotal = (t.children || []).length;
+      const hasNotes = Boolean((t.notes || "").trim());
+      const hasTags = (t.tags || []).length > 0;
+      const useSecondLine = subTotal > 0 || hasTags || t.isRange;
+
+      const trailHtml = !useSecondLine && (t.date || hasNotes) ? `
+        <div class="task-trail">
+          ${hasNotes ? `<span class="trail-ic" title="有详细描述">${IC.doc}</span>` : ""}
+          ${t.date ? `<span class="date-tag ${t.done ? "muted" : t.overdue ? "overdue" : t.isToday ? "today" : ""}">${t.date}</span>` : ""}
+        </div>
+      ` : "";
+
+      const subMetaHtml = useSecondLine ? `
+        <div class="task-submeta">
+          ${t.date ? `<span class="submeta-chip ${t.done ? "" : t.overdue ? "overdue" : t.isToday ? "today" : ""}">${IC.cal}<span>${t.date}</span></span>` : ""}
+          ${subTotal > 0 ? `<span class="submeta-chip ${subDone === subTotal ? "done" : ""}">${renderProgressRing(subDone, subTotal)}<span>${subDone}/${subTotal}</span></span>` : ""}
+          ${hasNotes ? `<span class="submeta-chip">${IC.doc}</span>` : ""}
+          ${(t.tags || []).map(tg => `<span class="tag-dot">#${tg}</span>`).join("")}
+        </div>
+      ` : "";
+
+      const kidsReserve = (t.children || []).some(k => (k.children || []).length > 0);
+      const kidsHtml = hasKids && isExpanded ? `
+        <div class="sub-tree">
+          ${t.children.map(k => renderTaskNode(k, kidsReserve, depth + 1)).join("")}
+          <button class="add-sub-ghost" data-add-sub="${t.id}">${IC.plus}<span>添加子任务</span></button>
+        </div>
+      ` : "";
+
+      return `
+        <div class="task-item">
+          <div class="task-row ${state.selectedId === t.id ? "selected" : ""} ${t.done ? "done" : ""}" data-select="${t.id}">
+            ${(hasKids || reserveCaret) ? `<button class="caret-btn ${hasKids ? "" : "empty"} ${isExpanded ? "open" : ""}" data-expand="${t.id}">${IC.caret}</button>` : ""}
+            <button class="chk-btn ${t.done ? "checked" : ""}" data-p="${t.priority}" data-toggle="${t.id}">${IC.check}</button>
+            <div class="task-body">
+              <div class="task-top">
+                <div class="task-title">${t.title}</div>
+                ${trailHtml}
+              </div>
+              ${subMetaHtml}
+            </div>
+            <div class="row-actions">
+              <button data-add-sub="${t.id}" title="添加子任务">${IC.plus}</button>
+              <button class="del" data-del="${t.id}" title="删除">${IC.trash}</button>
+            </div>
+          </div>
+          ${kidsHtml}
+        </div>
+      `;
+    }
+
+    function renderStream() {
+      const box = document.getElementById("streamScroll");
+      const items = getFilteredTasks();
+      const shell = document.documentElement.dataset.shell;
+
+      if (state.viewMode === "kanban" && shell !== "sidebar") {
+        const cols = [
+          { p: 0, title: "高优先级", dot: "var(--p0)", list: items.filter(t => !t.done && t.priority === 0) },
+          { p: 1, title: "中优先级", dot: "var(--p1)", list: items.filter(t => !t.done && t.priority === 1) },
+          { p: 2, title: "低 / 无优先级", dot: "var(--p2)", list: items.filter(t => !t.done && t.priority >= 2) }
+        ];
+        box.innerHTML = `<div class="kanban-grid">
+          ${cols.map(c => `
+            <div class="kanban-col">
+              <div class="kanban-head">
+                <span class="kanban-head-l"><span class="color-dot" style="background:${c.dot}"></span><span>${c.title}</span></span>
+                <span>${c.list.length}</span>
+              </div>
+              ${c.list.map(t => {
+                const subTotal = (t.children || []).length;
+                const subDone = (t.children || []).filter(k => k.done).length;
+                return `
+                  <div class="kanban-card ${state.selectedId === t.id ? "selected" : ""}" data-select="${t.id}">
+                    <div class="kanban-card-title">${t.title}</div>
+                    <div class="task-submeta">
+                      ${t.date ? `<span class="submeta-chip ${t.overdue ? "overdue" : t.isToday ? "today" : ""}">${IC.cal}<span>${t.date}</span></span>` : ""}
+                      ${subTotal ? `<span class="submeta-chip">${renderProgressRing(subDone, subTotal)}<span>${subDone}/${subTotal}</span></span>` : ""}
+                      ${(t.tags || []).map(tg => `<span class="tag-dot">#${tg}</span>`).join("")}
+                    </div>
+                  </div>`;
+              }).join("") || `<div style="padding:18px 0;text-align:center;color:var(--content-faint);font-size:11.5px">暂无任务</div>`}
+            </div>
+          `).join("")}
+        </div>`;
+        return;
+      }
+
+      const listHasKids = items.some(t => (t.children || []).length > 0);
+      const overdue = items.filter(t => !t.done && t.overdue);
+      const today = items.filter(t => !t.done && !t.overdue && t.isToday);
+      const upcoming = items.filter(t => !t.done && !t.overdue && !t.isToday);
+      const done = items.filter(t => t.done);
+
+      const renderGroup = (label, list, cls = "", isFirst = false) => list.length ? `
+        <div class="section-group">
+          <div class="group-head ${cls} ${isFirst ? "first" : ""}">
+            <span class="group-head-l">
+              <span>${label}</span>
+              <span class="group-head-cnt">${list.length}</span>
+            </span>
+          </div>
+          ${list.map(t => renderTaskNode(t, listHasKids)).join("")}
+        </div>
+      ` : "";
+
+      let html = "";
+      let firstUsed = false;
+      if (overdue.length) { html += renderGroup("已逾期", overdue, "overdue", true); firstUsed = true; }
+      if (today.length) { html += renderGroup("今天", today, "", !firstUsed); firstUsed = true; }
+      if (upcoming.length) { html += renderGroup("未来排期", upcoming, "", !firstUsed); firstUsed = true; }
+
+      if (done.length) {
+        html += `
+          <button class="collapse-done-btn ${state.doneCollapsed ? "" : "open"}" id="toggleDoneGroupBtn">
+            <span>已完成 · ${done.length}</span>
+            <span class="chv">${IC.caret}</span>
+          </button>
+          ${state.doneCollapsed ? "" : done.map(t => renderTaskNode(t, listHasKids)).join("")}
+        `;
+      }
+      box.innerHTML = html || `<div style="padding:48px 20px;text-align:center;color:var(--content-subtle);font-size:12.5px">暂无匹配任务</div>`;
+    }
+
+    function renderDetail() {
+      const col = document.getElementById("detailCol");
+      const t = findTask(state.selectedId);
+      if (!t) {
+        col.innerHTML = `<div style="margin:auto;text-align:center;color:var(--content-subtle);font-size:12.5px;padding:24px">点击任意任务查看详情</div>`;
+        return;
+      }
+      const listObj = state.lists.find(l => l.id === t.listId) || state.lists[0];
+      const subTotal = (t.children || []).length;
+      const subDone = (t.children || []).filter(k => k.done).length;
+
+      col.innerHTML = `
+        <div class="detail-bar">
+          <div class="detail-bar-l">
+            <button class="back-btn" id="detailBackBtn">${IC.back}<span>返回</span></button>
+            <button class="chk-btn ${t.done ? "checked" : ""}" data-p="${t.priority}" data-toggle="${t.id}">${IC.check}</button>
+            <button class="detail-date-pill ${t.date ? (t.overdue ? "overdue" : "has-val") : ""}">
+              ${IC.cal}
+              <span>${t.date || "设置日期"}</span>
+            </button>
+          </div>
+          <div class="head-tools">
+            <button class="icon-tool" title="全屏 Markdown 编辑" onclick="showToast('已进入全屏 Markdown 双栏编辑器')">${IC.expand}</button>
+            <button class="icon-tool danger" data-del="${t.id}" title="删除任务">${IC.trash}</button>
+          </div>
+        </div>
+
+        <div class="detail-scroll">
+          <div>
+            <textarea class="detail-title" rows="1" readonly>${t.title}</textarea>
+            <div class="prop-grid" style="margin-top:10px">
+              <button class="prop-pill">
+                <span class="color-dot" style="background:${PRIO_COLORS[t.priority]}"></span>
+                <span>${PRIO_NAMES[t.priority]}</span>
+                ${IC.chev}
+              </button>
+              <button class="prop-pill">
+                <span class="color-dot" style="background:${listObj.color}"></span>
+                <span>${listObj.name}</span>
+                ${IC.chev}
+              </button>
+              ${(t.tags || []).map(tg => `<span class="tag-pill">#${tg}<button onclick="showToast('已移除标签 #${tg}')">✕</button></span>`).join("")}
+              <button class="prop-pill" style="border-style:dashed;color:var(--content-subtle)" onclick="showToast('可输入新标签')">+ 标签</button>
+            </div>
+          </div>
+
+          <div class="detail-block">
+            <div class="block-head">
+              <span class="block-head-l">${IC.doc}<span>详细描述</span></span>
+              <span style="font-weight:400;color:var(--content-faint)">Markdown</span>
+            </div>
+            <div class="notes-surface">${t.notes || '<span style="color:var(--content-faint)">暂无描述，双击此处或点击右上角全屏编辑…</span>'}</div>
+          </div>
+
+          <div class="detail-block">
+            <div class="block-head">
+              <span class="block-head-l"><span>子任务</span>${subTotal ? `<span style="color:var(--accent)">${subDone}/${subTotal}</span>` : ""}</span>
+            </div>
+            <div>
+              ${(t.children || []).map(k => `
+                <div class="detail-sub-row ${k.done ? "done" : ""}">
+                  <button class="chk-btn ${k.done ? "checked" : ""}" data-p="${k.priority}" data-toggle="${k.id}">${IC.check}</button>
+                  <span>${k.title}</span>
+                </div>
+              `).join("")}
+              <button class="add-sub-ghost" style="margin-top:4px" data-add-sub="${t.id}">${IC.plus}<span>添加子任务，回车创建</span></button>
+            </div>
+          </div>
+
+          <div class="detail-block">
+            <div class="block-head">
+              <span class="block-head-l"><span>图片附件 (0)</span></span>
+              <span style="font-weight:400;color:var(--content-faint)">拖拽或 Ctrl+V</span>
+            </div>
+            <div class="img-grid-mini">
+              <button class="img-upload-slot" onclick="showToast('打开本地图片选择器')">
+                ${IC.upload}
+                <span>上传图片</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAll() {
+      renderRail();
+      renderHeaderAndTabs();
+      renderStream();
+      renderDetail();
+    }
+
+    function openViewMenu(anchor) {
+      const pop = document.getElementById("viewPopover");
+      const navs = getNavItems();
+      const open = state.tasks.filter(t => !t.done);
+      pop.innerHTML = `
+        ${navs.map(n => `
+          <button class="pop-opt ${state.nav === n.id ? "active" : ""}" data-nav="${n.id}">
+            <span class="color-dot" style="background:${n.dot}"></span>
+            <span>${n.label}</span>
+            ${n.count ? `<span class="cnt">${n.count}</span>` : ""}
+          </button>
+        `).join("")}
+        <div class="pop-sep"></div>
+        ${state.lists.filter(l => l.id !== "inbox").map(l => {
+          const cnt = open.filter(t => t.listId === l.id).length;
+          return `
+            <button class="pop-opt ${state.nav === "list:" + l.id ? "active" : ""}" data-nav="list:${l.id}">
+              <span class="color-dot" style="background:${l.color}"></span>
+              <span>${l.name}</span>
+              ${cnt ? `<span class="cnt">${cnt}</span>` : ""}
+            </button>`;
+        }).join("")}
+      `;
+      const rect = anchor.getBoundingClientRect();
+      pop.style.left = `${Math.max(8, rect.left)}px`;
+      pop.style.top = `${rect.bottom + 4}px`;
+      pop.classList.add("open");
+    }
+
+    // Event bindings
+    document.addEventListener("click", e => {
+      const el = e.target;
+      const pop = document.getElementById("viewPopover");
+      if (!el.closest("#viewPopover") && !el.closest("#viewSwitcherBtn") && !el.closest("#moreTabsBtn")) {
+        pop.classList.remove("open");
+      }
+
+      const shellBtn = el.closest("#shellSeg [data-shell]");
+      if (shellBtn) {
+        document.documentElement.dataset.shell = shellBtn.dataset.shell;
+        document.querySelectorAll("#shellSeg [data-shell]").forEach(b => b.classList.toggle("active", b === shellBtn));
+        if (shellBtn.dataset.shell !== "sidebar") document.getElementById("detailCol").classList.remove("open");
+        renderHeaderAndTabs();
+        renderStream();
+        return;
+      }
+
+      const themeBtn = el.closest("#themeSeg [data-theme]");
+      if (themeBtn) {
+        document.documentElement.dataset.theme = themeBtn.dataset.theme;
+        document.querySelectorAll("#themeSeg [data-theme]").forEach(b => b.classList.toggle("active", b === themeBtn));
+        return;
+      }
+
+      if (el.closest("#viewSwitcherBtn") && document.documentElement.dataset.shell !== "wide") {
+        openViewMenu(el.closest("#viewSwitcherBtn"));
+        return;
+      }
+      if (el.closest("#moreTabsBtn")) {
+        openViewMenu(el.closest("#moreTabsBtn"));
+        return;
+      }
+
+      const navBtn = el.closest("[data-nav]");
+      if (navBtn) {
+        state.nav = navBtn.dataset.nav;
+        pop.classList.remove("open");
+        renderAll();
+        return;
+      }
+
+      if (el.closest("#toggleSearchBtn")) {
+        state.searchOpen = !state.searchOpen;
+        document.getElementById("toggleSearchBtn").classList.toggle("active", state.searchOpen);
+        document.getElementById("searchDrawer").classList.toggle("open", state.searchOpen);
+        if (state.searchOpen) document.getElementById("searchInput").focus();
+        return;
+      }
+      if (el.closest("#searchClearBtn")) {
+        state.search = "";
+        state.searchOpen = false;
+        document.getElementById("searchInput").value = "";
+        document.getElementById("toggleSearchBtn").classList.remove("active");
+        document.getElementById("searchDrawer").classList.remove("open");
+        renderStream();
+        return;
+      }
+
+      if (el.closest("#toggleViewModeBtn")) {
+        state.viewMode = state.viewMode === "list" ? "kanban" : "list";
+        renderHeaderAndTabs();
+        renderStream();
+        return;
+      }
+      if (el.closest("#sortToggleBtn")) {
+        state.sortBy = state.sortBy === "date" ? "priority" : "date";
+        showToast(state.sortBy === "date" ? "已切换：按日期排序" : "已切换：按优先级排序");
+        return;
+      }
+
+      if (el.closest("#toggleDoneGroupBtn")) {
+        state.doneCollapsed = !state.doneCollapsed;
+        renderStream();
+        return;
+      }
+
+      const exp = el.closest("[data-expand]");
+      if (exp) {
+        e.stopPropagation();
+        const id = exp.dataset.expand;
+        if (state.expandedIds.has(id)) state.expandedIds.delete(id);
+        else state.expandedIds.add(id);
+        renderStream();
+        return;
+      }
+
+      const tog = el.closest("[data-toggle]");
+      if (tog) {
+        e.stopPropagation();
+        const t = findTask(tog.dataset.toggle);
+        if (t) {
+          t.done = !t.done;
+          renderAll();
+          showToast(t.done ? "已完成任务" : "已恢复为待办");
+        }
+        return;
+      }
+
+      const delBtn = el.closest("[data-del]");
+      if (delBtn) {
+        e.stopPropagation();
+        const id = delBtn.dataset.del;
+        state.tasks = state.tasks.filter(t => t.id !== id);
+        if (state.selectedId === id) {
+          state.selectedId = state.tasks[0]?.id || null;
+          document.getElementById("detailCol").classList.remove("open");
+        }
+        renderAll();
+        showToast("已删除任务");
+        return;
+      }
+
+      const addSubBtn = el.closest("[data-add-sub]");
+      if (addSubBtn) {
+        e.stopPropagation();
+        const parent = findTask(addSubBtn.dataset.addSub);
+        if (parent) {
+          parent.children.push({
+            id: "sub-" + Date.now(),
+            title: "新子任务 " + (parent.children.length + 1),
+            priority: 2,
+            done: false,
+            date: "",
+            notes: "",
+            children: []
+          });
+          state.expandedIds.add(parent.id);
+          renderAll();
+          showToast("已添加子任务");
+        }
+        return;
+      }
+
+      const sel = el.closest("[data-select]");
+      if (sel) {
+        state.selectedId = sel.dataset.select;
+        renderStream();
+        renderDetail();
+        if (document.documentElement.dataset.shell === "sidebar") {
+          document.getElementById("detailCol").classList.add("open");
+        }
+        return;
+      }
+
+      if (el.closest("#detailBackBtn")) {
+        document.getElementById("detailCol").classList.remove("open");
+        return;
+      }
+
+      if (el.closest("#qaDateCycleBtn")) {
+        const opts = ["今天", "明天", "无日期"];
+        const idx = (opts.indexOf(state.qa.date) + 1) % opts.length;
+        state.qa.date = opts[idx];
+        document.getElementById("qaDateLabel").textContent = state.qa.date === "无日期" ? "日期" : state.qa.date;
+        document.getElementById("qaDateCycleBtn").classList.toggle("has-val", state.qa.date !== "无日期");
+        return;
+      }
+      if (el.closest("#qaPrioCycleBtn")) {
+        state.qa.prio = (state.qa.prio + 1) % 4;
+        document.getElementById("qaPrioLabel").textContent = PRIO_NAMES[state.qa.prio];
+        document.getElementById("qaPrioDot").style.background = PRIO_COLORS[state.qa.prio];
+        return;
+      }
+      if (el.closest("#qaListCycleBtn")) {
+        const idx = (state.lists.findIndex(l => l.id === state.qa.listId) + 1) % state.lists.length;
+        state.qa.listId = state.lists[idx].id;
+        document.getElementById("qaListLabel").textContent = state.lists[idx].name;
+        return;
+      }
+      if (el.closest("#qaSubmitBtn")) {
+        submitQa();
+        return;
+      }
+    });
+
+    function submitQa() {
+      const inp = document.getElementById("qaInput");
+      const val = inp.value.trim();
+      if (!val) return;
+      state.tasks.unshift({
+        id: "t-" + Date.now(),
+        title: val,
+        priority: state.qa.prio,
+        done: false,
+        date: state.qa.date === "无日期" ? "" : state.qa.date,
+        overdue: false,
+        isToday: state.qa.date === "今天",
+        isRange: false,
+        listId: state.qa.listId,
+        tags: [],
+        notes: "",
+        children: []
+      });
+      inp.value = "";
+      renderAll();
+      showToast("已添加任务");
+    }
+
+    document.getElementById("qaInput").addEventListener("keydown", e => {
+      if (e.key === "Enter") { e.preventDefault(); submitQa(); }
+    });
+    document.getElementById("searchInput").addEventListener("input", e => {
+      state.search = e.target.value;
+      renderStream();
+    });
+    document.addEventListener("keydown", e => {
+      if (e.key === "/" && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) {
+        e.preventDefault();
+        state.searchOpen = true;
+        document.getElementById("toggleSearchBtn").classList.add("active");
+        document.getElementById("searchDrawer").classList.add("open");
+        document.getElementById("searchInput").focus();
+      }
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>

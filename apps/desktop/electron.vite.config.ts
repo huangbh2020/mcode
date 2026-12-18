@@ -138,7 +138,12 @@ export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
     build: {
-      lib: { entry: "src/main/index.ts" },
+      lib: {
+        entry: {
+          index: "src/main/index.ts",
+          pluginWorkerRunner: "src/main/pluginApp/workerRunner.ts",
+        },
+      },
       rollupOptions: {
         // contracts is a workspace source package — bundle it into main.
         // better-sqlite3 is a native addon — must load from node_modules at
@@ -147,7 +152,9 @@ export default defineConfig({
         // allows its build scripts and the postinstall hook in
         // package.json swaps in the Electron prebuild after every install.
         // node-pty is a native addon too — same runtime-loading rule.
-        external: ["electron", "zod", "better-sqlite3", "node-pty"],
+        // sucrase stays external so the transpiler worker_threads pool can
+        // resolve it via require.resolve("sucrase").
+        external: ["electron", "zod", "better-sqlite3", "node-pty", "sucrase"],
       },
     },
     resolve: {
@@ -166,7 +173,13 @@ export default defineConfig({
       //    WebContentsView, exposing only `window.mcodeBridge.pickElement`
       //    so the picker script (injected into the page's main world) can
       //    forward clicked elements to main without leaking any Node API.
-      lib: { entry: { index: "src/preload/index.ts", browserPicker: "src/preload/browserPicker.ts" } },
+      lib: {
+        entry: {
+          index: "src/preload/index.ts",
+          browserPicker: "src/preload/browserPicker.ts",
+          pluginFrame: "src/preload/pluginFrame.ts",
+        },
+      },
       rollupOptions: { external: ["electron"] },
     },
     resolve: {

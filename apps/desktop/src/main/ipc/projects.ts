@@ -23,6 +23,7 @@ import {
 } from "@contracts/ipc";
 import type { Project } from "@contracts/session";
 import { uid } from "@main/utils.js";
+import { broadcastPluginHostEvent } from "@main/pluginApp/hostApi/events.js";
 import { ProjectRepo, SessionRepo } from "@main/store/repositories.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { orchestrator } from "@main/orchestrator/OrchestratorService.js";
@@ -49,6 +50,9 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
       updatedAt: now,
     };
     ProjectRepo.create(project);
+    broadcastPluginHostEvent("project.changed", {
+      projects: ProjectRepo.list().map((p) => ({ id: p.id, name: p.name, path: p.path })),
+    });
     const created = ProjectRepo.get(project.id);
     if (!created) throw new Error(`project not found after create: ${project.id}`);
     log.info(`project created: ${created.name} (${created.path})`);
@@ -110,6 +114,9 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
     orchestrator.disposeByProject(input.id);
     runtimeManager.disposeProject(input.id);
     ProjectRepo.delete(input.id);
+    broadcastPluginHostEvent("project.changed", {
+      projects: ProjectRepo.list().map((p) => ({ id: p.id, name: p.name, path: p.path })),
+    });
     log.info(`project deleted: ${input.id}`);
   });
 
@@ -157,6 +164,9 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.PROJECT_RENAME, (_evt, raw) => {
     const input = RenameProjectSchema.parse(raw);
     ProjectRepo.rename(input.id, input.name);
+    broadcastPluginHostEvent("project.changed", {
+      projects: ProjectRepo.list().map((p) => ({ id: p.id, name: p.name, path: p.path })),
+    });
     const project = ProjectRepo.get(input.id);
     if (!project) throw new Error(`project not found after rename: ${input.id}`);
     log.info(`project renamed: ${input.id} -> "${input.name}"`);

@@ -100,6 +100,7 @@ import {
   isReadOnlyBrowserTool,
   isBrowserNavigateTool,
 } from "@main/providers/browserMcpTools.js";
+import { buildPluginAuthorPrompt } from "@contracts/pluginApp";
 import { gateBrowserNavigation } from "@main/browser/domainGate.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 import { prepareDesktopMcpForSession } from "@main/desktop/desktopService.js";
@@ -184,6 +185,9 @@ function buildTurnUserMessage(req: StartTurnRequest): ClaudeUserInputMessage {
       text = body
         ? `请使用应用内浏览器（/browser）完成以下操作：\n${body}`
         : "请使用应用内浏览器（/browser）协助我查看或操作网页，如果未提供网址或需求，请先询问我目标 URL 和具体需求。";
+    } else if (/^\/plugin\b/i.test(trimmed)) {
+      const body = trimmed.replace(/^\/plugin\s*/i, "");
+      text = buildPluginAuthorPrompt(body);
     }
     content.push({ type: "text", text });
   }

@@ -68,6 +68,9 @@ import { useChatAppearance, useRightPanelAppearance, useThemeStyle } from "./lib
 import { useI18n } from "./lib/i18n/index.js";
 import { startPortalPopupWatcher } from "./lib/browserPortalWatcher.js";
 import { OpenTabsBar } from "./components/ide/OpenTabsBar.js";
+const PluginMainTabHost = lazy(() =>
+  import("./components/plugins/PluginMainTabHost.js").then((m) => ({ default: m.PluginMainTabHost })),
+);
 
 // Lazy-load the Monaco-backed editor, diff dialog and plan viewer so the large
 // monaco-editor library (and its web workers) stay out of the initial renderer
@@ -859,6 +862,8 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
     (s) => (activeSessionId ? !!s.pendingPlanApprovalBySession[activeSessionId] : false),
   );
   const centerTabFocus = useSessionStore((s) => s.centerTabFocus);
+  const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
+  const activePluginPanelTab = useSessionStore((s) => s.activePluginPanelTab);
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
   const editorWidthPct = useSessionStore((s) => s.editorWidthPct);
   const adjustEditorWidthPct = useSessionStore((s) => s.adjustEditorWidthPct);
@@ -889,17 +894,27 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
     return projects.find((p) => p.id === activeProjectId)?.path ?? null;
   }, [activeProjectId, projects]);
   // Center-split placement: chat (left) and editor (right) share the center
-  // pane side-by-side whenever a file or plan tab is active, and collapse back
-  // to full-width chat when nothing is open.
+  // pane side-by-side whenever a file, plan, or plugin panel tab is active,
+  // and collapse back to full-width chat when nothing is open.
   const isCenterSplit = tabsFilePreviewPlacement === "center-split" && !wide;
-  const showSplitEditor = isCenterSplit && (!!activeFile || (planTabActive && !!planText));
+  const showSplitEditor =
+    isCenterSplit &&
+    (!!activeFile || (planTabActive && !!planText) || openPluginPanelTabs.length > 0);
+
+  // Full-center plugin panel tab overlay (`allowMainTab`, §5.6): kept mounted
+  // via CSS `hidden` while any plugin tab is open so webview state survives
+  // chat/file tab switches. Mutually exclusive with `isCenterSplit` so only
+  // ONE PluginMainTabHost instance is ever mounted.
+  const pluginMainTabVisible =
+    !isCenterSplit && !wide && centerTabFocus === "editor" && !!activePluginPanelTab;
 
   // Full-center overlay editor (used in `center` placement, and for a plan tab
   // in `sidebar` placement): owns the content area only while focused AND it
-  // has content. Never active in `center-split` (which renders side-by-side).
+  // has content (yields when a plugin mainTab is active).
   const showEditor =
     tabsFilePreviewPlacement !== "center-split" &&
     centerTabFocus === "editor" &&
+    !activePluginPanelTab &&
     ((!!activeFile && tabsFilePreviewPlacement !== "sidebar") || planTabActive);
   // Wide mode: only a FILE editor stays mounted (hidden keep-alive). A plan
   // tab's surface is owned by the WidePlanDialog overlay — keeping a second
@@ -987,7 +1002,8 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
   // actually VISIBLE; closing the file / refocusing the chat brings the
   // grid back. Without this the editor mounted into the hidden container
   // and the click looked like a no-op.
-  const showSplitGrid = !!activeGroup && activeGroup.length >= 2 && !editorVisible;
+  const showSplitGrid =
+    !!activeGroup && activeGroup.length >= 2 && !editorVisible && !pluginMainTabVisible;
 
   return (
     <div
@@ -1031,7 +1047,8 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
               // container's keep-alive exists to avoid).
               if (showSplitGrid && sid === activeTabId) return null;
               const isCurrent = sid === activeSessionId;
-              const isNormalChat = isCurrent && !editorVisible && !showSplitGrid;
+              const isNormalChat =
+                isCurrent && !editorVisible && !pluginMainTabVisible && !showSplitGrid;
               return (
                 <div
                   key={sid}
@@ -1087,6 +1104,19 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
               />
             </div>
           )}
+          {/* Full-center keep-alive host for `allowMainTab` plugin panels (non-split modes). */}
+          {!isCenterSplit && openPluginPanelTabs.length > 0 && (
+            <div
+              className={cn(
+                "absolute inset-0 z-10 flex min-h-0 flex-col bg-surface",
+                !pluginMainTabVisible && "hidden",
+              )}
+            >
+              <Suspense fallback={null}>
+                <PluginMainTabHost activeTabKey={activePluginPanelTab} />
+              </Suspense>
+            </div>
+          )}
         </SplitDropHost>
       </div>
 
@@ -1109,6 +1139,7 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
             <EditorColumn
               filePath={activeFile}
               tallTabsBar
+              showSplitPluginTabs
               tabsTrailing={<EditorPlacementMenu variant="icon" />}
             />
           </div>
@@ -1505,6 +1536,7 @@ function EditorColumn({
   filePath,
   hideTabsBar = false,
   tallTabsBar = false,
+  showSplitPluginTabs = false,
   tabsTrailing,
   frozen,
 }: {
@@ -1512,6 +1544,8 @@ function EditorColumn({
   hideTabsBar?: boolean;
   /** Align OpenTabsBar height to 40px (`h-10`) when sitting next to SplitChatHeader. */
   tallTabsBar?: boolean;
+  /** Render the keep-alive PluginMainTabHost inside this column (center-split mode). */
+  showSplitPluginTabs?: boolean;
   /** Optional trailing controls rendered at the right end of OpenTabsBar. */
   tabsTrailing?: ReactNode;
   /** Optional frozen snapshot used exclusively while the editor surface is
@@ -1523,6 +1557,8 @@ function EditorColumn({
   const editorMode = useSessionStore((s) => s.ideEditorMode);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const projects = useSessionStore((s) => s.projects);
+  const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
+  const activePluginPanelTab = useSessionStore((s) => s.activePluginPanelTab);
 
   // Plan tab state: when planTabActive is true and there's plan text, render
   // PlanViewer instead of FileEditor.
@@ -1558,7 +1594,14 @@ function EditorColumn({
       {!hideTabsBar && editorMode === "tabs" && (
         <OpenTabsBar tall={tallTabsBar} trailing={tabsTrailing} />
       )}
-      <div data-file-editor={showPlan ? "true" : undefined} className="min-h-0 flex-1">
+      <div data-file-editor={showPlan ? "true" : undefined} className="relative min-h-0 flex-1">
+        {showSplitPluginTabs && openPluginPanelTabs.length > 0 && (
+          <div className={cn("absolute inset-0 z-10 bg-surface", !activePluginPanelTab && "hidden")}>
+            <Suspense fallback={null}>
+              <PluginMainTabHost activeTabKey={activePluginPanelTab} />
+            </Suspense>
+          </div>
+        )}
         {showPlan ? (
           <RenderErrorBoundary resetKey={effectivePlanSessionId} fullPane>
             <Suspense

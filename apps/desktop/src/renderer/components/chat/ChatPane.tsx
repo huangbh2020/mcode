@@ -46,7 +46,7 @@ import { useComposerRowFit } from "@renderer/hooks/useComposerRowFit.js";
 import type { SubagentSnapshot } from "@contracts/runtime";
 import { CLAUDE_CLI_CONFIG_ID, CLAUDE_CLI_DEFAULT_MODEL } from "@contracts/customModel";
 import type { Session, SessionBookmark } from "@contracts/session";
-import type { FileSearchEntry } from "@contracts/ipc";
+import { buildPluginAuthorPrompt, type FileSearchEntry } from "@contracts/ipc";
 import { prepareImageForSend } from "@renderer/lib/imageResize.js";
 import type { PromptImage } from "@renderer/stores/sessionStore.js";
 import {
@@ -1644,8 +1644,8 @@ function composeSendAttachments(tags: ReadonlyArray<ContentTag>): SendAttachment
   });
 }
 
-/** Rewrite leading `/schedule` or `/browser` built-in command prefixes into
- *  explicit natural-language instructions for the model while keeping
+/** Rewrite leading `/schedule`, `/browser`, or `/plugin` built-in command
+ *  prefixes into explicit instructions for the model while keeping
  *  `displayText` as the user's original `/command ...` text (rendered as an
  *  inline command pill in the stream). */
 function formatBuiltInSlashSend(
@@ -1666,6 +1666,13 @@ function formatBuiltInSlashSend(
       prompt: body
         ? `请使用应用内浏览器（/browser）完成以下操作：\n${body}`
         : "请使用应用内浏览器（/browser）协助我查看或操作网页，如果未提供网址或需求，请先询问我目标 URL 和具体需求。",
+      displayText: text,
+    };
+  }
+  if (/^\/plugin\b/i.test(text)) {
+    const body = prompt.replace(/^\/plugin\s*/i, "");
+    return {
+      prompt: buildPluginAuthorPrompt(body),
       displayText: text,
     };
   }
@@ -3590,12 +3597,12 @@ function ChatPaneForSession({
     [],
   );
 
-  /** Built-in command confirm (`/compact` / `/init` / `/browser` / `/sidechat` / `/schedule` / `/orch`).
+  /** Built-in command confirm (`/compact` / `/init` / `/browser` / `/sidechat` / `/schedule` / `/orch` / `/plugin`).
    *  Unlike skills (which become inline sky-blue pills), built-in commands have
    *  bespoke behavior:
    *  - `compact`: immediately send `/compact` as a turn to the agent so it
    *    summarizes and releases context. No-op while a turn is running.
-   *  - `init` / `schedule` / `browser`: insert an atomic inline command pill
+   *  - `init` / `schedule` / `browser` / `plugin`: insert an atomic inline command pill
    *    (`⌘ /name`) into the editor so the user can type their instruction right
    *    after the pill without dumping template text.
    *  - `sidechat`: pure navigation — open the right-panel quick-ask tab. No

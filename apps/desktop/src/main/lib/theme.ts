@@ -19,6 +19,7 @@ import { THEME_SETTING_KEY, THEME_STYLE_SETTING_KEY, SKETCH_PALETTE_SETTING_KEY 
 import { SettingRepo } from "@main/store/repositories.js";
 import { awaitDb } from "@main/store/db.js";
 import { sendToRenderer, updateTitleBarOverlay } from "@main/window.js";
+import { broadcastPluginHostEvent } from "@main/pluginApp/hostApi/events.js";
 import { IPC } from "@contracts/ipc";
 import { log } from "@main/lib/logger.js";
 
@@ -47,11 +48,13 @@ function effective(): EffectiveTheme {
 
 function broadcast(): void {
   const theme = getThemePreference();
+  const eff = effective();
   sendToRenderer(IPC.THEME_CHANGED, {
     channel: IPC.THEME_CHANGED,
     theme,
-    effective: effective(),
+    effective: eff,
   });
+  broadcastPluginHostEvent("theme.changed", { colorScheme: eff });
 }
 
 /** Read the persisted theme preference (defaults to "system" if unset). */

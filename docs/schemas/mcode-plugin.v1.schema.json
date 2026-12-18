@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcode.dev/schemas/mcode-plugin.v1.schema.json",
+  "title": "Mcode Plugin Platform v2 Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "displayName", "execution"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "description": "Plugin identifier (combined with source-derived publisher into <publisher>.<id>)"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    },
+    "displayName": { "$ref": "#/$defs/localizedText" },
+    "description": { "$ref": "#/$defs/localizedText" },
+    "icon": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Default icon: relative image/SVG path, built-in icon name, or emoji"
+    },
+    "engines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mcode"],
+      "properties": {
+        "mcode": { "type": "string", "minLength": 1 }
+      }
+    },
+    "pluginApi": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+    },
+    "execution": {
+      "type": "string",
+      "enum": ["data", "declarative", "sandboxed-ui", "trusted-worker"]
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "themes:apply",
+          "syntaxes:apply",
+          "ui:panel",
+          "ui:editor",
+          "workspace:read",
+          "session:read",
+          "terminal:send",
+          "storage:own",
+          "settings:own",
+          "shell:openExternal"
+        ]
+      }
+    },
+    "contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "themes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "editor": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "path", "dark"],
+                "properties": {
+                  "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+                  "name": { "$ref": "#/$defs/localizedText" },
+                  "path": { "type": "string", "minLength": 1 },
+                  "dark": { "type": "boolean" }
+                }
+              }
+            },
+            "terminal": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "path"],
+                "properties": {
+                  "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+                  "name": { "$ref": "#/$defs/localizedText" },
+                  "path": { "type": "string", "minLength": 1 },
+                  "dark": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        "syntaxes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "extensions", "path"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+              "extensions": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "pattern": "^\\.[A-Za-z0-9._-]+$" }
+              },
+              "path": { "type": "string", "minLength": 1 },
+              "aliases": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        }
+      }
+    },
+    "panels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "entry"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+          "title": { "$ref": "#/$defs/localizedText" },
+          "entry": { "type": "string", "minLength": 1 },
+          "icon": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "allowMainTab": { "type": "boolean" },
+          "defaultPlacement": { "type": "string", "enum": ["sidebar", "mainTab"] }
+        }
+      }
+    },
+    "customEditors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "extensions", "entry"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+          "title": { "$ref": "#/$defs/localizedText" },
+          "extensions": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "pattern": "^\\.[A-Za-z0-9._-]+$" }
+          },
+          "entry": { "type": "string", "minLength": 1 },
+          "contentKind": { "type": "string", "enum": ["text", "bytes"], "default": "text" }
+        }
+      }
+    },
+    "settings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "title", "type", "default"],
+        "properties": {
+          "key": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+          "title": { "$ref": "#/$defs/localizedText" },
+          "description": { "$ref": "#/$defs/localizedText" },
+          "type": { "type": "string", "enum": ["string", "number", "boolean", "select"] },
+          "default": { "type": ["string", "number", "boolean"] },
+          "sensitive": { "type": "boolean" },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["value", "label"],
+              "properties": {
+                "value": { "type": "string" },
+                "label": { "$ref": "#/$defs/localizedText" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "main": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Node worker entry file (only valid when execution is trusted-worker)"
+    }
+  },
+  "$defs": {
+    "localizedText": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["zh", "en"],
+          "properties": {
+            "zh": { "type": "string", "minLength": 1 },
+            "en": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    }
+  }
+}

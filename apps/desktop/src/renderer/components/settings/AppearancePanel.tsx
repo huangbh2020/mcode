@@ -8,6 +8,8 @@ import { Button, Select } from "@renderer/components/ui/index.js";
 import { IconRefresh, IconSun, IconMoon, IconDeviceDesktop, IconSquare, IconBrush, IconChevronDown, IconTypography } from "@renderer/lib/icons.js";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
 import { editorThemePresetsForMode } from "@renderer/lib/editorThemes.js";
+import { getTerminalThemeOptions, DEFAULT_TERMINAL_THEME_ID } from "@renderer/lib/terminalThemes.js";
+import type { LocalizedText } from "@contracts/pluginApp";
 import type { ThemeName, ThemeStyle, SketchPalette } from "@contracts/theme";
 import type { ReactNode } from "react";
 import { PanelHeader } from "./PanelHeader.js";
@@ -120,13 +122,26 @@ function SchemeSwatch({ swatch }: { swatch: (ReturnType<typeof editorThemePreset
 /** One editor color-scheme Select, bound to the store's per-mode choice.
  *  Options come from lib/editorThemes.ts; picking one re-themes every
  *  mounted Monaco instance live (useMonacoTheme subscribes to the store). */
+function localizedLabel(text: LocalizedText | undefined, locale: "zh" | "en"): string {
+  if (!text) return "";
+  return typeof text === "string" ? text : locale === "en" ? text.en : text.zh;
+}
+
 function EditorSchemeSelect({ mode, id }: { mode: "dark" | "light"; id: string }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const value = useSessionStore((s) =>
     mode === "dark" ? s.editorTheme.dark : s.editorTheme.light,
   );
   const setEditorTheme = useSessionStore((s) => s.setEditorTheme);
-  const presets = editorThemePresetsForMode(mode);
+  // Subscribe so newly enabled theme plugins appear live in the dropdown
+  const pluginAppsRevision = useSessionStore((s) => s.pluginAppsRevision);
+  const presets = useMemo(
+    () => editorThemePresetsForMode(mode),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mode, pluginAppsRevision],
+  );
+  const labelFor = (p: (typeof presets)[number]) =>
+    p.labelKey ? t(p.labelKey) : localizedLabel(p.customLabel, locale) || p.id;
   return (
     <Select.Root
       value={value}
@@ -139,7 +154,7 @@ function EditorSchemeSelect({ mode, id }: { mode: "dark" | "light"; id: string }
             return (
               <span className="flex items-center gap-1.5">
                 <SchemeSwatch swatch={p.swatch} />
-                {t(p.labelKey)}
+                {labelFor(p)}
               </span>
             );
           }}
@@ -152,7 +167,51 @@ function EditorSchemeSelect({ mode, id }: { mode: "dark" | "light"; id: string }
               {presets.map((p) => (
                 <Select.Item key={p.id} value={p.id}>
                   <SchemeSwatch swatch={p.swatch} />
-                  <Select.ItemText>{t(p.labelKey)}</Select.ItemText>
+                  <Select.ItemText>{labelFor(p)}</Select.ItemText>
+                </Select.Item>
+              ))}
+            </Select.List>
+          </Select.Popup>
+        </Select.Positioner>
+      </Select.Portal>
+    </Select.Root>
+  );
+}
+
+function TerminalThemeSelect({ id }: { id: string }) {
+  const { t, locale } = useI18n();
+  const value = useSessionStore((s) => s.terminalTheme);
+  const setTerminalTheme = useSessionStore((s) => s.setTerminalTheme);
+  const pluginAppsRevision = useSessionStore((s) => s.pluginAppsRevision);
+  const options = useMemo(
+    () => getTerminalThemeOptions(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pluginAppsRevision],
+  );
+  const labelFor = (opt: (typeof options)[number]) =>
+    opt.id === DEFAULT_TERMINAL_THEME_ID
+      ? t("settings.appearance.terminalThemeDefault")
+      : localizedLabel(opt.label, locale) || opt.id;
+  return (
+    <Select.Root
+      value={options.some((o) => o.id === value) ? value : DEFAULT_TERMINAL_THEME_ID}
+      onValueChange={(v) => void setTerminalTheme(String(v))}
+    >
+      <Select.Trigger id={id} className="w-full">
+        <Select.Value>
+          {(val: string) => {
+            const opt = options.find((o) => o.id === val) ?? options[0];
+            return <span>{labelFor(opt)}</span>;
+          }}
+        </Select.Value>
+      </Select.Trigger>
+      <Select.Portal>
+        <Select.Positioner>
+          <Select.Popup>
+            <Select.List>
+              {options.map((opt) => (
+                <Select.Item key={opt.id} value={opt.id}>
+                  <Select.ItemText>{labelFor(opt)}</Select.ItemText>
                 </Select.Item>
               ))}
             </Select.List>
@@ -433,6 +492,13 @@ export function AppearancePanel() {
           htmlFor="setting-editor-theme-light"
         >
           <EditorSchemeSelect mode="light" id="setting-editor-theme-light" />
+        </SettingRow>
+        <SettingRow
+          title={t("settings.appearance.terminalTheme")}
+          desc={t("settings.appearance.terminalThemeDesc")}
+          htmlFor="setting-terminal-theme"
+        >
+          <TerminalThemeSelect id="setting-terminal-theme" />
         </SettingRow>
 
         {/* ── User message background color ── */}

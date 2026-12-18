@@ -19,15 +19,19 @@
 
 import type { editor } from "monaco-editor";
 import type { MessageId } from "@renderer/lib/i18n/index.js";
+import type { LoadedPluginEditorTheme, LoadedPluginSyntax, LocalizedText } from "@contracts/pluginApp";
 
 /** One row of the scheme picker: a theme's id, which app mode it belongs to,
- *  its translated display name, the swatch dots shown next to the name, and
- *  the theme payload handed to `monaco.editor.defineTheme`. */
+ *  its translated display name (or localized custom label for plugin themes),
+ *  the swatch dots shown next to the name, and the theme payload handed to
+ *  `monaco.editor.defineTheme`. */
 export interface EditorThemePreset {
   id: EditorThemeId;
   /** Which app theme (light/dark) this scheme is offered under. */
   mode: "dark" | "light";
-  labelKey: MessageId;
+  labelKey?: MessageId;
+  customLabel?: LocalizedText;
+  pluginKey?: string;
   /** Representative colors for the picker's preview dots: background of the
    *  editor plus the four highest-frequency token classes. */
   swatch: {
@@ -49,10 +53,56 @@ export const EDITOR_THEME_IDS = [
   "mcode-solarized-light",
   "mcode-github-light",
 ] as const;
-export type EditorThemeId = (typeof EDITOR_THEME_IDS)[number];
+export type BuiltinEditorThemeId = (typeof EDITOR_THEME_IDS)[number];
+/** Built-in theme IDs plus dynamically registered plugin theme IDs (`<pluginKey>:<themeId>`). */
+export type EditorThemeId = BuiltinEditorThemeId | (string & {});
+
+let pluginEditorThemePresets: EditorThemePreset[] = [];
+let rawPluginEditorThemes: LoadedPluginEditorTheme[] = [];
+let rawPluginSyntaxes: LoadedPluginSyntax[] = [];
+let monacoSyncHook:
+  | ((themes: LoadedPluginEditorTheme[], syntaxes: LoadedPluginSyntax[]) => void)
+  | null = null;
+
+/** Registered by `lib/monacoSetup.ts` once Monaco loads, avoiding eager monaco imports in the store. */
+export function registerPluginMonacoSyncHook(
+  fn: (themes: LoadedPluginEditorTheme[], syntaxes: LoadedPluginSyntax[]) => void,
+): void {
+  monacoSyncHook = fn;
+  if (rawPluginEditorThemes.length > 0 || rawPluginSyntaxes.length > 0) {
+    fn(rawPluginEditorThemes, rawPluginSyntaxes);
+  }
+}
+
+export function setPluginEditorThemes(themes: LoadedPluginEditorTheme[]): void {
+  rawPluginEditorThemes = themes;
+  pluginEditorThemePresets = themes.map((t) => ({
+    id: t.id,
+    mode: t.dark ? "dark" : "light",
+    customLabel: t.name,
+    pluginKey: t.pluginKey,
+    swatch: t.swatch,
+    data: t.data,
+  }));
+  monacoSyncHook?.(rawPluginEditorThemes, rawPluginSyntaxes);
+}
+
+export function setPluginSyntaxes(syntaxes: LoadedPluginSyntax[]): void {
+  rawPluginSyntaxes = syntaxes;
+  monacoSyncHook?.(rawPluginEditorThemes, rawPluginSyntaxes);
+}
+
+export function getPluginEditorThemePresets(): EditorThemePreset[] {
+  return pluginEditorThemePresets;
+}
+
+export function getPluginSyntaxes(): LoadedPluginSyntax[] {
+  return rawPluginSyntaxes;
+}
 
 export function isKnownEditorThemeId(id: string): id is EditorThemeId {
-  return (EDITOR_THEME_IDS as readonly string[]).includes(id);
+  if ((EDITOR_THEME_IDS as readonly string[]).includes(id)) return true;
+  return pluginEditorThemePresets.some((p) => p.id === id);
 }
 
 /** The user's per-mode scheme choice (one for each app theme). */
@@ -532,7 +582,10 @@ export const EDITOR_THEME_PRESETS: EditorThemePreset[] = [
   },
 ];
 
-/** Presets offered for a given app mode, in picker order. */
+/** Presets offered for a given app mode, in picker order (built-in + plugin). */
 export function editorThemePresetsForMode(mode: "dark" | "light"): EditorThemePreset[] {
-  return EDITOR_THEME_PRESETS.filter((p) => p.mode === mode);
+  return [
+    ...EDITOR_THEME_PRESETS.filter((p) => p.mode === mode),
+    ...pluginEditorThemePresets.filter((p) => p.mode === mode),
+  ];
 }

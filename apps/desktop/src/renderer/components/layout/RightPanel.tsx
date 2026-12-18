@@ -17,6 +17,8 @@ import {
   IconMaximize,
   IconMinimize,
 } from "@renderer/lib/icons.js";
+import { makePluginPanelTabKey, type PluginAppPanel, type ResolvedPluginIcon } from "@contracts/ipc";
+import { PluginIcon } from "@renderer/components/plugins/PluginIcon.js";
 import { useSessionStore, type SessionRightPanelTabId } from "@renderer/stores/sessionStore.js";
 import { resolveShortcut, acceleratorToDisplayString } from "@renderer/lib/shortcuts.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
@@ -49,6 +51,9 @@ const BrowserPanel = lazy(() =>
 );
 const SideChatPanel = lazy(() =>
   import("@renderer/components/chat/SideChatPanel.js").then((m) => ({ default: m.SideChatPanel })),
+);
+const PluginPanelHost = lazy(() =>
+  import("@renderer/components/plugins/PluginPanelHost.js").then((m) => ({ default: m.PluginPanelHost })),
 );
 
 /** Right panel: a horizontal icon rail docked at the top + a main panel
@@ -87,9 +92,14 @@ const SESSION_TAB_META: ReadonlyArray<{
 ];
 
 export function RightPanel() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const sessionId = useSessionStore((s) => s.activeSessionId);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
+  const pluginApps = useSessionStore((s) => s.pluginApps);
+  const activeRightPluginPanelKey = useSessionStore((s) => s.activeRightPluginPanelKey);
+  const selectRightPluginPanel = useSessionStore((s) => s.selectRightPluginPanel);
+  const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
+  const openPluginPanelTab = useSessionStore((s) => s.openPluginPanelTab);
   const rightOpen = useSessionStore((s) => s.rightOpen);
   const rightPeekOpen = useSessionStore((s) => s.rightPeekOpen);
   const rightPanelMaximized = useSessionStore((s) => s.rightPanelMaximized);
@@ -164,6 +174,37 @@ export function RightPanel() {
     [orchRuns],
   );
 
+  // Enabled plugin panels: each panel renders its own plugin-defined icon
+  // directly in the right-panel rail, side by side.
+  const enabledPluginPanels = useMemo(() => {
+    const out: Array<{
+      tabKey: string;
+      pluginKey: string;
+      panel: PluginAppPanel;
+      icon?: ResolvedPluginIcon;
+      title: string;
+    }> = [];
+    for (const app of pluginApps) {
+      if (!app.enabled) continue;
+      for (const panel of app.panels) {
+        const title =
+          typeof panel.title === "string"
+            ? panel.title
+            : locale === "en"
+              ? panel.title.en
+              : panel.title.zh;
+        out.push({
+          tabKey: makePluginPanelTabKey(app.key, panel.id),
+          pluginKey: app.key,
+          panel,
+          icon: app.resolvedPanelIcons?.[panel.id] ?? app.resolvedIcon,
+          title,
+        });
+      }
+    }
+    return out;
+  }, [pluginApps, locale]);
+
   // Append the effective shortcut for a command's tooltip (same pattern as the
   // Titlebar's hintFor; cheap - a handful of lookups per render).
   const overrides = useSessionStore((s) => s.shortcutOverrides);
@@ -231,6 +272,34 @@ export function RightPanel() {
             <IconGitFork size={16} className="shrink-0" />
           </RailButton>
         )}
+        {/* Plugin-defined panel icons — one rail button per enabled plugin panel, side by side. */}
+        {isElectron &&
+          enabledPluginPanels.map((item) => {
+            const isSelected =
+              tab === "plugins" &&
+              (activeRightPluginPanelKey ?? enabledPluginPanels[0]?.tabKey) === item.tabKey;
+            const inMainTab = openPluginPanelTabs.includes(item.tabKey);
+            return (
+              <RailButton
+                key={item.tabKey}
+                active={isSelected}
+                attention={inMainTab}
+                onClick={() => {
+                  selectRightPluginPanel(item.tabKey);
+                  if (
+                    item.panel.allowMainTab &&
+                    item.panel.defaultPlacement === "mainTab" &&
+                    !inMainTab
+                  ) {
+                    openPluginPanelTab(item.pluginKey, item.panel.id);
+                  }
+                }}
+                title={item.title}
+              >
+                <PluginIcon icon={item.icon} size={16} />
+              </RailButton>
+            );
+          })}
         {/* Session-scoped tabs (turn flow / sub-sessions / browser / automation) — rendered
             only for opened set. Same toggle semantics: click a
             non-showing tab to show it; click the showing one to CLOSE it
@@ -382,6 +451,7 @@ export function RightPanel() {
           {tab === "turns" && <TurnFlowPanel />}
           {tab === "sidechat" && <SideChatPanel />}
           {tab === "orch" && isElectron && <OrchPanel />}
+          {tab === "plugins" && isElectron && <PluginPanelHost />}
           {tab === "sched" && <SchedPanel />}
           <div className={cn("h-full w-full", tab === "browser" ? "" : "hidden")}>
             <BrowserPanel mode="sidebar" />

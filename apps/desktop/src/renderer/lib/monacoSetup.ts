@@ -29,7 +29,12 @@
  */
 import * as monaco from "monaco-editor";
 import { loader } from "@monaco-editor/react";
-import { EDITOR_THEME_PRESETS } from "./editorThemes.js";
+import {
+  EDITOR_THEME_PRESETS,
+  getPluginEditorThemePresets,
+  registerPluginMonacoSyncHook,
+} from "./editorThemes.js";
+import type { LoadedPluginEditorTheme, LoadedPluginSyntax } from "@contracts/pluginApp";
 
 // Worker entries — Vite compiles each into a dedicated worker file.
 // The `editorWorker` is mandatory (base services); the language workers are
@@ -81,6 +86,68 @@ loader.config({ monaco });
 for (const preset of EDITOR_THEME_PRESETS) {
   monaco.editor.defineTheme(preset.id, preset.data);
 }
+// Also register any plugin themes already loaded before Monaco mounted.
+for (const preset of getPluginEditorThemePresets()) {
+  monaco.editor.defineTheme(preset.id, preset.data);
+}
+
+/** Tracked Monarch provider disposables so disabling/uninstalling a syntax
+ *  plugin cleanly releases its tokenizer without leaking memory (§12 #4). */
+const activeSyntaxDisposables: monaco.IDisposable[] = [];
+const pluginExtToLang = new Map<string, string>();
+
+export function syncPluginMonacoContributions(
+  themes: LoadedPluginEditorTheme[],
+  syntaxes: LoadedPluginSyntax[],
+): void {
+  for (const t of themes) {
+    try {
+      monaco.editor.defineTheme(t.id, t.data);
+    } catch {
+      // Ignore malformed theme definitions cleanly.
+    }
+  }
+
+  for (const d of activeSyntaxDisposables.splice(0)) {
+    try {
+      d.dispose();
+    } catch {
+      // ignore
+    }
+  }
+  pluginExtToLang.clear();
+
+  const existingLangs = new Set(monaco.languages.getLanguages().map((l) => l.id));
+  for (const s of syntaxes) {
+    try {
+      if (!existingLangs.has(s.id)) {
+        monaco.languages.register({
+          id: s.id,
+          extensions: s.extensions,
+          aliases: s.aliases,
+        });
+        existingLangs.add(s.id);
+      }
+      const disp = monaco.languages.setMonarchTokensProvider(
+        s.id,
+        s.monarch as unknown as monaco.languages.IMonarchLanguage,
+      );
+      activeSyntaxDisposables.push(disp);
+      for (const ext of s.extensions) {
+        pluginExtToLang.set(ext.toLowerCase(), s.id);
+      }
+    } catch {
+      // Ignore malformed Monarch grammar cleanly.
+    }
+  }
+}
+
+export function getPluginLanguageForExt(ext: string): string | undefined {
+  return pluginExtToLang.get(ext.toLowerCase());
+}
+
+// Subscribe to future (and already-hydrated) plugin themes & Monarch syntaxes.
+registerPluginMonacoSyncHook(syncPluginMonacoContributions);
 
 export { monaco };
 

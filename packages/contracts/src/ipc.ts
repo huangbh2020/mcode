@@ -91,6 +91,36 @@ import type {
   PluginsMarketplaceRemoveInput,
   PluginsMarketplaceRefreshInput,
 } from "./plugin.js";
+import type {
+  PluginAppInfo,
+  PluginAppDataContributions,
+  PluginAppPushEvent,
+  PluginAppsInstallLocalInput,
+  PluginAppsInstallGitInput,
+  PluginAppsInstallMarketplaceInput,
+  PluginAppsApproveInput,
+  PluginAppsSetEnabledInput,
+  PluginAppsRemoveInput,
+  PluginAppsDevAddInput,
+  PluginAppsDevRemoveInput,
+  PluginAppsDiscoverInProjectInput,
+  PluginAppProjectCandidate,
+  PluginAppCatalogEntry,
+  PluginAppsCatalogListInput,
+  PluginAppsCatalogInstallInput,
+  PluginAppsGetSettingsInput,
+  PluginAppsSetSettingsInput,
+  PluginAppsRegisterFrameInput,
+  PluginAppsEditorOpenInput,
+  PluginAppsEditorCloseInput,
+  PluginAppsEditorFlushInput,
+  PluginAppsEditorSaveInput,
+  PluginAppsEditorReloadInput,
+  PluginAppsWorkerActionInput,
+  PluginEditorOpenResult,
+} from "./pluginApp.js";
+
+export * from "./pluginApp.js";
 
 // Re-export the plugin contracts so consumers can import from "@contracts/ipc"
 // (mirrors the relay.ts pattern).
@@ -850,6 +880,7 @@ export const RightPanelTabSchema = z.enum([
   "orch",
   "sched",
   "github",
+  "plugins",
 ]);
 export type RightPanelTab = z.infer<typeof RightPanelTabSchema>;
 /** The globally-switchable right-panel tabs (fixed rail icons whose active
@@ -4807,6 +4838,11 @@ export interface DesktopEventMessage {
   event: DesktopEvent;
 }
 
+export interface PluginAppsEventMessage {
+  channel: "pluginApps:event";
+  event: PluginAppPushEvent;
+}
+
 export type MainToRendererMessage =
   | ClaudeEventMessage
   | SessionTitleUpdatedMessage
@@ -4828,7 +4864,8 @@ export type MainToRendererMessage =
   | OrchestratorEventMessage
   | AutomationEventMessage
   | AntigravityLoginEventMessage
-  | AppQuitRequestMessage;
+  | AppQuitRequestMessage
+  | PluginAppsEventMessage;
 
 /* ── Integrated terminal (xterm.js + node-pty) ──
  *  PTY processes live in main. Renderer only sees opaque terminalIds and
@@ -6369,6 +6406,75 @@ export interface RpcMap {
   "plugins.marketplaceRefresh": (
     input: PluginsMarketplaceRefreshInput,
   ) => Promise<{ ok: boolean; error?: string }>;
+  // ── Plugin Apps v2 (docs/plugin-platform-v2-plan.md) ──
+  "pluginApps.list": () => Promise<{ plugins: PluginAppInfo[]; devFolders: string[] }>;
+  "pluginApps.getDataContributions": () => Promise<PluginAppDataContributions>;
+  "pluginApps.installLocal": (
+    input: PluginAppsInstallLocalInput,
+  ) => Promise<{ ok: boolean; error?: string; plugin?: PluginAppInfo }>;
+  "pluginApps.installGit": (
+    input: PluginAppsInstallGitInput,
+  ) => Promise<{ ok: boolean; error?: string; plugin?: PluginAppInfo }>;
+  "pluginApps.installMarketplace": (
+    input: PluginAppsInstallMarketplaceInput,
+  ) => Promise<{ ok: boolean; error?: string; plugin?: PluginAppInfo }>;
+  "pluginApps.approve": (
+    input: PluginAppsApproveInput,
+  ) => Promise<{ ok: boolean; error?: string; plugin?: PluginAppInfo }>;
+  "pluginApps.setEnabled": (
+    input: PluginAppsSetEnabledInput,
+  ) => Promise<{ ok: boolean; error?: string; plugin?: PluginAppInfo }>;
+  "pluginApps.remove": (
+    input: PluginAppsRemoveInput,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  "pluginApps.devAdd": (
+    input: PluginAppsDevAddInput,
+  ) => Promise<{ ok: boolean; error?: string; plugin?: PluginAppInfo }>;
+  "pluginApps.devRemove": (
+    input: PluginAppsDevRemoveInput,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  "pluginApps.discoverInProject": (
+    input: PluginAppsDiscoverInProjectInput,
+  ) => Promise<{ candidates: PluginAppProjectCandidate[] }>;
+  "pluginApps.catalogList": (
+    input?: PluginAppsCatalogListInput,
+  ) => Promise<{
+    ok: boolean;
+    repoUrl: string;
+    entries: PluginAppCatalogEntry[];
+    syncedAt: number | null;
+    error?: string;
+  }>;
+  "pluginApps.catalogInstall": (
+    input: PluginAppsCatalogInstallInput,
+  ) => Promise<{ ok: boolean; error?: string; plugin?: PluginAppInfo }>;
+  "pluginApps.getSettings": (
+    input: PluginAppsGetSettingsInput,
+  ) => Promise<{ ok: boolean; values: Record<string, string | number | boolean>; error?: string }>;
+  "pluginApps.setSettings": (
+    input: PluginAppsSetSettingsInput,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  "pluginApps.registerFrame": (
+    input: PluginAppsRegisterFrameInput,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  "pluginApps.editorOpen": (
+    input: PluginAppsEditorOpenInput,
+  ) => Promise<PluginEditorOpenResult>;
+  "pluginApps.editorClose": (
+    input: PluginAppsEditorCloseInput,
+  ) => Promise<{ ok: boolean }>;
+  "pluginApps.editorFlush": (
+    input: PluginAppsEditorFlushInput,
+  ) => Promise<{ ok: boolean; timedOut?: boolean; content?: string; version?: number; dirty?: boolean; error?: string }>;
+  "pluginApps.editorSave": (
+    input: PluginAppsEditorSaveInput,
+  ) => Promise<{ ok: boolean; timedOut?: boolean; error?: string }>;
+  "pluginApps.editorReload": (
+    input: PluginAppsEditorReloadInput,
+  ) => Promise<{ ok: boolean; version?: number; error?: string }>;
+  "pluginApps.workerAction": (
+    input: PluginAppsWorkerActionInput,
+  ) => Promise<{ ok: boolean; error?: string }>;
   // ── Mobile companion (LAN pairing + device management) ──
   /** Begin a pairing session: returns QR URL + 6-digit code + endpoint.
    *  Optional `host` overrides auto-detected LAN IP (for multi-NIC machines
@@ -6841,6 +6947,34 @@ export const IPC = {
   PLUGINS_MARKETPLACE_ADD: "plugins:marketplaceAdd",
   PLUGINS_MARKETPLACE_REMOVE: "plugins:marketplaceRemove",
   PLUGINS_MARKETPLACE_REFRESH: "plugins:marketplaceRefresh",
+  // Plugin Apps v2 (app extensions: themes/syntaxes/panels/customEditors/trusted-worker)
+  PLUGIN_APPS_LIST: "pluginApps:list",
+  PLUGIN_APPS_GET_DATA_CONTRIBUTIONS: "pluginApps:getDataContributions",
+  PLUGIN_APPS_INSTALL_LOCAL: "pluginApps:installLocal",
+  PLUGIN_APPS_INSTALL_GIT: "pluginApps:installGit",
+  PLUGIN_APPS_INSTALL_MARKETPLACE: "pluginApps:installMarketplace",
+  PLUGIN_APPS_APPROVE: "pluginApps:approve",
+  PLUGIN_APPS_SET_ENABLED: "pluginApps:setEnabled",
+  PLUGIN_APPS_REMOVE: "pluginApps:remove",
+  PLUGIN_APPS_DEV_ADD: "pluginApps:devAdd",
+  PLUGIN_APPS_DEV_REMOVE: "pluginApps:devRemove",
+  PLUGIN_APPS_DISCOVER_IN_PROJECT: "pluginApps:discoverInProject",
+  PLUGIN_APPS_CATALOG_LIST: "pluginApps:catalogList",
+  PLUGIN_APPS_CATALOG_INSTALL: "pluginApps:catalogInstall",
+  PLUGIN_APPS_GET_SETTINGS: "pluginApps:getSettings",
+  PLUGIN_APPS_SET_SETTINGS: "pluginApps:setSettings",
+  PLUGIN_APPS_REGISTER_FRAME: "pluginApps:registerFrame",
+  PLUGIN_APPS_EDITOR_OPEN: "pluginApps:editorOpen",
+  PLUGIN_APPS_EDITOR_CLOSE: "pluginApps:editorClose",
+  PLUGIN_APPS_EDITOR_FLUSH: "pluginApps:editorFlush",
+  PLUGIN_APPS_EDITOR_SAVE: "pluginApps:editorSave",
+  PLUGIN_APPS_EDITOR_RELOAD: "pluginApps:editorReload",
+  PLUGIN_APPS_WORKER_ACTION: "pluginApps:workerAction",
+  PLUGIN_APPS_EVENT: "pluginApps:event",
+  // Internal guest-webview ↔ main Host API bridge channels (not exposed on main window.api)
+  PLUGIN_HOST_CALL: "pluginHost:call",
+  PLUGIN_HOST_EVENT: "pluginHost:event",
+  PLUGIN_HOST_LOG: "pluginHost:log",
   // Mobile companion (LAN pairing + device management) — invoke/handle (RPC).
   MOBILE_START_PAIRING: "mobile:startPairing",
   MOBILE_GET_PAIRING: "mobile:getPairing",

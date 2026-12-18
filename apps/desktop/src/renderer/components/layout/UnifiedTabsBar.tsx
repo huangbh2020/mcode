@@ -31,6 +31,8 @@ import {
   IconX,
   SpinnerIcon,
 } from "@renderer/lib/icons.js";
+import { parsePluginPanelTabKey } from "@contracts/ipc";
+import { PluginIcon } from "@renderer/components/plugins/PluginIcon.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { basename, dirname, relativePath } from "@renderer/lib/path.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
@@ -1198,6 +1200,8 @@ interface CenterFileSubbarSnapshot {
   activeFile: string | null;
   showPlanTab: boolean;
   planTabActive: boolean;
+  openPluginPanelTabs: string[];
+  activePluginPanelTab: string | null;
   editorFocused: boolean;
 }
 
@@ -1212,12 +1216,17 @@ const SUBBAR_EXIT_FALLBACK_MS = 220;
  *  snapshot during the exit transition so file chips glide away intact instead of
  *  flashing an empty bar first. */
 export function CenterFileSubbar() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const widePanelOpen = useSessionStore((s) => s.widePanelOpen);
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
   const pid = useSessionStore((s) => s.activeProjectId);
   const projects = useSessionStore((s) => s.projects);
   const activeId = useSessionStore((s) => s.activeSessionId);
+  const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
+  const activePluginPanelTab = useSessionStore((s) => s.activePluginPanelTab);
+  const setActivePluginPanelTab = useSessionStore((s) => s.setActivePluginPanelTab);
+  const closePluginPanelTab = useSessionStore((s) => s.closePluginPanelTab);
+  const pluginApps = useSessionStore((s) => s.pluginApps);
   const openFiles = useSessionStore((s) => {
     if (s.tabsFilePreviewPlacement !== "center" || s.widePanelOpen) return EMPTY_OPEN_FILES;
     const p = s.activeProjectId;
@@ -1261,7 +1270,7 @@ export function CenterFileSubbar() {
   const visible =
     !widePanelOpen &&
     tabsFilePreviewPlacement !== "center-split" &&
-    (openFiles.length > 0 || showPlanTab);
+    (openFiles.length > 0 || showPlanTab || openPluginPanelTabs.length > 0);
 
   const editorFocused = useSessionStore(isCenterEditorFocused);
 
@@ -1274,6 +1283,8 @@ export function CenterFileSubbar() {
     activeFile,
     showPlanTab,
     planTabActive,
+    openPluginPanelTabs,
+    activePluginPanelTab,
     editorFocused,
   }));
 
@@ -1285,11 +1296,30 @@ export function CenterFileSubbar() {
       prev.activeFile === activeFile &&
       prev.showPlanTab === showPlanTab &&
       prev.planTabActive === planTabActive &&
+      prev.openPluginPanelTabs === openPluginPanelTabs &&
+      prev.activePluginPanelTab === activePluginPanelTab &&
       prev.editorFocused === editorFocused
         ? prev
-        : { openFiles, activeFile, showPlanTab, planTabActive, editorFocused },
+        : {
+            openFiles,
+            activeFile,
+            showPlanTab,
+            planTabActive,
+            openPluginPanelTabs,
+            activePluginPanelTab,
+            editorFocused,
+          },
     );
-  }, [visible, openFiles, activeFile, showPlanTab, planTabActive, editorFocused]);
+  }, [
+    visible,
+    openFiles,
+    activeFile,
+    showPlanTab,
+    planTabActive,
+    openPluginPanelTabs,
+    activePluginPanelTab,
+    editorFocused,
+  ]);
 
   useEffect(() => {
     if (visible) return;
@@ -1308,6 +1338,8 @@ export function CenterFileSubbar() {
   const displayActiveFile = visible ? activeFile : snapshot.activeFile;
   const displayShowPlanTab = visible ? showPlanTab : snapshot.showPlanTab;
   const displayPlanTabActive = visible ? planTabActive : snapshot.planTabActive;
+  const displayOpenPluginPanelTabs = visible ? openPluginPanelTabs : snapshot.openPluginPanelTabs;
+  const displayActivePluginPanelTab = visible ? activePluginPanelTab : snapshot.activePluginPanelTab;
   const displayEditorFocused = visible ? editorFocused : snapshot.editorFocused;
 
   const recomputeScrollState = useCallback(() => {
@@ -1547,6 +1579,75 @@ export function CenterFileSubbar() {
                       </button>
                     </div>
                   )}
+
+                  {/* Plugin panel synthetic tabs (`allowMainTab`, §5.6) */}
+                  {displayOpenPluginPanelTabs.map((tabKey) => {
+                    const parsed = parsePluginPanelTabKey(tabKey);
+                    if (!parsed) return null;
+                    const plugin = pluginApps.find((p) => p.key === parsed.pluginKey && p.enabled);
+                    const panel = plugin?.panels.find((p) => p.id === parsed.panelId);
+                    if (!plugin || !panel) return null;
+                    const label =
+                      typeof panel.title === "string"
+                        ? panel.title
+                        : locale === "en"
+                          ? panel.title.en
+                          : panel.title.zh;
+                    const isActive =
+                      displayActivePluginPanelTab === tabKey && displayEditorFocused;
+                    return (
+                      <div
+                        key={tabKey}
+                        ref={(node) => {
+                          if (node) tabNodes.current.set(tabKey, node);
+                          else tabNodes.current.delete(tabKey);
+                        }}
+                        role="tab"
+                        aria-selected={isActive}
+                        title={label}
+                        onClick={() => setActivePluginPanelTab(tabKey)}
+                        onMouseDown={(e) => {
+                          if (e.button === 1) {
+                            e.preventDefault();
+                            closePluginPanelTab(tabKey);
+                          }
+                        }}
+                        className={cn(
+                          "group relative flex h-8 cursor-pointer select-none items-center gap-1.5 border-r border-edge/60 px-2.5 text-[12px] transition-colors",
+                          multiRow
+                            ? "min-w-[120px] flex-1 border-b border-edge/60"
+                            : "max-w-[170px] shrink-0",
+                          isActive
+                            ? "bg-surface font-medium text-content"
+                            : "bg-transparent text-content-muted hover:bg-surface/60 hover:text-content",
+                        )}
+                      >
+                        {isActive && (
+                          <span
+                            aria-hidden
+                            className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-accent"
+                          />
+                        )}
+                        <PluginIcon
+                          icon={plugin.resolvedPanelIcons?.[panel.id] ?? plugin.resolvedIcon}
+                          size={12}
+                          className="text-accent"
+                        />
+                        <span className="min-w-0 flex-1 truncate">{label}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            closePluginPanelTab(tabKey);
+                          }}
+                          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle hover:bg-black/10 hover:text-content dark:hover:bg-white/15"
+                          title={t("common.close")}
+                        >
+                          <IconX size={10} />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {!multiRow && canScrollLeft && (

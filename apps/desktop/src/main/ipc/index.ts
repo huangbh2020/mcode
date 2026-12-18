@@ -26,6 +26,7 @@ import { registerUsageHandlers } from "./usage.js";
 import { registerLspHandlers } from "./lsp.js";
 import { registerRuntimesHandlers } from "./runtimes.js";
 import { registerPluginsHandlers } from "./plugins.js";
+import { registerPluginAppsHandlers } from "./pluginApps.js";
 import { registerBrowserHandlers } from "./browser.js";
 import { registerNotificationHandlers } from "./notifications.js";
 import { registerMobileHandlers } from "./mobile.js";
@@ -86,6 +87,7 @@ export function registerIpcHandlers(): void {
   registerLspHandlers(ipc);
   registerRuntimesHandlers(ipc);
   registerPluginsHandlers(ipc);
+  registerPluginAppsHandlers(ipc);
   registerBrowserHandlers(ipc);
   registerNotificationHandlers(ipc);
   registerMobileHandlers(ipc);

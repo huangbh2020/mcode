@@ -27,6 +27,8 @@ import {
   IconStack2,
   IconLock,
 } from "@renderer/lib/icons.js";
+import { parsePluginPanelTabKey } from "@contracts/ipc";
+import { PluginIcon } from "@renderer/components/plugins/PluginIcon.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { isUnderKnownProject } from "@renderer/lib/fileLink.js";
 import { TabBarChevronButton, TabBarOverflowMenu, TabInverseCorners } from "../layout/TabBarChrome.js";
@@ -92,10 +94,15 @@ export function OpenTabsBar({
   tall?: boolean;
 } = {}) {
 
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   // Open files are scoped to the active project — switching projects swaps
   // the tab bar to that project's open files.
   const pid = useSessionStore((s) => s.activeProjectId);
+  const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
+  const activePluginPanelTab = useSessionStore((s) => s.activePluginPanelTab);
+  const setActivePluginPanelTab = useSessionStore((s) => s.setActivePluginPanelTab);
+  const closePluginPanelTab = useSessionStore((s) => s.closePluginPanelTab);
+  const pluginApps = useSessionStore((s) => s.pluginApps);
   const openFiles = useSessionStore((s) =>
     pid ? s.ideOpenFilesByProject[pid] ?? EMPTY_OPEN_FILES : EMPTY_OPEN_FILES,
   );
@@ -168,7 +175,7 @@ export function OpenTabsBar({
   // browser lay out at the new width before we measure. getBoundingClientRect
   // gives viewport-accurate positions regardless of offsetParent nesting. A
   // small right-edge buffer keeps the close button clear of the fade gradient.
-  const activeTabKey = planTabActive ? PLAN_TAB_KEY : activeFile;
+  const activeTabKey = activePluginPanelTab ?? (planTabActive ? PLAN_TAB_KEY : activeFile);
   useEffect(() => {
     if (!activeTabKey) return;
     let raf1 = 0;
@@ -400,6 +407,73 @@ export function OpenTabsBar({
               </button>
             </div>
           )}
+
+          {/* Plugin panel main-editor synthetic tabs (`allowMainTab`, §5.6) */}
+          {openPluginPanelTabs.map((tabKey) => {
+            const parsed = parsePluginPanelTabKey(tabKey);
+            if (!parsed) return null;
+            const plugin = pluginApps.find((p) => p.key === parsed.pluginKey && p.enabled);
+            const panel = plugin?.panels.find((p) => p.id === parsed.panelId);
+            if (!plugin || !panel) return null;
+            const label =
+              typeof panel.title === "string"
+                ? panel.title
+                : locale === "en"
+                  ? panel.title.en
+                  : panel.title.zh;
+            const isActive = activePluginPanelTab === tabKey;
+            return (
+              <div
+                key={tabKey}
+                ref={(node) => {
+                  if (node) tabNodes.current.set(tabKey, node);
+                  else tabNodes.current.delete(tabKey);
+                }}
+                role="tab"
+                aria-selected={isActive}
+                title={label}
+                onClick={() => setActivePluginPanelTab(tabKey)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    closePluginPanelTab(tabKey);
+                  }
+                }}
+                className={cn(
+                  "group relative flex h-[34px] cursor-pointer select-none items-center gap-1.5 rounded-t-xl rounded-b-none px-2.5 text-[11px]",
+                  multiRow ? "min-w-[120px] flex-1" : "min-w-0 max-w-[180px] shrink-0",
+                  isActive
+                    ? "z-10 pb-px bg-surface text-content font-medium border-t border-x border-edge"
+                    : "text-content-muted hover:text-content hover:bg-surface-hover/50 border-t border-x border-transparent",
+                )}
+              >
+                {isActive && <TabInverseCorners />}
+                <PluginIcon
+                  icon={plugin.resolvedPanelIcons?.[panel.id] ?? plugin.resolvedIcon}
+                  size={12}
+                  className="text-accent"
+                />
+                <span className="min-w-0 flex-1 truncate">{label}</span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closePluginPanelTab(tabKey);
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={cn(
+                    "ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-all hover:bg-black/10 dark:hover:bg-white/15 hover:text-content",
+                    isActive
+                      ? "opacity-100"
+                      : "opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100",
+                  )}
+                  title={t("common.close")}
+                >
+                  <IconX size={10} />
+                </button>
+              </div>
+            );
+          })}
         </div>
 
         {/* Edge fades — overlay only, pointer-events disabled so they never
