@@ -1,4 +1,6 @@
+import { CLAUDE_CLI_CONFIG_ID, CLAUDE_CLI_DEFAULT_MODEL } from "@contracts/customModel";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { useI18n } from "@renderer/lib/i18n/index.js";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconShield,
@@ -28,6 +30,7 @@ const MODE_ICONS: Record<string, React.ReactNode> = {
 };
 
 export function StatusBar() {
+  const { t } = useI18n();
   // Per-thread running flag: the bottom bar should show "working" only when
   // the *currently active* thread has a turn in flight. A background turn in
   // another thread is invisible here (the user can check via LeftBar later).
@@ -50,9 +53,13 @@ export function StatusBar() {
   // so the bar doesn't misleadingly show the same "Sonnet" for both built-in and
   // custom endpoints.
   const activeCustom = customModelId ? customModels.find((m) => m.id === customModelId) : undefined;
+  const rawModelLabel =
+    model === CLAUDE_CLI_DEFAULT_MODEL ? t("chat.model.cliDefault") : (MODEL_LABEL[model] ?? model);
   const modelLabel = activeCustom
-    ? `${activeCustom.name} · ${MODEL_LABEL[model] ?? model}`
-    : MODEL_LABEL[model] ?? model;
+    ? `${activeCustom.name} · ${rawModelLabel}`
+    : customModelId === CLAUDE_CLI_CONFIG_ID
+      ? `Claude CLI · ${rawModelLabel}`
+      : rawModelLabel;
 
   // Resolve the current mode's label/color/icon from the active provider's
   // declared permissionModes. Unknown values (e.g. pi has no permission modes,

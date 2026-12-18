@@ -32,6 +32,7 @@ import {
   setClaudeSettingsSyncTarget,
   syncClaudeSettingsFiles,
 } from "@main/lib/claudeSettingsSync.js";
+import { detectClaudeCliModelConfig } from "@main/lib/claudeCliModels.js";
 import { buildCustomEnv, resolveActiveModel } from "@main/providers/claude-sdk/customEnv.js";
 import { runClaudeOneShot } from "@main/providers/claude-sdk/claudeOneShot.js";
 import { BridgeRegistry } from "@main/providers/bridge/bridgeRegistry.js";
@@ -119,6 +120,10 @@ export function registerCustomModelHandlers(ipcMain: IpcMain): void {
     const input = ImportClaudeSettingsSchema.parse(raw);
     const candidate = await importFromClaudeSettingsFile(input?.source);
     return { candidate };
+  });
+
+  ipcMain.handle(IPC.CUSTOM_MODEL_CLAUDE_CLI, () => {
+    return { config: detectClaudeCliModelConfig() };
   });
 
   ipcMain.handle(IPC.CUSTOM_MODEL_GET_TOKEN, (_evt, raw) => {

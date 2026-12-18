@@ -55,6 +55,7 @@ import {
   FileListDirSchema,
   FileReadSchema,
   FileReadBinarySchema,
+  FileIsViewableSchema,
   FileSearchSchema,
   GetSettingSchema,
   SetSettingSchema,
@@ -95,6 +96,7 @@ import { createOrReuseSession } from "@main/lib/sessionStart.js";
 import { forkSession } from "@main/lib/sessionFork.js";
 import { buildSessionContextPreview } from "@main/lib/sessionContextPreview.js";
 import { CustomModelStore } from "@main/lib/secretStore.js";
+import { detectClaudeCliModelConfig } from "@main/lib/claudeCliModels.js";
 import { CodexModelsStore } from "@main/lib/codexModelsStore.js";
 import { listAvailablePiModels } from "@main/ipc/piModels.js";
 import { listOpenCodeModels, openCodeAuthStatus } from "@main/providers/opencode-sdk/opencodeModels.js";
@@ -120,6 +122,7 @@ import { getPiCliStatus } from "@main/lib/piExecutable.js";
 import { getCodexCliStatus } from "@main/lib/codexExecutable.js";
 import { listSkillsForProject, readSkillForProject } from "@main/ipc/skills.js";
 import { readFileGuarded, readBinaryGuarded, listDirGuarded, searchFilesGuarded } from "@main/ipc/files.js";
+import { isViewablePath } from "@main/lib/externalArtifacts.js";
 
 const SelectAntigravityAccountSchema = z.object({
   accountId: z.string().min(1),
@@ -255,6 +258,7 @@ const HANDLERS: Record<string, RpcHandler> = {
 
   // ── Composer config data (read-only, mirrors the desktop IPC handlers) ──
   "customModel:list": () => ({ models: CustomModelStore.listPublic() }),
+  "customModel:claudeCli": () => ({ config: detectClaudeCliModelConfig() }),
 
   "piModels:listAvailable": async () => {
     const models = await listAvailablePiModels();
@@ -385,6 +389,11 @@ const HANDLERS: Record<string, RpcHandler> = {
   "file:readBinary": (raw) => {
     const input = FileReadBinarySchema.parse(raw);
     return readBinaryGuarded(input.filePath);
+  },
+
+  "file:isViewable": (raw) => {
+    const input = FileIsViewableSchema.parse(raw);
+    return { viewable: isViewablePath(input.filePath) };
   },
 
   "file:search": (raw) => {

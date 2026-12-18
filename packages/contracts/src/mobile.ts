@@ -28,6 +28,13 @@ export const MOBILE_ENABLED_SETTING_KEY = "mobile.enabled";
 /** Default port the mobile HTTP server binds to. Overridable via settings. */
 export const MOBILE_DEFAULT_PORT = 7331;
 
+/** Max raw file size (bytes) accepted by `POST /api/upload` (200 MB). */
+export const MOBILE_UPLOAD_MAX_BYTES = 200 * 1024 * 1024;
+
+export type MobileUploadResult =
+  | { ok: true; path: string; name: string; size: number }
+  | { ok: false; error: string };
+
 /** How long a pairing nonce stays valid after {@link PairingStartResult}. */
 export const PAIRING_TTL_MS = 5 * 60 * 1000;
 

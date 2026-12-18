@@ -10,6 +10,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@renderer/lib/api.js";
+import { authenticatedMediaUrl } from "@renderer/lib/webApi.js";
 import {
   Markdown,
   highlightCodeLines,
@@ -44,6 +45,13 @@ export const LANG_BY_EXT: Record<string, string> = {
 };
 
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
+const VIDEO_EXT = new Set(["mp4", "m4v", "webm", "mov", "mkv", "ogv", "avi", "3gp"]);
+const UNPREVIEWABLE_BINARY_EXT = new Set([
+  "zip", "gz", "tar", "rar", "7z", "bz2", "xz",
+  "exe", "dll", "so", "dylib", "wasm", "sqlite", "db",
+  "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+  "mp3", "m4a", "wav", "ogg", "flac", "pdf",
+]);
 const MARKDOWN_EXT = new Set(["md", "markdown"]);
 
 /** Cap Shiki token highlighting at large files so mobile browsers stay responsive;
@@ -120,6 +128,9 @@ export function FileViewerContent({
   const [copied, setCopied] = useState(false);
   const ext = extOf(name);
   const isMd = MARKDOWN_EXT.has(ext);
+  const isVideo = VIDEO_EXT.has(ext);
+  const isUnpreviewable = UNPREVIEWABLE_BINARY_EXT.has(ext);
+  const videoUrl = isVideo ? authenticatedMediaUrl(path) : null;
   const scrollRef = useScrollMemory(
     `${isMd && !sourceView ? "mobile-md" : "mobile-source"}:${path}`,
   );
@@ -132,6 +143,14 @@ export function FileViewerContent({
     setZoomed(false);
     setFailed(false);
     setSourceView(false);
+    if (isVideo) {
+      if (!videoUrl) setFailed(true);
+      return;
+    }
+    if (isUnpreviewable) {
+      setFailed(true);
+      return;
+    }
     if (IMAGE_EXT.has(ext)) {
       void api.file
         .readBinary({ filePath: path })
@@ -156,7 +175,7 @@ export function FileViewerContent({
     return () => {
       cancelled = true;
     };
-  }, [path, ext]);
+  }, [path, ext, isVideo, isUnpreviewable, videoUrl]);
 
   const lang = LANG_BY_EXT[ext] ?? "text";
   const showSource = !isMd || sourceView;
@@ -265,6 +284,24 @@ export function FileViewerContent({
         )}
       </div>
     ) : null;
+
+  if (isVideo && videoUrl) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {renderUnifiedHeader(false)}
+        <div className="pb-safe flex min-h-0 flex-1 items-center justify-center bg-black/90 p-3">
+          <video
+            src={videoUrl}
+            controls
+            playsInline
+            preload="metadata"
+            onError={() => setFailed(true)}
+            className="max-h-full max-w-full rounded-lg"
+          />
+        </div>
+      </div>
+    );
+  }
 
   if (imageUrl) {
     const gallery = siblings != null && siblings.length > 1 ? siblings : null;

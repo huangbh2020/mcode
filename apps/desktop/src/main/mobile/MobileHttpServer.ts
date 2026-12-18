@@ -27,20 +27,22 @@
  */
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { app } from "electron";
-import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
-import { extname } from "node:path";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdir, stat, unlink } from "node:fs/promises";
+import { basename, extname, join } from "node:path";
 import { awaitDb, getDb } from "@main/store/db.js";
 import { SettingRepo } from "@main/store/repositories.js";
 import {
   MOBILE_DEFAULT_PORT,
   MOBILE_PORT_SETTING_KEY,
   MOBILE_ENABLED_SETTING_KEY,
+  MOBILE_UPLOAD_MAX_BYTES,
   SSE_HEARTBEAT_INTERVAL_MS,
   PairingVerifyInputSchema,
   type MobileAuthCheckResult,
   type MobileRpcRequest,
   type MobileRpcResponse,
+  type MobileUploadResult,
   type PairingVerifyInput,
   type PairedDevice,
 } from "@contracts/mobile";
@@ -242,6 +244,121 @@ async function handleMediaRequest(req: IncomingMessage, res: ServerResponse): Pr
     res.destroy();
   });
   stream.pipe(res);
+}
+
+/** Sanitize a client-supplied upload filename while preserving its extension. */
+function sanitizeUploadFilename(rawName: string): string {
+  const cleaned = basename(rawName).replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim();
+  if (!cleaned || cleaned === "." || cleaned === "..") return "upload.bin";
+  if (cleaned.length <= 180) return cleaned;
+  const ext = extname(cleaned);
+  const stemLen = Math.max(1, 180 - ext.length);
+  return cleaned.slice(0, stemLen) + ext;
+}
+
+/** Stream one uploaded attachment/video/file from the phone into the app's
+ *  paste-temp directory (`<temp>/mcode-pastes/`), returning its absolute path.
+ *  Streaming directly to disk keeps memory flat even for large mobile videos. */
+async function handleUploadRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  device: PairedDevice,
+): Promise<void> {
+  const url = new URL(req.url ?? "/", "http://local");
+  const rawName = url.searchParams.get("name") || "upload.bin";
+  const cleanName = sanitizeUploadFilename(rawName);
+
+  const contentLengthRaw = req.headers["content-length"];
+  if (contentLengthRaw) {
+    const declared = Number(contentLengthRaw);
+    if (Number.isFinite(declared) && declared > MOBILE_UPLOAD_MAX_BYTES) {
+      req.resume();
+      sendJson(req, res, 413, {
+        ok: false,
+        error: `file exceeds ${Math.round(MOBILE_UPLOAD_MAX_BYTES / (1024 * 1024))}MB limit`,
+      } satisfies MobileUploadResult);
+      return;
+    }
+  }
+
+  const dir = join(app.getPath("temp"), "mcode-pastes");
+  await mkdir(dir, { recursive: true });
+  const target = join(
+    dir,
+    `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${cleanName}`,
+  );
+
+  await new Promise<void>((resolve) => {
+    const out = createWriteStream(target, { flags: "wx" });
+    let bytesWritten = 0;
+    let settled = false;
+
+    const cleanupFile = () => {
+      void unlink(target).catch(() => {});
+    };
+
+    const fail = (status: number, message: string, shouldDestroyReq = false) => {
+      if (settled) return;
+      settled = true;
+      // On Windows the fd must close before unlink() succeeds.
+      out.once("close", cleanupFile);
+      out.destroy();
+      if (shouldDestroyReq) req.destroy();
+      if (!res.headersSent) {
+        sendJson(req, res, status, { ok: false, error: message } satisfies MobileUploadResult);
+      }
+      resolve();
+    };
+
+    req.on("aborted", () => fail(499, "upload aborted"));
+    req.on("close", () => {
+      if (!settled && !req.complete) fail(499, "upload aborted");
+    });
+    req.on("error", (err) => fail(400, err.message));
+    out.on("error", (err) => fail(500, err.message, true));
+
+    req.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      bytesWritten += chunk.length;
+      if (bytesWritten > MOBILE_UPLOAD_MAX_BYTES) {
+        fail(
+          413,
+          `file exceeds ${Math.round(MOBILE_UPLOAD_MAX_BYTES / (1024 * 1024))}MB limit`,
+          true,
+        );
+        return;
+      }
+      if (!out.write(chunk)) {
+        req.pause();
+      }
+    });
+
+    out.on("drain", () => {
+      if (!settled) req.resume();
+    });
+
+    req.on("end", () => {
+      if (settled) return;
+      out.end(() => {
+        if (settled) return;
+        settled = true;
+        if (bytesWritten === 0) {
+          cleanupFile();
+          sendJson(req, res, 400, { ok: false, error: "empty file" } satisfies MobileUploadResult);
+          resolve();
+          return;
+        }
+        log.info(`mobile: upload saved (${cleanName}, ${bytesWritten} bytes) by ${device.name}`);
+        sendJson(req, res, 200, {
+          ok: true,
+          path: target,
+          name: cleanName,
+          size: bytesWritten,
+        } satisfies MobileUploadResult);
+        resolve();
+      });
+    });
+  });
 }
 
 /** Send a `MobileRpcResponse` envelope, mapping thrown errors to statuses. */
@@ -590,6 +707,27 @@ export async function startMobileServer(): Promise<MobileServerHandle> {
             log.error(`mobile: media failed: ${(err as Error).message}`);
             if (!res.headersSent) sendJson(req, res, 500, { ok: false, error: "internal error" });
             else res.destroy();
+          });
+        return;
+      }
+      // Binary file/video upload from the phone (`POST /api/upload?name=…`).
+      if (path === "/api/upload" && req.method === "POST") {
+        authPromise
+          .then((device) => {
+            if (!device) {
+              req.resume();
+              sendJson(req, res, 401, { ok: false, error: "unauthorized" } satisfies MobileUploadResult);
+              return;
+            }
+            return handleUploadRequest(req, res, device);
+          })
+          .catch((err) => {
+            log.error(`mobile: upload failed: ${(err as Error).message}`);
+            if (!res.headersSent) {
+              sendJson(req, res, 500, { ok: false, error: "internal error" } satisfies MobileUploadResult);
+            } else {
+              res.destroy();
+            }
           });
         return;
       }

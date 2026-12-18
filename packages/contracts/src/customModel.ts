@@ -369,6 +369,32 @@ export interface TestCustomModelResult {
   error?: string;
 }
 
+/** Reserved virtual `customModelId` representing models/auth discovered
+ *  directly from the user's Claude CLI setup (`~/.claude/settings.json`,
+ *  official OAuth credentials, or environment variables). Never persisted in
+ *  Mcode's `customModels` store; resolved dynamically in main. */
+export const CLAUDE_CLI_CONFIG_ID = "__claude_cli__";
+
+/** Reserved virtual `model` id inside {@link CLAUDE_CLI_CONFIG_ID} meaning
+ *  "follow Claude CLI's own default model (do not pass `--model`)". */
+export const CLAUDE_CLI_DEFAULT_MODEL = "__cli_default__";
+
+export type ClaudeCliModelSource = "claude-settings" | "oauth" | "env";
+
+/** Desensitized description of models/auth discovered from the user's Claude CLI
+ *  environment. Crosses IPC to the renderer so `ModelDropdown` can expose a
+ *  ready-to-use `Claude CLI` group even when no Mcode custom endpoint is
+ *  configured. Cleartext tokens/keys NEVER leave main. */
+export interface ClaudeCliModelConfig {
+  id: typeof CLAUDE_CLI_CONFIG_ID;
+  source: ClaudeCliModelSource;
+  sourceLabel: string;
+  host?: string;
+  models: CustomModelEntry[];
+  tierModels?: ClaudeTierModels;
+  defaultModel: string;
+}
+
 /** Result of fetching available models from a provider's `/v1/models` endpoint. */
 export interface FetchCustomModelsResult {
   ok: boolean;

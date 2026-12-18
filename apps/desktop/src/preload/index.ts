@@ -193,6 +193,8 @@ const api = {
       ipcRenderer.invoke(IPC.CUSTOM_MODEL_SET_SYNC_TARGET, input)) as RpcMap["customModel.setSyncTarget"],
     importSettings: ((input) =>
       ipcRenderer.invoke(IPC.CUSTOM_MODEL_IMPORT_SETTINGS, input)) as RpcMap["customModel.importSettings"],
+    claudeCli: (() =>
+      ipcRenderer.invoke(IPC.CUSTOM_MODEL_CLAUDE_CLI)) as RpcMap["customModel.claudeCli"],
   },
 
   /** Pi models visual editor — reads/writes ~/.pi/agent/models.json.

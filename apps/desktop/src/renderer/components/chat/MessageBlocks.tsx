@@ -23,6 +23,7 @@ import {
   IconFile,
   IconMessages,
   IconPhoto,
+  IconVideo,
   // Tool-kind icons (left glyph of each action card).
   IconBrain,
   IconEdit,
@@ -64,7 +65,7 @@ import { FileLink } from "./FileLink.js";
 import { ToolPathDisplay } from "./ToolPathDisplay.js";
 import { MediaGallery, type MediaBlock, type ToolMeta } from "./mediaGallery.js";
 import { TagPopover } from "./TagPopover.js";
-import { isImageFilePath, type ContentTag } from "@renderer/lib/contentTag.js";
+import { isImageFilePath, isVideoFilePath, type ContentTag } from "@renderer/lib/contentTag.js";
 import { flattenFileCitations } from "@renderer/lib/fileCitation.js";
 import { basename, formatPathWithMaxDirsText, resolveRelativePath, sameEditPath } from "@renderer/lib/path.js";
 import { isElectron } from "@renderer/lib/platform.js";
@@ -2537,6 +2538,7 @@ function AttachmentCard({
   const isFile = attachmentKind === "file";
   const isSession = attachmentKind === "session";
   const isImage = isFile && !!filePath && isImageFilePath(filePath);
+  const isVideo = isFile && !!filePath && isVideoFilePath(filePath);
   const sessionProviderIcon =
     isSession && referencedProviderId ? getProviderIcon(referencedProviderId) : null;
 
@@ -2650,6 +2652,8 @@ function AttachmentCard({
         ) : isFile ? (
           isImage ? (
             <IconPhoto size={12} className="shrink-0 text-violet-500 opacity-90" />
+          ) : isVideo ? (
+            <IconVideo size={12} className="shrink-0 text-purple-500 opacity-90" />
           ) : (
             <IconFile size={12} className="shrink-0 text-blue-500 opacity-90" />
           )
@@ -2691,6 +2695,7 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
   const isFile = block.attachmentKind === "file";
   const isSession = block.attachmentKind === "session";
   const isImage = isFile && !!block.filePath && isImageFilePath(block.filePath);
+  const isVideo = isFile && !!block.filePath && isVideoFilePath(block.filePath);
   const sessionProviderIcon =
     isSession && block.referencedProviderId ? getProviderIcon(block.referencedProviderId) : null;
 
@@ -2760,7 +2765,9 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
     : isFile
       ? isImage
         ? t("chatStream.attachment.typeImage")
-        : t("chatStream.attachment.typeCode")
+        : isVideo
+          ? t("chatStream.attachment.typeVideo")
+          : t("chatStream.attachment.typeCode")
       : t("chatStream.attachment.typePaste");
 
   return (
@@ -2795,7 +2802,9 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
                 : isFile
                 ? isImage
                   ? "bg-violet-500/10 text-violet-500"
-                  : "bg-blue-500/10 text-blue-500"
+                  : isVideo
+                    ? "bg-purple-500/10 text-purple-500"
+                    : "bg-blue-500/10 text-blue-500"
                 : "bg-emerald-500/10 text-emerald-500",
             )}
           >
@@ -2808,6 +2817,8 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
             ) : isFile ? (
               isImage ? (
                 <IconPhoto size={12} />
+              ) : isVideo ? (
+                <IconVideo size={12} />
               ) : (
                 <IconFile size={12} />
               )
@@ -2858,6 +2869,7 @@ function AttachmentStackDeck({ blocks }: { blocks: Extract<Block, { kind: "attac
   const first = blocks[0];
   const isFirstFile = first.attachmentKind === "file";
   const isFirstImage = isFirstFile && !!first.filePath && isImageFilePath(first.filePath);
+  const isFirstVideo = isFirstFile && !!first.filePath && isVideoFilePath(first.filePath);
 
   if (!expanded) {
     return (
@@ -2884,6 +2896,8 @@ function AttachmentStackDeck({ blocks }: { blocks: Extract<Block, { kind: "attac
             {isFirstFile ? (
               isFirstImage ? (
                 <IconPhoto size={12} className="shrink-0 text-violet-500 opacity-90" />
+              ) : isFirstVideo ? (
+                <IconVideo size={12} className="shrink-0 text-purple-500 opacity-90" />
               ) : (
                 <IconFile size={12} className="shrink-0 text-blue-500 opacity-90" />
               )

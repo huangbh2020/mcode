@@ -34,6 +34,7 @@ import type { ThemeState } from "./theme.js";
 import type {
   MobileAuthCheckResult,
   MobileRpcResponse,
+  MobileUploadResult,
   PairingVerifyInput,
   PairingVerifyResult,
 } from "@contracts/mobile";
@@ -57,6 +58,15 @@ function uiLocale(): Locale {
 /** Cap for user-picked images (mirrors the desktop picker's main-side cap and
  *  the SendTurnImageSchema 6M-char ceiling). */
 const PICK_IMAGE_MAX_CHARS = 6_000_000;
+/** Raw file cap before canvas downscaling in the web image picker (50 MB). */
+const PICK_IMAGE_MAX_RAW_BYTES = 50 * 1024 * 1024;
+const ALLOWED_WEB_IMAGE_MIME = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/gif",
+  "image/webp",
+]);
+const WEB_UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 
 /* ────────────────────────── auth / pairing ────────────────────────── */
 
@@ -627,54 +637,190 @@ function themeSet(input: { theme: string }): Promise<ThemeState> {
   return themeGet();
 }
 
-/** Web stand-in for the OS image picker: a plain `<input type=file>`. Files
- *  are read locally (FileReader) into base64 — no server round-trip; the
- *  send-time normalization (imageResize.ts) applies downstream like desktop. */
-function pickImagesWeb(): Promise<{ images: PickedImage[]; skipped: string[] }> {
+/** Open a browser `<input type="file">` picker, appending it temporarily to
+ *  `document.body` so iOS Safari never drops the `change` event while the
+ *  native photo/file sheet is open. */
+export function pickBrowserFiles(opts: {
+  accept?: string;
+  multiple?: boolean;
+}): Promise<File[]> {
   return new Promise((resolve, reject) => {
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = "image/jpeg,image/png,image/gif,image/webp";
-    input.multiple = true;
-    input.onchange = () => {
-      const files = Array.from(input.files ?? []);
-      const images: PickedImage[] = [];
-      const skipped: string[] = [];
-      void Promise.all(
-        files.map(async (f) => {
-          const mime = f.type.toLowerCase();
-          if (!["image/jpeg", "image/png", "image/gif", "image/webp"].includes(mime)) {
-            skipped.push(f.name);
-            return;
-          }
-          try {
-            const buf = new Uint8Array(await f.arrayBuffer());
-            let binary = "";
-            const chunk = 0x8000;
-            for (let i = 0; i < buf.length; i += chunk) {
-              binary += String.fromCharCode(...buf.subarray(i, i + chunk));
-            }
-            const data = btoa(binary);
-            if (data.length > PICK_IMAGE_MAX_CHARS) {
-              skipped.push(f.name);
-              return;
-            }
-            images.push({
-              name: f.name,
-              data,
-              mimeType: mime as PickedImage["mimeType"],
-            });
-          } catch {
-            skipped.push(f.name);
-          }
-        }),
-      ).then(() => resolve({ images, skipped }));
+    if (opts.accept) input.accept = opts.accept;
+    input.multiple = opts.multiple ?? true;
+    input.style.position = "fixed";
+    input.style.left = "-9999px";
+    input.style.top = "-9999px";
+    input.style.opacity = "0";
+    input.style.pointerEvents = "none";
+
+    let done = false;
+    const cleanup = () => {
+      if (input.parentNode) input.parentNode.removeChild(input);
     };
-    input.oncancel = () => resolve({ images: [], skipped: [] });
-    input.onerror = () =>
+    const finish = (files: File[]) => {
+      if (done) return;
+      done = true;
+      cleanup();
+      resolve(files);
+    };
+
+    input.onchange = () => finish(Array.from(input.files ?? []));
+    input.oncancel = () => finish([]);
+    input.onerror = () => {
+      if (done) return;
+      done = true;
+      cleanup();
       reject(new Error(translate(uiLocale(), "lib.web.pickerFailed")));
+    };
+    document.body.appendChild(input);
     input.click();
   });
+}
+
+function bytesToBase64(buf: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < buf.length; i += chunk) {
+    binary += String.fromCharCode(...buf.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/** Downscale/re-encode an image File via canvas into JPEG <= PICK_IMAGE_MAX_CHARS. */
+async function compressImageFileForWeb(file: File): Promise<string | null> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("decode failed"));
+      el.src = objectUrl;
+    });
+    const maxDim = 2048;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const out = canvas.toDataURL("image/jpeg", 0.85);
+    const match = /^data:image\/jpeg;base64,(.+)$/s.exec(out);
+    if (!match || match[1].length > PICK_IMAGE_MAX_CHARS) return null;
+    return match[1];
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/** Stream a File directly to `POST /api/upload?name=…` on the desktop host,
+ *  returning the saved temp path on the PC so the agent and media viewer
+ *  can read/stream it without base64 memory inflation on the phone. */
+export function uploadMobileFile(
+  file: File,
+  onProgress?: (pct: number) => void,
+): Promise<{ path: string; name: string; size: number }> {
+  const { token } = readAuth();
+  if (!token) {
+    return Promise.reject(new Error(translate(uiLocale(), "lib.web.notPaired")));
+  }
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/upload?name=${encodeURIComponent(file.name || "upload.bin")}`);
+    xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    xhr.timeout = WEB_UPLOAD_TIMEOUT_MS;
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0 && onProgress) {
+        onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status === 401) {
+        clearAuth();
+        reject(new Error(translate(uiLocale(), "lib.web.deviceRevoked")));
+        return;
+      }
+      let parsed: MobileUploadResult | null = null;
+      try {
+        parsed = JSON.parse(xhr.responseText) as MobileUploadResult;
+      } catch {
+        parsed = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && parsed?.ok) {
+        resolve({ path: parsed.path, name: parsed.name, size: parsed.size });
+        return;
+      }
+      const errMsg =
+        parsed && !parsed.ok
+          ? parsed.error
+          : translate(uiLocale(), "lib.web.uploadFailed", { status: xhr.status });
+      reject(new Error(errMsg));
+    };
+
+    xhr.onerror = () => {
+      reject(new Error(translate(uiLocale(), "lib.web.uploadFailed", { status: xhr.status || 0 })));
+    };
+    xhr.onabort = () => {
+      reject(new Error(translate(uiLocale(), "lib.web.uploadAborted")));
+    };
+    xhr.ontimeout = () => {
+      reject(
+        new Error(
+          translate(uiLocale(), "lib.web.timeout", {
+            sec: Math.round(WEB_UPLOAD_TIMEOUT_MS / 1000),
+          }),
+        ),
+      );
+    };
+
+    xhr.send(file);
+  });
+}
+
+/** Web stand-in for the OS image picker: `<input type=file accept="image/*">`.
+ *  Large phone camera photos or non-allowlist formats (HEIC/BMP/etc.) are
+ *  downscaled/re-encoded via canvas so they pass SendTurn limits. */
+async function pickImagesWeb(): Promise<{ images: PickedImage[]; skipped: string[] }> {
+  const files = await pickBrowserFiles({ accept: "image/*", multiple: true });
+  const images: PickedImage[] = [];
+  const skipped: string[] = [];
+  await Promise.all(
+    files.map(async (f) => {
+      const mime = f.type.toLowerCase();
+      const name = f.name || "image.jpg";
+      if (f.size > PICK_IMAGE_MAX_RAW_BYTES) {
+        skipped.push(name);
+        return;
+      }
+      try {
+        if (ALLOWED_WEB_IMAGE_MIME.has(mime)) {
+          const data = bytesToBase64(new Uint8Array(await f.arrayBuffer()));
+          if (data.length <= PICK_IMAGE_MAX_CHARS) {
+            images.push({ name, data, mimeType: mime as PickedImage["mimeType"] });
+            return;
+          }
+        }
+        const compressed = await compressImageFileForWeb(f);
+        if (compressed) {
+          images.push({ name, data: compressed, mimeType: "image/jpeg" });
+        } else {
+          skipped.push(name);
+        }
+      } catch {
+        skipped.push(name);
+      }
+    }),
+  );
+  return { images, skipped };
 }
 
 /** Copy an image data URL onto the clipboard via navigator.clipboard (the
@@ -762,6 +908,7 @@ const customModel: Api["customModel"] = {
   setActive: () => webUnsupported("customModel.setActive"),
   setSyncTarget: () => webUnsupported("customModel.setSyncTarget"),
   importSettings: () => webUnsupported("customModel.importSettings"),
+  claudeCli: () => rpc("customModel:claudeCli"),
 };
 
 const piModels: Api["piModels"] = {
@@ -831,9 +978,9 @@ const file: Api["file"] = {
   // The PDF preview pane is desktop-only (no phone-shell editor), and the
   // asset reader resolves the local pdfjs-dist install — meaningless over HTTP.
   readPdfjsAsset: () => webUnsupported("file.readPdfjsAsset"),
-  // Attachment-card view gating is a desktop main-process containment check;
-  // degrade cleanly instead of throwing an unhandled rejection on mobile.
-  isViewable: () => Promise.resolve({ viewable: false }),
+  // Attachment-card view gating delegates to main's containment check so
+  // project files and uploaded temp attachments can be opened on mobile too.
+  isViewable: (input) => rpc("file:isViewable", input),
   resolveExternal: () => Promise.resolve({ path: null, candidates: [] }),
   pickImages: () => pickImagesWeb(),
   listDir: (input) => rpc("file:listDir", input),
@@ -930,10 +1077,21 @@ const shell: Api["shell"] = {
 };
 
 const clipboardFile: Api["clipboardFile"] = {
-  save: async () => ({
-    ok: false as const,
-    error: translate(uiLocale(), "lib.web.pasteUnsupported"),
-  }),
+  save: async (input) => {
+    try {
+      const bin = atob(input.bytes);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const file = new File([bytes], input.name, { type: "application/octet-stream" });
+      const res = await uploadMobileFile(file);
+      return { ok: true as const, path: res.path };
+    } catch (err) {
+      return {
+        ok: false as const,
+        error: (err as Error).message || translate(uiLocale(), "lib.web.pasteUnsupported"),
+      };
+    }
+  },
   writeImage: (input) => writeImageWeb(input),
   writeFile: () => webUnsupported("clipboard.writeFile"),
   hasFiles: () => Promise.resolve({ hasFiles: false }),

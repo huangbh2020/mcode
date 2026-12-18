@@ -22,7 +22,7 @@ import { useToastStore } from "@renderer/stores/toastStore.js";
 import { isElectron } from "@renderer/lib/platform.js";
 import { planEdgeDelete, taskEditable } from "@renderer/lib/orchGraph.js";
 import type { Gate, OrchestrationRun, TaskNode } from "@contracts/orchestration";
-import type { CustomModelPublic } from "@contracts/customModel";
+import { CLAUDE_CLI_CONFIG_ID, CLAUDE_CLI_DEFAULT_MODEL, type CustomModelPublic } from "@contracts/customModel";
 import {
   coerceEffortValue,
   defaultEffortForLevels,
@@ -81,8 +81,14 @@ function execLabelOf(
   task: TaskNode,
   customModels: CustomModelPublic[],
   providers: ReadonlyArray<{ id: string; displayName: string }>,
+  cliDefaultLabel: string,
 ): string {
   if (task.providerId) {
+    if (task.customModelId === CLAUDE_CLI_CONFIG_ID) {
+      if (!task.model || task.model === "default") return "Claude CLI";
+      const display = task.model === CLAUDE_CLI_DEFAULT_MODEL ? cliDefaultLabel : task.model;
+      return `Claude CLI · ${display}`;
+    }
     if (task.customModelId) {
       const cfg = customModels.find((c) => c.id === task.customModelId);
       if (cfg) return task.model && task.model !== "default" ? `${cfg.name} · ${task.model}` : cfg.name;
@@ -572,7 +578,7 @@ function TaskRow({
         <span className="mt-0.5 block truncate text-[0.7143em] text-content-muted">{taskTitle(task)}</span>
       </span>
       <span className="max-w-[110px] shrink-0 truncate text-[0.686em] text-content-subtle">
-        {execLabelOf(task, customModels, providers)}
+        {execLabelOf(task, customModels, providers, t("chat.model.cliDefault"))}
       </span>
       <span className={cn("shrink-0 text-[0.686em]", STATUS_TEXT[task.status])}>
         {t(`orch.status.${task.status}`)}

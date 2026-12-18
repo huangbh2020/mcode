@@ -109,6 +109,13 @@ export interface StartTurnRequest {
   /** Main-process only — never crosses the IPC boundary (the cleartext token
    *  is decrypted in main right before the turn starts). */
   apiConfig?: ApiConfig;
+  /** Main-process only — extra env overrides injected for virtual `Claude CLI`
+   *  turns (e.g. `~/.claude/settings.json` env vars or shadowing flags). */
+  cliExtraEnv?: Record<string, string>;
+  /** Main-process only — when true (`customModelId === CLAUDE_CLI_CONFIG_ID`),
+   *  clear any stale managed env keys from `~/.mcode/settings.json` via
+   *  `--settings.env` so prior custom-endpoint syncs never leak. */
+  shadowMcodeManagedEnv?: boolean;
   /** Session-bound Antigravity account id (null/undefined = fall back to global
    *  active Antigravity account). */
   antigravityAccountId?: string | null;

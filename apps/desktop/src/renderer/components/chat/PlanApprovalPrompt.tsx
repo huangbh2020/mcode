@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { CLAUDE_CLI_CONFIG_ID, CLAUDE_CLI_DEFAULT_MODEL } from "@contracts/customModel";
 import { useSessionStore, type PlanHandoffTarget } from "@renderer/stores/sessionStore.js";
 import { cn } from "@renderer/lib/cn.js";
 import { isElectron } from "@renderer/lib/platform.js";
@@ -102,6 +103,7 @@ export function PlanApprovalPrompt({
   // ── Execution picker state ──
   const providers = useSessionStore((s) => s.providers);
   const customModels = useSessionStore((s) => s.customModels);
+  const claudeCliConfig = useSessionStore((s) => s.claudeCliConfig);
   const piAvailableModels = useSessionStore((s) => s.piAvailableModels);
   // Foreground config slots (synced from the session that owns this sheet).
   const sessionProviderId = useSessionStore((s) => s.providerId);
@@ -151,6 +153,21 @@ export function PlanApprovalPrompt({
             model: m.id,
             customModelId: cfg.id,
             label: `${cfg.name} · ${m.id}`,
+          });
+        }
+      }
+      if (provider.id === "claude-sdk" && claudeCliConfig) {
+        for (const m of claudeCliConfig.models) {
+          if (!m.id.trim()) continue;
+          const display =
+            m.id === CLAUDE_CLI_DEFAULT_MODEL
+              ? t("chat.model.cliDefault")
+              : (m.displayName?.trim() || m.id);
+          out.push({
+            key: `cli:${m.id}`,
+            model: m.id,
+            customModelId: CLAUDE_CLI_CONFIG_ID,
+            label: `Claude CLI · ${display}`,
           });
         }
       }

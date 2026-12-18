@@ -205,8 +205,9 @@ export async function importFromClaudeSettingsFile(
     const file = src === "claude" ? CLAUDE_SETTINGS_PATH : MCODE_SETTINGS_PATH;
     if (!existsSync(file)) continue;
     const doc = await readJsonSafe(file);
-    const env = asRecord(doc.env);
-    if (!env) continue;
+    const env = asRecord(doc.env) ?? {};
+    const docModel = typeof doc.model === "string" ? doc.model.trim() : "";
+    if (!asRecord(doc.env) && !docModel) continue;
 
     const str = (k: string): string => (typeof env[k] === "string" ? (env[k] as string).trim() : "");
     const baseUrl = str("ANTHROPIC_BASE_URL");
@@ -217,7 +218,7 @@ export async function importFromClaudeSettingsFile(
 
     if (!baseUrl && !token) continue;
 
-    const rawModel = str("ANTHROPIC_MODEL");
+    const rawModel = docModel || str("ANTHROPIC_MODEL");
     const sonnet = strip1MSuffix(str("ANTHROPIC_DEFAULT_SONNET_MODEL"));
     const opus = strip1MSuffix(str("ANTHROPIC_DEFAULT_OPUS_MODEL"));
     const fable = strip1MSuffix(str("ANTHROPIC_DEFAULT_FABLE_MODEL"));

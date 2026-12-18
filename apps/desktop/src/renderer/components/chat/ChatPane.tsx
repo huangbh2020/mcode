@@ -37,11 +37,14 @@ import { isElectron } from "@renderer/lib/platform.js";
 import { useSessionStore, resolveTurnModel, isSessionChatOnScreen, EMPTY_MESSAGES, EMPTY_TODOS, EMPTY_SUBAGENTS, EMPTY_CHAT_QUEUE, EMPTY_SESSION_REF_QUEUE, EMPTY_ELEMENT_QUEUE, EMPTY_ANNOTATION_QUEUE, EMPTY_ELEMENT_ANNOTATION_QUEUE, EMPTY_PROMPT_QUEUE, EMPTY_BOOKMARKS, EMPTY_USAGE, EMPTY_BASH_TASKS, EMPTY_SERVICES, type Block, type ChatMessage, type TodoItem, type TurnMeta, type QueuedPrompt, type PromptAttachment, type StreamRateSnapshot } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { api, isWebTransport } from "@renderer/lib/api.js";
+import { pickBrowserFiles, uploadMobileFile } from "@renderer/lib/webApi.js";
+import { MOBILE_UPLOAD_MAX_BYTES } from "@contracts/mobile";
 import { findNormalizedTextRange, highlightRange } from "@renderer/lib/textFind.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useNow } from "@renderer/hooks/useNow.js";
 import { useComposerRowFit } from "@renderer/hooks/useComposerRowFit.js";
 import type { SubagentSnapshot } from "@contracts/runtime";
+import { CLAUDE_CLI_CONFIG_ID, CLAUDE_CLI_DEFAULT_MODEL } from "@contracts/customModel";
 import type { Session, SessionBookmark } from "@contracts/session";
 import type { FileSearchEntry } from "@contracts/ipc";
 import { prepareImageForSend } from "@renderer/lib/imageResize.js";
@@ -78,6 +81,7 @@ import { RenderErrorBoundary } from "./RenderErrorBoundary.js";
 import { MicButton } from "./MicButton.js";
 import { onVoiceActiveChange, voiceHandleFor } from "@renderer/lib/voiceController.js";
 import { ComposerToolbar } from "./ComposerToolbar.js";
+import { AttachMenuButton } from "./AttachMenuButton.js";
 import { WorktreeModeChip } from "./WorktreeModeChip.js";
 import { SessionDirectoryChip } from "./SessionDirectoryChip.js";
 import { ComposerToolbarToggle } from "./ComposerToolbarToggle.js";
@@ -1962,17 +1966,33 @@ function ChatPaneForSession({
   const sessionModel = useSessionStore((s) => {
     const running = s.runningTurnModelBySession[sessionId];
     if (running && running !== "default") return running;
-    if (resolvedSession?.model && resolvedSession.model !== "default") return resolvedSession.model;
-    if (automationForSession?.model && automationForSession.model !== "default") {
+    if (
+      resolvedSession?.model &&
+      resolvedSession.model !== "default" &&
+      resolvedSession.model !== CLAUDE_CLI_DEFAULT_MODEL
+    ) {
+      return resolvedSession.model;
+    }
+    if (
+      automationForSession?.model &&
+      automationForSession.model !== "default" &&
+      automationForSession.model !== CLAUDE_CLI_DEFAULT_MODEL
+    ) {
       return automationForSession.model;
     }
     const customId = resolvedSession?.customModelId ?? automationForSession?.customModelId;
+    if (customId === CLAUDE_CLI_CONFIG_ID) {
+      return s.claudeCliConfig?.models.find(
+        (item) => item.id.trim() && item.id !== CLAUDE_CLI_DEFAULT_MODEL,
+      )?.id;
+    }
     if (customId) {
       const cfg = s.customModels.find((c) => c.id === customId);
       const m = cfg?.models.find((item) => item.id.trim())?.id;
       if (m) return m;
     }
-    return running ?? resolvedSession?.model ?? automationForSession?.model ?? undefined;
+    const raw = running ?? resolvedSession?.model ?? automationForSession?.model;
+    return raw === CLAUDE_CLI_DEFAULT_MODEL ? undefined : raw ?? undefined;
   });
   // Older-message pagination state for this session.
   const hasMoreMessages = useSessionStore((s) => !!s.hasMoreMessagesBySession[sessionId]);
@@ -2725,6 +2745,10 @@ function ChatPaneForSession({
   // Staged user-attached images (paste / OS picker) — thumbnail chips above
   // the editor, sent inline with the prompt as base64 content blocks.
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
+  // In-flight mobile HTTP file/video uploads shown as progress chips above the editor.
+  const [uploadingItems, setUploadingItems] = useState<
+    Array<{ id: string; name: string; progress: number }>
+  >([]);
   // Active lightbox index for previewing staged composer images; null = closed.
   const [pendingImagePreviewIdx, setPendingImagePreviewIdx] = useState<number | null>(null);
   const pendingImageMediaItems = useMemo<MediaItem[]>(
@@ -3826,6 +3850,86 @@ function ChatPaneForSession({
     }
   }, [inputBlocked, stageImage, t, locale]);
 
+  /** Upload non-image files (videos, documents, archives, etc.) from the mobile
+   *  browser to the PC host via streaming `POST /api/upload`, attaching each
+   *  saved path as a file tag so the agent and viewer can access it. */
+  const uploadMobileFiles = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
+      const maxMb = Math.round(MOBILE_UPLOAD_MAX_BYTES / (1024 * 1024));
+      await Promise.all(
+        files.map(async (file) => {
+          const name = file.name || "attachment.bin";
+          if (file.size > MOBILE_UPLOAD_MAX_BYTES) {
+            useToastStore.getState().push({
+              kind: "warning",
+              title: t("chat.toast.fileTooLarge"),
+              body: t("chat.toast.uploadTooLargeBody", { name, mb: maxMb }),
+            });
+            return;
+          }
+          const uploadId = `up_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          setUploadingItems((prev) => [...prev, { id: uploadId, name, progress: 0 }]);
+          try {
+            const res = await uploadMobileFile(file, (pct) => {
+              setUploadingItems((prev) =>
+                prev.map((it) => (it.id === uploadId ? { ...it, progress: pct } : it)),
+              );
+            });
+            setTags((prev) => [...prev, makeFileTag(res.path, res.name)]);
+          } catch (err) {
+            useToastStore.getState().push({
+              kind: "warning",
+              title: t("chat.toast.uploadFailed"),
+              body: (err as Error).message || name,
+            });
+          } finally {
+            setUploadingItems((prev) => prev.filter((it) => it.id !== uploadId));
+          }
+        }),
+      );
+    },
+    [t],
+  );
+
+  /** Mobile video picker (`<input type=file accept="video/*">`) → upload to PC. */
+  const handlePickVideos = useCallback(async () => {
+    if (inputBlocked) return;
+    try {
+      const files = await pickBrowserFiles({ accept: "video/*", multiple: true });
+      await uploadMobileFiles(files);
+    } catch (err) {
+      console.warn("pickVideos failed:", err);
+    }
+  }, [inputBlocked, uploadMobileFiles]);
+
+  /** Mobile general attachment picker (`<input type=file>`) — raster images
+   *  stage inline for vision models; everything else (videos, docs, code,
+   *  archives) streams to the PC host and attaches as a file tag. */
+  const handlePickLocalFiles = useCallback(async () => {
+    if (inputBlocked) return;
+    try {
+      const files = await pickBrowserFiles({ multiple: true });
+      const toUpload: File[] = [];
+      for (const file of files) {
+        const mime = file.type.toLowerCase();
+        if (
+          ["image/jpeg", "image/png", "image/gif", "image/webp"].includes(mime) &&
+          file.size <= PASTE_FILE_MAX_BYTES
+        ) {
+          stageImageFile(file);
+        } else {
+          toUpload.push(file);
+        }
+      }
+      if (toUpload.length > 0) {
+        await uploadMobileFiles(toUpload);
+      }
+    } catch (err) {
+      console.warn("pickLocalFiles failed:", err);
+    }
+  }, [inputBlocked, stageImageFile, uploadMobileFiles]);
+
   const removePendingImage = useCallback((id: string) => {
     setPendingImages((prev) => prev.filter((img) => img.id !== id));
     setPendingImagePreviewIdx(null);
@@ -4246,6 +4350,10 @@ function ChatPaneForSession({
     }
     // Nothing to send if the editor, tag list, and staged images are all empty.
     if (!text && tags.length === 0 && pendingImages.length === 0) return;
+    if (uploadingItems.length > 0) {
+      useToastStore.getState().push({ kind: "info", title: t("chat.toast.uploadingWait") });
+      return;
+    }
     // Don't allow sending while a turn (or a backgrounded subagent from a
     // prior turn) is still in flight — the stop button is the only valid
     // action in that state. 自动编排拆解现在是会话内普通回合,running 旗标
@@ -4367,6 +4475,10 @@ function ChatPaneForSession({
       }
     }
     if (!text && tags.length === 0 && pendingImages.length === 0) return;
+    if (uploadingItems.length > 0) {
+      useToastStore.getState().push({ kind: "info", title: t("chat.toast.uploadingWait") });
+      return;
+    }
     // Only meaningful while busy — when idle, Enter/click routes to handleSend.
     if (!sessionBusy) return;
     // 编排运行中:队列也不收(与 handleSend 的锁一致)。
@@ -6242,7 +6354,7 @@ function ChatPaneForSession({
                 </div>
               </div>
             )}
-            {visibleTags.length > 0 && (
+            {(visibleTags.length > 0 || uploadingItems.length > 0) && (
               <div className="flex flex-wrap gap-1 px-2 pt-2">
                 {visibleTags.map((tag) => (
                   <ContentTagChip
@@ -6269,6 +6381,21 @@ function ChatPaneForSession({
                       setOpenTagId((cur) => (cur === tag.id ? null : cur));
                     }}
                   />
+                ))}
+                {uploadingItems.map((item) => (
+                  <span
+                    key={item.id}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] text-content"
+                    title={t("chat.uploading", { name: item.name })}
+                  >
+                    <IconLoader2 size={11} className="shrink-0 animate-spin text-accent" />
+                    <span className="max-w-[140px] truncate">{item.name}</span>
+                    {item.progress > 0 && (
+                      <span className="tabular-nums text-[10px] text-content-muted">
+                        {item.progress}%
+                      </span>
+                    )}
+                  </span>
                 ))}
               </div>
             )}
@@ -6364,7 +6491,7 @@ function ChatPaneForSession({
                   className={cn(
                     isElectron ? "px-5 pt-3.5" : "px-3 pt-2",
                     "text-sm leading-relaxed text-content",
-                    (visibleTags.length > 0 || pendingImages.length > 0) && "pt-1.5",
+                    (visibleTags.length > 0 || uploadingItems.length > 0 || pendingImages.length > 0) && "pt-1.5",
                   )}
                 />
               </RenderErrorBoundary>
@@ -6378,11 +6505,21 @@ function ChatPaneForSession({
             >
               <div className="composer-chips flex min-w-0 max-w-full shrink-0 items-center gap-1">
                 {chipsMode === "collapsed" ? (
-                  // Narrow hosts (side-chat panel / phone shell): no pill —
-                  // the single-icon entry popping the vertical settings list
-                  // is the usable shape when the host is narrow at EVERY
-                  // width.
-                  <ComposerToolbarToggle sessionId={sessionId} />
+                  // Narrow hosts (side-chat panel / phone shell): keep the "+"
+                  // attach menu right next to the collapsed settings toggle so
+                  // mobile users can upload attachments, images, and videos.
+                  <>
+                    <AttachMenuButton
+                      disabled={inputBlocked}
+                      onPickFiles={openAttachPicker}
+                      onPickImages={() => void handlePickImages()}
+                      onPickVideos={!isElectron ? () => void handlePickVideos() : undefined}
+                      onPickLocalFiles={!isElectron ? () => void handlePickLocalFiles() : undefined}
+                      onPickSessions={openSessionRefPicker}
+                      onSlashCommand={() => insertTriggerChar("/")}
+                    />
+                    <ComposerToolbarToggle sessionId={sessionId} />
+                  </>
                 ) : (
                   // The mini pill is the ONLY inline presentation and never
                   // folds away: attach "+" → model(+effort, one merged
@@ -6538,6 +6675,7 @@ function ChatPaneForSession({
               .filter((t) => t.kind === "file" && t.filePath)
               .map((t) => t.filePath as string)}
             onPick={handleAttachPick}
+            onPickMobileUpload={!isElectron ? () => void handlePickLocalFiles() : undefined}
             onClose={() => setAttachPickerOpen(false)}
           />
           {/* Historical-session reference picker opened from the + menu. */}

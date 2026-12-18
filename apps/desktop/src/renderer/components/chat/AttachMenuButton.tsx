@@ -1,8 +1,17 @@
 import { useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { cn } from "@renderer/lib/cn.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { IconCommand, IconFileText, IconMessages, IconPhoto, IconPlus } from "@renderer/lib/icons.js";
+import {
+  IconCommand,
+  IconFileText,
+  IconMessages,
+  IconPaperclip,
+  IconPhoto,
+  IconPlus,
+  IconVideo,
+} from "@renderer/lib/icons.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 
 /**
@@ -29,6 +38,8 @@ export function AttachMenuButton({
   segment = false,
   onPickFiles,
   onPickImages,
+  onPickVideos,
+  onPickLocalFiles,
   onPickSessions,
   onSlashCommand,
 }: {
@@ -40,8 +51,12 @@ export function AttachMenuButton({
   segment?: boolean;
   /** Open the project-file attach picker (same action as the old paperclip). */
   onPickFiles: () => void;
-  /** Open the OS image picker (same action as the old photo button). */
+  /** Open the OS / device image picker. */
   onPickImages: () => void;
+  /** Open the device video picker (mobile upload). */
+  onPickVideos?: () => void;
+  /** Open the device generic file/attachment picker (mobile upload). */
+  onPickLocalFiles?: () => void;
   /** Open the historical-session reference picker. */
   onPickSessions?: () => void;
   /** Insert a `/` trigger into the editor, opening the command picker. */
@@ -84,7 +99,8 @@ export function AttachMenuButton({
             <Menu.Item
               onClick={onPickFiles}
               className={cn(
-                "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] outline-none select-none",
+                "flex w-full items-center gap-2 px-3 text-left text-[13px] outline-none select-none",
+                isElectron ? "py-2" : "py-2.5",
                 "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
               )}
             >
@@ -94,18 +110,46 @@ export function AttachMenuButton({
             <Menu.Item
               onClick={onPickImages}
               className={cn(
-                "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] outline-none select-none",
+                "flex w-full items-center gap-2 px-3 text-left text-[13px] outline-none select-none",
+                isElectron ? "py-2" : "py-2.5",
                 "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
               )}
             >
               <IconPhoto size={14} className="shrink-0 opacity-80" />
               <span className="font-medium">{t("chat.addImage")}</span>
             </Menu.Item>
+            {onPickVideos && (
+              <Menu.Item
+                onClick={onPickVideos}
+                className={cn(
+                  "flex w-full items-center gap-2 px-3 text-left text-[13px] outline-none select-none",
+                  isElectron ? "py-2" : "py-2.5",
+                  "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
+                )}
+              >
+                <IconVideo size={14} className="shrink-0 opacity-80" />
+                <span className="font-medium">{t("chat.addVideo")}</span>
+              </Menu.Item>
+            )}
+            {onPickLocalFiles && (
+              <Menu.Item
+                onClick={onPickLocalFiles}
+                className={cn(
+                  "flex w-full items-center gap-2 px-3 text-left text-[13px] outline-none select-none",
+                  isElectron ? "py-2" : "py-2.5",
+                  "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
+                )}
+              >
+                <IconPaperclip size={14} className="shrink-0 opacity-80" />
+                <span className="font-medium">{t("chat.uploadFile")}</span>
+              </Menu.Item>
+            )}
             {onPickSessions && (
               <Menu.Item
                 onClick={onPickSessions}
                 className={cn(
-                  "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] outline-none select-none",
+                  "flex w-full items-center gap-2 px-3 text-left text-[13px] outline-none select-none",
+                  isElectron ? "py-2" : "py-2.5",
                   "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
                 )}
               >
@@ -117,7 +161,8 @@ export function AttachMenuButton({
             <Menu.Item
               onClick={onSlashCommand}
               className={cn(
-                "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] outline-none select-none",
+                "flex w-full items-center gap-2 px-3 text-left text-[13px] outline-none select-none",
+                isElectron ? "py-2" : "py-2.5",
                 "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
               )}
             >

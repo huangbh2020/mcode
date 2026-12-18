@@ -28,7 +28,11 @@ import { ModelAvatar } from "./ModelAvatar.js";
 import { EFFORT_HINT_KEYS } from "./EffortPermissionControl.js";
 import { AntigravityAccountDialog } from "./AntigravityAccountDialog.js";
 import type { ThinkingLevelOption } from "@contracts/provider";
-import type { ClaudeMenuRoleKey } from "@contracts/customModel";
+import {
+  CLAUDE_CLI_CONFIG_ID,
+  CLAUDE_CLI_DEFAULT_MODEL,
+  type ClaudeMenuRoleKey,
+} from "@contracts/customModel";
 import type { AntigravityAuthMethod } from "@contracts/ipc";
 
 /**
@@ -465,6 +469,9 @@ export function ModelDropdown({
   const storeModel = useSessionStore((s) => s.model);
   const storeCustomModelId = useSessionStore((s) => s.customModelId);
   const customModels = useSessionStore((s) => s.customModels);
+  const claudeCliConfig = useSessionStore((s) => s.claudeCliConfig);
+  const claudeCliLoaded = useSessionStore((s) => s.claudeCliLoaded);
+  const reloadClaudeCliConfig = useSessionStore((s) => s.reloadClaudeCliConfig);
   const activeClaudeProviderId = useSessionStore((s) => s.activeClaudeProviderId);
   const activeClaudeRole = useSessionStore((s) => s.activeClaudeRole);
   const storeSetCustomModel = useSessionStore((s) => s.setCustomModel);
@@ -532,7 +539,7 @@ export function ModelDropdown({
   const groups: NormGroup[] = useMemo(() => {
     if (isClaude) {
       if (!supportsCustomEndpoint) return [];
-      return customModels.map((m) => {
+      const out: NormGroup[] = customModels.map((m) => {
         const roleModels: NormModel[] = [];
         for (const r of CLAUDE_MENU_ROLES) {
           const rawId = m.tierModels?.[r.key];
@@ -575,6 +582,32 @@ export function ModelDropdown({
           models,
         };
       });
+      if (claudeCliConfig && claudeCliConfig.models.length > 0) {
+        out.push({
+          key: CLAUDE_CLI_CONFIG_ID,
+          name: "Claude CLI",
+          host: claudeCliConfig.host ?? claudeCliConfig.sourceLabel,
+          rowTitle: claudeCliConfig.host
+            ? `${claudeCliConfig.sourceLabel} (${claudeCliConfig.host})`
+            : claudeCliConfig.sourceLabel,
+          models: claudeCliConfig.models.map((e) => {
+            const isCliDefault = e.id === CLAUDE_CLI_DEFAULT_MODEL;
+            const label = isCliDefault
+              ? t("chat.model.cliDefault")
+              : (e.displayName?.trim() || e.id);
+            const hint = isCliDefault
+              ? claudeCliConfig.sourceLabel
+              : (label !== e.id ? e.id : undefined);
+            return {
+              id: e.id,
+              label,
+              hint,
+              badges: e.supports1m ? [{ text: "1M", tone: "accent" }] : [],
+            };
+          }),
+        });
+      }
+      return out;
     }
     const list = isPi
       ? piAvailableModels
@@ -608,6 +641,7 @@ export function ModelDropdown({
     isOpencode,
     supportsCustomEndpoint,
     customModels,
+    claudeCliConfig,
     piAvailableModels,
     codexAvailableModels,
     opencodeAvailableModels,
@@ -664,6 +698,9 @@ export function ModelDropdown({
     if (o) {
       setAccountError(null);
       setView(!hasGroups || listGroup || groups.length === 0 ? "models" : "configs");
+      if (isClaude) {
+        void reloadClaudeCliConfig();
+      }
       if (isAntigravity) {
         void reloadAntigravityAccounts();
         if (
@@ -766,6 +803,11 @@ export function ModelDropdown({
   const activeCustom = supportsCustomEndpoint
     ? customModels.find((m) => m.id === customModelId)
     : undefined;
+  const activeCliGroup =
+    supportsCustomEndpoint && isClaude && customModelId === CLAUDE_CLI_CONFIG_ID
+      ? claudeCliConfig
+      : null;
+  const activeCliEntry = activeCliGroup?.models.find((e) => e.id === model);
   const activeEntry = activeCustom?.models.find((e) => e.id === model);
   const activeClaudeMenuRole = useMemo((): ClaudeMenuRoleKey | undefined => {
     if (!activeCustom?.tierModels || !model || model === "default") return undefined;
@@ -788,7 +830,7 @@ export function ModelDropdown({
     ? groups.some((g) => g.models.length > 0)
     : builtinModels.some((b) => b.id !== "default");
   const providerModelsLoaded = isClaude
-    ? customModelsLoaded
+    ? customModelsLoaded && claudeCliLoaded
     : isPi
       ? piModelsLoaded
       : isCodex
@@ -806,13 +848,22 @@ export function ModelDropdown({
     !agyLoading &&
     !(activeCustom
       ? (activeClaudeMenuRole ? true : activeEntry)
-      : piModel ?? codexModel ?? opencodeModel ?? builtin) &&
+      : activeCliGroup
+        ? Boolean(activeCliEntry)
+        : piModel ?? codexModel ?? opencodeModel ?? builtin) &&
     !hasRawControlledModel;
+  const cliEntryLabel = activeCliEntry
+    ? activeCliEntry.id === CLAUDE_CLI_DEFAULT_MODEL
+      ? t("chat.model.cliDefault")
+      : (activeCliEntry.displayName?.trim() || activeCliEntry.id)
+    : undefined;
   const chipLabel = agyLoading
     ? t("chat.agyAccount.loadingModelsShort")
     : activeCustom
       ? (activeRoleDisplayName || activeEntry?.displayName?.trim() || (activeClaudeMenuRole ? model : activeEntry?.id) || (hasRawControlledModel ? model : unselectedLabel))
-      : piModel?.label ?? codexModel?.label ?? opencodeModel?.label ?? builtin?.label ?? (hasRawControlledModel ? model : unselectedLabel);
+      : activeCliGroup
+        ? (cliEntryLabel || (hasRawControlledModel ? (model === CLAUDE_CLI_DEFAULT_MODEL ? t("chat.model.cliDefault") : model) : unselectedLabel))
+        : piModel?.label ?? codexModel?.label ?? opencodeModel?.label ?? builtin?.label ?? (hasRawControlledModel ? model : unselectedLabel);
 
   const activeLevel = levels?.find((l) => l.value === effort);
   const effortLabel = activeLevel?.label ?? effort;
@@ -879,10 +930,16 @@ export function ModelDropdown({
   const pickGroup = (g: NormGroup): void => {
     if (g.models.length === 0) return;
     if (isClaude) {
-      const cfg = customModels.find((m) => m.id === g.key);
-      const preferredId = cfg?.tierModels?.defaultModel?.trim();
-      const target = (preferredId ? g.models.find((m) => m.id === preferredId) : undefined) ?? g.models[0];
-      setCustomModel(g.key, target.id, target.role ?? null);
+      if (g.key === CLAUDE_CLI_CONFIG_ID) {
+        const preferredId = claudeCliConfig?.defaultModel;
+        const target = (preferredId ? g.models.find((m) => m.id === preferredId) : undefined) ?? g.models[0];
+        setCustomModel(CLAUDE_CLI_CONFIG_ID, target.id, null);
+      } else {
+        const cfg = customModels.find((m) => m.id === g.key);
+        const preferredId = cfg?.tierModels?.defaultModel?.trim();
+        const target = (preferredId ? g.models.find((m) => m.id === preferredId) : undefined) ?? g.models[0];
+        setCustomModel(g.key, target.id, target.role ?? null);
+      }
     } else {
       setModel(g.models[0].id);
     }
@@ -1283,7 +1340,10 @@ export function ModelDropdown({
                   <div className="my-1 border-t border-edge/60" />
                   {groups.map((g) => {
                     const isActive = isClaude
-                      ? activeGroup?.key === g.key || (!activeGroup && g.key === activeClaudeProviderId)
+                      ? activeGroup?.key === g.key ||
+                        (!activeGroup &&
+                          (g.key === activeClaudeProviderId ||
+                            (customModels.length === 0 && g.key === CLAUDE_CLI_CONFIG_ID)))
                       : activeGroup?.key === g.key;
                     const pickable = g.models.length > 0;
                     const rowContent = (

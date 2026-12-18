@@ -16,6 +16,7 @@ import type {
   ClaudeSettingsSyncTarget,
   ClaudeSettingsSyncState,
   ClaudeImportCandidate,
+  ClaudeCliModelConfig,
 } from "./customModel.js";
 import type { PiProviderConfig, PiProviderPublic } from "./piModel.js";
 import type { CodexProviderPublic } from "./codexModel.js";
@@ -5817,6 +5818,7 @@ export interface RpcMap {
   }) => Promise<{ state: ClaudeSettingsSyncState; warning?: string }>;
   "customModel.setSyncTarget": (input: { target: ClaudeSettingsSyncTarget }) => Promise<{ state: ClaudeSettingsSyncState; warning?: string }>;
   "customModel.importSettings": (input?: { source?: "claude" | "mcode" }) => Promise<{ candidate: ClaudeImportCandidate | null }>;
+  "customModel.claudeCli": () => Promise<{ config: ClaudeCliModelConfig | null }>;
   // Pi models (visual editor for ~/.pi/agent/models.json)
   "piModels.list": () => Promise<{ providers: Record<string, PiProviderPublic> }>;
   "piModels.save": (input: SavePiProviderInput) => Promise<{ providers: Record<string, PiProviderPublic> }>;
@@ -6575,6 +6577,7 @@ export const IPC = {
   CUSTOM_MODEL_SET_ACTIVE: "customModel:setActive",
   CUSTOM_MODEL_SET_SYNC_TARGET: "customModel:setSyncTarget",
   CUSTOM_MODEL_IMPORT_SETTINGS: "customModel:importSettings",
+  CUSTOM_MODEL_CLAUDE_CLI: "customModel:claudeCli",
   // Pi models (visual editor for ~/.pi/agent/models.json)
   PI_MODELS_LIST: "piModels:list",
   PI_MODELS_SAVE: "piModels:save",

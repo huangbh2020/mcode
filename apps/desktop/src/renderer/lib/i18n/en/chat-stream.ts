@@ -144,6 +144,7 @@ export const en = {
   "chatStream.attachment.typePaste": "Clipboard snippet",
   "chatStream.attachment.typeSession": "Session",
   "chatStream.attachment.typeImage": "Image",
+  "chatStream.attachment.typeVideo": "Video",
 
   // ── Markdown ──
   "chatStream.copyCode": "Copy code",

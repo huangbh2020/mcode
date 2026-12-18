@@ -46,6 +46,11 @@ export const MEDIA_CONTENT_TYPES: Record<string, string> = {
   ".mkv": "video/x-matroska",
   ".ogv": "video/ogg",
   ".avi": "video/x-msvideo",
+  ".3gp": "video/3gpp",
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
   // The desktop PDF pane reads bytes over IPC (file:readBinary), but the
   // mobile /api/media route shares this table — phones then inline PDFs in
   // their browser viewer for free.

@@ -21,6 +21,7 @@ import { orchestrator } from "@main/orchestrator/OrchestratorService.js";
 import { SessionRepo } from "@main/store/repositories.js";
 import { providerRegistry } from "@main/providers/registry.js";
 import { CustomModelStore } from "@main/lib/secretStore.js";
+import { detectClaudeCliModelConfig } from "@main/lib/claudeCliModels.js";
 import { PiModelsStore } from "@main/lib/piModelsStore.js";
 import { CodexModelsStore } from "@main/lib/codexModelsStore.js";
 import { getCachedOpenCodeModels } from "@main/providers/opencode-sdk/opencodeModels.js";
@@ -55,13 +56,22 @@ export const OrchPlanTaskSchema = z.object({
 
 /** 已配置的 claude 网关模型目录（配置 id/名 → 模型 id 列表）。 */
 function customModelCatalog(): Array<{ id: string; name: string; models: string[] }> {
-  return CustomModelStore.listPublic()
+  const list = CustomModelStore.listPublic()
     .map((c) => ({
       id: c.id,
       name: c.name,
       models: (c.models ?? []).map((m) => m.id.trim()).filter((id) => id),
     }))
     .filter((c) => c.models.length > 0);
+  const cliCfg = detectClaudeCliModelConfig();
+  if (cliCfg && cliCfg.models.length > 0) {
+    list.push({
+      id: cliCfg.id,
+      name: "Claude CLI",
+      models: cliCfg.models.map((m) => m.id.trim()).filter((id) => id),
+    });
+  }
+  return list;
 }
 
 /** 系统当前可用的厂商/模型白名单（零外部进程拉起，全部本地配置 + 内存缓存并行读取）。 */
@@ -137,10 +147,16 @@ async function buildAvailableModelSurface(): Promise<
 
   try {
     const customs = CustomModelStore.listPublic();
+    const cliCfg = detectClaudeCliModelConfig();
     const bucket = surface.get("claude-sdk");
     if (bucket) {
       for (const cfg of customs) {
         for (const m of cfg.models ?? []) {
+          if (m.id.trim()) bucket.custom.add(m.id);
+        }
+      }
+      if (cliCfg) {
+        for (const m of cliCfg.models ?? []) {
           if (m.id.trim()) bucket.custom.add(m.id);
         }
       }
@@ -214,9 +230,9 @@ function plannerAllowedModels(
   surface: Awaited<ReturnType<typeof buildAvailableModelSurface>>,
 ): Set<string> {
   if (providerId === "claude-sdk" && coordinator.customModelId) {
-    const cfg = CustomModelStore.listPublic().find((c) => c.id === coordinator.customModelId);
+    const cfg = customModelCatalog().find((c) => c.id === coordinator.customModelId);
     if (cfg) {
-      return new Set(cfg.models.map((m) => m.id).filter((id) => id.trim()));
+      return new Set(cfg.models.filter((id) => id.trim()));
     }
   }
   const bucket = surface.get(providerId);

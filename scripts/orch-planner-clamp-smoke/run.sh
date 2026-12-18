@@ -20,6 +20,7 @@ if [[ -z "$ESBUILD" ]]; then ESBUILD="npx esbuild"; fi
   --alias:@main/store/repositories.js=./scripts/orch-planner-clamp-smoke/stubs.ts \
   --alias:@main/providers/registry.js=./scripts/orch-planner-clamp-smoke/stubs.ts \
   --alias:@main/lib/secretStore.js=./scripts/orch-planner-clamp-smoke/stubs.ts \
+  --alias:@main/lib/claudeCliModels.js=./scripts/orch-planner-clamp-smoke/stubs.ts \
   --alias:@main/lib/piModelsStore.js=./scripts/orch-planner-clamp-smoke/stubs.ts \
   --alias:@main/lib/codexModelsStore.js=./scripts/orch-planner-clamp-smoke/stubs.ts \
   --alias:@main/providers/opencode-sdk/opencodeModels.js=./scripts/orch-planner-clamp-smoke/stubs.ts \

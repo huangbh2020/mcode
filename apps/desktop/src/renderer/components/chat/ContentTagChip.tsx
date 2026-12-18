@@ -1,9 +1,9 @@
 import { forwardRef } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { IconClipboard, IconFile, IconCode, IconMessage, IconMessages, IconPhoto, IconX } from "@renderer/lib/icons.js";
+import { IconClipboard, IconFile, IconCode, IconMessage, IconMessages, IconPhoto, IconVideo, IconX } from "@renderer/lib/icons.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
-import { isImageFile, type ContentTag } from "@renderer/lib/contentTag.js";
+import { isImageFile, isVideoFile, type ContentTag } from "@renderer/lib/contentTag.js";
 
 /**
  * A single content-tag chip rendered above the textarea in the composer.
@@ -101,6 +101,8 @@ export const ContentTagChip = forwardRef<
         ) : isFile ? (
           isImageFile(tag) ? (
             <IconPhoto size={12} className="shrink-0 text-violet-500 opacity-90" />
+          ) : isVideoFile(tag) ? (
+            <IconVideo size={12} className="shrink-0 text-purple-500 opacity-90" />
           ) : (
             <IconFile size={12} className="shrink-0 text-blue-500 opacity-90" />
           )

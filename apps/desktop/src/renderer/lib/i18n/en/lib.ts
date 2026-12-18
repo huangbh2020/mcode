@@ -81,4 +81,6 @@ export const en = {
   "lib.web.unavailable": "api.{name} is not available on mobile",
   "lib.web.pickerFailed": "Unable to open the file picker",
   "lib.web.pasteUnsupported": "Pasting external files is not supported on mobile, images only",
+  "lib.web.uploadFailed": "Upload failed ({status})",
+  "lib.web.uploadAborted": "Upload cancelled",
 } as const;

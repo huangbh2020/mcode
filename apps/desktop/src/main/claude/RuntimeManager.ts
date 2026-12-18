@@ -14,6 +14,8 @@ import type { ProviderContext, TurnHandle, StartTurnRequest, UserInputAnswers, P
 import { providerRegistry } from "@main/providers/registry.js";
 import { SessionRepo, ProjectRepo, MessageRepo } from "@main/store/repositories.js";
 import { CustomModelStore } from "@main/lib/secretStore.js";
+import { resolveClaudeCliTurnConfig } from "@main/lib/claudeCliModels.js";
+import { CLAUDE_CLI_CONFIG_ID, CLAUDE_CLI_DEFAULT_MODEL } from "@contracts/customModel";
 import { ApprovalBridge } from "./ApprovalBridge.js";
 import { getFileSnapshot, dropFileSnapshot, setFilePreListener } from "@main/lib/fileSnapshotRegistry.js";
 import { restoreFiles } from "@main/lib/fileSnapshot.js";
@@ -862,15 +864,27 @@ class RuntimeManager {
     // entry if it's been removed). Cleartext lives only in this request
     // object for the duration of the turn.
     let apiConfig: StartTurnRequest["apiConfig"];
+    let cliExtraEnv: StartTurnRequest["cliExtraEnv"];
+    let shadowMcodeManagedEnv = false;
     // The model id to pass to the SDK `model` option. For a custom config we
     // deliberately leave this undefined: buildCustomEnv pins
     // ANTHROPIC_MODEL from the selected model (with the `[1m]` suffix when it
     // declares 1M context). The binary reads ANTHROPIC_MODEL as its native
     // model-override channel, so passing --model too would just risk
     // disagreeing with the env var.
-    // For the built-in path it's the session's model unless "default".
-    let modelForReq: string | undefined = session.model !== "default" ? session.model : undefined;
-    if (session.customModelId) {
+    // For the built-in path it's the session's model unless "default" (or the
+    // Claude CLI default sentinel).
+    let modelForReq: string | undefined =
+      session.model !== "default" && session.model !== CLAUDE_CLI_DEFAULT_MODEL
+        ? session.model
+        : undefined;
+    if (session.customModelId === CLAUDE_CLI_CONFIG_ID) {
+      const cliTurn = await resolveClaudeCliTurnConfig(session.model);
+      apiConfig = cliTurn.apiConfig;
+      modelForReq = cliTurn.modelForReq;
+      cliExtraEnv = cliTurn.cliExtraEnv;
+      shadowMcodeManagedEnv = cliTurn.shadowMcodeManagedEnv;
+    } else if (session.customModelId) {
       const cfg = CustomModelStore.resolveApiConfig(session.customModelId, session.model);
       if (!cfg) {
         log.warn(`sendTurn: custom model ${session.customModelId} not found, token undecryptable, or no model configured; falling back to default endpoint`);
@@ -1068,6 +1082,8 @@ class RuntimeManager {
       permissionMode: session.permissionMode !== "default" ? session.permissionMode : undefined,
       resumeProviderSessionId: rt.providerSessionId,
       apiConfig,
+      ...(cliExtraEnv ? { cliExtraEnv } : {}),
+      ...(shadowMcodeManagedEnv ? { shadowMcodeManagedEnv } : {}),
       antigravityAccountId: session.antigravityAccountId ?? null,
       skills: input.skills,
       // User-attached images (base64 content blocks) — forwarded verbatim to

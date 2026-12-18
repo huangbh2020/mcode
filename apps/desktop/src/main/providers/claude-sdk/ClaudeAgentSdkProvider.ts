@@ -26,7 +26,7 @@ import type {
   ProviderCapabilities,
   UserInputAnswers,
 } from "@contracts/provider";
-import { effortLevelValuesForModel } from "@contracts/customModel";
+import { CLAUDE_CLI_DEFAULT_MODEL, effortLevelValuesForModel } from "@contracts/customModel";
 import type { AskUserQuestionItem, PermissionMode } from "@contracts/runtime";
 import { SdkMessageAdapter, parseQuestions, type AdapterCarryover } from "./SdkMessageAdapter.js";
 import {
@@ -35,6 +35,7 @@ import {
   resolveActiveModel,
 } from "./customEnv.js";
 import { buildShadowingSettingsEnv } from "@main/lib/claudeSettingsSync.js";
+import { buildOfficialShadowingSettingsEnv } from "@main/lib/claudeCliModels.js";
 import type { ClaudeContextWindowTag } from "./claudeTokenUsage.js";
 import type { ClaudeUserInputMessage } from "./claudeStreamTypes.js";
 import type { CanUseTool, OnUserDialog } from "./claudeProtocol.js";
@@ -575,7 +576,10 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     const options: ClaudeCliOptions = {
       abortController: ac,
       cwd: req.cwd,
-      model: req.model && req.model !== "default" ? req.model : undefined,
+      model:
+        req.model && req.model !== "default" && req.model !== CLAUDE_CLI_DEFAULT_MODEL
+          ? req.model
+          : undefined,
       // Per-turn reasoning effort. "default" collapses to `undefined` (don't
       // pass the flag). Only the levels the UI's capabilities.thinkingLevels
       // list offers reach the wire (`--effort`).
@@ -677,24 +681,41 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       // We ALSO shadow any managed env keys written into ~/.mcode/settings.json
       // via flag-tier `--settings.env`, so concurrent GUI sessions on different
       // providers/models never get overwritten by the synced disk file.
-      options.env = buildCustomEnv(req.apiConfig, {
-        sessionId: req.sessionId,
-        thinkingEffort: bridgeThinkingEffort,
-      });
-      options.settings = {
-        ...(typeof options.settings === "object" ? options.settings : {}),
-        env: buildShadowingSettingsEnv(req.apiConfig, {
+      options.env = {
+        ...(req.cliExtraEnv ?? {}),
+        ...buildCustomEnv(req.apiConfig, {
           sessionId: req.sessionId,
           thinkingEffort: bridgeThinkingEffort,
         }),
       };
+      options.settings = {
+        ...(typeof options.settings === "object" ? options.settings : {}),
+        env: {
+          ...(req.cliExtraEnv ?? {}),
+          ...buildShadowingSettingsEnv(req.apiConfig, {
+            sessionId: req.sessionId,
+            thinkingEffort: bridgeThinkingEffort,
+          }),
+        },
+      };
     } else {
       // Standard Anthropic endpoint: still redirect the config root so Mcode
-      // manages its own skills/settings, but no auth/model overrides needed.
+      // manages its own skills/settings, optionally layering Claude CLI env
+      // vars and shadowing stale managed keys from ~/.mcode/settings.json.
       options.env = {
         ...process.env,
+        ...(req.cliExtraEnv ?? {}),
         CLAUDE_CONFIG_DIR: MCODE_CONFIG_DIR,
       };
+      if (req.shadowMcodeManagedEnv) {
+        const shadow = buildOfficialShadowingSettingsEnv(req.cliExtraEnv);
+        if (Object.keys(shadow).length > 0) {
+          options.settings = {
+            ...(typeof options.settings === "object" ? options.settings : {}),
+            env: shadow,
+          };
+        }
+      }
     }
 
     // Subagent model pin (tierModels.subagent / legacy subagentModel):

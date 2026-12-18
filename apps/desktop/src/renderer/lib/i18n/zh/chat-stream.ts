@@ -149,6 +149,7 @@ export const zh = {
   "chatStream.attachment.typePaste": "剪贴板片段",
   "chatStream.attachment.typeSession": "引用会话",
   "chatStream.attachment.typeImage": "图片",
+  "chatStream.attachment.typeVideo": "视频",
 
   // ── Markdown ──
   "chatStream.copyCode": "复制代码",

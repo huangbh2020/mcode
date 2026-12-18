@@ -57,6 +57,26 @@ export function isImageFilePath(path: string): boolean {
   return IMAGE_EXTENSIONS.has(path.slice(dot).toLowerCase());
 }
 
+/** Video file extensions previewable inline via `<video>` (app-resource:// on
+ *  desktop, /api/media on mobile). Mirrors `MEDIA_CONTENT_TYPES` video entries. */
+const VIDEO_EXTENSIONS = new Set([
+  ".mp4",
+  ".m4v",
+  ".webm",
+  ".mov",
+  ".mkv",
+  ".ogv",
+  ".avi",
+  ".3gp",
+]);
+
+/** True if `path` has a video file extension (case-insensitive). */
+export function isVideoFilePath(path: string): boolean {
+  const dot = path.lastIndexOf(".");
+  if (dot < 0) return false;
+  return VIDEO_EXTENSIONS.has(path.slice(dot).toLowerCase());
+}
+
 /** A paste spanning more than this many lines is promoted to a tag even if
  *  it's short — long logs / stack traces get chipped regardless of char
  *  count. A 2-3 line snippet stays inline so the user isn't interrupted
@@ -170,6 +190,11 @@ export function makeFileTag(filePath: string, displayName?: string): ContentTag 
  *  swap in a photo icon. */
 export function isImageFile(tag: ContentTag): boolean {
   return tag.kind === "file" && !!tag.filePath && isImageFilePath(tag.filePath);
+}
+
+/** True for a file tag whose path is a playable video. */
+export function isVideoFile(tag: ContentTag): boolean {
+  return tag.kind === "file" && !!tag.filePath && isVideoFilePath(tag.filePath);
 }
 
 /** Build a ContentTag for a DOM element picked from the embedded browser. The

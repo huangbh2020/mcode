@@ -42,7 +42,13 @@ import {
 import { isValidSnapshot } from "@renderer/lib/contextWindow.js";
 import { getLastCursor, type NavEntry } from "@renderer/lib/editorNav.js";
 import { disposeModel, getDisplayedPath, getLatestContent, updateBaseline } from "@renderer/lib/editorModelCache.js";
-import type { ClaudeMenuRoleKey, CustomModelPublic } from "@contracts/customModel";
+import {
+  CLAUDE_CLI_CONFIG_ID,
+  CLAUDE_CLI_DEFAULT_MODEL,
+  type ClaudeCliModelConfig,
+  type ClaudeMenuRoleKey,
+  type CustomModelPublic,
+} from "@contracts/customModel";
 import type { PiThinkingLevelMap } from "@contracts/piModel";
 import { resolveEffortLevels, coerceEffortValue } from "@renderer/lib/thinkingLevels.js";
 import { mergeRememberedEntry } from "@renderer/lib/composerMemory.js";
@@ -1720,6 +1726,9 @@ export interface SessionState {
   >;
   /** User-defined custom-model configs (desensitized — tokens masked). */
   customModels: CustomModelPublic[];
+  /** Models/auth auto-discovered from the user's local Claude CLI setup
+   *  (`~/.claude/settings.json`, OAuth credentials, or env vars). */
+  claudeCliConfig: ClaudeCliModelConfig | null;
   /** Currently active/synced Claude provider id (mirrors settings sync state). */
   activeClaudeProviderId: string | null;
   /** Currently picked Claude role in the composer dropdown (disambiguates roles sharing a model id). */
@@ -1783,6 +1792,7 @@ export interface SessionState {
    *  legitimate pick purely because another IPC won the race. */
   providersLoaded: boolean;
   customModelsLoaded: boolean;
+  claudeCliLoaded: boolean;
   piModelsLoaded: boolean;
   codexModelsLoaded: boolean;
   opencodeModelsLoaded: boolean;
@@ -2808,6 +2818,7 @@ export interface SessionState {
   setEffort: (effort: EffortLevel) => void;
   setCustomModel: (id: string | null, model?: string, role?: ClaudeMenuRoleKey | null) => void;
   reloadCustomModels: () => Promise<void>;
+  reloadClaudeCliConfig: () => Promise<void>;
   /** Synchronize store/composer state after saving, activating, or deleting a
    *  Claude custom-model provider in settings. */
   syncClaudeConfigUpdated: (
@@ -5345,7 +5356,7 @@ async function syncMissingSessionConfig(
  * none — never silently falls back to a first/implicit model.
  */
 function resolveSendModel(
-  s: Pick<SessionState, "model" | "customModelId" | "providerId" | "providers" | "customModels" | "piAvailableModels" | "codexAvailableModels" | "opencodeAvailableModels" | "antigravityAvailableModels">,
+  s: Pick<SessionState, "model" | "customModelId" | "providerId" | "providers" | "customModels" | "claudeCliConfig" | "piAvailableModels" | "codexAvailableModels" | "opencodeAvailableModels" | "antigravityAvailableModels">,
 ): { model: string; customModelId: string | null } | null {
   const provider = s.providers.find((p) => p.id === s.providerId);
   if (provider?.id === "pi-sdk") {
@@ -5371,6 +5382,10 @@ function resolveSendModel(
       return { model: s.model, customModelId: null };
     }
     return null;
+  }
+  if (provider?.id === "claude-sdk" && s.customModelId === CLAUDE_CLI_CONFIG_ID) {
+    if (!s.claudeCliConfig) return null;
+    return { model: s.model !== "default" ? s.model : s.claudeCliConfig.defaultModel, customModelId: CLAUDE_CLI_CONFIG_ID };
   }
   if (s.model !== "default") return { model: s.model, customModelId: s.customModelId };
   if (!provider || provider.id === "claude-sdk") return null;
@@ -5407,7 +5422,7 @@ function findNonActiveSendRow(
  *  target session would send with, by projecting its row fields onto the
  *  resolver's slot shape. Pure reuse of resolveSendModel's branch table. */
 function resolveSendModelForRow(
-  s: Pick<SessionState, "providers" | "customModels" | "piAvailableModels" | "codexAvailableModels" | "opencodeAvailableModels" | "antigravityAvailableModels">,
+  s: Pick<SessionState, "providers" | "customModels" | "claudeCliConfig" | "piAvailableModels" | "codexAvailableModels" | "opencodeAvailableModels" | "antigravityAvailableModels">,
   row: Session,
 ): { model: string; customModelId: string | null } | null {
   return resolveSendModel({
@@ -5416,6 +5431,7 @@ function resolveSendModelForRow(
     providerId: row.providerId,
     providers: s.providers,
     customModels: s.customModels,
+    claudeCliConfig: s.claudeCliConfig,
     piAvailableModels: s.piAvailableModels,
     codexAvailableModels: s.codexAvailableModels,
     opencodeAvailableModels: s.opencodeAvailableModels,
@@ -5429,7 +5445,7 @@ function resolveSendModelForRow(
  *  the config dialog is the only way out; selectable-but-unpicked → a light
  *  toast nudge to pick one. */
 function hasSelectableModel(
-  s: Pick<SessionState, "providerId" | "providers" | "customModels" | "piAvailableModels" | "codexAvailableModels" | "opencodeAvailableModels" | "antigravityAvailableModels">,
+  s: Pick<SessionState, "providerId" | "providers" | "customModels" | "claudeCliConfig" | "piAvailableModels" | "codexAvailableModels" | "opencodeAvailableModels" | "antigravityAvailableModels">,
 ): boolean {
   const provider = s.providers.find((p) => p.id === s.providerId);
   if (provider?.id === "pi-sdk") return s.piAvailableModels.length > 0;
@@ -5437,10 +5453,13 @@ function hasSelectableModel(
   if (provider?.id === "opencode-sdk") return s.opencodeAvailableModels.length > 0;
   if (provider?.id === "antigravity-acp") return s.antigravityAvailableModels.length > 0;
   if (provider?.id === "claude-sdk") {
-    return s.customModels.some(
-      (cfg) =>
-        cfg.models.some((m) => m.id.trim()) ||
-        (cfg.tierModels ? CLAUDE_MENU_ROLE_KEYS.some((r) => Boolean(cfg.tierModels?.[r]?.trim())) : false),
+    return (
+      Boolean(s.claudeCliConfig && s.claudeCliConfig.models.length > 0) ||
+      s.customModels.some(
+        (cfg) =>
+          cfg.models.some((m) => m.id.trim()) ||
+          (cfg.tierModels ? CLAUDE_MENU_ROLE_KEYS.some((r) => Boolean(cfg.tierModels?.[r]?.trim())) : false),
+      )
     );
   }
   return (provider?.capabilities.builtinModels?.length ?? 0) > 0;
@@ -5531,16 +5550,27 @@ export function resolveTurnModel(s: SessionState, sid: string): string | undefin
     sid,
     s.orchWorkersById,
   );
-  if (sess?.model && sess.model !== "default") return sess.model;
+  if (sess?.model && sess.model !== "default" && sess.model !== CLAUDE_CLI_DEFAULT_MODEL) {
+    return sess.model;
+  }
   const auto = s.automations.find((a) => a.taskSessionId === sid);
-  if (auto?.model && auto.model !== "default") return auto.model;
+  if (auto?.model && auto.model !== "default" && auto.model !== CLAUDE_CLI_DEFAULT_MODEL) {
+    return auto.model;
+  }
   const customId = sess?.customModelId ?? auto?.customModelId;
+  if (customId === CLAUDE_CLI_CONFIG_ID) {
+    const m = s.claudeCliConfig?.models.find(
+      (item) => item.id.trim() && item.id !== CLAUDE_CLI_DEFAULT_MODEL,
+    )?.id;
+    return m;
+  }
   if (customId) {
     const cfg = s.customModels.find((c) => c.id === customId);
     const m = cfg?.models.find((item) => item.id.trim())?.id;
     if (m) return m;
   }
-  return running ?? sess?.model ?? auto?.model ?? undefined;
+  const raw = running ?? sess?.model ?? auto?.model;
+  return raw === CLAUDE_CLI_DEFAULT_MODEL ? undefined : raw ?? undefined;
 }
 
 /** Snapshot of the composer's per-provider remembered config — the value
@@ -5605,7 +5635,7 @@ function isClaudeModelInConfig(cfg: CustomModelPublic | undefined, model: string
  *  the entry when still valid, null when the model was deleted (caller then
  *  falls back to "default"). */
 function isValidRememberedModel(
-  s: Pick<SessionState, "providers" | "customModels" | "piAvailableModels" | "codexAvailableModels" | "opencodeAvailableModels" | "antigravityAvailableModels">,
+  s: Pick<SessionState, "providers" | "customModels" | "claudeCliConfig" | "piAvailableModels" | "codexAvailableModels" | "opencodeAvailableModels" | "antigravityAvailableModels">,
   providerId: string,
   entry: { model: string; customModelId: string | null } | undefined,
 ): entry is { model: string; customModelId: string | null } {
@@ -5627,6 +5657,9 @@ function isValidRememberedModel(
     return !entry.customModelId && s.antigravityAvailableModels.some((m) => m.id === entry.model);
   }
   if (provider.id === "claude-sdk") {
+    if (entry.customModelId === CLAUDE_CLI_CONFIG_ID) {
+      return Boolean(s.claudeCliConfig && s.claudeCliConfig.models.some((m) => m.id === entry.model));
+    }
     if (entry.customModelId) {
       const cfg = s.customModels.find((m) => m.id === entry.customModelId);
       return isClaudeModelInConfig(cfg, entry.model);
@@ -5677,7 +5710,7 @@ function sanitizeBinding(
   // a legitimate choice and persist the wipe. Whichever reload lands LAST
   // still runs the full validation against complete data, so skipping here
   // loses nothing.
-  if (!s.providersLoaded || !s.customModelsLoaded || !s.piModelsLoaded || !s.codexModelsLoaded || !s.opencodeModelsLoaded || !s.antigravityModelsLoaded) {
+  if (!s.providersLoaded || !s.customModelsLoaded || !s.claudeCliLoaded || !s.piModelsLoaded || !s.codexModelsLoaded || !s.opencodeModelsLoaded || !s.antigravityModelsLoaded) {
     return;
   }
   const activeId = s.activeSessionId;
@@ -5710,12 +5743,15 @@ function sanitizeBinding(
     const ok = s.antigravityAvailableModels.some((m) => m.id === s.model);
     if (!ok) patch = { model: "default", customModelId: null };
   } else if (provider.id === "claude-sdk") {
-    const ok = s.customModelId
-      ? isClaudeModelInConfig(
-          s.customModels.find((m) => m.id === s.customModelId),
-          s.model,
-        )
-      : (provider.capabilities.builtinModels ?? []).some((b) => b.id === s.model);
+    const ok =
+      s.customModelId === CLAUDE_CLI_CONFIG_ID
+        ? Boolean(s.claudeCliConfig && s.claudeCliConfig.models.some((m) => m.id === s.model))
+        : s.customModelId
+          ? isClaudeModelInConfig(
+              s.customModels.find((m) => m.id === s.customModelId),
+              s.model,
+            )
+          : (provider.capabilities.builtinModels ?? []).some((b) => b.id === s.model);
     if (!ok) patch = { model: "default", customModelId: null };
   } else {
     const ok = (provider.capabilities.builtinModels ?? []).some((b) => b.id === s.model);
@@ -5741,6 +5777,27 @@ function sanitizeBinding(
   }
   set(patch);
   persistComposerSelection(get());
+}
+
+/**
+ * When the user has no Mcode custom endpoints configured yet, but already has
+ * a usable Claude CLI setup (`~/.claude/settings.json`, OAuth login, or env
+ * auth), automatically bind an unselected Claude composer to `Claude CLI` so
+ * they can chat out of the box instead of hitting "未配置模型".
+ */
+function maybeAutoSelectClaudeCli(get: () => SessionState): void {
+  const s = get();
+  if (!s.customModelsLoaded || !s.claudeCliLoaded) return;
+  if (s.providerId !== "claude-sdk") return;
+  if (s.customModels.length > 0 || !s.claudeCliConfig || s.claudeCliConfig.models.length === 0) return;
+  if (s.customModelId || s.model !== "default") return;
+  const activeId = s.activeSessionId;
+  if (activeId) {
+    if (!s.historyLoadedBySession[activeId]) return;
+    if ((s.messagesBySession[activeId]?.length ?? 0) > 0) return;
+  }
+  const targetModel = s.claudeCliConfig.defaultModel || s.claudeCliConfig.models[0].id;
+  s.setCustomModel(CLAUDE_CLI_CONFIG_ID, targetModel, null);
 }
 
 /** Hydrate the per-session context-window snapshot from the session row.
@@ -7654,6 +7711,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   customModelId: null,
   lastModelByProvider: EMPTY_LAST_MODEL_BY_PROVIDER,
   customModels: EMPTY_CUSTOM_MODELS,
+  claudeCliConfig: null,
   activeClaudeProviderId: null,
   activeClaudeRole: null,
   providers: EMPTY_PROVIDERS,
@@ -7675,6 +7733,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   antigravityAccountVersion: 0,
   providersLoaded: false,
   customModelsLoaded: false,
+  claudeCliLoaded: false,
   piModelsLoaded: false,
   codexModelsLoaded: false,
   opencodeModelsLoaded: false,
@@ -8324,8 +8383,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       },
     );
 
-    // Custom-model configs for the model dropdown.
+    // Custom-model configs for the model dropdown + auto-discovered Claude CLI config.
     void get().reloadCustomModels();
+    void get().reloadClaudeCliConfig();
 
     // Registered AI backends for the provider picker.
     void get().reloadProviders();
@@ -14706,18 +14766,24 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     };
 
     set((s) => {
-      const cfg = id ? s.customModels.find((m) => m.id === id) : undefined;
+      const isCliVirtual = id === CLAUDE_CLI_CONFIG_ID;
+      const cfg = id && !isCliVirtual ? s.customModels.find((m) => m.id === id) : undefined;
       let nextModel: string;
       if (!id) {
         nextModel = "default";
       } else if (modelArg) {
         nextModel = modelArg;
+      } else if (isCliVirtual) {
+        nextModel =
+          s.claudeCliConfig?.defaultModel ??
+          s.claudeCliConfig?.models[0]?.id ??
+          CLAUDE_CLI_DEFAULT_MODEL;
       } else {
         const preferred = cfg?.tierModels?.defaultModel?.trim();
         const validPreferred = preferred && cfg?.models.some((m) => m.id === preferred) ? preferred : undefined;
         nextModel = validPreferred ?? cfg?.models.find((m) => m.id.trim())?.id ?? "default";
       }
-      const nextRole: ClaudeMenuRoleKey | null = !id
+      const nextRole: ClaudeMenuRoleKey | null = !id || isCliVirtual
         ? null
         : roleArg !== undefined
           ? roleArg
@@ -14736,7 +14802,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         customModelId: id,
         model: nextModel,
         ...(s.providerId === "claude-sdk" ? { activeClaudeRole: nextRole } : {}),
-        ...(s.providerId === "claude-sdk" && id ? { activeClaudeProviderId: id } : {}),
+        ...(s.providerId === "claude-sdk" && id && !isCliVirtual ? { activeClaudeProviderId: id } : {}),
         ...coerced,
         lastModelByProvider: {
           ...s.lastModelByProvider,
@@ -14758,7 +14824,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
     persistComposerSelection(current);
 
-    if (current.providerId === "claude-sdk" && id && !isWebTransport) {
+    if (current.providerId === "claude-sdk" && id && id !== CLAUDE_CLI_CONFIG_ID && !isWebTransport) {
       const { model, activeClaudeRole } = current;
       void api.customModel
         .setActive({
@@ -14850,7 +14916,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             nextRole = matchRole(cfg, prev.model, prev.activeClaudeRole);
           }
         }
-      } else if (prev.customModelId && !models.some((m) => m.id === prev.customModelId)) {
+      } else if (
+        prev.customModelId &&
+        prev.customModelId !== CLAUDE_CLI_CONFIG_ID &&
+        !models.some((m) => m.id === prev.customModelId)
+      ) {
         const fallbackCfg = nextActiveId ? models.find((m) => m.id === nextActiveId) : undefined;
         if (fallbackCfg) {
           const picked = pickPreferred(fallbackCfg);
@@ -14953,6 +15023,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       }
 
       validateComposerSelection(set, get);
+      maybeAutoSelectClaudeCli(get);
       const latest = get();
       const coerced = coerceSlotsForProvider(
         {
@@ -14978,6 +15049,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       }
     } catch (err) {
       console.error("reloadCustomModels failed:", err);
+    }
+  },
+
+  reloadClaudeCliConfig: async () => {
+    try {
+      const { config } = await api.customModel.claudeCli();
+      set({ claudeCliConfig: config, claudeCliLoaded: true });
+      validateComposerSelection(set, get);
+      maybeAutoSelectClaudeCli(get);
+    } catch (err) {
+      console.error("reloadClaudeCliConfig failed:", err);
+      set({ claudeCliLoaded: true });
     }
   },
 
@@ -17331,6 +17414,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   openFileInIde: (filePath, opts) => {
+    if (!isElectron) {
+      const segs = filePath.split(/[/\\]/);
+      const name = segs[segs.length - 1] || filePath;
+      set({
+        mobileViewer: opts?.diff
+          ? { kind: "diff", name, path: filePath, before: opts.before }
+          : { kind: "file", name, path: filePath },
+      });
+      return;
+    }
     const pid = get().activeProjectId;
     if (!pid) return; // no active project - nothing to scope to
     const prev = get().ideOpenFilesByProject[pid] ?? [];

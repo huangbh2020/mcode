@@ -13,7 +13,10 @@ import {
 } from "@renderer/lib/icons.js";
 import type { SessionContextPreviewResult } from "@contracts/ipc";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { isImageFile, type ContentTag } from "@renderer/lib/contentTag.js";
+import { isElectron } from "@renderer/lib/platform.js";
+import { appResourceUrl } from "@renderer/lib/appResource.js";
+import { authenticatedMediaUrl } from "@renderer/lib/webApi.js";
+import { isImageFile, isVideoFile, type ContentTag } from "@renderer/lib/contentTag.js";
 
 /**
  * Floating preview for a single content-tag chip. Shows the full pasted
@@ -56,9 +59,9 @@ export function TagPopover({
   // Computed after first measure so we can read the popover's own height.
   const [placeAbove, setPlaceAbove] = useState(true);
 
-  // Image preview state (file tags whose path is a previewable image). null =
-  // loading, "" = error/unreadable, non-empty = valid data URL.
+  // Image/video preview state (file tags whose path is a previewable image or video).
   const isImage = isImageFile(tag);
+  const isVideo = isVideoFile(tag);
   const isSession = tag.kind === "session" && Boolean(tag.sessionMeta?.sessionId);
   const [natural, setNatural] = useState(false);
   const [dataUrl, setDataUrl] = useState<string | null>(null);
@@ -216,6 +219,29 @@ export function TagPopover({
                 : { maxWidth: "min(32rem, calc(100vw - 16px))", maxHeight: "70vh" }
             }
           />
+        )}
+      </div>
+    );
+  }
+
+  if (isVideo && tag.filePath) {
+    const videoSrc = isElectron
+      ? appResourceUrl(tag.filePath)
+      : (authenticatedMediaUrl(tag.filePath) ?? "");
+    return (
+      <div ref={popoverRef} style={style} className="z-30">
+        {videoSrc ? (
+          <video
+            src={videoSrc}
+            controls
+            playsInline
+            preload="metadata"
+            className="max-h-[60vh] max-w-[min(28rem,calc(100vw-16px))] rounded-md bg-black shadow-2xl"
+          />
+        ) : (
+          <div className="flex flex-col items-center gap-1.5 rounded-md bg-surface/95 px-4 py-3 text-center text-content-subtle shadow-lg">
+            <p className="text-[11px]">{t("chatStream.video.unplayable")}</p>
+          </div>
         )}
       </div>
     );

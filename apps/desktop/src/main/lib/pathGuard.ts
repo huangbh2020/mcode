@@ -82,5 +82,5 @@ export function findContainingWorkspaceRoot(absPath: string): string | null {
  *  Shared by the file-read IPC handlers and the `app-resource://` protocol. */
 export function isPasteTempPath(abs: string): boolean {
   const dir = join(app.getPath("temp"), "mcode-pastes");
-  return resolve(abs).startsWith(resolve(dir) + sep);
+  return pathWithin(dir, abs);
 }

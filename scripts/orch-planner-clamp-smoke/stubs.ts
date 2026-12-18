@@ -68,6 +68,10 @@ export const CustomModelStore = {
   ],
 };
 
+export function detectClaudeCliModelConfig(): null {
+  return null;
+}
+
 export const PiModelsStore = {
   listPublic: async () => ({
     "pi-remote": { models: [{ id: "pi-large", name: "Pi Large" }] },

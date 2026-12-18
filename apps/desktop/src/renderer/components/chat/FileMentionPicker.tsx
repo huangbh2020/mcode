@@ -29,6 +29,8 @@ export interface FileMentionPickerProps {
   /** Paths already attached — shown muted / skipped on pick when attach. */
   excludePaths?: ReadonlyArray<string>;
   onPick: (files: FileSearchEntry[]) => void;
+  /** Optional mobile upload trigger when `mode === "attach"` and `!isElectron`. */
+  onPickMobileUpload?: () => void;
   onClose: () => void;
 }
 
@@ -43,6 +45,7 @@ export function FileMentionPicker({
   mode,
   excludePaths = [],
   onPick,
+  onPickMobileUpload,
   onClose,
 }: FileMentionPickerProps) {
   const { t } = useI18n();
@@ -278,19 +281,30 @@ export function FileMentionPicker({
         </div>
       )}
 
-      {mode === "attach" && isElectron && (
+      {mode === "attach" && (isElectron || onPickMobileUpload) && (
         <button
           type="button"
-          onClick={handlePickExternal}
+          onClick={() => {
+            if (isElectron) {
+              void handlePickExternal();
+            } else if (onPickMobileUpload) {
+              onClose();
+              onPickMobileUpload();
+            }
+          }}
           className={cn(
             "mx-1.5 mt-1.5 flex items-center gap-1.5 rounded-md border border-dashed border-edge px-2 py-1.5 text-left text-[12px] text-content-muted",
             "transition-colors hover:border-accent/60 hover:bg-accent/10 hover:text-accent",
           )}
-          title={t("chat.mention.externalTitle")}
+          title={t(isElectron ? "chat.mention.externalTitle" : "chat.mention.mobileUploadPick")}
         >
           <IconUpload size={14} className="shrink-0" />
-          <span className="flex-1">{t("chat.mention.externalPick")}</span>
-          <span className="text-[10px] text-content-subtle">{t("chat.mention.externalHint")}</span>
+          <span className="flex-1">
+            {t(isElectron ? "chat.mention.externalPick" : "chat.mention.mobileUploadPick")}
+          </span>
+          <span className="text-[10px] text-content-subtle">
+            {t(isElectron ? "chat.mention.externalHint" : "chat.mention.mobileUploadHint")}
+          </span>
         </button>
       )}
 
