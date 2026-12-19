@@ -6,6 +6,10 @@
  * so this host renders the selected panel directly with a compact action bar
  * (panel icon + title + reload + `allowMainTab` toggle) and enforces
  * single-instance mutual exclusion with main-editor tabs.
+ *
+ * Reload is source-aware: for a local-folder / zip install (a snapshot copy)
+ * it first re-syncs from the recorded source folder, so edits made there show
+ * up; every other source just reloads the guest frame.
  */
 import { useMemo, useState } from "react";
 import { useI18n } from "@renderer/lib/i18n/index.js";
@@ -14,6 +18,7 @@ import { Button } from "@renderer/components/ui/index.js";
 import {
   IconExternalLink,
   IconLayoutSidebarRight,
+  IconLoader2,
   IconPuzzle,
   IconRefresh,
 } from "@renderer/lib/icons.js";
@@ -21,10 +26,12 @@ import {
   makePluginPanelTabKey,
   type LocalizedText,
   type PluginAppPanel,
+  type PluginAppSourceKind,
   type ResolvedPluginIcon,
 } from "@contracts/ipc";
 import { PluginIcon } from "./PluginIcon.js";
 import { PluginPanelWebview } from "./PluginPanelWebview.js";
+import { isResyncablePlugin, resyncPluginFromPanel } from "./pluginSource.js";
 
 interface FlatPluginPanel {
   pluginKey: string;
@@ -32,6 +39,8 @@ interface FlatPluginPanel {
   panel: PluginAppPanel;
   icon?: ResolvedPluginIcon;
   tabKey: string;
+  isDev: boolean;
+  sourceKind: PluginAppSourceKind;
 }
 
 function resolveLocalized(text: LocalizedText, locale: "zh" | "en"): string {
@@ -58,6 +67,8 @@ export function PluginPanelHost() {
           panel,
           icon: app.resolvedPanelIcons?.[panel.id] ?? app.resolvedIcon,
           tabKey: makePluginPanelTabKey(app.key, panel.id),
+          isDev: app.isDev,
+          sourceKind: app.sourceKind,
         });
       }
     }
@@ -65,6 +76,7 @@ export function PluginPanelHost() {
   }, [pluginApps]);
 
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [syncing, setSyncing] = useState(false);
 
   const active =
     panels.find((p) => p.tabKey === activeRightPluginPanelKey) ?? panels[0] ?? null;
@@ -82,6 +94,22 @@ export function PluginPanelHost() {
 
   const isInMainTab = openPluginPanelTabs.includes(active.tabKey);
   const panelTitle = resolveLocalized(active.panel.title, locale);
+  const resyncable = isResyncablePlugin(active);
+
+  const handleReload = async () => {
+    if (!resyncable) {
+      setReloadNonce((n) => n + 1);
+      return;
+    }
+    // main pushes `changed` + `reloadFrame` on success, so the guest frame
+    // reloads itself; no nonce bump needed here.
+    setSyncing(true);
+    try {
+      await resyncPluginFromPanel(active.pluginKey, t);
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-surface">
@@ -99,11 +127,12 @@ export function PluginPanelHost() {
           {!isInMainTab && (
             <button
               type="button"
-              onClick={() => setReloadNonce((n) => n + 1)}
-              className="flex h-6 w-6 items-center justify-center rounded text-content-subtle hover:bg-surface-hover hover:text-content"
-              title={t("layout.pluginPanel.reload")}
+              onClick={() => void handleReload()}
+              disabled={syncing}
+              className="flex h-6 w-6 items-center justify-center rounded text-content-subtle hover:bg-surface-hover hover:text-content disabled:opacity-60"
+              title={t(syncing ? "layout.pluginPanel.syncing" : resyncable ? "layout.pluginPanel.resync" : "layout.pluginPanel.reload")}
             >
-              <IconRefresh size={13} />
+              {syncing ? <IconLoader2 size={13} className="animate-spin" /> : <IconRefresh size={13} />}
             </button>
           )}
           {active.panel.allowMainTab && (

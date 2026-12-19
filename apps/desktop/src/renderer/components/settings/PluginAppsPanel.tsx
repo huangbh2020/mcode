@@ -11,6 +11,9 @@
  *  - Dynamic declarative `settings[]` form per plugin (`settings:own`)
  *  - Inline throttled runtime console / worker log viewer
  *  - Phase 3 trusted-worker status & Start/Restart/Stop controls
+ *  - Git-sourced installs: update check on open (ls-remote SHA vs. recorded
+ *    commit, cached 60s in main) + "update to vX" button; local/zip installs:
+ *    "sync from source" (the install is a snapshot copy)
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
@@ -27,6 +30,7 @@ import {
   tierLabelKey,
 } from "@renderer/components/plugins/PluginAppApprovalDialog.js";
 import { PluginIcon } from "@renderer/components/plugins/PluginIcon.js";
+import { isResyncablePlugin } from "@renderer/components/plugins/pluginSource.js";
 import {
   DEFAULT_PLUGIN_APPS_REPO_URL,
   type PluginAppCatalogEntry,
@@ -34,10 +38,12 @@ import {
   type PluginAppLogEntry,
   type PluginAppProjectCandidate,
   type PluginAppSettingField,
+  type PluginAppUpdateInfo,
 } from "@contracts/ipc";
 import {
   IconChevronDown,
   IconChevronRight,
+  IconDownload,
   IconFileZip,
   IconFolderOpen,
   IconGitBranch,
@@ -82,6 +88,12 @@ export function PluginAppsPane({ className }: { className?: string }) {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const bgSyncTriedRef = useRef(false);
 
+  // Git update check (main caches results 60s and invalidates on any install
+  // record change, so re-opening the panel soon after is free).
+  const [updatesByKey, setUpdatesByKey] = useState<Record<string, PluginAppUpdateInfo>>({});
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updatesError, setUpdatesError] = useState<string | null>(null);
+
   const activeProjectPath = useMemo(
     () => projects.find((p) => p.id === activeProjectId)?.path ?? null,
     [projects, activeProjectId],
@@ -114,6 +126,63 @@ export function PluginAppsPane({ className }: { className?: string }) {
   useEffect(() => {
     void reloadPluginApps();
   }, [reloadPluginApps]);
+
+  const loadUpdates = useCallback(async (force: boolean, silent: boolean) => {
+    setCheckingUpdates(true);
+    try {
+      const res = await api.pluginApps.checkUpdates({ force });
+      const map: Record<string, PluginAppUpdateInfo> = {};
+      for (const r of res.results) map[r.key] = r;
+      setUpdatesByKey(map);
+      setUpdatesError(res.ok ? null : (res.results.find((r) => r.error)?.error ?? null));
+      return res;
+    } catch (err) {
+      if (!silent) setUpdatesError((err as Error).message);
+      return null;
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, []);
+
+  // Auto-check once per panel open. Only a fresh (non-cached) result with
+  // updates announces itself — a cached re-open just shows the inline buttons.
+  useEffect(() => {
+    let cancelled = false;
+    const startedAt = Date.now();
+    void loadUpdates(false, true).then((res) => {
+      if (cancelled || !res || res.checkedAt < startedAt) return;
+      const n = res.results.filter((r) => r.hasUpdate).length;
+      if (n > 0) {
+        useToastStore.getState().push({
+          kind: "info",
+          title: t("settings.pluginApps.updatesAvailableToast", { n }),
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadUpdates, t]);
+
+  const handleCheckUpdates = async () => {
+    const res = await loadUpdates(true, false);
+    if (!res) {
+      useToastStore.getState().push({
+        kind: "error",
+        title: t("settings.pluginApps.updateCheckFailedToast"),
+        body: updatesError ?? undefined,
+      });
+      return;
+    }
+    const n = res.results.filter((r) => r.hasUpdate).length;
+    useToastStore.getState().push({
+      kind: "info",
+      title:
+        n > 0
+          ? t("settings.pluginApps.updatesAvailableToast", { n })
+          : t("settings.pluginApps.upToDateToast"),
+    });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -214,17 +283,54 @@ export function PluginAppsPane({ className }: { className?: string }) {
       }
       setError(null);
       await reloadPluginApps();
+      // Install records changed → main's update-check cache is stale; re-evaluate.
+      void loadUpdates(false, true);
       if (res.plugin && res.plugin.needsReapproval) {
         setReviewPlugin(res.plugin);
       }
     },
-    [reloadPluginApps],
+    [reloadPluginApps, loadUpdates],
   );
 
   const handleCatalogInstall = async (subpath: string) => {
     setBusyKey(`catalog:${subpath}`);
     try {
       const res = await api.pluginApps.catalogInstall({ subpath });
+      await afterInstall(res);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  /** Pull the newest commit of a git-sourced install (main routes git vs. catalog). */
+  const handleUpdate = async (plugin: PluginAppInfo) => {
+    setBusyKey(`update:${plugin.key}`);
+    try {
+      const res = await api.pluginApps.update({ key: plugin.key });
+      if (!res.ok && res.error?.includes("no git source")) {
+        // Legacy record without a resolvable source: the catalog's own install
+        // path still works when it knows this plugin.
+        const fallback = catalogByKey.get(plugin.key);
+        if (fallback && !fallback.error) {
+          await handleCatalogInstall(fallback.subpath);
+          return;
+        }
+      }
+      await afterInstall(res);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  /** Re-copy a local/zip install from its recorded source folder. */
+  const handleResync = async (plugin: PluginAppInfo) => {
+    setBusyKey(`resync:${plugin.key}`);
+    try {
+      const res = await api.pluginApps.resync({ key: plugin.key });
       await afterInstall(res);
     } catch (err) {
       setError((err as Error).message);
@@ -579,10 +685,34 @@ export function PluginAppsPane({ className }: { className?: string }) {
       {/* Installed / mounted extensions */}
       {filtered.length > 0 && (
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between px-0.5 text-[11px] font-medium text-content-subtle">
+          <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] font-medium text-content-subtle">
             <span>{t("settings.pluginApps.installedSectionTitle")}</span>
-            <span>{filtered.length}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={checkingUpdates || busyKey != null}
+                onClick={() => void handleCheckUpdates()}
+                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-content-subtle hover:bg-surface-muted hover:text-content disabled:opacity-60"
+              >
+                <IconRefresh
+                  size={12}
+                  className={cn("text-accent", checkingUpdates && "animate-spin")}
+                />
+                {checkingUpdates
+                  ? t("settings.pluginApps.checkingUpdates")
+                  : t("settings.pluginApps.checkUpdates")}
+              </button>
+              <span>{filtered.length}</span>
+            </div>
           </div>
+          {updatesError && (
+            <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/[0.06] px-3 py-1.5 text-[11.5px] text-content-muted">
+              <span className="shrink-0 font-medium text-amber-600 dark:text-amber-400">
+                {t("settings.pluginApps.updateErrorTitle")}:
+              </span>
+              <span className="break-all">{updatesError}</span>
+            </div>
+          )}
           <div className="overflow-hidden rounded-xl border border-edge bg-surface">
             {filtered.map((p) => {
               const expanded = expandedKey === p.key;
@@ -592,6 +722,15 @@ export function PluginAppsPane({ className }: { className?: string }) {
               const catalogMatch = !p.isDev ? catalogByKey.get(p.key) : undefined;
               const hasCatalogUpdate =
                 catalogMatch != null && !catalogMatch.error && catalogMatch.version !== p.version;
+              const upd = updatesByKey[p.key];
+              const resyncable = isResyncablePlugin(p);
+              // The SHA-based check is authoritative once it ran for this key;
+              // before it lands (or when it failed) the catalog's version
+              // compare is the only signal for default-repo plugins.
+              const gitUpdate = !p.isDev && upd?.hasUpdate ? upd : null;
+              const catalogUpdate =
+                !p.isDev && !gitUpdate && upd == null && hasCatalogUpdate ? catalogMatch : null;
+              const showUpdate = gitUpdate != null || catalogUpdate != null;
               const isFromDefaultRepo =
                 !p.isDev &&
                 p.sourceKind === "git" &&
@@ -656,18 +795,43 @@ export function PluginAppsPane({ className }: { className?: string }) {
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
-                      {hasCatalogUpdate && catalogMatch && (
+                      {showUpdate && (
                         <Button
                           size="sm"
                           variant="outline"
                           className="h-7 gap-1 px-2 text-xs"
                           disabled={busyKey != null}
-                          onClick={() => void handleCatalogInstall(catalogMatch.subpath)}
+                          onClick={() => {
+                            if (gitUpdate || p.sourceKind === "git") void handleUpdate(p);
+                            else if (catalogUpdate) void handleCatalogInstall(catalogUpdate.subpath);
+                          }}
                         >
-                          {busyKey === `catalog:${catalogMatch.subpath}` && (
+                          <IconDownload size={12} />
+                          {busyKey === `update:${p.key}` && <IconLoader2 size={12} className="animate-spin" />}
+                          {gitUpdate?.latestVersion
+                            ? t("settings.pluginApps.catalogUpdate", { version: gitUpdate.latestVersion })
+                            : gitUpdate
+                              ? t("settings.pluginApps.updateToLatest")
+                              : t("settings.pluginApps.catalogUpdate", {
+                                  version: catalogUpdate?.version ?? "",
+                                })}
+                        </Button>
+                      )}
+                      {resyncable && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 gap-1 px-2 text-xs text-content-muted"
+                          disabled={busyKey != null}
+                          title={p.sourceIdentity}
+                          onClick={() => void handleResync(p)}
+                        >
+                          {busyKey === `resync:${p.key}` ? (
                             <IconLoader2 size={12} className="animate-spin" />
+                          ) : (
+                            <IconRefresh size={12} />
                           )}
-                          {t("settings.pluginApps.catalogUpdate", { version: catalogMatch.version })}
+                          {t("settings.pluginApps.resyncFromSource")}
                         </Button>
                       )}
                       {p.needsReapproval && !p.error && (
@@ -718,6 +882,29 @@ export function PluginAppsPane({ className }: { className?: string }) {
                       <span className="truncate max-w-md" title={p.installPath}>
                         {p.installPath}
                       </span>
+                      {resyncable && (
+                        <span className="max-w-md truncate" title={p.sourceIdentity}>
+                          {t("settings.pluginApps.sourcePath")}:{" "}
+                          <code className="text-content">{p.sourceIdentity}</code>
+                        </span>
+                      )}
+                      {p.installedCommit && (
+                        <span title={p.installedCommit}>
+                          {t("settings.pluginApps.installedCommit")}:{" "}
+                          <code className="text-content">{p.installedCommit.slice(0, 10)}</code>
+                          {upd?.hasUpdate && upd.latestCommit && (
+                            <span className="text-amber-600 dark:text-amber-400">
+                              {" → "}
+                              <code>{upd.latestCommit.slice(0, 10)}</code>
+                            </span>
+                          )}
+                        </span>
+                      )}
+                      {upd?.error && (
+                        <span className="break-all text-amber-600 dark:text-amber-400">
+                          {t("settings.pluginApps.updateErrorTitle")}: {upd.error}
+                        </span>
+                      )}
                     </div>
 
                     {/* Capabilities */}

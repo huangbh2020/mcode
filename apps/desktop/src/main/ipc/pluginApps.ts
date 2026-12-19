@@ -25,6 +25,7 @@ import {
   PluginAppsApproveSchema,
   PluginAppsCatalogInstallSchema,
   PluginAppsCatalogListSchema,
+  PluginAppsCheckUpdatesSchema,
   PluginAppsDevAddSchema,
   PluginAppsDevRemoveSchema,
   PluginAppsDiscoverInProjectSchema,
@@ -40,9 +41,11 @@ import {
   PluginAppsRegisterFrameSchema,
   PluginAppsRemoveSchema,
   PluginAppsResolveMentionSchema,
+  PluginAppsResyncSchema,
   PluginAppsSearchMentionSchema,
   PluginAppsSetEnabledSchema,
   PluginAppsSetSettingsSchema,
+  PluginAppsUpdateSchema,
   PluginAppsWorkerActionSchema,
   UI_LOCALE_SETTING_KEY,
   UI_TITLE_GEN_MODEL_SETTING_KEY,
@@ -84,9 +87,15 @@ import {
   discoverPluginAppsInProject,
   removeDevFolder,
   setDevFolderEventSink,
+  setDevFolderWorkerStopper,
   startAllDevWatchers,
   stopAllDevWatchers,
 } from "@main/pluginApp/devFolders.js";
+import {
+  checkPluginAppUpdates,
+  resyncPluginAppFromSource,
+  updateInstalledPluginApp,
+} from "@main/pluginApp/updates.js";
 import { setFrameProtocolHooks } from "@main/pluginApp/frameProtocol.js";
 import { shutdownTranspilerPool } from "@main/pluginApp/transpiler.js";
 import {
@@ -293,6 +302,9 @@ export function initPluginAppsRuntime(): void {
 
   setPluginAppHostVersion(app.getVersion());
   setDevFolderEventSink(pushPluginAppEvent);
+  // Dev-folder edits to a trusted-worker plugin must tear the running worker
+  // down; it respawns lazily from the new sources on the next call.
+  setDevFolderWorkerStopper((pluginKey) => stopPluginWorker(pluginKey));
   setFrameProtocolHooks({
     onPushEvent: pushPluginAppEvent,
     onFrameDestroyed: (wcId) => unregisterBoundPluginFrame(wcId),
@@ -454,6 +466,39 @@ export function registerPluginAppsHandlers(ipc: IpcMain): void {
     });
     if (res.ok) pushPluginAppEvent({ kind: "changed" });
     return res;
+  });
+
+  ipc.handle(IPC.PLUGIN_APPS_RESYNC, async (_evt, raw) => {
+    const input = PluginAppsResyncSchema.parse(raw);
+    // Hold the worker stopped for the swap window so no RPC lands on a
+    // half-replaced install directory (mirrors REMOVE).
+    const res = await withPluginWorkerStopped(input.key, () =>
+      resyncPluginAppFromSource(input.key, { appVersion: app.getVersion() }),
+    );
+    if (res.ok) {
+      pushPluginAppEvent({ kind: "changed" });
+      // Open `<webview>` panels reload from the freshly synced copy; a
+      // trusted-worker respawns lazily from the new sources on next use.
+      pushPluginAppEvent({ kind: "reloadFrame", pluginKey: res.plugin?.key ?? input.key });
+    }
+    return res;
+  });
+
+  ipc.handle(IPC.PLUGIN_APPS_UPDATE, async (_evt, raw) => {
+    const input = PluginAppsUpdateSchema.parse(raw);
+    const res = await withPluginWorkerStopped(input.key, () =>
+      updateInstalledPluginApp(input.key, { appVersion: app.getVersion() }),
+    );
+    if (res.ok) {
+      pushPluginAppEvent({ kind: "changed" });
+      pushPluginAppEvent({ kind: "reloadFrame", pluginKey: res.plugin?.key ?? input.key });
+    }
+    return res;
+  });
+
+  ipc.handle(IPC.PLUGIN_APPS_CHECK_UPDATES, async (_evt, raw) => {
+    const input = PluginAppsCheckUpdatesSchema.parse(raw ?? {});
+    return await checkPluginAppUpdates({ force: input.force, appVersion: app.getVersion() });
   });
 
   ipc.handle(IPC.PLUGIN_APPS_GET_SETTINGS, async (_evt, raw) => {

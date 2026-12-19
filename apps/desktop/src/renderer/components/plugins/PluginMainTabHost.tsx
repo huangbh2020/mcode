@@ -6,6 +6,9 @@
  * code files or chat never loses the guest `<webview>` state. Closing the tab
  * (`×`) or disabling the plugin removes it from `openPluginPanelTabs` and
  * unmounts the webview cleanly.
+ *
+ * Reload is source-aware (see `pluginSource.ts`): local-folder / zip installs
+ * re-sync from the recorded source folder before the guest frame reloads.
  */
 import { useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
@@ -13,12 +16,14 @@ import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import {
   IconLayoutSidebarRight,
+  IconLoader2,
   IconRefresh,
   IconX,
 } from "@renderer/lib/icons.js";
 import { parsePluginPanelTabKey, type LocalizedText } from "@contracts/ipc";
 import { PluginIcon } from "./PluginIcon.js";
 import { PluginPanelWebview } from "./PluginPanelWebview.js";
+import { isResyncablePlugin, resyncPluginFromPanel } from "./pluginSource.js";
 
 function resolveLocalized(text: LocalizedText, locale: "zh" | "en"): string {
   return typeof text === "string" ? text : locale === "en" ? text.en : text.zh;
@@ -37,6 +42,22 @@ export function PluginMainTabHost({
   const closePluginPanelTab = useSessionStore((s) => s.closePluginPanelTab);
   const selectRightPluginPanel = useSessionStore((s) => s.selectRightPluginPanel);
   const [reloadMap, setReloadMap] = useState<Record<string, number>>({});
+  const [syncingTabKey, setSyncingTabKey] = useState<string | null>(null);
+
+  const handleReload = async (tabKey: string, pluginKey: string, resyncable: boolean) => {
+    if (!resyncable) {
+      setReloadMap((prev) => ({ ...prev, [tabKey]: (prev[tabKey] ?? 0) + 1 }));
+      return;
+    }
+    // main pushes `changed` + `reloadFrame` on success; the guest frame
+    // reloads itself via the per-plugin dev-reload nonce.
+    setSyncingTabKey(tabKey);
+    try {
+      await resyncPluginFromPanel(pluginKey, t);
+    } finally {
+      setSyncingTabKey(null);
+    }
+  };
 
   if (openTabs.length === 0) return null;
 
@@ -52,6 +73,8 @@ export function PluginMainTabHost({
         const isActive = tabKey === activeTabKey;
         const title = resolveLocalized(panel.title, locale);
         const icon = plugin.resolvedPanelIcons?.[panel.id] ?? plugin.resolvedIcon;
+        const resyncable = isResyncablePlugin(plugin);
+        const syncing = syncingTabKey === tabKey;
 
         return (
           <div
@@ -71,13 +94,12 @@ export function PluginMainTabHost({
               </span>
               <button
                 type="button"
-                onClick={() =>
-                  setReloadMap((prev) => ({ ...prev, [tabKey]: (prev[tabKey] ?? 0) + 1 }))
-                }
-                className="flex h-6 w-6 items-center justify-center rounded text-content-subtle hover:bg-surface-hover hover:text-content"
-                title={t("layout.pluginPanel.reload")}
+                onClick={() => void handleReload(tabKey, plugin.key, resyncable)}
+                disabled={syncing}
+                className="flex h-6 w-6 items-center justify-center rounded text-content-subtle hover:bg-surface-hover hover:text-content disabled:opacity-60"
+                title={t(syncing ? "layout.pluginPanel.syncing" : resyncable ? "layout.pluginPanel.resync" : "layout.pluginPanel.reload")}
               >
-                <IconRefresh size={13} />
+                {syncing ? <IconLoader2 size={13} className="animate-spin" /> : <IconRefresh size={13} />}
               </button>
               <button
                 type="button"

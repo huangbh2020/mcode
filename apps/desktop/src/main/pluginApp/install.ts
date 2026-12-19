@@ -25,6 +25,7 @@ import {
   canAutoApproveOnInstall,
   computeApprovalFingerprint,
 } from "./approval.js";
+import { clearTranspileCache } from "./transpiler.js";
 import {
   getPluginAppsRoot,
   getResolvedPluginApp,
@@ -42,6 +43,8 @@ const PROXY_ENV_RE = /^(https?_proxy|all_proxy)$/i;
 interface SpawnRes {
   ok: boolean;
   message: string;
+  /** Trailing stdout (last 2000 chars) — callers parse structured output (e.g. SHAs) from here. */
+  stdout: string;
 }
 
 function runProc(
@@ -57,6 +60,7 @@ function runProc(
       : undefined;
     const child = spawn(cmd, args, { cwd: opts.cwd, windowsHide: true, env });
     let tail = "";
+    let stdoutTail = "";
     let settled = false;
     const finish = (r: SpawnRes) => {
       if (settled) return;
@@ -70,18 +74,28 @@ function runProc(
       } catch {
         // ignore
       }
-      finish({ ok: false, message: `Command timed out: ${cmd}` });
+      finish({ ok: false, message: `Command timed out: ${cmd}`, stdout: "" });
     }, opts.timeoutMs ?? GIT_TIMEOUT_MS);
 
-    const onChunk = (buf: Buffer) => {
+    const onOut = (buf: Buffer) => {
+      const s = buf.toString("utf8");
+      tail = (tail + s).slice(-2000);
+      stdoutTail = (stdoutTail + s).slice(-2000);
+    };
+    const onErr = (buf: Buffer) => {
       tail = (tail + buf.toString("utf8")).slice(-2000);
     };
-    child.stdout?.on("data", onChunk);
-    child.stderr?.on("data", onChunk);
-    child.on("error", (err) => finish({ ok: false, message: err.message }));
+    child.stdout?.on("data", onOut);
+    child.stderr?.on("data", onErr);
+    child.on("error", (err) => finish({ ok: false, message: err.message, stdout: "" }));
     child.on("close", (code) => {
-      if (code === 0) finish({ ok: true, message: "" });
-      else finish({ ok: false, message: tail.trim() || `${cmd} exited with code ${code}` });
+      if (code === 0) finish({ ok: true, message: "", stdout: stdoutTail });
+      else
+        finish({
+          ok: false,
+          message: tail.trim() || `${cmd} exited with code ${code}`,
+          stdout: stdoutTail,
+        });
     });
   });
 }
@@ -94,15 +108,15 @@ function looksLikeDeadProxy(msg: string): boolean {
 
 export async function runGitWithProxyFallback(
   args: string[],
-  opts: { cwd?: string } = {},
+  opts: { cwd?: string; timeoutMs?: number } = {},
 ): Promise<SpawnRes> {
-  const first = await runProc("git", args, { cwd: opts.cwd });
+  const first = await runProc("git", args, { cwd: opts.cwd, timeoutMs: opts.timeoutMs });
   if (first.ok || !looksLikeDeadProxy(first.message)) return first;
 
   return await runProc(
     "git",
     ["-c", "http.proxy=", "-c", "https.proxy=", ...args],
-    { cwd: opts.cwd, noProxyEnv: true },
+    { cwd: opts.cwd, noProxyEnv: true, timeoutMs: opts.timeoutMs },
   );
 }
 
@@ -128,6 +142,13 @@ export async function gitCloneShallow(
     ["-c", "http.proxy=", "-c", "https.proxy=", ...args],
     { noProxyEnv: true },
   );
+}
+
+/** `git rev-parse HEAD` in a checkout; null when git fails or prints nothing usable. */
+export async function gitHeadSha(cwd: string): Promise<string | null> {
+  const res = await runProc("git", ["rev-parse", "HEAD"], { cwd, timeoutMs: 15_000 });
+  const sha = res.ok ? res.stdout.trim().split(/\s+/)[0] ?? "" : "";
+  return /^[0-9a-f]{7,40}$/i.test(sha) ? sha.toLowerCase() : null;
 }
 
 async function extractZip(zipPath: string, dest: string): Promise<SpawnRes> {
@@ -177,12 +198,21 @@ export interface PluginAppInstallResult {
   plugin?: PluginAppInfo;
 }
 
+/** Source metadata persisted alongside the install so update checks can replay it. */
+export interface CommitSourceMeta {
+  appVersion?: string;
+  installedCommit?: string | null;
+  ref?: string | null;
+  sourceUrl?: string | null;
+  sourceSubpath?: string | null;
+}
+
 /** Commit a staged directory (already unpacked) into `~/.mcode/plugin-apps/<key>/`. */
 export function commitStagedPluginApp(
   stagedRoot: string,
   sourceKind: PluginAppSourceKind,
   sourceIdentity: string,
-  opts: { appVersion?: string } = {},
+  opts: CommitSourceMeta = {},
 ): PluginAppInstallResult {
   const pluginRoot = findPluginAppRootDeep(stagedRoot);
   if (!pluginRoot) {
@@ -236,6 +266,10 @@ export function commitStagedPluginApp(
     }
     return { ok: false, error: `Failed to commit plugin files: ${(err as Error).message}` };
   }
+  // Installed files were swapped: drop cached production transpiles so the next
+  // frame load reads the new sources (the LRU key is path+mtime+size, which a
+  // same-size rewrite within mtime granularity could otherwise collide with).
+  clearTranspileCache();
 
   const snapshot = buildApprovalSnapshot(manifest, sourceKind, sourceIdentity);
   const fingerprint = computeApprovalFingerprint(snapshot);
@@ -258,6 +292,10 @@ export function commitStagedPluginApp(
     sourceKind,
     sourceIdentity,
     installedAt: Date.now(),
+    installedCommit: opts.installedCommit ?? null,
+    ref: opts.ref?.trim() || null,
+    sourceUrl: opts.sourceUrl?.trim() || null,
+    sourceSubpath: opts.sourceSubpath?.trim() || null,
     approvedFingerprint:
       sameFingerprint || autoApprove ? fingerprint : (existing?.approvedFingerprint ?? null),
     approvedSnapshot:
@@ -317,7 +355,7 @@ export async function installPluginAppFromLocal(
 export async function installPluginAppFromGit(
   url: string,
   ref?: string,
-  opts: { appVersion?: string } = {},
+  opts: CommitSourceMeta = {},
 ): Promise<PluginAppInstallResult> {
   const trimmed = url.trim();
   if (!trimmed) return { ok: false, error: "Git URL is required" };
@@ -326,7 +364,16 @@ export async function installPluginAppFromGit(
   try {
     const cloned = await gitCloneShallow(trimmed, staging, ref);
     if (!cloned.ok) return { ok: false, error: `git clone failed: ${cloned.message}` };
-    return commitStagedPluginApp(staging, "git", trimmed, opts);
+    // Capture the commit before staging is cleaned up so later update checks
+    // can short-circuit on `ls-remote` SHA equality without cloning.
+    const installedCommit = await gitHeadSha(staging);
+    return commitStagedPluginApp(staging, "git", trimmed, {
+      ...opts,
+      installedCommit,
+      ref: ref ?? null,
+      sourceUrl: trimmed,
+      sourceSubpath: null,
+    });
   } finally {
     try {
       rmSync(staging, { recursive: true, force: true });
@@ -344,7 +391,7 @@ export async function installPluginAppFromGit(
 export async function installPluginAppFromMarketplace(
   marketplaceName: string,
   entryName: string,
-  opts: { appVersion?: string } = {},
+  opts: CommitSourceMeta = {},
 ): Promise<PluginAppInstallResult> {
   const marketDir = path.join(PLUGINS_ROOT, "marketplaces", marketplaceName);
   if (!existsSync(marketDir)) {
@@ -389,19 +436,39 @@ export async function installPluginAppFromMarketplace(
       const cloneUrl = `https://github.com/${src.repo}.git`;
       const res = await gitCloneShallow(cloneUrl, staging);
       if (!res.ok) return { ok: false, error: `git clone failed: ${res.message}` };
-      return commitStagedPluginApp(staging, "marketplace", `${src.repo.split("/")[0] ?? ownerSegment}/${entry.name}`, opts);
+      const installedCommit = await gitHeadSha(staging);
+      return commitStagedPluginApp(
+        staging,
+        "marketplace",
+        `${src.repo.split("/")[0] ?? ownerSegment}/${entry.name}`,
+        { ...opts, installedCommit, ref: null, sourceUrl: cloneUrl, sourceSubpath: null },
+      );
     }
     if (src.source === "git") {
       const res = await gitCloneShallow(src.url, staging, src.ref);
       if (!res.ok) return { ok: false, error: `git clone failed: ${res.message}` };
-      return commitStagedPluginApp(staging, "marketplace", sourceIdentity, opts);
+      const installedCommit = await gitHeadSha(staging);
+      return commitStagedPluginApp(staging, "marketplace", sourceIdentity, {
+        ...opts,
+        installedCommit,
+        ref: src.ref ?? null,
+        sourceUrl: src.url,
+        sourceSubpath: null,
+      });
     }
     if (src.source === "git-subdir") {
       const res = await gitCloneShallow(src.url, staging, src.ref);
       if (!res.ok) return { ok: false, error: `git clone failed: ${res.message}` };
       const sub = path.resolve(staging, src.path);
       if (!existsSync(sub)) return { ok: false, error: `Subdir not found: ${src.path}` };
-      return commitStagedPluginApp(sub, "marketplace", sourceIdentity, opts);
+      const installedCommit = await gitHeadSha(staging);
+      return commitStagedPluginApp(sub, "marketplace", sourceIdentity, {
+        ...opts,
+        installedCommit,
+        ref: src.ref ?? null,
+        sourceUrl: src.url,
+        sourceSubpath: src.path,
+      });
     }
     return { ok: false, error: "Unsupported marketplace source kind for plugin app" };
   } finally {

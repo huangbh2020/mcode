@@ -117,6 +117,10 @@ import type {
   PluginAppsEditorSaveInput,
   PluginAppsEditorReloadInput,
   PluginAppsWorkerActionInput,
+  PluginAppsResyncInput,
+  PluginAppsUpdateInput,
+  PluginAppsCheckUpdatesInput,
+  PluginAppUpdateCheckResult,
   PluginEditorOpenResult,
   PluginMentionDescriptor,
   PluginMentionCandidate,
@@ -6485,6 +6489,15 @@ export interface RpcMap {
   "pluginApps.workerAction": (
     input: PluginAppsWorkerActionInput,
   ) => Promise<{ ok: boolean; error?: string }>;
+  "pluginApps.resync": (
+    input: PluginAppsResyncInput,
+  ) => Promise<{ ok: boolean; error?: string; plugin?: PluginAppInfo }>;
+  "pluginApps.update": (
+    input: PluginAppsUpdateInput,
+  ) => Promise<{ ok: boolean; error?: string; plugin?: PluginAppInfo }>;
+  "pluginApps.checkUpdates": (
+    input?: PluginAppsCheckUpdatesInput,
+  ) => Promise<PluginAppUpdateCheckResult>;
   "pluginApps.listMentions": () => Promise<{ mentions: PluginMentionDescriptor[] }>;
   "pluginApps.searchMention": (
     input: PluginAppsSearchMentionInput,
@@ -6987,6 +7000,9 @@ export const IPC = {
   PLUGIN_APPS_EDITOR_SAVE: "pluginApps:editorSave",
   PLUGIN_APPS_EDITOR_RELOAD: "pluginApps:editorReload",
   PLUGIN_APPS_WORKER_ACTION: "pluginApps:workerAction",
+  PLUGIN_APPS_RESYNC: "pluginApps:resync",
+  PLUGIN_APPS_UPDATE: "pluginApps:update",
+  PLUGIN_APPS_CHECK_UPDATES: "pluginApps:checkUpdates",
   PLUGIN_APPS_LIST_MENTIONS: "pluginApps:listMentions",
   PLUGIN_APPS_SEARCH_MENTION: "pluginApps:searchMention",
   PLUGIN_APPS_RESOLVE_MENTION: "pluginApps:resolveMention",

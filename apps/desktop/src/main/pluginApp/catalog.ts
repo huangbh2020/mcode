@@ -24,8 +24,10 @@ import {
   commitStagedPluginApp,
   copyTreeSkippingMeta,
   gitCloneShallow,
+  gitHeadSha,
   makeStagingDir,
   runGitWithProxyFallback,
+  type CommitSourceMeta,
   type PluginAppInstallResult,
 } from "./install.js";
 import {
@@ -237,7 +239,7 @@ export async function listDefaultPluginCatalog(
   };
 }
 
-function resolveContainedSubdir(repoDir: string, subpath: string): string | null {
+export function resolveContainedSubdir(repoDir: string, subpath: string): string | null {
   if (!subpath || subpath.includes("\0")) return null;
   if (subpath === ".") return repoDir;
   if (path.isAbsolute(subpath) || /^[A-Za-z]:/.test(subpath)) return null;
@@ -254,7 +256,7 @@ function resolveContainedSubdir(repoDir: string, subpath: string): string | null
 
 export async function installPluginAppFromCatalog(
   subpath: string,
-  opts: { appVersion?: string } = {},
+  opts: CommitSourceMeta = {},
 ): Promise<PluginAppInstallResult> {
   const repoDir = getCatalogRepoDir();
   if (!existsSync(path.join(repoDir, ".git"))) {
@@ -264,7 +266,8 @@ export async function installPluginAppFromCatalog(
     }
   }
 
-  const targetDir = resolveContainedSubdir(repoDir, subpath.trim());
+  const trimmed = subpath.trim();
+  const targetDir = resolveContainedSubdir(repoDir, trimmed);
   if (!targetDir || !hasPluginAppManifest(targetDir)) {
     return { ok: false, error: `Plugin entry "${subpath}" not found in default repository` };
   }
@@ -273,10 +276,17 @@ export async function installPluginAppFromCatalog(
   try {
     copyTreeSkippingMeta(targetDir, staging);
     const sourceIdentity =
-      subpath.trim() === "."
-        ? DEFAULT_PLUGIN_APPS_REPO_URL
-        : `${DEFAULT_PLUGIN_APPS_REPO_URL}#${subpath.trim()}`;
-    return commitStagedPluginApp(staging, "git", sourceIdentity, opts);
+      trimmed === "." ? DEFAULT_PLUGIN_APPS_REPO_URL : `${DEFAULT_PLUGIN_APPS_REPO_URL}#${trimmed}`;
+    // Catalog installs are cut from the synced clone's HEAD; record it so
+    // `checkUpdates` can compare against the remote without re-cloning.
+    const installedCommit = await gitHeadSha(repoDir);
+    return commitStagedPluginApp(staging, "git", sourceIdentity, {
+      ...opts,
+      installedCommit,
+      ref: null,
+      sourceUrl: DEFAULT_PLUGIN_APPS_REPO_URL,
+      sourceSubpath: trimmed === "." ? null : trimmed,
+    });
   } finally {
     try {
       rmSync(staging, { recursive: true, force: true });

@@ -522,6 +522,8 @@ export interface PluginAppInfo {
   fingerprint: string;
   approvalDiff?: PluginAppApprovalDiff;
   installedAt: number;
+  /** Git commit the install was cut from (git / catalog sources); absent for local/zip/dev. */
+  installedCommit?: string;
   panels: PluginAppPanel[];
   customEditors: PluginAppCustomEditor[];
   mentions: PluginAppMentionContrib[];
@@ -861,6 +863,48 @@ export const PluginAppsWorkerActionSchema = z.object({
   action: z.enum(["start", "stop", "restart"]),
 });
 export type PluginAppsWorkerActionInput = z.infer<typeof PluginAppsWorkerActionSchema>;
+
+/**
+ * Re-copy a `local` / `zip` install from its recorded source path
+ * (`sourceIdentity`) so edits made in the source folder reach the installed
+ * copy. Approval is preserved when the manifest fingerprint is unchanged.
+ */
+export const PluginAppsResyncSchema = z.object({
+  key: z.string().min(1),
+});
+export type PluginAppsResyncInput = z.infer<typeof PluginAppsResyncSchema>;
+
+/** Pull the newest commit of a git-sourced install (same flow as a fresh install). */
+export const PluginAppsUpdateSchema = z.object({
+  key: z.string().min(1),
+});
+export type PluginAppsUpdateInput = z.infer<typeof PluginAppsUpdateSchema>;
+
+export const PluginAppsCheckUpdatesSchema = z.object({
+  /** Bypass the 60s result cache (manual "check now"). */
+  force: z.boolean().optional(),
+});
+export type PluginAppsCheckUpdatesInput = z.infer<typeof PluginAppsCheckUpdatesSchema>;
+
+/** Per-plugin outcome of `pluginApps.checkUpdates`. */
+export interface PluginAppUpdateInfo {
+  key: string;
+  hasUpdate: boolean;
+  currentVersion?: string;
+  latestVersion?: string;
+  currentCommit?: string;
+  latestCommit?: string;
+  /** Source has no resolvable git URL (local / zip / marketplace relative path) — nothing to check. */
+  skipped?: boolean;
+  error?: string;
+}
+
+export interface PluginAppUpdateCheckResult {
+  ok: boolean;
+  /** One entry per installed plugin that has a git source (skipped ones included when relevant). */
+  results: PluginAppUpdateInfo[];
+  checkedAt: number;
+}
 
 /** Helper: build synthetic tab key for a plugin panel opened in the main editor strip. */
 export function makePluginPanelTabKey(pluginKey: string, panelId: string): string {

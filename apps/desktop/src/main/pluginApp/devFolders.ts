@@ -10,7 +10,8 @@
  *  - Re-validates manifest & computes fingerprint
  *  - If fingerprint changed → auto-disables so the user must re-approve
  *  - Otherwise → pushes `reloadFrame` + `changed` so themes/syntaxes and
- *    mounted `<webview>` panels hot-reload live.
+ *    mounted `<webview>` panels hot-reload live, and stops a running
+ *    trusted-worker (it respawns lazily with the new code on next use).
  */
 import { existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
 import path from "node:path";
@@ -37,6 +38,19 @@ let eventSink: EventSink | null = null;
 
 export function setDevFolderEventSink(sink: EventSink | null): void {
   eventSink = sink;
+}
+
+/**
+ * Injected by the IPC layer (workerManager imports store; importing it from
+ * here would close a cycle). Called with the plugin key when a dev-folder edit
+ * touches a `trusted-worker` plugin so the running worker is torn down and
+ * the next call respawns it from the new sources.
+ */
+type WorkerStopper = (pluginKey: string) => Promise<void> | void;
+let workerStopper: WorkerStopper | null = null;
+
+export function setDevFolderWorkerStopper(stopper: WorkerStopper | null): void {
+  workerStopper = stopper;
 }
 
 interface ActiveWatcher {
@@ -89,8 +103,19 @@ function handleDevFolderChange(folderPath: string): void {
     if (enabled.includes(key)) {
       writeEnabledKeys(enabled.filter((k) => k !== key));
     }
+    // A worker started from the pre-change code must not keep serving it either.
+    if (resolved.manifest?.execution === "trusted-worker") {
+      void workerStopper?.(key);
+    }
     emitEvent({ kind: "changed" });
     return;
+  }
+
+  // `<webview>` frames reload via reloadFrame; a trusted-worker holds its
+  // module graph in a separate process, so stop it and let the next RPC/tool
+  // call respawn it from the edited sources.
+  if (resolved.manifest?.execution === "trusted-worker") {
+    void workerStopper?.(key);
   }
 
   emitEvent({ kind: "changed" });

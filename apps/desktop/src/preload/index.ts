@@ -985,6 +985,15 @@ const api = {
       ipcRenderer.invoke(IPC.PLUGIN_APPS_EDITOR_RELOAD, input)) as RpcMap["pluginApps.editorReload"],
     workerAction: ((input) =>
       ipcRenderer.invoke(IPC.PLUGIN_APPS_WORKER_ACTION, input)) as RpcMap["pluginApps.workerAction"],
+    resync: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_RESYNC, input)) as RpcMap["pluginApps.resync"],
+    update: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_UPDATE, input)) as RpcMap["pluginApps.update"],
+    checkUpdates: ((input) =>
+      ipcRenderer.invoke(
+        IPC.PLUGIN_APPS_CHECK_UPDATES,
+        input ?? {},
+      )) as RpcMap["pluginApps.checkUpdates"],
     listMentions: (() =>
       ipcRenderer.invoke(IPC.PLUGIN_APPS_LIST_MENTIONS)) as RpcMap["pluginApps.listMentions"],
     searchMention: ((input) =>

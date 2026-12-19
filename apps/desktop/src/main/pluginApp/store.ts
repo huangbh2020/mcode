@@ -73,6 +73,19 @@ export interface InstalledPluginAppRecord {
   installedAt: number;
   approvedFingerprint: string | null;
   approvedSnapshot: PluginAppApprovalSnapshot | null;
+  /**
+   * Update-check metadata (absent on records written before this field existed):
+   *  - `installedCommit`  git commit the install was cut from (null for local/zip)
+   *  - `ref`              branch/tag pinned at install time (null = remote default)
+   *  - `sourceUrl`        git URL update checks can hit (null when unknown, e.g.
+   *                      marketplace relative-path entries whose repo URL isn't recorded)
+   *  - `sourceSubpath`    plugin root inside the source repo (catalog installs:
+   *                      `<repo>#<subpath>`); null = repo root / auto-detected
+   */
+  installedCommit?: string | null;
+  ref?: string | null;
+  sourceUrl?: string | null;
+  sourceSubpath?: string | null;
 }
 
 export interface DevFolderRecord {
@@ -117,6 +130,10 @@ export function writeInstalledRecords(list: InstalledPluginAppRecord[]): void {
   writeJson(PLUGIN_APPS_INSTALLED_SETTING_KEY, list);
 }
 
+export function findInstalledRecord(key: string): InstalledPluginAppRecord | null {
+  return readInstalledRecords().find((r) => r.key === key) ?? null;
+}
+
 export function readEnabledKeys(): string[] {
   const list = readJson<string[]>(PLUGIN_APPS_ENABLED_SETTING_KEY, []);
   return Array.isArray(list) ? list.filter((x) => typeof x === "string") : [];
@@ -152,6 +169,7 @@ function resolveOne(
   installedAt: number,
   approvedFingerprint: string | null,
   approvedSnapshot: PluginAppApprovalSnapshot | null,
+  installedCommit: string | null,
   enabledSet: Set<string>,
   isDev: boolean,
 ): ResolvedPluginApp {
@@ -242,6 +260,7 @@ function resolveOne(
       fingerprint,
       approvalDiff: diff,
       installedAt,
+      ...(installedCommit ? { installedCommit } : {}),
       panels: m.panels ?? [],
       customEditors: m.customEditors ?? [],
       mentions: m.contributes?.mentions ?? [],
@@ -271,6 +290,7 @@ export function resolveAllPluginApps(): ResolvedPluginApp[] {
       rec.installedAt,
       rec.approvedFingerprint,
       rec.approvedSnapshot,
+      rec.installedCommit ?? null,
       enabledSet,
       false,
     );
@@ -292,6 +312,7 @@ export function resolveAllPluginApps(): ResolvedPluginApp[] {
       dev.addedAt,
       dev.approvedFingerprint,
       dev.approvedSnapshot,
+      null,
       enabledSet,
       true,
     );
