@@ -295,6 +295,7 @@ export const zh = {
   "chat.mention.confirm": "确认",
   "chat.mention.select": "选择",
   "chat.mention.count": "{n} 项",
+  "chat.pluginMention.resolveFailedConfirm": "扩展提及上下文获取失败：{items}。是否仍然继续发送消息？",
 
   // ── narrow-composer toolbar toggle ──
   "chat.toolbarToggle": "模型 / 思考级别 / 权限模式 / 上下文",

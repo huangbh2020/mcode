@@ -267,6 +267,17 @@ async function materializeConfigToml(cwd?: string): Promise<void> {
     } catch (err) {
       log.warn(`codexModels: mcode-desktop MCP sync failed (continuing without): ${(err as Error).message}`);
     }
+    try {
+      const { PLUGIN_TOOLS_MCP_SERVER, preparePluginToolsMcpForProvider } = await import(
+        "@main/pluginApp/aiBridge.js"
+      );
+      const pluginToolsMcp = await preparePluginToolsMcpForProvider("codex-sdk");
+      if (pluginToolsMcp) {
+        sources.push([PLUGIN_TOOLS_MCP_SERVER, { type: "http", url: pluginToolsMcp.url }]);
+      }
+    } catch (err) {
+      log.warn(`codexModels: mcode-plugins MCP sync failed (continuing without): ${(err as Error).message}`);
+    }
     let wrote = 0;
     for (const [name, cfg] of sources) {
       const toml = mcpServerToml(name, cfg);

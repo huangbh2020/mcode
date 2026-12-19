@@ -289,6 +289,7 @@ export const en = {
   "chat.mention.confirm": "confirm",
   "chat.mention.select": "select",
   "chat.mention.count": "{n} items",
+  "chat.pluginMention.resolveFailedConfirm": "Failed to load extension mention context: {items}. Send message anyway?",
 
   // ── narrow-composer toolbar toggle ──
   "chat.toolbarToggle": "Model / thinking level / permission mode / context",

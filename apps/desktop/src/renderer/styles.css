@@ -1793,6 +1793,30 @@ button.chat-ledger-head:hover {
   grid-template-columns: 0fr;
 }
 
+/* Mobile pill override: keep the model (+ effort) label visible and cleanly
+ * truncatable while the surrounding icon-only controls stay compact. */
+[data-chat-root] .composer-minipill[data-keep-model-label="1"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+[data-chat-root] .composer-minipill[data-keep-model-label="1"] .composer-minipill-seg {
+  padding: 0 0.375rem;
+}
+[data-chat-root] .composer-minipill[data-keep-model-label="1"] .composer-minipill-ringseg {
+  padding: 0 0.25rem;
+}
+[data-chat-root] .composer-minipill[data-keep-model-label="1"] .composer-minipill-keep-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  gap: 0.3125rem;
+  padding: 0 0.4375rem;
+}
+[data-chat-root] .composer-minipill[data-keep-model-label="1"] .composer-minipill-keep-label .composer-lblwrap {
+  grid-template-columns: 1fr;
+}
+
 /* Effort level bars: the pill's compact-friendly value indicator (one bar
  * per level, lit up to the active rank). Heights are inline; this styles the
  * ramp + the lit state. */

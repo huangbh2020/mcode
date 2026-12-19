@@ -120,6 +120,53 @@ declare module "@mcode/plugin-types" {
     };
   }
 
+  export interface MentionCandidate {
+    id: string;
+    label: string;
+    detail?: string;
+    group?: string;
+    icon?: string;
+    badge?: { text: string; tone?: "neutral" | "info" | "success" | "warning" | "danger" };
+  }
+
+  export interface MentionResolveResult {
+    contextText: string;
+    summary?: string;
+    suggestedTools?: string[];
+    truncated?: boolean;
+  }
+
+  export interface MentionProvider {
+    search(query: string, opts: { signal?: AbortSignal; limit: number }): Promise<MentionCandidate[]>;
+    resolve(id: string, opts: { signal?: AbortSignal }): Promise<MentionResolveResult>;
+  }
+
+  export interface PluginToolDefinition {
+    name: string;
+    description: string;
+    inputSchema: Record<string, unknown>;
+    riskLevel: "readonly" | "write";
+    activation?: "always" | "on-mention";
+  }
+
+  export interface PluginToolResult {
+    content: string;
+    isError?: boolean;
+  }
+
+  export interface AiCompleteParams {
+    system?: string;
+    prompt: string;
+    maxTokens?: number;
+    purpose?: string;
+  }
+
+  export interface AiCompleteResult {
+    text: string;
+    model: string;
+    usage?: { inputTokens?: number; outputTokens?: number };
+  }
+
   export interface McodeWorkerBridge {
     readonly panels: {
       handle(
@@ -128,6 +175,19 @@ declare module "@mcode/plugin-types" {
       ): Disposable;
       on(event: string, handler: (payload: unknown) => void): Disposable;
       emit(event: string, payload?: unknown): void;
+      reveal(panelId: string, opts?: { placement?: "sidebar" | "mainTab" }): Promise<void>;
+    };
+    readonly mentions: {
+      register(mentionId: string, provider: MentionProvider): Disposable;
+    };
+    readonly tools: {
+      register(
+        def: PluginToolDefinition,
+        handler: (
+          args: Record<string, unknown>,
+          ctx: { sessionId: string; signal: AbortSignal },
+        ) => Promise<PluginToolResult>,
+      ): Disposable;
     };
     readonly host: {
       call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;

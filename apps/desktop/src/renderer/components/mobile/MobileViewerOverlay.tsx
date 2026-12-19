@@ -14,7 +14,7 @@ import { Markdown } from "@renderer/components/chat/Markdown.js";
 import { DiffView } from "@renderer/components/chat/DiffView.js";
 import { lineDiff } from "@renderer/lib/lineDiff.js";
 import { FileViewerContent } from "./FileViewer.js";
-import { IconChevronLeft, IconLoader2 } from "@renderer/lib/icons.js";
+import { IconChevronLeft, IconEye, IconLoader2 } from "@renderer/lib/icons.js";
 
 export function MobileViewerOverlay() {
   const { t } = useI18n();
@@ -34,6 +34,8 @@ export function MobileViewerOverlay() {
       : target.kind === "file"
         ? target.name
         : basename(target.path);
+
+  const isHtmlDiff = target.kind === "diff" && /\.html?$/i.test(target.path);
 
   return (
     <div className="pt-safe fixed inset-0 z-50 flex flex-col bg-surface">
@@ -64,7 +66,24 @@ export function MobileViewerOverlay() {
             >
               {title}
             </div>
-            <span className="w-7 shrink-0" />
+            {isHtmlDiff ? (
+              <button
+                type="button"
+                onClick={() =>
+                  openMobileViewer({
+                    kind: "file",
+                    name: basename(target.path),
+                    path: target.path,
+                  })
+                }
+                className="flex h-6 shrink-0 items-center gap-1 rounded-md border border-edge bg-surface px-2 text-[11px] font-medium text-content-muted active:bg-surface-hover"
+              >
+                <IconEye size={12} />
+                {t("ide.viewer.mdPreview")}
+              </button>
+            ) : (
+              <span className="w-7 shrink-0" />
+            )}
           </div>
           {target.kind === "diff" && <DiffContent path={target.path} before={target.before} />}
           {target.kind === "plan" && (

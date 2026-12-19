@@ -159,63 +159,71 @@ export function SessionDirectoryChip({ sessionId }: { sessionId: string | null }
             <IconChevronDown size={12} className="shrink-0 opacity-60" />
           </Menu.Trigger>
           <Menu.Portal>
-            <Menu.Positioner side="top" align="start" sideOffset={4}>
+            <Menu.Positioner
+              side="top"
+              align="start"
+              sideOffset={4}
+              collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}
+              className="z-50"
+            >
               <Menu.Popup
                 ref={popupRef}
                 className={cn(
-                  "z-50 min-w-[200px] origin-bottom-left rounded-lg border border-edge bg-surface py-1 shadow-2xl",
+                  "z-50 flex max-h-[min(var(--available-height,calc(100dvh-24px)),calc(100dvh-env(safe-area-inset-top,0px)-24px))] min-w-[200px] max-w-[calc(100vw-16px)] origin-bottom-left flex-col overflow-hidden rounded-lg border border-edge bg-surface py-1 shadow-2xl",
                   "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
                   "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
                   "transition-[transform,opacity] duration-100",
                 )}
               >
-                {candidates.map((p) => {
-                  const active = p.id === current.id;
-                  return (
-                    <Menu.Item
-                      key={p.id}
-                      onClick={() => {
-                        if (session) void moveSession(session.id, p.id);
-                      }}
-                      className={cn(
-                        "group flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs outline-none select-none",
-                        "data-[highlighted]:bg-surface-muted",
-                        active ? "text-accent" : "text-content-muted",
-                      )}
-                      title={t("chat.directory.rowHint")}
-                    >
-                      <span
-                        className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-[8px] font-bold text-white"
-                        style={{ backgroundColor: projectDisplayColor(p, projectColors) }}
-                        aria-hidden
-                      >
-                        {projectInitial(p.name)}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                      {p.group && !active && (
-                        <span className="shrink-0 text-[9px] text-content-subtle/70">{p.group}</span>
-                      )}
-                      {active && <IconCheck size={13} className="shrink-0" />}
-                      {/* Manage affordance — always faintly visible at the
-                          row's right edge, full strength on row hover (a
-                          hover-only reveal proved too hard to discover).
-                          stopPropagation keeps the click from activating the
-                          row's switch action; base-ui never sees it. */}
-                      <button
-                        type="button"
-                        onClick={(e) => openManage(p, e)}
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                  {candidates.map((p) => {
+                    const active = p.id === current.id;
+                    return (
+                      <Menu.Item
+                        key={p.id}
+                        onClick={() => {
+                          if (session) void moveSession(session.id, p.id);
+                        }}
                         className={cn(
-                          "-mr-1 flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle opacity-50 transition-opacity",
-                          "hover:bg-surface-hover hover:text-content group-hover:opacity-100",
+                          "group flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs outline-none select-none",
+                          "data-[highlighted]:bg-surface-muted",
+                          active ? "text-accent" : "text-content-muted",
                         )}
-                        title={t("chat.directory.manageIconTitle")}
+                        title={t("chat.directory.rowHint")}
                       >
-                        <IconDots size={12} />
-                      </button>
-                    </Menu.Item>
-                  );
-                })}
-                <div className="px-3 pb-1 pt-0.5 text-[9px] text-content-subtle/60">
+                        <span
+                          className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-[8px] font-bold text-white"
+                          style={{ backgroundColor: projectDisplayColor(p, projectColors) }}
+                          aria-hidden
+                        >
+                          {projectInitial(p.name)}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                        {p.group && !active && (
+                          <span className="shrink-0 text-[9px] text-content-subtle/70">{p.group}</span>
+                        )}
+                        {active && <IconCheck size={13} className="shrink-0" />}
+                        {/* Manage affordance — always faintly visible at the
+                            row's right edge, full strength on row hover (a
+                            hover-only reveal proved too hard to discover).
+                            stopPropagation keeps the click from activating the
+                            row's switch action; base-ui never sees it. */}
+                        <button
+                          type="button"
+                          onClick={(e) => openManage(p, e)}
+                          className={cn(
+                            "-mr-1 flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle opacity-50 transition-opacity",
+                            "hover:bg-surface-hover hover:text-content group-hover:opacity-100",
+                          )}
+                          title={t("chat.directory.manageIconTitle")}
+                        >
+                          <IconDots size={12} />
+                        </button>
+                      </Menu.Item>
+                    );
+                  })}
+                </div>
+                <div className="shrink-0 px-3 pb-1 pt-0.5 text-[9px] text-content-subtle/60">
                   {t("chat.directory.manageHint")}
                 </div>
               </Menu.Popup>

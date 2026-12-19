@@ -981,7 +981,7 @@ const file: Api["file"] = {
   // Attachment-card view gating delegates to main's containment check so
   // project files and uploaded temp attachments can be opened on mobile too.
   isViewable: (input) => rpc("file:isViewable", input),
-  resolveExternal: () => Promise.resolve({ path: null, candidates: [] }),
+  resolveExternal: (input) => rpc("file:resolveExternal", input),
   pickImages: () => pickImagesWeb(),
   listDir: (input) => rpc("file:listDir", input),
   search: (input) => rpc("file:search", input),

@@ -193,12 +193,13 @@ function PanelPopup({
         side={cascade ? "right" : "top"}
         align="start"
         sideOffset={cascade ? 6 : 6}
+        collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}
         className="z-50"
       >
         <Popover.Popup
           ref={popupRef}
           className={cn(
-            "z-50 overflow-hidden rounded-2xl border border-edge bg-surface shadow-2xl",
+            "z-50 max-h-[min(var(--available-height,calc(100dvh-24px)),calc(100dvh-env(safe-area-inset-top,0px)-24px))] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-2xl border border-edge bg-surface shadow-2xl",
             cascade ? "origin-top-left" : "origin-bottom-left",
             "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
             "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
@@ -527,7 +528,7 @@ export function PermissionChip({
         )}
       </Popover.Trigger>
       <PanelPopup popupRef={popupRef} cascade={cascade}>
-        <div className="w-[316px] select-none">
+        <div className="w-[316px] max-w-[calc(100vw-16px)] select-none">
           <div className="flex items-center justify-between border-b border-edge/60 px-3.5 py-2.5">
             <span className="text-[11px] font-semibold tracking-wide text-content-subtle uppercase">
               {t("chat.permission.section")}

@@ -1,7 +1,7 @@
 import { forwardRef } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { IconClipboard, IconFile, IconCode, IconMessage, IconMessages, IconPhoto, IconVideo, IconX } from "@renderer/lib/icons.js";
+import { IconClipboard, IconDatabase, IconFile, IconCode, IconMessage, IconMessages, IconPhoto, IconVideo, IconX } from "@renderer/lib/icons.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { isImageFile, isVideoFile, type ContentTag } from "@renderer/lib/contentTag.js";
 
@@ -34,6 +34,7 @@ export const ContentTagChip = forwardRef<
   const isElement = tag.kind === "element";
   const isAnnotation = tag.kind === "annotation";
   const isSession = tag.kind === "session";
+  const isPluginMention = tag.kind === "pluginMention";
   const sessionProviderIcon = isSession && tag.sessionMeta?.providerId
     ? getProviderIcon(tag.sessionMeta.providerId)
     : null;
@@ -98,6 +99,8 @@ export const ContentTagChip = forwardRef<
           ) : (
             <IconMessages size={12} className="shrink-0 text-accent opacity-90" />
           )
+        ) : isPluginMention ? (
+          <IconDatabase size={12} className="shrink-0 text-accent opacity-90" />
         ) : isFile ? (
           isImageFile(tag) ? (
             <IconPhoto size={12} className="shrink-0 text-violet-500 opacity-90" />

@@ -92,6 +92,7 @@ export function diffApprovalSnapshots(
       addedCapabilities: [...next.capabilities],
       addedPanels: [...next.contributes.panels],
       addedCustomEditors: [...next.contributes.customEditors],
+      addedMentions: [...(next.contributes.mentions ?? [])],
       addedMainEntry: next.contributes.hasMainWorker,
       sourceChanged: false,
     };
@@ -100,6 +101,7 @@ export function diffApprovalSnapshots(
   const prevCaps = new Set(prev.capabilities);
   const prevPanels = new Set(prev.contributes.panels);
   const prevEditors = new Set(prev.contributes.customEditors);
+  const prevMentions = new Set(prev.contributes.mentions ?? []);
 
   return {
     previousFingerprint: prevFp,
@@ -111,6 +113,7 @@ export function diffApprovalSnapshots(
     addedCapabilities: next.capabilities.filter((c) => !prevCaps.has(c)),
     addedPanels: next.contributes.panels.filter((p) => !prevPanels.has(p)),
     addedCustomEditors: next.contributes.customEditors.filter((e) => !prevEditors.has(e)),
+    addedMentions: (next.contributes.mentions ?? []).filter((m) => !prevMentions.has(m)),
     addedMainEntry: !prev.contributes.hasMainWorker && next.contributes.hasMainWorker,
     sourceChanged:
       prev.sourceKind !== next.sourceKind || prev.sourceIdentity !== next.sourceIdentity,

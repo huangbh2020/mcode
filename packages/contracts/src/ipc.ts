@@ -118,7 +118,13 @@ import type {
   PluginAppsEditorReloadInput,
   PluginAppsWorkerActionInput,
   PluginEditorOpenResult,
+  PluginMentionDescriptor,
+  PluginMentionCandidate,
+  PluginMentionResolveResult,
+  PluginAppsSearchMentionInput,
+  PluginAppsResolveMentionInput,
 } from "./pluginApp.js";
+import { PluginMentionRefSchema } from "./pluginApp.js";
 
 export * from "./pluginApp.js";
 
@@ -1219,6 +1225,10 @@ export const SendTurnSchema = z.object({
    *  persisted messages from SQLite and prepends bounded `<referenced_sessions>`
    *  context into the prompt sent to the provider (without polluting UI bubbles). */
   referencedSessions: z.array(ReferencedSessionInputSchema).max(5).optional(),
+  /** Plugin `@<prefix>` mentions explicitly attached to this turn. Main wraps
+   *  resolved context into `<plugin_context>` blocks (32 KiB/item, 96 KiB/turn)
+   *  and activates `on-mention` tools registered by those plugins. */
+  pluginMentions: z.array(PluginMentionRefSchema).max(20).optional(),
   /** Override session-scoped settings for this turn (reflects current UI state). */
   model: z.string().optional(),
   effort: z.string().optional(),
@@ -6475,6 +6485,13 @@ export interface RpcMap {
   "pluginApps.workerAction": (
     input: PluginAppsWorkerActionInput,
   ) => Promise<{ ok: boolean; error?: string }>;
+  "pluginApps.listMentions": () => Promise<{ mentions: PluginMentionDescriptor[] }>;
+  "pluginApps.searchMention": (
+    input: PluginAppsSearchMentionInput,
+  ) => Promise<{ ok: boolean; candidates: PluginMentionCandidate[]; error?: string }>;
+  "pluginApps.resolveMention": (
+    input: PluginAppsResolveMentionInput,
+  ) => Promise<{ ok: boolean; result?: PluginMentionResolveResult; error?: string }>;
   // ── Mobile companion (LAN pairing + device management) ──
   /** Begin a pairing session: returns QR URL + 6-digit code + endpoint.
    *  Optional `host` overrides auto-detected LAN IP (for multi-NIC machines
@@ -6970,6 +6987,9 @@ export const IPC = {
   PLUGIN_APPS_EDITOR_SAVE: "pluginApps:editorSave",
   PLUGIN_APPS_EDITOR_RELOAD: "pluginApps:editorReload",
   PLUGIN_APPS_WORKER_ACTION: "pluginApps:workerAction",
+  PLUGIN_APPS_LIST_MENTIONS: "pluginApps:listMentions",
+  PLUGIN_APPS_SEARCH_MENTION: "pluginApps:searchMention",
+  PLUGIN_APPS_RESOLVE_MENTION: "pluginApps:resolveMention",
   PLUGIN_APPS_EVENT: "pluginApps:event",
   // Internal guest-webview ↔ main Host API bridge channels (not exposed on main window.api)
   PLUGIN_HOST_CALL: "pluginHost:call",

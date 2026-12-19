@@ -55,19 +55,19 @@ function TrayChip({
   const toneCls =
     tone === "warning"
       ? active
-        ? "border-warning bg-warning/20 text-warning ring-2 ring-warning/20"
-        : "border-warning/50 bg-warning/10 text-warning hover:bg-warning/20"
+        ? "border-warning bg-surface/95 text-warning ring-2 ring-warning/25"
+        : "border-warning/50 bg-surface/92 text-warning hover:bg-surface"
       : tone === "success"
         ? active
-          ? "border-success bg-success/15 text-success"
-          : "border-success/40 bg-success/10 text-success hover:bg-success/15"
+          ? "border-success bg-surface/95 text-success ring-2 ring-success/20"
+          : "border-success/45 bg-surface/92 text-success hover:bg-surface"
         : tone === "accent"
           ? active
-            ? "border-accent bg-accent/15 text-accent"
-            : "border-edge bg-surface text-content hover:border-accent/50"
+            ? "border-accent bg-surface/95 text-accent ring-2 ring-accent/20"
+            : "border-accent/35 bg-surface/92 text-content hover:border-accent/55"
           : active
-            ? "border-accent bg-accent/12 text-accent"
-            : "border-edge bg-surface/80 text-content-muted hover:border-content-subtle/50 hover:text-content";
+            ? "border-accent bg-surface/95 text-accent ring-2 ring-accent/20"
+            : "border-edge-strong/80 bg-surface/92 text-content-muted hover:border-content-subtle/50 hover:text-content";
 
   return (
     <button
@@ -77,7 +77,7 @@ function TrayChip({
       aria-haspopup="dialog"
       aria-expanded={ariaExpanded}
       className={cn(
-        "inline-flex h-7 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-medium transition-all duration-150 active:scale-[0.98]",
+        "pointer-events-auto inline-flex h-7 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-medium shadow-[0_4px_14px_-4px_rgba(0,0,0,0.18)] backdrop-blur-md transition-all duration-150 active:scale-[0.98]",
         toneCls,
       )}
     >
@@ -193,7 +193,6 @@ export function ActivityCluster({
   sideChatRunningIds,
   onOpenSideChat,
   automations = [],
-  streamRate = null,
   waiting,
   isBookmarkStale,
   onPickBookmark,
@@ -219,7 +218,6 @@ export function ActivityCluster({
   sideChatRunningIds?: ReadonlySet<string>;
   onOpenSideChat?: (s: Session) => void;
   automations?: Automation[];
-  streamRate?: StreamRateSnapshot | null;
   waiting?: boolean;
   isBookmarkStale?: (b: SessionBookmark) => boolean;
   onPickBookmark?: (b: SessionBookmark) => void;
@@ -237,7 +235,6 @@ export function ActivityCluster({
   handleRef?: RefObject<ActivityClusterHandle | null>;
 }) {
   const { t } = useI18n();
-  const now = useNow();
   const [openKind, setOpenKind] = useState<ActivityNodeKey | null>(null);
   const [dockHovered, setDockHovered] = useState(false);
   const [sheetNode, setSheetNode] = useState<ActivityNodeKey | null>(null);
@@ -291,12 +288,6 @@ export function ActivityCluster({
   const serviceList = services ?? [];
   const sideChatList = sideChats ?? [];
   const inFlightSched = automations.filter(isInFlightAutomation);
-  const rateFresh = !!streamRate && now - streamRate.lastDeltaAt <= STREAM_RATE_STALE_MS;
-  const rateText = streamRate
-    ? t("chatStream.streamRate", {
-        n: streamRate.tokensPerSec >= 100 ? String(Math.round(streamRate.tokensPerSec)) : streamRate.tokensPerSec.toFixed(1),
-      })
-    : "";
 
   const hasAny =
     subagents.length > 0 ||
@@ -306,8 +297,7 @@ export function ActivityCluster({
     commands.length > 0 ||
     serviceList.length > 0 ||
     sideChatList.length > 0 ||
-    automations.length > 0 ||
-    (!isElectron && rateFresh);
+    automations.length > 0;
   if (!hasAny) return null;
 
   const running = subagents.filter((a) => a.status === "running");
@@ -334,7 +324,8 @@ export function ActivityCluster({
     setOpenKind((prev) => (prev === kind ? null : kind));
   };
 
-  // Mobile / web shell: render a compact trigger row that opens the bottom sheet.
+  // Mobile / web shell: float compact trigger pills in the top-right corner
+  // of the message stream so the composer stays uncluttered and full-height.
   if (!isElectron) {
     const hasSpecificMobileChip =
       attn ||
@@ -344,8 +335,11 @@ export function ActivityCluster({
       todos.length > 0;
     return (
       <>
-        <div ref={rootRef} className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
-          <div ref={bookmarkNodeRef} className="flex flex-wrap items-center gap-1.5">
+        <div
+          ref={rootRef}
+          className="pointer-events-none absolute right-2.5 top-2 z-30 flex max-w-[calc(100%-20px)] flex-wrap items-center justify-end gap-1.5"
+        >
+          <div ref={bookmarkNodeRef} className="pointer-events-none flex flex-wrap items-center justify-end gap-1.5">
             {attn && (
               <TrayChip tone="warning" onClick={() => openConsole(waiting ? primary : "subagents")}>
                 <span className="apple-live-dot bg-warning" />
@@ -373,21 +367,24 @@ export function ActivityCluster({
             )}
             {todos.length > 0 && (
               <TrayChip tone={pct === 100 ? "success" : "accent"} onClick={() => openConsole("tasks")}>
+                {pct === 100 ? (
+                  <IconCheck size={12} strokeWidth={2.5} className="shrink-0 text-success" />
+                ) : (
+                  <span className="h-1.5 w-4 shrink-0 overflow-hidden rounded-full bg-edge">
+                    <span className="block h-full rounded-full bg-accent transition-all duration-300" style={{ width: `${pct}%` }} />
+                  </span>
+                )}
                 <span className="font-mono font-semibold">{done}/{todos.length}</span>
                 <span>{t("chatStream.activity.node.tasks")}</span>
               </TrayChip>
             )}
             {!hasSpecificMobileChip && (
               <TrayChip onClick={() => openConsole(primary)}>
-                <span>{t("chatStream.activity.cluster.aria")}</span>
+                <IconLayoutGrid size={12} className="shrink-0" />
+                <span>{assetsCount > 0 ? assetsCount : t("chatStream.activity.cluster.aria")}</span>
               </TrayChip>
             )}
           </div>
-          {rateFresh && (
-            <span className="shrink-0 text-[11px] font-medium tabular-nums text-content-subtle">
-              {rateText}
-            </span>
-          )}
         </div>
         {sheetNode && (
           <ActivitySheet

@@ -156,6 +156,10 @@ export interface StartTurnRequest {
    *  history). Prevents providers with their own resume-miss fallback (e.g.
    *  Antigravity) from wrapping the prior history a second time. */
   historyCarryoverApplied?: boolean;
+  /** Plugin keys whose `on-mention` chat tools should be exposed during this
+   *  turn (union of plugins mentioned in this turn and previously in this
+   *  session). */
+  activePluginToolKeys?: string[];
 }
 
 /** Approval request passed from provider → host (for canUseTool-style callbacks). */

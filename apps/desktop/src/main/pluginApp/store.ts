@@ -182,6 +182,7 @@ function resolveOne(
         installedAt,
         panels: [],
         customEditors: [],
+        mentions: [],
         settingsSchema: [],
         contributesSummary: {
           editorThemes: [],
@@ -189,6 +190,7 @@ function resolveOne(
           syntaxes: [],
           panels: [],
           customEditors: [],
+          mentions: [],
           hasMainWorker: false,
         },
         error: validation.errors.join("; "),
@@ -242,6 +244,7 @@ function resolveOne(
       installedAt,
       panels: m.panels ?? [],
       customEditors: m.customEditors ?? [],
+      mentions: m.contributes?.mentions ?? [],
       settingsSchema: m.settings ?? [],
       contributesSummary: summarizeManifestContributes(m),
       workerStatus,
@@ -400,7 +403,7 @@ export function removeInstalledPluginApp(key: string): { ok: boolean; error?: st
   const dir = path.join(getPluginAppsRoot(), key);
   try {
     if (existsSync(dir)) {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   } catch (err) {
     return { ok: false, error: `Failed to delete plugin files: ${(err as Error).message}` };

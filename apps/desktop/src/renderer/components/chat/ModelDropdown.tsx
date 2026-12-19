@@ -426,11 +426,15 @@ function EffortSection({
 
 export function ModelDropdown({
   layout = "pill",
+  keepLabel = false,
   sessionId,
   controller,
 }: {
   /** Presentation: pill segment ("pill") vs settings row ("row"). */
   layout?: "pill" | "row";
+  /** Pill only: keep the model+effort label visible when compact collapses
+   *  other pill segments (used by the mobile composer). */
+  keepLabel?: boolean;
   /** Session id for per-session Antigravity account scoping. */
   sessionId?: string;
   /** Controlled override (定时任务编辑弹窗): bind the picker to a LOCAL draft
@@ -977,7 +981,7 @@ export function ModelDropdown({
           className={cn(
             stacked
               ? "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] outline-none select-none transition-colors duration-100 text-content-muted hover:bg-surface-muted hover:text-content"
-              : "composer-minipill-seg",
+              : cn("composer-minipill-seg", keepLabel && "composer-minipill-keep-label"),
             // Nothing picked yet: nudge with the accent tone so the composer
             // visibly asks for a choice instead of reading as "auto". Inline
             // on the pill segment — its unlayered CSS color beats Tailwind.
@@ -1028,7 +1032,7 @@ export function ModelDropdown({
                 <IconCpu size={13} className="shrink-0 opacity-80" />
               )}
               <span className="composer-lblwrap">
-                <span className="flex min-w-0 max-w-[160px] items-center gap-1">
+                <span className={cn("flex min-w-0 items-center gap-1", keepLabel ? "max-w-full" : "max-w-[160px]")}>
                   <span className="truncate">{chipLabel}</span>
                   {showEffort && (
                     <>
@@ -1046,11 +1050,13 @@ export function ModelDropdown({
             side={cascade ? "right" : "top"}
             align="start"
             sideOffset={cascade ? 6 : 0}
+            collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}
+            className="z-50"
           >
             <Menu.Popup
               ref={popupRef}
               className={cn(
-                "z-50 w-[316px] overflow-hidden rounded-2xl border border-edge bg-surface py-1.5 shadow-2xl",
+                "z-50 flex max-h-[min(var(--available-height,calc(100dvh-24px)),calc(100dvh-env(safe-area-inset-top,0px)-24px))] w-[316px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-2xl border border-edge bg-surface py-1.5 shadow-2xl",
                 cascade ? "origin-top-left" : "origin-bottom-left",
                 "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
                 "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
@@ -1062,7 +1068,7 @@ export function ModelDropdown({
                 <>
                   {/* Antigravity account switcher bar at top of model picker */}
                   {isAntigravity && !controller && (
-                    <>
+                    <div className="shrink-0">
                       <div className="px-1 pt-0.5">
                         <button
                           type="button"
@@ -1102,11 +1108,11 @@ export function ModelDropdown({
                         </button>
                       </div>
                       <div className="my-1 border-t border-edge/60" />
-                    </>
+                    </div>
                   )}
                   {/* Antigravity model loading skeleton — hides previous account's models during switch */}
                   {!hasGroups && agyLoading && (
-                    <div className="px-3 py-3">
+                    <div className="shrink-0 px-3 py-3">
                       <div className="flex items-center gap-2 text-xs text-content-muted">
                         <IconLoader2 size={14} className="shrink-0 animate-spin text-accent" />
                         <span>{t("chat.agyAccount.loadingModels")}</span>
@@ -1122,25 +1128,30 @@ export function ModelDropdown({
                       instead; future providers that declare builtinModels
                       surface them here. */}
                   {!hasGroups && !agyLoading && builtinModels.length > 0 && (
-                    <>
-                      <div className="pb-1">
-                        <div className="flex items-center justify-between px-3 py-1">
-                          <span className="text-xs uppercase tracking-wide text-content-subtle">
-                            {isAntigravity ? t("chat.model.list") : t("chat.model.builtin")}
-                          </span>
-                          {isAntigravity && (
-                            <button
-                              type="button"
-                              onClick={() => void reloadAntigravityAvailableModels(true, antigravityActiveAccountId)}
-                              disabled={agyLoading}
-                              title={t("chat.agyAccount.refreshModels")}
-                              aria-label={t("chat.agyAccount.refreshModels")}
-                              className="inline-flex h-5 w-5 items-center justify-center rounded text-content-subtle transition-colors hover:bg-surface-hover hover:text-content disabled:opacity-50"
-                            >
-                              <IconRefresh size={12} className={cn(agyLoading && "animate-spin")} />
-                            </button>
-                          )}
-                        </div>
+                    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+                      <div className="shrink-0 flex items-center justify-between px-3 py-1">
+                        <span className="text-xs uppercase tracking-wide text-content-subtle">
+                          {isAntigravity ? t("chat.model.list") : t("chat.model.builtin")}
+                        </span>
+                        {isAntigravity && (
+                          <button
+                            type="button"
+                            onClick={() => void reloadAntigravityAvailableModels(true, antigravityActiveAccountId)}
+                            disabled={agyLoading}
+                            title={t("chat.agyAccount.refreshModels")}
+                            aria-label={t("chat.agyAccount.refreshModels")}
+                            className="inline-flex h-5 w-5 items-center justify-center rounded text-content-subtle transition-colors hover:bg-surface-hover hover:text-content disabled:opacity-50"
+                          >
+                            <IconRefresh size={12} className={cn(agyLoading && "animate-spin")} />
+                          </button>
+                        )}
+                      </div>
+                      <div
+                        className={cn(
+                          "min-h-0 flex-1 overflow-y-auto pb-1",
+                          builtinModels.length >= 3 && "min-h-[108px]",
+                        )}
+                      >
                         {builtinModels.map((b) => {
                           const active = !activeCustom && model === b.id;
                           return (
@@ -1160,16 +1171,18 @@ export function ModelDropdown({
                         })}
                       </div>
                       {sliderLevels && setEffort && (
-                        <EffortSection
-                          title={t("chat.effort.section")}
-                          levels={sliderLevels}
-                          value={effort}
-                          effortLabel={effortLabel}
-                          onChange={(v) => setEffort(v)}
-                          hintOf={fullHintOf}
-                        />
+                        <div className="shrink-0">
+                          <EffortSection
+                            title={t("chat.effort.section")}
+                            levels={sliderLevels}
+                            value={effort}
+                            effortLabel={effortLabel}
+                            onChange={(v) => setEffort(v)}
+                            hintOf={fullHintOf}
+                          />
+                        </div>
                       )}
-                    </>
+                    </div>
                   )}
 
                   {/* Group header: avatar + config/supplier name; click
@@ -1177,109 +1190,123 @@ export function ModelDropdown({
                       providers (nothing to drill into). */}
                   {hasGroups && listGroup && (
                     <>
-                      <div className="px-1 pt-0.5">
-                        <button
-                          type="button"
-                          onClick={() => setView("configs")}
-                          title={listGroup.rowTitle ?? listGroup.name}
-                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left outline-none select-none transition-colors duration-100 hover:bg-surface-muted data-[focus-visible]:outline data-[focus-visible]:outline-2 data-[focus-visible]:outline-accent/60"
-                        >
-                          <span
-                            className="model-group-avatar"
-                            style={{ background: avatarColor(listGroup.key) }}
-                            aria-hidden
+                      <div className="shrink-0">
+                        <div className="px-1 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setView("configs")}
+                            title={listGroup.rowTitle ?? listGroup.name}
+                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left outline-none select-none transition-colors duration-100 hover:bg-surface-muted data-[focus-visible]:outline data-[focus-visible]:outline-2 data-[focus-visible]:outline-accent/60"
                           >
-                            {initialOf(listGroup.name)}
-                          </span>
-                          <span className="truncate text-[13px] font-semibold text-content">
-                            {listGroup.name}
-                          </span>
-                          {listGroup.host && (
-                            <span className="min-w-0 truncate text-[11px] text-content-subtle">
-                              {listGroup.host}
-                            </span>
-                          )}
-                          <IconChevronRight size={13} className="ml-auto shrink-0 opacity-60" />
-                        </button>
-                      </div>
-                      <div className="my-1 border-t border-edge/60" />
-                      <div className="flex items-center justify-between px-3 py-1">
-                        <span className="text-xs uppercase tracking-wide text-content-subtle">
-                          {t("chat.model.list")}
-                        </span>
-                        <span className="text-xs text-content-subtle">{listGroup.models.length}</span>
-                      </div>
-                      {(() => {
-                        const isBoundGroup = isClaude && customModelId === listGroup.key;
-                        const activeRoleMatch =
-                          isBoundGroup && activeClaudeRole
-                            ? listGroup.models.find((item) => item.role === activeClaudeRole && item.id === model)
-                            : undefined;
-                        const activeFallbackMatch = isBoundGroup
-                          ? listGroup.models.find((item) => item.id === model)
-                          : undefined;
-                        return listGroup.models.map((m) => {
-                          const active = isClaude
-                            ? isBoundGroup &&
-                              (activeRoleMatch
-                                ? m.role === activeRoleMatch.role && m.id === activeRoleMatch.id
-                                : activeFallbackMatch
-                                  ? m === activeFallbackMatch
-                                  : false)
-                            : model === m.id;
-                          return (
-                            <Menu.Item
-                              key={m.role ? `${m.role}:${m.id}` : m.id}
-                              closeOnClick={false}
-                              onClick={() => pickModel(listGroup, m)}
-                              className={rowCls(active)}
+                            <span
+                              className="model-group-avatar"
+                              style={{ background: avatarColor(listGroup.key) }}
+                              aria-hidden
                             >
-                              <span className="flex min-w-0 items-center gap-2">
-                                {m.roleLabel && (
-                                  <span className="shrink-0 rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-content-subtle">
-                                    {m.roleLabel}
-                                  </span>
-                                )}
-                                <span className="truncate">{m.label}</span>
-                                {m.hint && (
-                                  <span className="truncate text-[11px] text-content-subtle">
-                                    {m.hint}
-                                  </span>
-                                )}
-                                {m.badges.map((b) => (
-                                  <span
-                                    key={b.text}
-                                    className={cn("shrink-0 rounded px-1 text-[10px]", BADGE_TONE[b.tone])}
-                                  >
-                                    {b.text}
-                                  </span>
-                                ))}
+                              {initialOf(listGroup.name)}
+                            </span>
+                            <span className="truncate text-[13px] font-semibold text-content">
+                              {listGroup.name}
+                            </span>
+                            {listGroup.host && (
+                              <span className="min-w-0 truncate text-[11px] text-content-subtle">
+                                {listGroup.host}
                               </span>
-                              {active && <IconCheck size={14} className="shrink-0" />}
-                            </Menu.Item>
-                          );
-                        });
-                      })()}
-                      {listGroup.models.length === 0 && (
-                        <div className="px-3 py-2 text-[13px] text-content-subtle">
-                          {t("chat.model.noneAvailable")}
+                            )}
+                            <IconChevronRight size={13} className="ml-auto shrink-0 opacity-60" />
+                          </button>
                         </div>
-                      )}
+                        <div className="my-1 border-t border-edge/60" />
+                      </div>
+                      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+                        <div className="shrink-0 flex items-center justify-between px-3 py-1">
+                          <span className="text-xs uppercase tracking-wide text-content-subtle">
+                            {t("chat.model.list")}
+                          </span>
+                          <span className="text-xs text-content-subtle">{listGroup.models.length}</span>
+                        </div>
+                        {listGroup.models.length > 0 ? (
+                          <div
+                            className={cn(
+                              "min-h-0 flex-1 overflow-y-auto",
+                              listGroup.models.length >= 3 && "min-h-[108px]",
+                            )}
+                          >
+                            {(() => {
+                              const isBoundGroup = isClaude && customModelId === listGroup.key;
+                              const activeRoleMatch =
+                                isBoundGroup && activeClaudeRole
+                                  ? listGroup.models.find((item) => item.role === activeClaudeRole && item.id === model)
+                                  : undefined;
+                              const activeFallbackMatch = isBoundGroup
+                                ? listGroup.models.find((item) => item.id === model)
+                                : undefined;
+                              return listGroup.models.map((m) => {
+                                const active = isClaude
+                                  ? isBoundGroup &&
+                                    (activeRoleMatch
+                                      ? m.role === activeRoleMatch.role && m.id === activeRoleMatch.id
+                                      : activeFallbackMatch
+                                        ? m === activeFallbackMatch
+                                        : false)
+                                  : model === m.id;
+                                return (
+                                  <Menu.Item
+                                    key={m.role ? `${m.role}:${m.id}` : m.id}
+                                    closeOnClick={false}
+                                    onClick={() => pickModel(listGroup, m)}
+                                    className={rowCls(active)}
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      {m.roleLabel && (
+                                        <span className="shrink-0 rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-content-subtle">
+                                          {m.roleLabel}
+                                        </span>
+                                      )}
+                                      <span className="truncate">{m.label}</span>
+                                      {m.hint && (
+                                        <span className="truncate text-[11px] text-content-subtle">
+                                          {m.hint}
+                                        </span>
+                                      )}
+                                      {m.badges.map((b) => (
+                                        <span
+                                          key={b.text}
+                                          className={cn("shrink-0 rounded px-1 text-[10px]", BADGE_TONE[b.tone])}
+                                        >
+                                          {b.text}
+                                        </span>
+                                      ))}
+                                    </span>
+                                    {active && <IconCheck size={14} className="shrink-0" />}
+                                  </Menu.Item>
+                                );
+                              });
+                            })()}
+                          </div>
+                        ) : (
+                          <div className="shrink-0 px-3 py-2 text-[13px] text-content-subtle">
+                            {t("chat.model.noneAvailable")}
+                          </div>
+                        )}
 
-                      {/* Thinking ladder for the current binding — hidden
-                          entirely when the model declares no controllable
-                          effort (resolveEffortLevels → [] / undefined) or a
-                          single fixed stop. */}
-                      {sliderLevels && setEffort && (
-                        <EffortSection
-                          title={t("chat.effort.section")}
-                          levels={sliderLevels}
-                          value={effort}
-                          effortLabel={effortLabel}
-                          onChange={(v) => setEffort(v)}
-                          hintOf={fullHintOf}
-                        />
-                      )}
+                        {/* Thinking ladder for the current binding — hidden
+                            entirely when the model declares no controllable
+                            effort (resolveEffortLevels → [] / undefined) or a
+                            single fixed stop. */}
+                        {sliderLevels && setEffort && (
+                          <div className="shrink-0">
+                            <EffortSection
+                              title={t("chat.effort.section")}
+                              levels={sliderLevels}
+                              value={effort}
+                              effortLabel={effortLabel}
+                              onChange={(v) => setEffort(v)}
+                              hintOf={fullHintOf}
+                            />
+                          </div>
+                        )}
+                      </div>
                     </>
                   )}
 
@@ -1288,7 +1315,7 @@ export function ModelDropdown({
                       and group-less providers fall back to "none available"
                       (the historical behavior). */}
                   {hasGroups && !listGroup && (
-                    <div className="px-3 py-2 text-[13px] text-content-subtle">
+                    <div className="shrink-0 px-3 py-2 text-[13px] text-content-subtle">
                       {!controller && (isClaude || isPi || isCodex)
                         ? t("chat.model.notConfigured")
                         : t("chat.model.noneAvailable")}
@@ -1296,7 +1323,7 @@ export function ModelDropdown({
                   )}
                   {!hasGroups && !agyLoading && builtinModels.length === 0 && (
                     isAntigravity ? (
-                      <div className="space-y-2 px-3 py-2.5">
+                      <div className="shrink-0 space-y-2 px-3 py-2.5">
                         <div className="text-xs text-content-subtle">
                           {antigravityModelsError || t("chat.model.noneAvailable")}
                         </div>
@@ -1310,7 +1337,7 @@ export function ModelDropdown({
                         </button>
                       </div>
                     ) : (
-                      <div className="px-3 py-2 text-[13px] text-content-subtle">
+                      <div className="shrink-0 px-3 py-2 text-[13px] text-content-subtle">
                         {t("chat.model.noneAvailable")}
                       </div>
                     )
@@ -1321,96 +1348,102 @@ export function ModelDropdown({
               {/* ── configs view: the group list (drill-down target) ── */}
               {view === "configs" && (
                 <>
-                  <div className="px-1 pt-0.5">
-                    {listGroup ? (
-                      <Menu.Item
-                        closeOnClick={false}
-                        onClick={() => setView("models")}
-                        className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[12.5px] font-semibold text-content outline-none select-none transition-colors duration-100 data-[highlighted]:bg-surface-muted"
-                      >
-                        <IconChevronLeft size={14} className="shrink-0 opacity-70" />
-                        {t("chat.model.configsTitle")}
-                      </Menu.Item>
-                    ) : (
-                      <div className="px-2 py-1.5 text-[12.5px] font-semibold text-content select-none">
-                        {t("chat.model.configsTitle")}
-                      </div>
-                    )}
+                  <div className="shrink-0">
+                    <div className="px-1 pt-0.5">
+                      {listGroup ? (
+                        <Menu.Item
+                          closeOnClick={false}
+                          onClick={() => setView("models")}
+                          className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[12.5px] font-semibold text-content outline-none select-none transition-colors duration-100 data-[highlighted]:bg-surface-muted"
+                        >
+                          <IconChevronLeft size={14} className="shrink-0 opacity-70" />
+                          {t("chat.model.configsTitle")}
+                        </Menu.Item>
+                      ) : (
+                        <div className="px-2 py-1.5 text-[12.5px] font-semibold text-content select-none">
+                          {t("chat.model.configsTitle")}
+                        </div>
+                      )}
+                    </div>
+                    <div className="my-1 border-t border-edge/60" />
                   </div>
-                  <div className="my-1 border-t border-edge/60" />
-                  {groups.map((g) => {
-                    const isActive = isClaude
-                      ? activeGroup?.key === g.key ||
-                        (!activeGroup &&
-                          (g.key === activeClaudeProviderId ||
-                            (customModels.length === 0 && g.key === CLAUDE_CLI_CONFIG_ID)))
-                      : activeGroup?.key === g.key;
-                    const pickable = g.models.length > 0;
-                    const rowContent = (
-                      <>
-                        <span className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="model-group-avatar"
-                            style={{ background: avatarColor(g.key) }}
-                            aria-hidden
-                          >
-                            {initialOf(g.name)}
-                          </span>
-                          <span className="truncate font-medium">{g.name}</span>
-                        </span>
-                        <span className="ml-2 flex shrink-0 items-center gap-1.5">
-                          {g.host && (
-                            <span className="min-w-0 truncate text-[11px] text-content-subtle">
-                              {g.host}
+                  <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                    {groups.map((g) => {
+                      const isActive = isClaude
+                        ? activeGroup?.key === g.key ||
+                          (!activeGroup &&
+                            (g.key === activeClaudeProviderId ||
+                              (customModels.length === 0 && g.key === CLAUDE_CLI_CONFIG_ID)))
+                        : activeGroup?.key === g.key;
+                      const pickable = g.models.length > 0;
+                      const rowContent = (
+                        <>
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span
+                              className="model-group-avatar"
+                              style={{ background: avatarColor(g.key) }}
+                              aria-hidden
+                            >
+                              {initialOf(g.name)}
                             </span>
-                          )}
-                          <span className="shrink-0 text-xs text-content-subtle">{g.models.length}</span>
-                          {isActive && <IconCheck size={14} className="shrink-0" />}
-                        </span>
-                      </>
-                    );
-                    return pickable ? (
-                      <Menu.Item
-                        key={g.key}
-                        closeOnClick={false}
-                        onClick={() => pickGroup(g)}
-                        title={g.rowTitle}
-                        className={rowCls(false)}
-                      >
-                        {rowContent}
-                      </Menu.Item>
-                    ) : (
-                      <div key={g.key} className={rowCls(false)} title={g.rowTitle}>
-                        {rowContent}
-                      </div>
-                    );
-                  })}
+                            <span className="truncate font-medium">{g.name}</span>
+                          </span>
+                          <span className="ml-2 flex shrink-0 items-center gap-1.5">
+                            {g.host && (
+                              <span className="min-w-0 truncate text-[11px] text-content-subtle">
+                                {g.host}
+                              </span>
+                            )}
+                            <span className="shrink-0 text-xs text-content-subtle">{g.models.length}</span>
+                            {isActive && <IconCheck size={14} className="shrink-0" />}
+                          </span>
+                        </>
+                      );
+                      return pickable ? (
+                        <Menu.Item
+                          key={g.key}
+                          closeOnClick={false}
+                          onClick={() => pickGroup(g)}
+                          title={g.rowTitle}
+                          className={rowCls(false)}
+                        >
+                          {rowContent}
+                        </Menu.Item>
+                      ) : (
+                        <div key={g.key} className={rowCls(false)} title={g.rowTitle}>
+                          {rowContent}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </>
               )}
 
               {/* ── accounts view (Antigravity multi-account switcher) ── */}
               {view === "accounts" && isAntigravity && (
                 <>
-                  <div className="px-1 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setView("models")}
-                      className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs font-medium text-content-muted transition-colors hover:bg-surface-muted hover:text-content"
-                    >
-                      <IconChevronLeft size={13} className="shrink-0" />
-                      <span>{t("chat.agyAccount.backToModels")}</span>
-                    </button>
-                  </div>
-                  <div className="my-1 border-t border-edge/60" />
-                  <div className="px-3 py-1 text-xs uppercase tracking-wide text-content-subtle">
-                    {t("chat.agyAccount.section")}
-                  </div>
-                  {accountError && (
-                    <div className="mx-2 mb-1 rounded-md border border-danger/40 bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
-                      {accountError}
+                  <div className="shrink-0">
+                    <div className="px-1 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setView("models")}
+                        className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs font-medium text-content-muted transition-colors hover:bg-surface-muted hover:text-content"
+                      >
+                        <IconChevronLeft size={13} className="shrink-0" />
+                        <span>{t("chat.agyAccount.backToModels")}</span>
+                      </button>
                     </div>
-                  )}
-                  <div className="max-h-60 overflow-y-auto">
+                    <div className="my-1 border-t border-edge/60" />
+                    <div className="px-3 py-1 text-xs uppercase tracking-wide text-content-subtle">
+                      {t("chat.agyAccount.section")}
+                    </div>
+                    {accountError && (
+                      <div className="mx-2 mb-1 rounded-md border border-danger/40 bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
+                        {accountError}
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-h-0 max-h-60 flex-1 overflow-y-auto overscroll-contain">
                     {antigravityAccounts.map((acc) => {
                       const isActive = acc.id === antigravityActiveAccountId;
                       const isSwitching = switchingAccountId === acc.id;
@@ -1474,31 +1507,33 @@ export function ModelDropdown({
                       );
                     })}
                   </div>
-                  <div className="my-1 border-t border-edge/60" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpen(false);
-                      setAccountDialogOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-content-muted transition-colors hover:bg-surface-muted hover:text-content"
-                  >
-                    <IconPlus size={14} />
-                    <span>{t("chat.agyAccount.add")}</span>
-                  </button>
-                  {isElectron && !controller && (
+                  <div className="shrink-0">
+                    <div className="my-1 border-t border-edge/60" />
                     <button
                       type="button"
                       onClick={() => {
                         setOpen(false);
-                        setSettingsOpen(true, "custom-models:gemini");
+                        setAccountDialogOpen(true);
                       }}
                       className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-content-muted transition-colors hover:bg-surface-muted hover:text-content"
                     >
-                      <IconUser size={14} />
-                      <span>{t("chat.agyAccount.manageInSettings")}</span>
+                      <IconPlus size={14} />
+                      <span>{t("chat.agyAccount.add")}</span>
                     </button>
-                  )}
+                    {isElectron && !controller && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpen(false);
+                          setSettingsOpen(true, "custom-models:gemini");
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-content-muted transition-colors hover:bg-surface-muted hover:text-content"
+                      >
+                        <IconUser size={14} />
+                        <span>{t("chat.agyAccount.manageInSettings")}</span>
+                      </button>
+                    )}
+                  </div>
                 </>
               )}
 
@@ -1510,7 +1545,7 @@ export function ModelDropdown({
                   dialog reads as a dead end.) This one DOES close: it
                   navigates away. */}
               {manageTarget && !controller && (
-                <>
+                <div className="shrink-0">
                   <div className="my-1 border-t border-edge" />
                   {isElectron ? (
                     <Menu.Item
@@ -1528,7 +1563,7 @@ export function ModelDropdown({
                       {t("layout.mobile.desktopOnlyManage")}
                     </div>
                   )}
-                </>
+                </div>
               )}
             </Menu.Popup>
           </Menu.Positioner>

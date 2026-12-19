@@ -39,10 +39,13 @@ import {
   PluginAppsInstallMarketplaceSchema,
   PluginAppsRegisterFrameSchema,
   PluginAppsRemoveSchema,
+  PluginAppsResolveMentionSchema,
+  PluginAppsSearchMentionSchema,
   PluginAppsSetEnabledSchema,
   PluginAppsSetSettingsSchema,
   PluginAppsWorkerActionSchema,
   UI_LOCALE_SETTING_KEY,
+  UI_TITLE_GEN_MODEL_SETTING_KEY,
   type PluginAppPushEvent,
 } from "@contracts/ipc";
 import { getMainWindow, sendToRenderer } from "@main/window.js";
@@ -52,6 +55,9 @@ import { TerminalManager } from "@main/terminal/TerminalManager.js";
 import { getEffectiveTheme } from "@main/lib/theme.js";
 import { hostOfUrl, isBrowserDomainTrusted, grantBrowserDomain } from "@main/browser/domainGate.js";
 import { log } from "@main/lib/logger.js";
+import { resolveModelForGitOp } from "@main/ipc/git.js";
+import { buildCustomEnv, resolveActiveModel } from "@main/providers/claude-sdk/customEnv.js";
+import { runClaudeOneShot } from "@main/providers/claude-sdk/claudeOneShot.js";
 import {
   approvePluginApp,
   getAllDataContributions,
@@ -104,9 +110,16 @@ import {
   configurePluginWorkerManager,
   createElectronUtilityProcessSpawner,
   ensurePluginWorkerStarted,
+  resolvePluginMention,
+  searchPluginMention,
   stopAllPluginWorkers,
   stopPluginWorker,
+  withPluginWorkerStopped,
 } from "@main/pluginApp/workerManager.js";
+import {
+  listPluginMentionDescriptors,
+  shutdownPluginToolsMcp,
+} from "@main/pluginApp/aiBridge.js";
 
 function pushPluginAppEvent(event: PluginAppPushEvent): void {
   sendToRenderer(IPC.PLUGIN_APPS_EVENT, {
@@ -194,6 +207,80 @@ function buildHostApiDeps(): HostApiDeps {
       await shell.openExternal(url);
       return { ok: true };
     },
+    aiComplete: async ({ pluginKey, system, prompt, maxTokens, purpose }) => {
+      // Pick the lightweight model configured for title gen when present,
+      // otherwise fall back to the most recently updated session's custom model.
+      let customModelId: string | undefined;
+      let customModelRole: string | undefined;
+      const storedTitleModel = SettingRepo.get(UI_TITLE_GEN_MODEL_SETTING_KEY);
+      if (storedTitleModel) {
+        const idx = storedTitleModel.indexOf(":");
+        if (idx > 0) {
+          customModelId = storedTitleModel.slice(0, idx);
+          customModelRole = storedTitleModel.slice(idx + 1);
+        } else {
+          customModelId = storedTitleModel;
+        }
+      }
+      if (!customModelId) {
+        try {
+          for (const p of ProjectRepo.list()) {
+            const sessions = SessionRepo.listByProject(p.id);
+            const match = sessions.find((s) => Boolean(s.customModelId));
+            if (match?.customModelId) {
+              customModelId = match.customModelId;
+              break;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 30_000);
+      let releaseBridge: (() => void) | undefined;
+      try {
+        let model: string | undefined;
+        let env: ReturnType<typeof buildCustomEnv> | undefined;
+        if (customModelId) {
+          const resolved = await resolveModelForGitOp(customModelId, customModelRole);
+          if (!resolved.ok) {
+            return { ok: false, error: resolved.error };
+          }
+          releaseBridge = resolved.releaseBridge;
+          model = resolveActiveModel(resolved.config);
+          env = buildCustomEnv(resolved.config);
+        }
+        const effectiveSystem = [
+          system?.trim(),
+          `You are performing a single-turn completion (max ${maxTokens} tokens${purpose ? `, purpose: ${purpose}` : ""}) for Mcode plugin "${pluginKey}". Return only the requested output without extra chatter.`,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        const { lastText, text } = await runClaudeOneShot({
+          prompt,
+          systemPrompt: effectiveSystem,
+          model,
+          env,
+          tools: [],
+          abortController: ac,
+        });
+        return {
+          ok: true,
+          text: (lastText || text).trim(),
+          model: model ?? "default",
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      } finally {
+        clearTimeout(timer);
+        releaseBridge?.();
+      }
+    },
   };
 }
 
@@ -253,6 +340,7 @@ export function initPluginAppsRuntime(): void {
 export function disposePluginAppsRuntime(): void {
   stopAllDevWatchers();
   shutdownTranspilerPool();
+  void shutdownPluginToolsMcp().catch(() => {});
   void stopAllPluginWorkers();
 }
 
@@ -300,7 +388,13 @@ export function registerPluginAppsHandlers(ipc: IpcMain): void {
   ipc.handle(IPC.PLUGIN_APPS_APPROVE, async (_evt, raw) => {
     const input = PluginAppsApproveSchema.parse(raw);
     const res = approvePluginApp(input.key, input.fingerprint, input.enable ?? true);
-    if (res.ok) pushPluginAppEvent({ kind: "changed" });
+    if (res.ok) {
+      // (Re-)approval is the gate after a manifest/code change: a worker that
+      // was started from the previous code must not keep serving it. It comes
+      // back lazily (and freshly loaded) on the next RPC / tool call.
+      await stopPluginWorker(input.key);
+      pushPluginAppEvent({ kind: "changed" });
+    }
     return res;
   });
 
@@ -318,8 +412,9 @@ export function registerPluginAppsHandlers(ipc: IpcMain): void {
 
   ipc.handle(IPC.PLUGIN_APPS_REMOVE, async (_evt, raw) => {
     const input = PluginAppsRemoveSchema.parse(raw);
-    await stopPluginWorker(input.key);
-    const res = removeInstalledPluginApp(input.key);
+    const res = await withPluginWorkerStopped(input.key, () =>
+      removeInstalledPluginApp(input.key),
+    );
     if (res.ok) pushPluginAppEvent({ kind: "changed" });
     return res;
   });
@@ -473,6 +568,24 @@ export function registerPluginAppsHandlers(ipc: IpcMain): void {
     }
     const started = await ensurePluginWorkerStarted(input.key, { resetCrashGuard: true });
     return started.ok ? { ok: true } : { ok: false, error: started.error };
+  });
+
+  /* ── Chat mentions (`chat:mention`, pluginApi 1.1) ── */
+
+  ipc.handle(IPC.PLUGIN_APPS_LIST_MENTIONS, async () => {
+    return { mentions: listPluginMentionDescriptors() };
+  });
+
+  ipc.handle(IPC.PLUGIN_APPS_SEARCH_MENTION, async (_evt, raw) => {
+    const input = PluginAppsSearchMentionSchema.parse(raw);
+    return await searchPluginMention(input.pluginKey, input.mentionId, input.query, {
+      limit: input.limit,
+    });
+  });
+
+  ipc.handle(IPC.PLUGIN_APPS_RESOLVE_MENTION, async (_evt, raw) => {
+    const input = PluginAppsResolveMentionSchema.parse(raw);
+    return await resolvePluginMention(input.pluginKey, input.mentionId, input.itemId);
   });
 
   /* ── Guest webview → main Host API bridge (registered directly on ipcMain) ── */

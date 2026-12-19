@@ -5,16 +5,43 @@
  * candidates via `api.file.search` with a debounced query. Keyboard:
  * ↑↓ move, Enter/Tab confirm, Esc close.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { api } from "@renderer/lib/api.js";
-import { IconLoader2, IconPaperclip, IconSearch, IconUpload } from "@renderer/lib/icons.js";
+import { IconDatabase, IconLoader2, IconPaperclip, IconPuzzle, IconSearch, IconUpload } from "@renderer/lib/icons.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
-import type { FileSearchEntry } from "@contracts/ipc";
+import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import type {
+  FileSearchEntry,
+  LocalizedText,
+  PluginMentionCandidate,
+  PluginMentionDescriptor,
+} from "@contracts/ipc";
 
 export type FileMentionPickerMode = "mention" | "attach";
+
+function resolveLoc(text: LocalizedText | undefined, locale: "zh" | "en"): string {
+  if (!text) return "";
+  if (typeof text === "string") return text;
+  return locale === "en" ? text.en : text.zh;
+}
+
+function badgeToneClass(tone: "neutral" | "info" | "success" | "warning" | "danger" | undefined): string {
+  switch (tone) {
+    case "danger":
+      return "bg-rose-500/15 text-rose-500 border-rose-500/25";
+    case "warning":
+      return "bg-amber-500/15 text-amber-500 border-amber-500/25";
+    case "success":
+      return "bg-emerald-500/15 text-emerald-500 border-emerald-500/25";
+    case "info":
+      return "bg-sky-500/15 text-sky-500 border-sky-500/25";
+    default:
+      return "bg-surface-muted text-content-subtle border-edge";
+  }
+}
 
 export interface FileMentionPickerProps {
   open: boolean;
@@ -29,6 +56,14 @@ export interface FileMentionPickerProps {
   /** Paths already attached — shown muted / skipped on pick when attach. */
   excludePaths?: ReadonlyArray<string>;
   onPick: (files: FileSearchEntry[]) => void;
+  /** Called when the user selects a plugin `@<prefix>` trigger row to enter
+   *  scoped search (e.g. `@db:`). */
+  onSelectPluginPrefix?: (descriptor: PluginMentionDescriptor) => void;
+  /** Called when the user picks a concrete plugin mention candidate. */
+  onPickPluginMention?: (
+    descriptor: PluginMentionDescriptor,
+    candidate: PluginMentionCandidate,
+  ) => void;
   /** Optional mobile upload trigger when `mode === "attach"` and `!isElectron`. */
   onPickMobileUpload?: () => void;
   onClose: () => void;
@@ -45,11 +80,16 @@ export function FileMentionPicker({
   mode,
   excludePaths = [],
   onPick,
+  onSelectPluginPrefix,
+  onPickPluginMention,
   onPickMobileUpload,
   onClose,
 }: FileMentionPickerProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const pluginApps = useSessionStore((s) => s.pluginApps);
   const [files, setFiles] = useState<FileSearchEntry[]>([]);
+  const [pluginCandidates, setPluginCandidates] = useState<PluginMentionCandidate[]>([]);
+  const [pluginError, setPluginError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -62,6 +102,80 @@ export function FileMentionPicker({
   const exclude = new Set(excludePaths);
 
   const effectiveQuery = mode === "attach" ? localQuery : query ?? "";
+
+  // Compute disambiguated plugin mention descriptors from enabled/approved plugins.
+  const pluginMentions = useMemo<PluginMentionDescriptor[]>(() => {
+    if (mode !== "mention") return [];
+    const raw: Array<{
+      pluginKey: string;
+      pluginId: string;
+      displayName: LocalizedText;
+      mentionId: string;
+      prefix: string;
+      title: LocalizedText;
+      description?: LocalizedText;
+      icon?: string;
+      resolvedIcon?: PluginMentionDescriptor["resolvedIcon"];
+    }> = [];
+    for (const p of pluginApps) {
+      if (!p.enabled || !p.approved || !p.capabilities.includes("chat:mention")) continue;
+      for (const m of p.mentions ?? []) {
+        raw.push({
+          pluginKey: p.key,
+          pluginId: p.id,
+          displayName: p.displayName,
+          mentionId: m.id,
+          prefix: m.prefix,
+          title: m.title,
+          description: m.description,
+          icon: m.icon,
+          resolvedIcon: p.resolvedIcon,
+        });
+      }
+    }
+    const counts = new Map<string, number>();
+    for (const r of raw) counts.set(r.prefix, (counts.get(r.prefix) ?? 0) + 1);
+    return raw.map((r) => {
+      const needsDisambiguation = (counts.get(r.prefix) ?? 0) > 1;
+      return {
+        ...r,
+        needsDisambiguation,
+        effectivePrefix: needsDisambiguation ? `${r.pluginId}.${r.prefix}` : r.prefix,
+      };
+    });
+  }, [mode, pluginApps]);
+
+  // Detect scoped plugin query (`@db:` or `@db:users`).
+  const scopedPlugin = useMemo<{ descriptor: PluginMentionDescriptor; subQuery: string } | null>(() => {
+    if (mode !== "mention") return null;
+    const colon = effectiveQuery.indexOf(":");
+    if (colon <= 0) return null;
+    const typedPrefix = effectiveQuery.slice(0, colon).toLowerCase();
+    const hit =
+      pluginMentions.find((d) => d.effectivePrefix.toLowerCase() === typedPrefix) ??
+      pluginMentions.find((d) => d.prefix.toLowerCase() === typedPrefix);
+    if (!hit) return null;
+    return { descriptor: hit, subQuery: effectiveQuery.slice(colon + 1) };
+  }, [mode, effectiveQuery, pluginMentions]);
+
+  // Matching plugin triggers in top-level `@` / `@db` mode.
+  const matchingPluginTriggers = useMemo<PluginMentionDescriptor[]>(() => {
+    if (mode !== "mention" || scopedPlugin) return [];
+    const q = effectiveQuery.trim().toLowerCase();
+    if (!q) return pluginMentions;
+    return pluginMentions.filter((d) => {
+      const title = resolveLoc(d.title, locale).toLowerCase();
+      return (
+        d.effectivePrefix.toLowerCase().includes(q) ||
+        d.prefix.toLowerCase().includes(q) ||
+        title.includes(q)
+      );
+    });
+  }, [mode, scopedPlugin, effectiveQuery, pluginMentions, locale]);
+
+  const totalItems = scopedPlugin
+    ? pluginCandidates.length
+    : matchingPluginTriggers.length + files.length;
 
   // Reset transient state when reopened.
   useEffect(() => {
@@ -84,9 +198,51 @@ export function FileMentionPicker({
     if (open) setActiveIdx(0);
   }, [open, effectiveQuery]);
 
-  // Debounced search driven by the effective query.
+  // Debounced search driven by the effective query (scoped plugin OR project files).
   useEffect(() => {
     if (!open) return;
+    if (scopedPlugin) {
+      if (!isElectron) {
+        setPluginCandidates([]);
+        setPluginError(null);
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      setPluginError(null);
+      const myId = ++reqIdRef.current;
+      const timer = window.setTimeout(() => {
+        void api.pluginApps
+          .searchMention({
+            pluginKey: scopedPlugin.descriptor.pluginKey,
+            mentionId: scopedPlugin.descriptor.mentionId,
+            query: scopedPlugin.subQuery,
+            limit: 20,
+          })
+          .then((res) => {
+            if (reqIdRef.current !== myId) return;
+            if (res.ok) {
+              setPluginCandidates(res.candidates ?? []);
+              setPluginError(null);
+            } else {
+              setPluginCandidates([]);
+              setPluginError(res.error ?? "Failed to search");
+            }
+            setActiveIdx(0);
+            setLoading(false);
+          })
+          .catch((err) => {
+            if (reqIdRef.current !== myId) return;
+            setPluginCandidates([]);
+            setPluginError(err instanceof Error ? err.message : String(err));
+            setLoading(false);
+          });
+      }, DEBOUNCE_MS);
+      return () => window.clearTimeout(timer);
+    }
+
+    setPluginCandidates([]);
+    setPluginError(null);
     if (!projectPath) {
       setFiles([]);
       setLoading(false);
@@ -114,7 +270,7 @@ export function FileMentionPicker({
         });
     }, DEBOUNCE_MS);
     return () => window.clearTimeout(t);
-  }, [open, projectPath, effectiveQuery]);
+  }, [open, projectPath, effectiveQuery, scopedPlugin]);
 
   // Keep active row in view.
   useEffect(() => {
@@ -187,7 +343,7 @@ export function FileMentionPicker({
       if (e.key === "ArrowDown") {
         e.preventDefault();
         e.stopPropagation();
-        setActiveIdx((i) => Math.min(files.length - 1, i + 1));
+        setActiveIdx((i) => Math.min(Math.max(0, totalItems - 1), i + 1));
         return;
       }
       if (e.key === "ArrowUp") {
@@ -197,11 +353,23 @@ export function FileMentionPicker({
         return;
       }
       if (e.key === "Enter" || e.key === "Tab") {
-        if (files.length === 0) return;
+        if (totalItems === 0) return;
         e.preventDefault();
         e.stopPropagation();
+        if (scopedPlugin) {
+          const cand = pluginCandidates[activeIdx];
+          if (cand && onPickPluginMention) {
+            onPickPluginMention(scopedPlugin.descriptor, cand);
+          }
+          return;
+        }
         if (mode === "mention") {
-          const f = files[activeIdx];
+          if (activeIdx < matchingPluginTriggers.length) {
+            const desc = matchingPluginTriggers[activeIdx];
+            if (desc && onSelectPluginPrefix) onSelectPluginPrefix(desc);
+            return;
+          }
+          const f = files[activeIdx - matchingPluginTriggers.length];
           if (f) confirmMention(f);
         } else {
           confirmAttach();
@@ -211,7 +379,21 @@ export function FileMentionPicker({
     // Capture so we beat textarea Enter-to-send.
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, files, activeIdx, mode, confirmMention, confirmAttach, onClose]);
+  }, [
+    open,
+    files,
+    totalItems,
+    activeIdx,
+    mode,
+    scopedPlugin,
+    pluginCandidates,
+    matchingPluginTriggers,
+    confirmMention,
+    confirmAttach,
+    onSelectPluginPrefix,
+    onPickPluginMention,
+    onClose,
+  ]);
 
   // Click outside the picker to close. Mirrors the ModelDropdown / TagPopover
   // pattern (document mousedown + ref.contains). Escape is already handled by
@@ -229,23 +411,36 @@ export function FileMentionPicker({
 
   if (!open || !anchorRect) return null;
 
-  const top = Math.max(8, anchorRect.top - 8);
-  const maxViewportWidth = Math.max(240, window.innerWidth - 16);
+  const vv = window.visualViewport;
+  const vvTop = vv?.offsetTop ?? 0;
+  const vvLeft = vv?.offsetLeft ?? 0;
+  const vvWidth = vv?.width ?? window.innerWidth;
+  const vvHeight = vv?.height ?? window.innerHeight;
+  const margin = 8;
+  const availAbove = Math.max(0, anchorRect.top - margin - (vvTop + margin));
+  const availBelow = Math.max(0, vvTop + vvHeight - margin - (anchorRect.bottom + margin));
+  const placeAbove = availAbove >= 140 || availAbove >= availBelow;
+  const maxHeight = Math.max(96, Math.min(256, placeAbove ? availAbove : availBelow));
+  const maxViewportWidth = Math.max(200, vvWidth - margin * 2);
   const width = Math.min(Math.max(anchorRect.width, 280), 480, maxViewportWidth);
-  const left = Math.min(Math.max(8, anchorRect.left), Math.max(8, window.innerWidth - width - 8));
+  const left = Math.min(
+    Math.max(vvLeft + margin, anchorRect.left),
+    Math.max(vvLeft + margin, vvLeft + vvWidth - width - margin),
+  );
 
   return (
     <div
       ref={rootRef}
       className={cn(
-        "fixed z-[70] flex max-h-64 flex-col overflow-hidden rounded-lg border border-edge bg-surface shadow-xl",
+        "fixed z-[70] flex flex-col overflow-hidden rounded-lg border border-edge bg-surface shadow-xl",
       )}
       style={{
         left,
         width,
-        // Grow upward from the anchor top.
-        top,
-        transform: "translateY(-100%)",
+        maxHeight,
+        ...(placeAbove
+          ? { bottom: Math.max(margin, window.innerHeight - anchorRect.top + margin) }
+          : { top: Math.max(vvTop + margin, anchorRect.bottom + margin) }),
       }}
       // In mention mode, prevent mousedown from stealing focus from the
       // textarea (keyboard stays there). In attach mode we WANT focus in our
@@ -253,7 +448,7 @@ export function FileMentionPicker({
       onMouseDown={mode === "mention" ? (e) => e.preventDefault() : undefined}
     >
       {mode === "attach" ? (
-        <div className="flex items-center gap-1.5 border-b border-edge px-2 py-1">
+        <div className="flex shrink-0 items-center gap-1.5 border-b border-edge px-2 py-1">
           <IconSearch size={12} className="shrink-0 text-content-muted" />
           <input
             ref={inputRef}
@@ -274,10 +469,25 @@ export function FileMentionPicker({
         </div>
       ) : (
         <div className="flex items-center gap-1.5 border-b border-edge px-2.5 py-1.5 text-[11px] text-content-muted">
-          <IconPaperclip size={12} className="shrink-0 opacity-70" />
-          <span className="truncate">
-            {t("chat.mention.header")}{effectiveQuery ? ` · ${effectiveQuery}` : ""}
-          </span>
+          {scopedPlugin ? (
+            <>
+              <IconDatabase size={12} className="shrink-0 text-accent opacity-80" />
+              <span className="truncate font-medium text-content">
+                @{scopedPlugin.descriptor.effectivePrefix}:
+              </span>
+              <span className="truncate text-content-subtle">
+                {resolveLoc(scopedPlugin.descriptor.title, locale)}
+                {scopedPlugin.subQuery ? ` · ${scopedPlugin.subQuery}` : ""}
+              </span>
+            </>
+          ) : (
+            <>
+              <IconPaperclip size={12} className="shrink-0 opacity-70" />
+              <span className="truncate">
+                {t("chat.mention.header")}{effectiveQuery ? ` · ${effectiveQuery}` : ""}
+              </span>
+            </>
+          )}
         </div>
       )}
 
@@ -308,72 +518,183 @@ export function FileMentionPicker({
         </button>
       )}
 
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-1">
-        {!projectPath ? (
-          <div className="px-3 py-6 text-center text-[12px] text-content-subtle">
-            {t("chat.mention.openProjectFirst")}
-          </div>
-        ) : loading && files.length === 0 ? (
-          <div className="flex items-center justify-center gap-1.5 px-3 py-6 text-[12px] text-content-subtle">
-            <IconLoader2 size={14} className="animate-spin" />
-            {t("chat.mention.searching")}
-          </div>
-        ) : files.length === 0 ? (
-          <div className="px-3 py-6 text-center text-[12px] text-content-subtle">
-            {t("chat.mention.noMatch")}
-          </div>
-        ) : (
-          files.map((f, idx) => {
-            const already = exclude.has(f.path);
-            const isActive = idx === activeIdx;
-            const isSel = selected.has(f.path);
-            return (
-              <button
-                key={f.path}
-                type="button"
-                data-idx={idx}
-                disabled={already && mode === "mention"}
-                onMouseEnter={() => setActiveIdx(idx)}
-                onClick={() => {
-                  if (mode === "mention") {
-                    if (!already) confirmMention(f);
-                  } else {
-                    toggleAttach(f);
-                  }
-                }}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
-                  isActive
-                    ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
-                    : "text-content hover:bg-surface-hover",
-                  already && "opacity-50",
-                )}
-              >
-                {mode === "attach" && (
-                  <span
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
+        {scopedPlugin ? (
+          loading && pluginCandidates.length === 0 ? (
+            <div className="flex items-center justify-center gap-1.5 px-3 py-6 text-[12px] text-content-subtle">
+              <IconLoader2 size={14} className="animate-spin" />
+              {t("chat.mention.searching")}
+            </div>
+          ) : pluginError ? (
+            <div className="px-3 py-5 text-center text-[12px] text-rose-500">
+              {pluginError}
+            </div>
+          ) : pluginCandidates.length === 0 ? (
+            <div className="px-3 py-6 text-center text-[12px] text-content-subtle">
+              {t("chat.mention.noMatch")}
+            </div>
+          ) : (
+            pluginCandidates.map((cand, idx) => {
+              const prevGroup = idx > 0 ? pluginCandidates[idx - 1]?.group : undefined;
+              const showGroup = Boolean(cand.group) && cand.group !== prevGroup;
+              const isActive = idx === activeIdx;
+              return (
+                <div key={cand.id}>
+                  {showGroup && (
+                    <div className="px-2 pb-0.5 pt-1.5 text-[10px] font-medium uppercase tracking-wide text-content-subtle">
+                      {cand.group}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    data-idx={idx}
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    onClick={() => onPickPluginMention?.(scopedPlugin.descriptor, cand)}
                     className={cn(
-                      "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border text-[9px]",
-                      isSel || already
-                        ? "border-accent bg-accent text-surface"
-                        : "border-edge text-transparent",
+                      "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+                      isActive
+                        ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
+                        : "text-content hover:bg-surface-hover",
                     )}
                   >
-                    ✓
-                  </span>
-                )}
-                <FileTypeIcon path={f.path} size={16} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{f.name}</span>
-                  <span className="block truncate text-[10px] text-content-subtle">
-                    {f.relativePath}
-                  </span>
-                </span>
-                {already && (
-                  <span className="shrink-0 text-[10px] text-content-subtle">{t("chat.mention.added")}</span>
-                )}
-              </button>
-            );
-          })
+                    <IconDatabase size={14} className="shrink-0 text-accent/80" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{cand.label}</span>
+                      {cand.detail && (
+                        <span className="block truncate text-[10px] text-content-subtle">
+                          {cand.detail}
+                        </span>
+                      )}
+                    </span>
+                    {cand.badge && (
+                      <span
+                        className={cn(
+                          "shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium",
+                          badgeToneClass(cand.badge.tone),
+                        )}
+                      >
+                        {cand.badge.text}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              );
+            })
+          )
+        ) : (
+          <>
+            {matchingPluginTriggers.length > 0 && (
+              <div className="mb-1 border-b border-edge/60 pb-1">
+                {matchingPluginTriggers.map((desc, idx) => {
+                  const isActive = idx === activeIdx;
+                  return (
+                    <button
+                      key={`${desc.pluginKey}:${desc.mentionId}`}
+                      type="button"
+                      data-idx={idx}
+                      onMouseEnter={() => setActiveIdx(idx)}
+                      onClick={() => onSelectPluginPrefix?.(desc)}
+                      className={cn(
+                        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+                        isActive
+                          ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
+                          : "text-content hover:bg-surface-hover",
+                      )}
+                    >
+                      <IconPuzzle size={15} className="shrink-0 text-accent" />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5 truncate font-medium">
+                          <span className="font-mono text-accent">@{desc.effectivePrefix}:</span>
+                          <span>{resolveLoc(desc.title, locale)}</span>
+                        </span>
+                        {desc.description && (
+                          <span className="block truncate text-[10px] text-content-subtle">
+                            {resolveLoc(desc.description, locale)}
+                          </span>
+                        )}
+                      </span>
+                      {desc.needsDisambiguation && (
+                        <span className="shrink-0 rounded border border-edge px-1 py-0.5 font-mono text-[10px] text-content-subtle">
+                          {desc.pluginId}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {!projectPath ? (
+              matchingPluginTriggers.length === 0 && (
+                <div className="px-3 py-6 text-center text-[12px] text-content-subtle">
+                  {t("chat.mention.openProjectFirst")}
+                </div>
+              )
+            ) : loading && files.length === 0 ? (
+              <div className="flex items-center justify-center gap-1.5 px-3 py-6 text-[12px] text-content-subtle">
+                <IconLoader2 size={14} className="animate-spin" />
+                {t("chat.mention.searching")}
+              </div>
+            ) : files.length === 0 ? (
+              matchingPluginTriggers.length === 0 && (
+                <div className="px-3 py-6 text-center text-[12px] text-content-subtle">
+                  {t("chat.mention.noMatch")}
+                </div>
+              )
+            ) : (
+              files.map((f, fIdx) => {
+                const idx = matchingPluginTriggers.length + fIdx;
+                const already = exclude.has(f.path);
+                const isActive = idx === activeIdx;
+                const isSel = selected.has(f.path);
+                return (
+                  <button
+                    key={f.path}
+                    type="button"
+                    data-idx={idx}
+                    disabled={already && mode === "mention"}
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    onClick={() => {
+                      if (mode === "mention") {
+                        if (!already) confirmMention(f);
+                      } else {
+                        toggleAttach(f);
+                      }
+                    }}
+                    className={cn(
+                      "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+                      isActive
+                        ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
+                        : "text-content hover:bg-surface-hover",
+                      already && "opacity-50",
+                    )}
+                  >
+                    {mode === "attach" && (
+                      <span
+                        className={cn(
+                          "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border text-[9px]",
+                          isSel || already
+                            ? "border-accent bg-accent text-surface"
+                            : "border-edge text-transparent",
+                        )}
+                      >
+                        ✓
+                      </span>
+                    )}
+                    <FileTypeIcon path={f.path} size={16} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{f.name}</span>
+                      <span className="block truncate text-[10px] text-content-subtle">
+                        {f.relativePath}
+                      </span>
+                    </span>
+                    {already && (
+                      <span className="shrink-0 text-[10px] text-content-subtle">{t("chat.mention.added")}</span>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </>
         )}
       </div>
 
@@ -387,7 +708,7 @@ export function FileMentionPicker({
             {" "}
             {mode === "attach" ? t("chat.mention.confirm") : t("chat.mention.select")}
           </span>
-          <span>{t("chat.mention.count", { n: files.length })}</span>
+          <span>{t("chat.mention.count", { n: totalItems })}</span>
         </div>
       )}
     </div>

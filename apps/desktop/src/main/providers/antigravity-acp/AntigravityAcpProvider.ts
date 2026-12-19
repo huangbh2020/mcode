@@ -48,6 +48,12 @@ import {
   unregisterDesktopSession,
 } from "@main/desktop/desktopService.js";
 import {
+  PLUGIN_TOOLS_MCP_SERVER,
+  getActivePluginToolNames,
+  prebootPluginToolWorkers,
+  preparePluginToolsMcpForSession,
+} from "@main/pluginApp/aiBridge.js";
+import {
   startHostMcpServer,
   type HostMcpServer,
   type HostMcpServerSpec,
@@ -249,10 +255,13 @@ export class AntigravityAcpProvider implements AgentProvider {
     const orchEnabled = Boolean(req.orchestration);
     const orchNudge = orchEnabled ? await buildOrchPlanNudge(req.sessionId, ORCH_PLAN_TOOL_NAME) : "";
     const combinedPrompt = joinPromptSections(customPrompt, orchNudge);
-    const profileRev = getAntigravityProfileRevision(launchCtx.accountId);
-    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${orchEnabled ? "1" : "0"}\0${launchCtx.accountId}:${profileRev}\0${combinedPrompt}`;
-
     const ac = new AbortController();
+    const activePluginToolKeys = req.activePluginToolKeys ?? [];
+    await prebootPluginToolWorkers(activePluginToolKeys, { signal: ac.signal });
+    const activePluginToolNames = getActivePluginToolNames(activePluginToolKeys);
+    const profileRev = getAntigravityProfileRevision(launchCtx.accountId);
+    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${orchEnabled ? "1" : "0"}\0${activePluginToolNames.join(",")}\0${launchCtx.accountId}:${profileRev}\0${combinedPrompt}`;
+
     let finished = false;
     let host = this.hosts.get(req.sessionId);
 
@@ -515,6 +524,25 @@ export class AntigravityAcpProvider implements AgentProvider {
           type: "http",
           name: DESKTOP_MCP_SERVER,
           url: desktopMcp.url,
+          headers: [],
+        });
+      }
+      const pluginToolsMcp = await preparePluginToolsMcpForSession(
+        {
+          sessionId: req.sessionId,
+          providerId: this.id,
+          getActivePluginToolKeys: () => req.activePluginToolKeys ?? [],
+          getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+          isToolAlwaysAllowed: ctx.isToolAlwaysAllowed,
+          requestApproval: ctx.requestApproval,
+        },
+        { signal },
+      );
+      if (pluginToolsMcp) {
+        mcpServers.push({
+          type: "http",
+          name: PLUGIN_TOOLS_MCP_SERVER,
+          url: pluginToolsMcp.url,
           headers: [],
         });
       }

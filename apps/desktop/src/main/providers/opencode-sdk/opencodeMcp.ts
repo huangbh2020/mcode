@@ -28,6 +28,10 @@ import { samePath } from "@main/lib/pathGuard.js";
 import { log } from "@main/lib/logger.js";
 import { DESKTOP_MCP_SERVER } from "@main/desktop/desktopMcpNames.js";
 import { prepareDesktopMcpForProvider } from "@main/desktop/desktopService.js";
+import {
+  PLUGIN_TOOLS_MCP_SERVER,
+  preparePluginToolsMcpForProvider,
+} from "@main/pluginApp/aiBridge.js";
 import { BROWSER_MCP_SERVER } from "@main/providers/browserMcpNames.js";
 import { collectOpenCodeBrowserMcp } from "@main/providers/opencode-sdk/opencodeBrowserMcp.js";
 
@@ -82,6 +86,18 @@ export async function collectOpenCodeMcpConfig(cwd: string): Promise<Record<stri
     }
   } catch (err) {
     log.warn(`opencode mcp: mcode-desktop 初始化失败:${(err as Error).message}`);
+  }
+
+  // Unified plugin-tools MCP proxy (mcp__mcode-plugins__plugin_<id>_<tool>).
+  // The URL carries a hash of registered tool names so enabling/disabling a
+  // `chat:tools` plugin updates the server fingerprint and refreshes tools/list.
+  try {
+    const pluginToolsMcp = await preparePluginToolsMcpForProvider("opencode-sdk");
+    if (pluginToolsMcp) {
+      out.set(PLUGIN_TOOLS_MCP_SERVER, { type: "remote", url: pluginToolsMcp.url });
+    }
+  } catch (err) {
+    log.warn(`opencode mcp: mcode-plugins 初始化失败:${(err as Error).message}`);
   }
 
   // Mcode's built-in browser tools (mcp__browser__*) — the same tools Claude /

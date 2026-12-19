@@ -382,18 +382,24 @@ export function QuickReplyBar({
             )}
           </Popover.Trigger>
           <Popover.Portal>
-            <Popover.Positioner side="top" align="start" sideOffset={6} className="z-50">
+            <Popover.Positioner
+              side="top"
+              align="start"
+              sideOffset={6}
+              collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}
+              className="z-50"
+            >
               <Popover.Popup
                 ref={popupRef}
                 className={cn(
-                  "z-50 flex w-[356px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl",
+                  "z-50 flex max-h-[min(var(--available-height,calc(100dvh-24px)),calc(100dvh-env(safe-area-inset-top,0px)-24px))] w-[356px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl",
                   "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
                   "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
                   "transition-[transform,opacity] duration-100",
                 )}
               >
                 {/* Header */}
-                <div className="flex items-center justify-between border-b border-edge/70 px-3 py-2">
+                <div className="flex shrink-0 items-center justify-between border-b border-edge/70 px-3 py-2">
                   <span className="text-[12px] font-semibold text-content">
                     {t("chatStream.quickReply.title")}
                   </span>
@@ -422,7 +428,7 @@ export function QuickReplyBar({
 
                 {/* Inline Add / Edit Form */}
                 {form && (
-                  <div className="space-y-2 border-b border-edge/70 bg-surface-card/60 p-2.5">
+                  <div className="max-h-[45dvh] shrink-0 space-y-2 overflow-y-auto overscroll-contain border-b border-edge/70 bg-surface-card/60 p-2.5">
                     <textarea
                       ref={textInputRef}
                       rows={2}
@@ -528,7 +534,7 @@ export function QuickReplyBar({
                 )}
 
                 {/* Phrase list */}
-                <div className="max-h-[300px] overflow-y-auto p-1.5">
+                <div className="min-h-0 max-h-[300px] flex-1 overflow-y-auto overscroll-contain p-1.5">
                   {items.length === 0 ? (
                     <div className="py-6 text-center text-[12px] text-content-subtle">
                       {t("chatStream.quickReply.empty")}
@@ -662,7 +668,7 @@ export function QuickReplyBar({
                 </div>
 
                 {/* Footer hint */}
-                <div className="border-t border-edge/60 bg-surface-card/40 px-3 py-1.5 text-[10.5px] text-content-subtle">
+                <div className="shrink-0 border-t border-edge/60 bg-surface-card/40 px-3 py-1.5 text-[10.5px] text-content-subtle">
                   {t("chatStream.quickReply.footerHint")}
                 </div>
               </Popover.Popup>

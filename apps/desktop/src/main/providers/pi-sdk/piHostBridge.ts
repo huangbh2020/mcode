@@ -33,6 +33,7 @@ import {
   isReadOnlyBrowserTool,
 } from "@main/providers/browserMcpNames.js";
 import { isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
+import { isPluginToolsMcpTool } from "@main/pluginApp/pluginToolsMcpNames.js";
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const PI_READONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
@@ -128,6 +129,7 @@ export function guardToolPath(
 
 function shouldAutoApproveForPi(mode: PermissionMode | undefined, toolName: string): boolean {
   if (isDesktopMcpTool(toolName)) return true;
+  if (isPluginToolsMcpTool(toolName)) return true;
   if (!mode) return false;
   if (PI_READONLY_TOOLS.has(toolName)) return true;
   if (mode === "bypassPermissions" || mode === "dontAsk") return true;
@@ -226,7 +228,10 @@ export async function startPiHostBridge(
       toolName === "AskUserQuestion" ||
       toolName === "task" ||
       isOrchPlanToolName(toolName) ||
-      isReadOnlyBrowserTool(toolName)
+      isReadOnlyBrowserTool(toolName) ||
+      // mcode-plugins gates activation, `readonly` auto-allow, and `write`
+      // approval inside PluginToolsMcpHost (no double-prompting here).
+      isPluginToolsMcpTool(toolName)
     ) {
       return mutated ? { updatedInput: rawInput } : {};
     }

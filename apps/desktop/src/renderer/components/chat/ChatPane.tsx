@@ -46,7 +46,12 @@ import { useComposerRowFit } from "@renderer/hooks/useComposerRowFit.js";
 import type { SubagentSnapshot } from "@contracts/runtime";
 import { CLAUDE_CLI_CONFIG_ID, CLAUDE_CLI_DEFAULT_MODEL } from "@contracts/customModel";
 import type { Session, SessionBookmark } from "@contracts/session";
-import { buildPluginAuthorPrompt, type FileSearchEntry } from "@contracts/ipc";
+import {
+  buildPluginAuthorPrompt,
+  type FileSearchEntry,
+  type PluginMentionCandidate,
+  type PluginMentionDescriptor,
+} from "@contracts/ipc";
 import { prepareImageForSend } from "@renderer/lib/imageResize.js";
 import type { PromptImage } from "@renderer/stores/sessionStore.js";
 import {
@@ -60,6 +65,7 @@ import {
   makeElementTag,
   makeElementAnnotationsTag,
   makeAnnotationTag,
+  makePluginMentionTag,
   shouldPromoteToTag,
   FILE_DRAG_MIME,
 } from "@renderer/lib/contentTag.js";
@@ -1635,6 +1641,14 @@ function composeSendAttachments(tags: ReadonlyArray<ContentTag>): SendAttachment
         ...(t.sessionMeta.untilMessageId ? { untilMessageId: t.sessionMeta.untilMessageId } : {}),
       };
     }
+    if (t.kind === "pluginMention" && t.pluginMentionMeta) {
+      return {
+        preview: t.preview,
+        content: t.content,
+        attachmentKind: "pluginMention" as const,
+        pluginMention: t.pluginMentionMeta,
+      };
+    }
     return {
       preview: t.preview,
       content: t.content,
@@ -1693,7 +1707,7 @@ function formatBuiltInSlashSend(
  *  toggle only when they don't fit (center-pane behavior); "collapsed" keeps
  *  them permanently folded behind the toggle icon (the side-chat panel, where
  *  the pane is narrow at every default width). */
-export type ComposerChipsMode = "auto" | "collapsed";
+export type ComposerChipsMode = "auto" | "collapsed" | "mobile";
 
 export const ChatPane = memo(
   function ChatPane({
@@ -1909,7 +1923,7 @@ function ChatPaneForSession({
     rowRef: composerActionRowRef,
     cardRef: composerCardRef,
     tier: composerTier,
-  } = useComposerRowFit(chipsMode === "collapsed");
+  } = useComposerRowFit(chipsMode === "collapsed" || chipsMode === "mobile");
   const [voiceActive, setVoiceActive] = useState(false);
   useEffect(() => {
     return onVoiceActiveChange(setVoiceActive);
@@ -3573,6 +3587,51 @@ function ChatPaneForSession({
     [addFileTags, clearTriggerToken, inlineFileMention],
   );
 
+  /** Switch the `@query` token to `@<prefix>:` so the user immediately searches
+   *  that plugin's mention candidates without closing the picker. */
+  const handleSelectPluginPrefix = useCallback((desc: PluginMentionDescriptor) => {
+    const editor = editorRef.current;
+    const start = triggerStartRef.current;
+    const caret = editor?.getCaretOffset() ?? -1;
+    const nextToken = `@${desc.effectivePrefix}:`;
+    if (editor && start !== null && caret >= 0) {
+      editor.replaceTextRange(start, caret, nextToken);
+      setValue(editor.getTextWithSkills());
+      setPickerQuery(`${desc.effectivePrefix}:`);
+      setPickerKind("mention");
+    }
+  }, []);
+
+  /** Confirm a concrete plugin mention candidate: clear `@<prefix>:<query>`
+   *  and attach a `pluginMention` chip whose context resolves before send. */
+  const handlePickPluginMention = useCallback(
+    (desc: PluginMentionDescriptor, cand: PluginMentionCandidate) => {
+      const ref = {
+        pluginKey: desc.pluginKey,
+        mentionId: desc.mentionId,
+        itemId: cand.id,
+        label: cand.label,
+        prefix: desc.effectivePrefix,
+      };
+      setTags((prev) => {
+        if (
+          prev.some(
+            (tg) =>
+              tg.kind === "pluginMention" &&
+              tg.pluginMentionMeta?.pluginKey === ref.pluginKey &&
+              tg.pluginMentionMeta?.mentionId === ref.mentionId &&
+              tg.pluginMentionMeta?.itemId === ref.itemId,
+          )
+        ) {
+          return prev;
+        }
+        return [...prev, makePluginMentionTag(ref)];
+      });
+      clearTriggerToken();
+    },
+    [clearTriggerToken],
+  );
+
   /** Slash picker confirm: replace the `/query` trigger token in the editor
    *  with an inline skill pill (an atomic, non-editable node), then continue
    *  typing after it. The pill is `/name` when serialized, sent in place. */
@@ -4430,9 +4489,56 @@ function ChatPaneForSession({
     // composer intact — the toast explains which one and why.
     const images = await preparePendingImages();
     if (images === null) return;
+    // Resolve any attached plugin `@<prefix>` mentions before sending so we
+    // can warn the user clearly if a plugin worker fails or times out instead
+    // of silently dropping context (HOST_SPEC §3.2).
+    let tagsForSend = tags;
+    const pluginMentionTags = tags.filter(
+      (tg) => tg.kind === "pluginMention" && tg.pluginMentionMeta,
+    );
+    if (pluginMentionTags.length > 0 && isElectron) {
+      const resolvedMap = new Map<string, ContentTag["pluginMentionMeta"]>();
+      const failedLabels: string[] = [];
+      await Promise.all(
+        pluginMentionTags.map(async (tg) => {
+          const meta = tg.pluginMentionMeta!;
+          try {
+            const res = await api.pluginApps.resolveMention({
+              pluginKey: meta.pluginKey,
+              mentionId: meta.mentionId,
+              itemId: meta.itemId,
+            });
+            if (res.ok && res.result) {
+              resolvedMap.set(tg.id, {
+                ...meta,
+                contextText: res.result.contextText,
+                summary: res.result.summary,
+                suggestedTools: res.result.suggestedTools,
+              });
+            } else {
+              failedLabels.push(`@${meta.prefix}:${meta.label}`);
+            }
+          } catch {
+            failedLabels.push(`@${meta.prefix}:${meta.label}`);
+          }
+        }),
+      );
+      if (failedLabels.length > 0) {
+        const proceed = window.confirm(
+          t("chat.pluginMention.resolveFailedConfirm", {
+            items: failedLabels.join(", "),
+          }),
+        );
+        if (!proceed) return;
+      }
+      tagsForSend = tags.map((tg) => {
+        const updatedMeta = resolvedMap.get(tg.id);
+        return updatedMeta ? { ...tg, pluginMentionMeta: updatedMeta } : tg;
+      });
+    }
     // Forward the tags as attachments so the sent user message keeps the
     // same chip-card presentation in the stream as it had in the composer.
-    const attachments = composeSendAttachments(tags);
+    const attachments = composeSendAttachments(tagsForSend);
     // Clear the composer only when the prompt was actually accepted into the
     // stream. A blocked send (e.g. the "尚未配置模型" dialog raised inside
     // sendPrompt) must leave the typed text + tags intact so nothing is lost
@@ -4561,13 +4667,21 @@ function ChatPaneForSession({
                   ...(a.untilMessageId ? { untilMessageId: a.untilMessageId } : {}),
                 },
               }
-            : {
-                id: `${draft.idPrefix}-${i}`,
-                kind: a.attachmentKind === "file" ? "file" : "paste",
-                preview: a.preview,
-                content: a.content,
-                filePath: a.filePath,
-              },
+            : a.attachmentKind === "pluginMention" && a.pluginMention
+              ? {
+                  id: `${draft.idPrefix}-${i}`,
+                  kind: "pluginMention",
+                  preview: a.preview,
+                  content: a.content,
+                  pluginMentionMeta: a.pluginMention,
+                }
+              : {
+                  id: `${draft.idPrefix}-${i}`,
+                  kind: a.attachmentKind === "file" ? "file" : "paste",
+                  preview: a.preview,
+                  content: a.content,
+                  filePath: a.filePath,
+                },
         );
         setTags(restored);
       } else {
@@ -4666,16 +4780,24 @@ function ChatPaneForSession({
               ...(ab.untilMessageId ? { untilMessageId: ab.untilMessageId } : {}),
             },
           }
-        : {
-            id: `edit-tag-${i}`,
-            // "quote" (side-chat reference) re-inlines as a paste block — only
-            // the composer's ContentTag has no quote kind; the persisted record
-            // keeps it for display.
-            kind: ab.attachmentKind === "file" ? "file" : "paste",
-            preview: ab.preview,
-            content: ab.content,
-            filePath: ab.filePath,
-          },
+        : ab.attachmentKind === "pluginMention" && ab.pluginMention
+          ? {
+              id: `edit-tag-${i}`,
+              kind: "pluginMention",
+              preview: ab.preview,
+              content: ab.content,
+              pluginMentionMeta: ab.pluginMention,
+            }
+          : {
+              id: `edit-tag-${i}`,
+              // "quote" (side-chat reference) re-inlines as a paste block — only
+              // the composer's ContentTag has no quote kind; the persisted record
+              // keeps it for display.
+              kind: ab.attachmentKind === "file" ? "file" : "paste",
+              preview: ab.preview,
+              content: ab.content,
+              filePath: ab.filePath,
+            },
     );
     const prompt = composePromptWithTags(text, tags);
     const attachments = composeSendAttachments(tags);
@@ -5442,14 +5564,14 @@ function ChatPaneForSession({
                   title={t("chatStream.backToTurnTopTooltip")}
                   aria-label={t("chatStream.backToTurnTopTooltip")}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
+                    "inline-flex items-center justify-center rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
                     isElectron
-                      ? "h-6 px-1.5 text-[11.5px]"
-                      : "h-7 px-2 text-xs active:bg-surface-hover",
+                      ? "h-6 gap-1 px-1.5 text-[11.5px]"
+                      : "h-7 w-7 active:bg-surface-hover",
                   )}
                 >
                   <IconArrowUp size={isElectron ? 13.5 : 14} />
-                  <span>{t("chatStream.backToTurnTop")}</span>
+                  {isElectron && <span>{t("chatStream.backToTurnTop")}</span>}
                 </button>
               </div>
               <TurnFooterMeta meta={resolvedTurnMeta} usage={turnUsage} className="ml-auto" />
@@ -5863,8 +5985,8 @@ function ChatPaneForSession({
           </button>
         </div>
       )}
-      {/* 右侧边缘悬浮活动卡片组（Desktop） */}
-      {!empty && isElectron && hasActivity && (
+      {/* 悬浮活动卡片组（Desktop 右侧边缘；Mobile 顶部右侧悬浮） */}
+      {!empty && hasActivity && (
         <ActivityCluster
           subagents={subagents}
           todos={todos}
@@ -6064,57 +6186,20 @@ function ChatPaneForSession({
             // Pending decision cards live in the pane above (never portaled),
             // so the column skips its top padding while one owns the input
             // area in single-pane mode — otherwise the card and the chips row would drift apart.
-            !empty && !(hasPendingPrompt && !composerPortalTarget) && (isElectron ? "pt-3" : "pt-1.5"),
+            !empty && !(hasPendingPrompt && !composerPortalTarget) && (isElectron ? "pt-3" : "pt-0.5"),
           )}
         >
           {/* Composer-top chips row — directory switcher (fresh LOCAL
               sessions only, hidden when there's <2 projects) then the
               working-environment picker. Both are quiet text triggers
               OUTSIDE the composer card; each hides itself once the
-              conversation starts. (2026-11-17: the 自动编排/定时任务 entries
-              and the right-aligned generation-rate readout are gone — the
-              rate now lives in the top-right activity cluster island.) */}
-          <div className={cn("flex items-center gap-1 px-1 pb-1", hideComposer && "hidden")}>
+              conversation starts. */}
+          <div className={cn("flex items-center gap-1 px-1 pb-1 empty:hidden", hideComposer && "hidden")}>
             <SessionDirectoryChip sessionId={sessionId} />
             <WorktreeModeChip sessionId={sessionId} />
           </div>
-          {/* Mobile/Web 端保留输入框上沿紧凑活动条；Desktop 端已移至右侧边缘悬浮 */}
-          {!empty && !isElectron && (hasActivity || streamRate != null) && !hideComposer && !(hasPendingPrompt && !composerPortalTarget) && (
-            <ActivityCluster
-              subagents={subagents}
-              todos={todos}
-              planBlocks={planBlocks}
-              bookmarks={bookmarks}
-              bashTasks={bashTasks}
-              streamRate={streamRate}
-              onStopBashTask={(task) => void stopBashTask(sessionId, task.taskId)}
-              services={services}
-              onStopService={(service) => void stopService(sessionId, service)}
-              onOpenService={(service) => openUrlInBrowser(`http://localhost:${service.port}`)}
-              sideChats={sideChats}
-              sideChatRunningIds={sideChatRunningIds}
-              onOpenSideChat={(sc) => {
-                const st = useSessionStore.getState();
-                if (st.activeSessionId !== sessionId) void st.openTab(sessionId);
-                st.openSideChatPanel();
-                void st.selectSideChat(sc.id);
-              }}
-              automations={automations}
-              onOpenSchedPanel={() => openSchedPanel(sessionId)}
-              onNewSched={() => setTaskScheduleEditorOpen(sessionId, true)}
-              waiting={!!pendingQuestion}
-              isBookmarkStale={(b) => !msgToRenderIndex.has(b.messageId)}
-              onPickBookmark={(b) => jumpToMessage(b.messageId, b.excerpt)}
-              onPickSubagent={(agent) => openSubagentTranscript(sessionId, agent.taskId)}
-              onRemoveBookmark={(b) => void removeBookmark(sessionId, b.id)}
-              onRenameBookmark={(b, title) => void renameBookmark(sessionId, b.id, title)}
-              onPickPlan={(p) => openPlanDrawer(sessionId, p)}
-              bookmarkNodeRef={bookmarkNodeRef}
-              handleRef={activityClusterHandle}
-            />
-          )}
           <div className="relative">
-            {!empty && isElectron && !hideComposer && !(hasPendingPrompt && !composerPortalTarget) && (
+            {!empty && !hideComposer && !(hasPendingPrompt && !composerPortalTarget) && (
               <ComposerSpeedBadge streamRate={streamRate} />
             )}
             <div
@@ -6506,15 +6591,20 @@ function ChatPaneForSession({
             <div
               ref={composerActionRowRef}
               className={cn(
-                "composer-action-row flex flex-wrap items-center justify-between",
+                "composer-action-row flex items-center justify-between",
+                chipsMode === "mobile" ? "flex-nowrap" : "flex-wrap",
                 isElectron ? "gap-2 px-3.5 pb-2.5 pt-1" : "gap-1 px-2.5 pb-1.5 pt-0.5",
               )}
             >
-              <div className="composer-chips flex min-w-0 max-w-full shrink-0 items-center gap-1">
+              <div
+                className={cn(
+                  "composer-chips flex min-w-0 max-w-full items-center gap-1",
+                  chipsMode === "mobile" ? "flex-1" : "shrink-0",
+                )}
+              >
                 {chipsMode === "collapsed" ? (
-                  // Narrow hosts (side-chat panel / phone shell): keep the "+"
-                  // attach menu right next to the collapsed settings toggle so
-                  // mobile users can upload attachments, images, and videos.
+                  // Narrow desktop hosts (side-chat panel): keep the "+"
+                  // attach menu right next to the collapsed settings toggle.
                   <>
                     <AttachMenuButton
                       disabled={inputBlocked}
@@ -6532,15 +6622,18 @@ function ChatPaneForSession({
                   // folds away: attach "+" → model(+effort, one merged
                   // segment) → permission → context ring, all in one bordered
                   // container at every width. `compact` (tier 1) collapses the
-                  // segment labels through CSS grid shells — the + and the
-                  // ring persist ("药丸常驻" per 方案 B single-pill revision).
+                  // segment labels through CSS grid shells — on mobile
+                  // (`keepModelLabel`), the model+effort label stays visible.
                   <ComposerToolbar
                     sessionId={sessionId}
                     layout="pill"
                     compact={composerTier >= 1}
+                    keepModelLabel={chipsMode === "mobile"}
                     attachDisabled={inputBlocked}
                     onPickFiles={openAttachPicker}
                     onPickImages={() => void handlePickImages()}
+                    onPickVideos={!isElectron ? () => void handlePickVideos() : undefined}
+                    onPickLocalFiles={!isElectron ? () => void handlePickLocalFiles() : undefined}
                     onPickSessions={openSessionRefPicker}
                     onSlashCommand={() => insertTriggerChar("/")}
                   />
@@ -6656,6 +6749,8 @@ function ChatPaneForSession({
               .filter((t) => t.kind === "file" && t.filePath)
               .map((t) => t.filePath as string)}
             onPick={handleMentionPick}
+            onSelectPluginPrefix={handleSelectPluginPrefix}
+            onPickPluginMention={handlePickPluginMention}
             onClose={() => setPickerKind(null)}
           />
           {/* Inline /-slash skill picker. Anchored above the textarea;
@@ -7367,14 +7462,14 @@ const MessageRow = memo(function MessageRow({
                       title={t("chatStream.fork.buttonTooltip")}
                       aria-label={t("chatStream.fork.buttonTooltip")}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
+                        "inline-flex items-center justify-center rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
                         isElectron
-                          ? "h-6 px-1.5 text-[11.5px]"
-                          : "h-7 px-2 text-xs active:bg-surface-hover",
+                          ? "h-6 gap-1 px-1.5 text-[11.5px]"
+                          : "h-7 w-7 active:bg-surface-hover",
                       )}
                     >
                       <IconGitFork size={isElectron ? 13.5 : 14} />
-                      <span>{t("chatStream.fork.button")}</span>
+                      {isElectron && <span>{t("chatStream.fork.button")}</span>}
                     </button>
                   )}
                   {onScrollToTop && (
@@ -7384,14 +7479,14 @@ const MessageRow = memo(function MessageRow({
                       title={t("chatStream.backToTurnTopTooltip")}
                       aria-label={t("chatStream.backToTurnTopTooltip")}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
+                        "inline-flex items-center justify-center rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
                         isElectron
-                          ? "h-6 px-1.5 text-[11.5px]"
-                          : "h-7 px-2 text-xs active:bg-surface-hover",
+                          ? "h-6 gap-1 px-1.5 text-[11.5px]"
+                          : "h-7 w-7 active:bg-surface-hover",
                       )}
                     >
                       <IconArrowUp size={isElectron ? 13.5 : 14} />
-                      <span>{t("chatStream.backToTurnTop")}</span>
+                      {isElectron && <span>{t("chatStream.backToTurnTop")}</span>}
                     </button>
                   )}
                 </div>
@@ -7457,11 +7552,11 @@ function CopyButton({ text, labeled = false }: { text: string; labeled?: boolean
         title={copied ? t("common.copied") : t("common.copy")}
         aria-label={copied ? t("common.copied") : t("common.copy")}
         className={cn(
-          "inline-flex items-center gap-1 rounded-md transition-colors hover:bg-surface-hover",
+          "inline-flex items-center justify-center rounded-md transition-colors hover:bg-surface-hover",
           copied ? "text-accent" : "text-content-subtle hover:text-content",
           isElectron
-            ? "h-6 px-1.5 text-[11.5px]"
-            : "h-7 px-2 text-xs active:bg-surface-hover",
+            ? "h-6 gap-1 px-1.5 text-[11.5px]"
+            : "h-7 w-7 active:bg-surface-hover",
         )}
       >
         {copied ? (
@@ -7469,7 +7564,7 @@ function CopyButton({ text, labeled = false }: { text: string; labeled?: boolean
         ) : (
           <IconCopy size={isElectron ? 13.5 : 14} />
         )}
-        <span>{copied ? t("common.copied") : t("common.copy")}</span>
+        {isElectron && <span>{copied ? t("common.copied") : t("common.copy")}</span>}
       </button>
     );
   }

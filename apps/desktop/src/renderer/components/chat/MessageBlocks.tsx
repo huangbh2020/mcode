@@ -21,6 +21,7 @@ import {
   IconRobot,
   IconClipboard,
   IconFile,
+  IconDatabase,
   IconMessages,
   IconPhoto,
   IconVideo,
@@ -2525,7 +2526,7 @@ function AttachmentCard({
   /** "quote" = a side-chat's reference to its parent session's latest output
    *  — rendered like a paste (inline content block, popover to expand).
    *  "session" = an explicit reference to a historical session. */
-  attachmentKind?: "paste" | "file" | "quote" | "session";
+  attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention";
   filePath?: string;
   referencedSessionId?: string;
   referencedProviderId?: string;
@@ -2537,6 +2538,7 @@ function AttachmentCard({
   const { t } = useI18n();
   const isFile = attachmentKind === "file";
   const isSession = attachmentKind === "session";
+  const isPluginMention = attachmentKind === "pluginMention";
   const isImage = isFile && !!filePath && isImageFilePath(filePath);
   const isVideo = isFile && !!filePath && isVideoFilePath(filePath);
   const sessionProviderIcon =
@@ -2649,6 +2651,8 @@ function AttachmentCard({
           ) : (
             <IconMessages size={12} className="shrink-0 text-accent opacity-90" />
           )
+        ) : isPluginMention ? (
+          <IconDatabase size={12} className="shrink-0 text-accent opacity-90" />
         ) : isFile ? (
           isImage ? (
             <IconPhoto size={12} className="shrink-0 text-violet-500 opacity-90" />
@@ -2694,6 +2698,7 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
   const { t } = useI18n();
   const isFile = block.attachmentKind === "file";
   const isSession = block.attachmentKind === "session";
+  const isPluginMention = block.attachmentKind === "pluginMention";
   const isImage = isFile && !!block.filePath && isImageFilePath(block.filePath);
   const isVideo = isFile && !!block.filePath && isVideoFilePath(block.filePath);
   const sessionProviderIcon =
@@ -2814,6 +2819,8 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
               ) : (
                 <IconMessages size={12} />
               )
+            ) : isPluginMention ? (
+              <IconDatabase size={12} className="text-accent" />
             ) : isFile ? (
               isImage ? (
                 <IconPhoto size={12} />

@@ -4,8 +4,9 @@
  *  - Source files render via Shiki token lines (`highlightCodeLines`) with
  *    sticky line numbers, word-wrap toggle, copy button, and zero markdown
  *    code-fence corruption even when the file itself contains triple backticks.
- *  - Markdown files default to rendered preview with a floating pill to flip
- *    to the line-numbered source view.
+ *  - Markdown and HTML files default to rendered preview with a floating pill
+ *    to flip to the line-numbered source view (HTML renders inside a sandboxed
+ *    iframe without `allow-same-origin` so scripts stay isolated from Mcode).
  *  - Images render inline with double-tap zoom + horizontal swipe gallery.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -53,6 +54,7 @@ const UNPREVIEWABLE_BINARY_EXT = new Set([
   "mp3", "m4a", "wav", "ogg", "flac", "pdf",
 ]);
 const MARKDOWN_EXT = new Set(["md", "markdown"]);
+const HTML_EXT = new Set(["html", "htm"]);
 
 /** Cap Shiki token highlighting at large files so mobile browsers stay responsive;
  *  files above the threshold render crisp plain monospace with line numbers. */
@@ -128,6 +130,7 @@ export function FileViewerContent({
   const [copied, setCopied] = useState(false);
   const ext = extOf(name);
   const isMd = MARKDOWN_EXT.has(ext);
+  const isHtml = HTML_EXT.has(ext);
   const isVideo = VIDEO_EXT.has(ext);
   const isUnpreviewable = UNPREVIEWABLE_BINARY_EXT.has(ext);
   const videoUrl = isVideo ? authenticatedMediaUrl(path) : null;
@@ -178,7 +181,7 @@ export function FileViewerContent({
   }, [path, ext, isVideo, isUnpreviewable, videoUrl]);
 
   const lang = LANG_BY_EXT[ext] ?? "text";
-  const showSource = !isMd || sourceView;
+  const showSource = (!isMd && !isHtml) || sourceView;
 
   useEffect(() => {
     if (!showSource || content === null || content.length > HIGHLIGHT_CHAR_LIMIT) {
@@ -460,7 +463,17 @@ export function FileViewerContent({
       )}
 
       <div className="relative min-h-0 flex-1">
-        {isMd && !sourceView ? (
+        {isHtml && !sourceView ? (
+          <div className="pb-safe absolute inset-0 overflow-hidden bg-white">
+            <iframe
+              key={path}
+              title={name}
+              srcDoc={content}
+              sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
+              className="block h-full w-full border-0 bg-white"
+            />
+          </div>
+        ) : isMd && !sourceView ? (
           <div ref={scrollRef} className="pb-safe-6 absolute inset-0 overflow-auto px-3 py-2.5">
             <Markdown baseDir={dirname(path)}>{content}</Markdown>
           </div>
@@ -503,7 +516,7 @@ export function FileViewerContent({
           </div>
         )}
 
-        {isMd && (
+        {(isMd || isHtml) && (
           <button
             type="button"
             onClick={() => setSourceView((v) => !v)}

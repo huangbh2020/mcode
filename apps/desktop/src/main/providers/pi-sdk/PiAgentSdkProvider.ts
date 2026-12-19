@@ -55,6 +55,10 @@ import {
   buildOrchPlanNudge,
 } from "@main/orchestrator/planTool.js";
 import { BROWSER_MCP_SERVER, buildBrowserMcpTools } from "@main/providers/browserMcpTools.js";
+import {
+  PLUGIN_TOOLS_MCP_SERVER,
+  preparePluginToolsMcpForSession,
+} from "@main/pluginApp/aiBridge.js";
 import { DESKTOP_MCP_SERVER } from "@main/desktop/desktopMcpNames.js";
 import { prepareDesktopMcpForSession } from "@main/desktop/desktopService.js";
 import { startHostMcpServer, type HostMcpServer } from "@main/providers/claude-sdk/hostMcpHttp.js";
@@ -453,6 +457,21 @@ export class PiAgentSdkProvider implements AgentProvider {
       });
       if (desktopMcp) {
         extraHttpServers.push({ name: DESKTOP_MCP_SERVER, url: desktopMcp.url });
+      }
+
+      const pluginToolsMcp = await preparePluginToolsMcpForSession(
+        {
+          sessionId: req.sessionId,
+          providerId: this.id,
+          getActivePluginToolKeys: () => req.activePluginToolKeys ?? [],
+          getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+          isToolAlwaysAllowed: ctx.isToolAlwaysAllowed,
+          requestApproval: ctx.requestApproval,
+        },
+        { signal: ac.signal },
+      );
+      if (pluginToolsMcp) {
+        extraHttpServers.push({ name: PLUGIN_TOOLS_MCP_SERVER, url: pluginToolsMcp.url });
       }
 
       const piMcpConfig = await collectPiMcpConfig(req.cwd, extraHttpServers);

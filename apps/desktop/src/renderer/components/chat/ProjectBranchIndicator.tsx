@@ -230,17 +230,23 @@ export function ProjectBranchIndicator({
             <IconChevronDown size={11} className="shrink-0 opacity-60" />
           </Menu.Trigger>
           <Menu.Portal>
-            <Menu.Positioner side={compact ? "bottom" : "top"} align="start" sideOffset={6}>
+            <Menu.Positioner
+              side={compact ? "bottom" : "top"}
+              align="start"
+              sideOffset={6}
+              collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}
+              className="z-[70]"
+            >
               <Menu.Popup
                 className={cn(
-                  "z-[70] flex max-h-[380px] w-[320px] max-w-[340px] min-w-[260px] flex-col rounded-xl border border-edge/80 bg-surface/95 backdrop-blur-md p-1.5 shadow-2xl ring-1 ring-black/5 dark:ring-white/10",
+                  "z-[70] flex max-h-[min(380px,var(--available-height,calc(100dvh-24px)),calc(100dvh-env(safe-area-inset-top,0px)-24px))] w-[320px] max-w-[min(340px,calc(100vw-16px))] min-w-[min(260px,calc(100vw-16px))] flex-col overflow-hidden rounded-xl border border-edge/80 bg-surface/95 backdrop-blur-md p-1.5 shadow-2xl ring-1 ring-black/5 dark:ring-white/10",
                   "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
                   "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
                   "transition-[transform,opacity] duration-100",
                 )}
               >
                 {/* Search filter with icon & clear button */}
-                <div className="relative flex items-center px-1 pb-1 pt-0.5">
+                <div className="relative flex shrink-0 items-center px-1 pb-1 pt-0.5">
                   <IconSearch
                     size={12}
                     className="pointer-events-none absolute left-3 text-content-subtle"
@@ -269,7 +275,7 @@ export function ProjectBranchIndicator({
                   )}
                 </div>
 
-                <div className="min-h-0 flex-1 overflow-y-auto px-0.5">
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-0.5">
                   {branchesLoading ? (
                     <div className="flex items-center justify-center gap-1.5 px-3 py-6 text-[11px] text-content-subtle">
                       <IconLoader2 size={13} className="animate-spin text-accent" />

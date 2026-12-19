@@ -40,6 +40,7 @@ import { guardReadPath } from "@main/lib/readGuard.js";
 import { getFileSnapshot } from "@main/lib/fileSnapshotRegistry.js";
 import { log } from "@main/lib/logger.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
+import { isPluginToolsMcpTool } from "@main/pluginApp/pluginToolsMcpNames.js";
 import {
   isBrowserNavigateTool,
   isReadOnlyBrowserTool,
@@ -140,6 +141,10 @@ export function decideOpenCodePermission(input: {
     action.startsWith(`${DESKTOP_MCP_SERVER}_`) ||
     action.startsWith(`${DESKTOP_MCP_SERVER}:`)
   ) {
+    return { choice: { kind: "approve" }, toolName, approvalInput: toolInput ?? {} };
+  }
+  /* ⓪b2 mcode-plugins handles activation, `readonly` auto-allow, and `write` approval inside PluginToolsMcpHost */
+  if (isPluginToolsMcpTool(action)) {
     return { choice: { kind: "approve" }, toolName, approvalInput: toolInput ?? {} };
   }
 

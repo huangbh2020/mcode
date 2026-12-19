@@ -529,11 +529,13 @@ export function composeTurnPromptWithContext(
   sections: {
     carryover?: string | null;
     referencedSessions?: string | null;
+    pluginContexts?: string | null;
   },
 ): string {
   const prefixes: string[] = [];
   if (sections.carryover) prefixes.push(sections.carryover);
   if (sections.referencedSessions) prefixes.push(sections.referencedSessions);
+  if (sections.pluginContexts) prefixes.push(sections.pluginContexts);
   if (prefixes.length === 0) return currentPrompt;
 
   const header = prefixes.join("\n\n");

@@ -985,6 +985,12 @@ const api = {
       ipcRenderer.invoke(IPC.PLUGIN_APPS_EDITOR_RELOAD, input)) as RpcMap["pluginApps.editorReload"],
     workerAction: ((input) =>
       ipcRenderer.invoke(IPC.PLUGIN_APPS_WORKER_ACTION, input)) as RpcMap["pluginApps.workerAction"],
+    listMentions: (() =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_LIST_MENTIONS)) as RpcMap["pluginApps.listMentions"],
+    searchMention: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_SEARCH_MENTION, input)) as RpcMap["pluginApps.searchMention"],
+    resolveMention: ((input) =>
+      ipcRenderer.invoke(IPC.PLUGIN_APPS_RESOLVE_MENTION, input)) as RpcMap["pluginApps.resolveMention"],
   },
 
   // ── Push events (main → renderer) ──

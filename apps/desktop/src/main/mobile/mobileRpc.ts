@@ -56,6 +56,7 @@ import {
   FileReadSchema,
   FileReadBinarySchema,
   FileIsViewableSchema,
+  FileResolveExternalSchema,
   FileSearchSchema,
   GetSettingSchema,
   SetSettingSchema,
@@ -122,7 +123,7 @@ import { getPiCliStatus } from "@main/lib/piExecutable.js";
 import { getCodexCliStatus } from "@main/lib/codexExecutable.js";
 import { listSkillsForProject, readSkillForProject } from "@main/ipc/skills.js";
 import { readFileGuarded, readBinaryGuarded, listDirGuarded, searchFilesGuarded } from "@main/ipc/files.js";
-import { isViewablePath } from "@main/lib/externalArtifacts.js";
+import { isViewablePath, resolveExternalArtifact } from "@main/lib/externalArtifacts.js";
 
 const SelectAntigravityAccountSchema = z.object({
   accountId: z.string().min(1),
@@ -394,6 +395,11 @@ const HANDLERS: Record<string, RpcHandler> = {
   "file:isViewable": (raw) => {
     const input = FileIsViewableSchema.parse(raw);
     return { viewable: isViewablePath(input.filePath) };
+  },
+
+  "file:resolveExternal": (raw) => {
+    const input = FileResolveExternalSchema.parse(raw);
+    return resolveExternalArtifact(input.token, input.sessionId);
   },
 
   "file:search": (raw) => {

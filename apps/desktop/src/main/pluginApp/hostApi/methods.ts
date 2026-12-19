@@ -13,6 +13,7 @@
 import { z } from "zod";
 import {
   PLUGIN_APP_API_VERSION,
+  PLUGIN_APP_LIMITS,
   type PluginAppCapability,
   type PluginAppPanelPlacement,
   type PluginAppSurface,
@@ -60,6 +61,16 @@ export interface HostApiDeps {
   }>;
   sendTerminalText: (terminalId: string, text: string) => boolean;
   openExternalUrl: (url: string, pluginKey: string) => Promise<{ ok: boolean; error?: string }>;
+  aiComplete?: (input: {
+    pluginKey: string;
+    system?: string;
+    prompt: string;
+    maxTokens: number;
+    purpose?: string;
+  }) => Promise<
+    | { ok: true; text: string; model: string; usage?: { inputTokens?: number; outputTokens?: number } }
+    | { ok: false; error: string }
+  >;
   callWorker?: (pluginKey: string, method: string, params: unknown) => Promise<PluginHostCallResult>;
   postWorker?: (pluginKey: string, event: string, payload: unknown) => Promise<PluginHostCallResult>;
 }
@@ -168,6 +179,31 @@ const PluginWorkerPostParamsSchema = z
     payload: z.unknown().optional(),
   })
   .strict();
+
+const AiCompleteParamsSchema = z
+  .object({
+    system: z.string().optional(),
+    prompt: z.string().min(1),
+    maxTokens: z.number().int().min(1).max(PLUGIN_APP_LIMITS.maxAiCompleteTokens).optional(),
+    purpose: z.string().min(1).max(64).optional(),
+  })
+  .strict();
+
+const AI_RATE_WINDOW_MS = 60_000;
+const aiCallTimestamps = new Map<string, number[]>();
+
+function checkAiRateLimit(pluginKey: string): { allowed: true } | { allowed: false; retryAfterMs: number } {
+  const now = Date.now();
+  const list = (aiCallTimestamps.get(pluginKey) ?? []).filter((ts) => now - ts < AI_RATE_WINDOW_MS);
+  if (list.length >= PLUGIN_APP_LIMITS.aiCompleteRateLimitPerMin) {
+    aiCallTimestamps.set(pluginKey, list);
+    const oldest = list[0] ?? now;
+    return { allowed: false, retryAfterMs: Math.max(1000, AI_RATE_WINDOW_MS - (now - oldest)) };
+  }
+  list.push(now);
+  aiCallTimestamps.set(pluginKey, list);
+  return { allowed: true };
+}
 
 /* ── Method table (pluginApi 1) ── */
 
@@ -372,6 +408,51 @@ const METHOD_TABLE: Record<string, MethodDef> = {
       }
       const fn = deps.postWorker ?? postPluginWorker;
       return await fn(ctx.pluginKey, p.event, p.payload);
+    },
+  },
+
+  "ai.complete": {
+    surfaces: ["panel", "editor", "worker"],
+    capability: "ai:complete",
+    paramsSchema: AiCompleteParamsSchema,
+    run: async (ctx, raw, deps) => {
+      // Explicit user-gesture requirement applies to interactive UI frames (HOST_SPEC §5.2).
+      if ((ctx.surface === "panel" || ctx.surface === "editor") && !ctx.userGesture) {
+        return fail("not_permitted", "ai.complete requires an active user gesture");
+      }
+      const p = raw as z.infer<typeof AiCompleteParamsSchema>;
+      const totalBytes =
+        Buffer.byteLength(p.prompt, "utf8") + Buffer.byteLength(p.system ?? "", "utf8");
+      if (totalBytes > PLUGIN_APP_LIMITS.maxAiCompletePromptBytes) {
+        return fail(
+          "too_large",
+          `ai.complete prompt exceeds ${PLUGIN_APP_LIMITS.maxAiCompletePromptBytes} bytes`,
+        );
+      }
+      const limit = checkAiRateLimit(ctx.pluginKey);
+      if (!limit.allowed) {
+        return fail("rate_limited", "Too many ai.complete requests (max 20/min)", {
+          retryAfterMs: limit.retryAfterMs,
+        });
+      }
+      if (!deps.aiComplete) {
+        return fail("action_failed", "ai.complete is not available on this host");
+      }
+      const res = await deps.aiComplete({
+        pluginKey: ctx.pluginKey,
+        system: p.system,
+        prompt: p.prompt,
+        maxTokens: Math.min(p.maxTokens ?? 1024, PLUGIN_APP_LIMITS.maxAiCompleteTokens),
+        purpose: p.purpose,
+      });
+      if (!res.ok) {
+        return fail("action_failed", res.error);
+      }
+      return ok({
+        text: res.text,
+        model: res.model,
+        ...(res.usage ? { usage: res.usage } : {}),
+      });
     },
   },
 };

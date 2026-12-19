@@ -28,7 +28,17 @@ export const PLUGIN_APPS_STORAGE_KEY_PREFIX = "pluginApps.storage.";
 export const PLUGIN_APPS_SETTINGS_KEY_PREFIX = "pluginApps.settings.";
 export const UI_TERMINAL_THEME_SETTING_KEY = "ui.terminalTheme";
 
-export const PLUGIN_APP_API_VERSION = { major: 1, minor: 0 } as const;
+export const PLUGIN_APP_API_VERSION = { major: 1, minor: 1 } as const;
+
+export const PLUGIN_APP_MENTION_PREFIX_RE = /^[a-z][a-z0-9_-]{0,23}$/;
+export const PLUGIN_TOOL_NAME_RE = /^[a-z][a-z0-9_]{1,47}$/;
+export const RESERVED_MENTION_PREFIXES = [
+  "file",
+  "folder",
+  "code",
+  "web",
+  "session",
+] as const;
 
 export const PLUGIN_APP_LIMITS = {
   maxFiles: 2000,
@@ -38,6 +48,12 @@ export const PLUGIN_APP_LIMITS = {
   maxStorageValueBytes: 64 * 1024,
   maxStorageTotalBytes: 4 * 1024 * 1024,
   maxDocumentBytes: 64 * 1024 * 1024,
+  maxMentionItemBytes: 32 * 1024,
+  maxMentionTotalBytes: 96 * 1024,
+  maxToolResultBytes: 64 * 1024,
+  maxAiCompletePromptBytes: 32 * 1024,
+  maxAiCompleteTokens: 2048,
+  aiCompleteRateLimitPerMin: 20,
 } as const;
 
 export const RESERVED_PLUGIN_PUBLISHERS = ["official", "mcode"] as const;
@@ -65,6 +81,9 @@ export const PluginAppCapabilitySchema = z.enum([
   "storage:own",
   "settings:own",
   "shell:openExternal",
+  "chat:mention",
+  "chat:tools",
+  "ai:complete",
 ]);
 export type PluginAppCapability = z.infer<typeof PluginAppCapabilitySchema>;
 
@@ -133,6 +152,22 @@ export const PluginAppSyntaxContribSchema = z
   .strict();
 export type PluginAppSyntaxContrib = z.infer<typeof PluginAppSyntaxContribSchema>;
 
+export const PluginAppMentionContribSchema = z
+  .object({
+    id: z.string().regex(PLUGIN_NAME_RE),
+    prefix: z
+      .string()
+      .regex(
+        PLUGIN_APP_MENTION_PREFIX_RE,
+        "Mention prefix must match ^[a-z][a-z0-9_-]{0,23}$",
+      ),
+    title: LocalizedTextSchema,
+    description: LocalizedTextSchema.optional(),
+    icon: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+export type PluginAppMentionContrib = z.infer<typeof PluginAppMentionContribSchema>;
+
 export const PluginAppContributesSchema = z
   .object({
     themes: z
@@ -143,6 +178,7 @@ export const PluginAppContributesSchema = z
       .strict()
       .optional(),
     syntaxes: z.array(PluginAppSyntaxContribSchema).optional(),
+    mentions: z.array(PluginAppMentionContribSchema).optional(),
   })
   .strict();
 export type PluginAppContributes = z.infer<typeof PluginAppContributesSchema>;
@@ -357,6 +393,37 @@ export const PluginAppManifestSchema = z
         message: 'Contributing syntaxes requires capability "syntaxes:apply"',
       });
     }
+    if (m.contributes?.mentions?.length && !capSet.has("chat:mention")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["capabilities"],
+        message: 'Contributing mentions requires capability "chat:mention"',
+      });
+    }
+    if ((capSet.has("chat:mention") || capSet.has("chat:tools")) && m.execution !== "trusted-worker") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["capabilities"],
+        message: 'Capabilities "chat:mention" and "chat:tools" require execution "trusted-worker"',
+      });
+    }
+    if (capSet.has("ai:complete") && m.execution !== "sandboxed-ui" && m.execution !== "trusted-worker") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["capabilities"],
+        message: 'Capability "ai:complete" requires execution "sandboxed-ui" or "trusted-worker"',
+      });
+    }
+    const reservedMentions = new Set<string>(RESERVED_MENTION_PREFIXES);
+    for (const mention of m.contributes?.mentions ?? []) {
+      if (reservedMentions.has(mention.prefix)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["contributes", "mentions"],
+          message: `Mention prefix "${mention.prefix}" is reserved by the host`,
+        });
+      }
+    }
 
     // Duplicate ID checks within the same manifest
     const checkUnique = (ids: string[] | undefined, pathKey: string) => {
@@ -379,6 +446,8 @@ export const PluginAppManifestSchema = z
     checkUnique(m.contributes?.themes?.editor?.map((t) => t.id), "contributes");
     checkUnique(m.contributes?.themes?.terminal?.map((t) => t.id), "contributes");
     checkUnique(m.contributes?.syntaxes?.map((s) => s.id), "contributes");
+    checkUnique(m.contributes?.mentions?.map((mt) => mt.id), "contributes");
+    checkUnique(m.contributes?.mentions?.map((mt) => mt.prefix), "contributes");
   });
 export type PluginAppManifest = z.infer<typeof PluginAppManifestSchema>;
 
@@ -390,6 +459,7 @@ export interface PluginAppContributesSummary {
   syntaxes: string[];
   panels: string[];
   customEditors: string[];
+  mentions: string[];
   hasMainWorker: boolean;
 }
 
@@ -408,6 +478,7 @@ export interface PluginAppApprovalDiff {
   addedCapabilities: PluginAppCapability[];
   addedPanels: string[];
   addedCustomEditors: string[];
+  addedMentions: string[];
   addedMainEntry: boolean;
   sourceChanged: boolean;
 }
@@ -453,6 +524,7 @@ export interface PluginAppInfo {
   installedAt: number;
   panels: PluginAppPanel[];
   customEditors: PluginAppCustomEditor[];
+  mentions: PluginAppMentionContrib[];
   settingsSchema: PluginAppSettingField[];
   contributesSummary: PluginAppContributesSummary;
   workerStatus?: PluginAppWorkerStatus;
@@ -540,7 +612,88 @@ export type PluginAppPushEvent =
   | { kind: "changed" }
   | { kind: "reloadFrame"; pluginKey: string }
   | { kind: "log"; entry: PluginAppLogEntry }
-  | { kind: "workerStatus"; pluginKey: string; status: PluginAppWorkerStatus; error?: string };
+  | { kind: "workerStatus"; pluginKey: string; status: PluginAppWorkerStatus; error?: string }
+  | { kind: "revealPanel"; pluginKey: string; panelId: string; placement?: PluginAppPanelPlacement };
+
+/* ── Chat mentions & tools (pluginApi 1.1: chat:mention / chat:tools / ai:complete) ── */
+
+export interface PluginMentionDescriptor {
+  pluginKey: string;
+  pluginId: string;
+  displayName: LocalizedText;
+  mentionId: string;
+  /** Raw manifest prefix (e.g. "db"). */
+  prefix: string;
+  /** Disambiguated prefix used in UI (`<prefix>` or `<pluginId>.<prefix>` on collision). */
+  effectivePrefix: string;
+  needsDisambiguation: boolean;
+  title: LocalizedText;
+  description?: LocalizedText;
+  icon?: string;
+  resolvedIcon?: ResolvedPluginIcon;
+}
+
+export interface PluginMentionBadge {
+  text: string;
+  tone?: "neutral" | "info" | "success" | "warning" | "danger";
+}
+
+export interface PluginMentionCandidate {
+  id: string;
+  label: string;
+  detail?: string;
+  group?: string;
+  icon?: string;
+  badge?: PluginMentionBadge;
+}
+
+export interface PluginMentionResolveResult {
+  contextText: string;
+  summary?: string;
+  suggestedTools?: string[];
+  truncated?: boolean;
+}
+
+export const PluginMentionRefSchema = z.object({
+  pluginKey: z.string().min(1),
+  mentionId: z.string().min(1),
+  itemId: z.string().min(1),
+  label: z.string().min(1),
+  prefix: z.string().min(1),
+  /** Optional pre-resolved context text (validated & capped in main). */
+  contextText: z.string().optional(),
+  summary: z.string().optional(),
+  suggestedTools: z.array(z.string()).optional(),
+});
+export type PluginMentionRef = z.infer<typeof PluginMentionRefSchema>;
+
+export const PluginAppsSearchMentionSchema = z.object({
+  pluginKey: z.string().min(1),
+  mentionId: z.string().min(1),
+  query: z.string(),
+  limit: z.number().int().min(1).max(50).optional(),
+});
+export type PluginAppsSearchMentionInput = z.infer<typeof PluginAppsSearchMentionSchema>;
+
+export const PluginAppsResolveMentionSchema = z.object({
+  pluginKey: z.string().min(1),
+  mentionId: z.string().min(1),
+  itemId: z.string().min(1),
+});
+export type PluginAppsResolveMentionInput = z.infer<typeof PluginAppsResolveMentionSchema>;
+
+export interface PluginToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  riskLevel: "readonly" | "write";
+  activation?: "always" | "on-mention";
+}
+
+export interface PluginToolResult {
+  content: string;
+  isError?: boolean;
+}
 
 /* ── Custom editor session types (Phase 2.5) ── */
 

@@ -28,6 +28,7 @@ import {
   IconPalette,
   IconSettings,
   IconShieldCheck,
+  IconSparkles,
   IconTerminal2,
   IconX,
   type TablerIconProps,
@@ -146,6 +147,24 @@ const CAPABILITY_META: Record<PluginAppCapability, CapabilityMeta> = {
     descKey: "settings.pluginApps.cap.shellOpenExternal.desc",
     icon: IconExternalLink,
     risk: "high",
+  },
+  "chat:mention": {
+    titleKey: "settings.pluginApps.cap.chatMention.title",
+    descKey: "settings.pluginApps.cap.chatMention.desc",
+    icon: IconMessage,
+    risk: "medium",
+  },
+  "chat:tools": {
+    titleKey: "settings.pluginApps.cap.chatTools.title",
+    descKey: "settings.pluginApps.cap.chatTools.desc",
+    icon: IconTerminal2,
+    risk: "high",
+  },
+  "ai:complete": {
+    titleKey: "settings.pluginApps.cap.aiComplete.title",
+    descKey: "settings.pluginApps.cap.aiComplete.desc",
+    icon: IconSparkles,
+    risk: "medium",
   },
 };
 
@@ -383,6 +402,13 @@ export function PluginAppApprovalDialog({
                         <li>
                           {t("settings.pluginApps.approvalDiffEditors", {
                             items: plugin.approvalDiff.addedCustomEditors.join(", "),
+                          })}
+                        </li>
+                      )}
+                      {plugin.approvalDiff.addedMentions.length > 0 && (
+                        <li>
+                          {t("settings.pluginApps.approvalDiffMentions", {
+                            items: plugin.approvalDiff.addedMentions.join(", "),
                           })}
                         </li>
                       )}

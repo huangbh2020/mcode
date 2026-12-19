@@ -296,8 +296,8 @@ export function PlanApprovalPrompt({
         </Select.Value>
       </Select.Trigger>
       <Select.Portal>
-        <Select.Positioner align="start">
-          <Select.Popup ref={modelPopupRef} className="max-h-60 overflow-y-auto">
+        <Select.Positioner align="start" collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}>
+          <Select.Popup ref={modelPopupRef} className="max-h-[min(15rem,var(--available-height,calc(100dvh-24px)))] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain">
             <Select.List>
               {options.map((o) => (
                 <Select.Item key={o.key} value={o.key}>
@@ -370,8 +370,8 @@ export function PlanApprovalPrompt({
                     </Select.Value>
                   </Select.Trigger>
                   <Select.Portal>
-                    <Select.Positioner align="start">
-                      <Select.Popup ref={providerPopupRef}>
+                    <Select.Positioner align="start" collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}>
+                      <Select.Popup ref={providerPopupRef} className="max-h-[min(15rem,var(--available-height,calc(100dvh-24px)))] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain">
                         <Select.List>
                           {providers.map((p) => (
                             <Select.Item key={p.id} value={p.id}>

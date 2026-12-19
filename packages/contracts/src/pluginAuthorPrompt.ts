@@ -27,12 +27,13 @@ export const MCODE_PLUGIN_AUTHOR_SPEC = `你正在为 **Mcode 插件平台 v2（
   - \`"sandboxed-ui"\`：隔离沙箱面板或自定义编辑器（不能外连网络、无 Node/本地进程）。
   - \`"trusted-worker"\`：需要连接数据库（SQLite/MySQL/PostgreSQL/Redis）、发 HTTP/WebSocket 请求、访问本地文件系统或执行 CLI 时选用，**必须同时声明 \`"main": "worker.mjs"\`**。
 - \`capabilities\`（必填数组，只申请实际用到的最小集合）：
-  - \`"themes:apply"\` | \`"syntaxes:apply"\` | \`"ui:panel"\`（声明 \`panels\` 必带）| \`"ui:editor"\`（声明 \`customEditors\` 必带）| \`"workspace:read"\` | \`"session:read"\` | \`"terminal:send"\` | \`"storage:own"\` | \`"settings:own"\` | \`"shell:openExternal"\`。
+  - \`"themes:apply"\` | \`"syntaxes:apply"\` | \`"ui:panel"\`（声明 \`panels\` 必带）| \`"ui:editor"\`（声明 \`customEditors\` 必带）| \`"workspace:read"\` | \`"session:read"\` | \`"terminal:send"\` | \`"storage:own"\` | \`"settings:own"\` | \`"shell:openExternal"\` | \`"chat:mention"\`（仅 \`trusted-worker\`，声明 \`contributes.mentions\` 必带）| \`"chat:tools"\`（仅 \`trusted-worker\`，向主对话 AI 注册受控工具）| \`"ai:complete"\`（\`sandboxed-ui\` / \`trusted-worker\`，复用宿主模型轻量单轮生成）。
 - \`panels\`（可选数组）：每项 \`{ "id", "title", "entry": "panel.html", "icon"?: "icon.svg", "allowMainTab"?: true, "defaultPlacement"?: "sidebar" | "mainTab" }\`。
   - 注意：\`defaultPlacement: "mainTab"\` **必须**同时设 \`allowMainTab: true\`；宽屏工具（SQL 工作台、看板、API 调试、表格等）建议开启 \`allowMainTab: true\`。
 - \`customEditors\`（可选数组）：每项 \`{ "id", "title"?, "extensions": [".ext"], "entry": "editor.html", "contentKind": "text" | "bytes" }\`（优先级低于内建 \`.md\`/\`.pdf\`/图片/视频）。
 - \`settings\`（可选数组）：每项 \`{ "key", "title", "description"?, "type": "string" | "number" | "boolean" | "select", "default", "options"?: [{ "value", "label" }], "sensitive"?: boolean }\`。
-- \`contributes\`（可选）：\`{ "themes"?: { "editor"?: [{ "id", "name"?, "path", "dark" }], "terminal"?: [{ "id", "name"?, "path", "dark"? }] }, "syntaxes"?: [{ "id", "extensions", "path", "aliases"? }] }\`。
+- \`contributes\`（可选）：\`{ "themes"?: { "editor"?: [{ "id", "name"?, "path", "dark" }], "terminal"?: [{ "id", "name"?, "path", "dark"? }] }, "syntaxes"?: [{ "id", "extensions", "path", "aliases"? }], "mentions"?: [{ "id", "prefix", "title", "description"?, "icon"? }] }\`。
+  - \`mentions[].prefix\` 须匹配 \`^[a-z][a-z0-9_-]{0,23}$\`，禁用保留词 \`file\`/\`folder\`/\`code\`/\`web\`/\`session\`；多插件冲突时宿主自动消歧为 \`<pluginId>.<prefix>\`。
 - \`main\`（仅 \`trusted-worker\` 必填）：Node worker 入口相对路径，如 \`"worker.mjs"\`。
 
 ## 3. 前端沙箱与实时转译规则
@@ -41,7 +42,7 @@ export const MCODE_PLUGIN_AUTHOR_SPEC = `你正在为 **Mcode 插件平台 v2（
 - **网络封闭**：\`sandboxed-ui\` 强制 CSP \`connect-src 'none'\` 且拦截一切外连（含 \`localhost\`）；若需求涉及网络请求、数据库或本地命令，请改用 \`execution: "trusted-worker"\` 在 \`worker.mjs\` 中执行，前端通过 \`mcode.plugin.request\` 通信。
 - 样式请同时支持浅色与深色（读取 \`colorScheme\` 并监听 \`theme.changed\` 切换 \`html.dark\`），并在 \`allowMainTab: true\` 时根据 \`placement === "mainTab"\` vs \`"sidebar"\` 自适应宽/窄布局。
 
-## 4. \`window.mcode\` Host API（\`pluginApi: 1\`，预注入冻结对象）
+## 4. \`window.mcode\` Host API（\`pluginApi: 1.1\`，预注入冻结对象）
 - \`await mcode.host.call("app.readContext")\` → \`{ appVersion, pluginApi, locale: "zh"|"en", colorScheme: "light"|"dark", placement?: "sidebar"|"mainTab" }\`
 - \`await mcode.host.call("project.list")\`（需 \`workspace:read\`）→ \`{ projects: [{ id, name, path }] }\`
 - \`await mcode.host.call("session.list")\`（需 \`session:read\`）→ \`{ sessions: [{ id, projectId, title, providerId, status }] }\`
@@ -49,19 +50,35 @@ export const MCODE_PLUGIN_AUTHOR_SPEC = `你正在为 **Mcode 插件平台 v2（
 - \`await mcode.storage.get(key)\` / \`set(key, value)\` / \`delete(key)\` / \`watch(cb)\`（需 \`storage:own\`，单值 ≤64KiB，总计 ≤4MiB）
 - \`await mcode.settings.get(key?)\` / \`set(values)\`（需 \`settings:own\`）
 - \`await mcode.host.call("shell.openExternal", { url })\`（需 \`shell:openExternal\` + 点击手势）
+- \`await mcode.host.call("ai.complete", { system?, prompt, maxTokens?, purpose? })\`（需 \`ai:complete\`；UI 面板调用需点击手势，Prompt ≤32KiB，\`maxTokens\` ≤2048，单插件限流 20 次/分钟；不写入主会话列表）
 - 事件订阅：\`mcode.on("theme.changed", ({ colorScheme }) => ...)\`、\`mcode.on("project.changed", ({ projects }) => ...)\`、\`mcode.on("session.status.changed", ({ sessionId, status }) => ...)\`、\`mcode.on("worker.event", ({ event, payload }) => ...)\`
 - 自定义编辑器（P2.5）：\`const ses = mcode.editor.session({ decode?, encode?, merge?, debounceMs?, onExternalChange? }); await ses.open(); ses.edit(val);\`（插件永远拿不到文件路径，只处理内容）
-- 可信 Worker（P3 \`trusted-worker\`）：
+- 可信 Worker（P3 \`trusted-worker\`）与 AI 联动（\`pluginApi: 1.1\`）：
   - 前端调用：\`await mcode.plugin.request("methodName", params)\` / \`await mcode.plugin.post("eventName", payload)\`
   - \`worker.mjs\` 模板（运行在独立 Node \`utilityProcess\`）：
     \`\`\`js
     export function activate(bridge) {
-      bridge.panels.handle("methodName", async (params) => {
-        return { ok: true };
+      bridge.panels.handle("methodName", async (params) => ({ ok: true }));
+      // 需 chat:mention：主聊天框 @<prefix>: 搜索与上下文注入（无需改宿主代码；单条 ≤32KiB，合计 ≤96KiB，搜索超时 2s，解析超时 3s）
+      bridge.mentions.register("id", {
+        async search(query, { signal, limit }) { return []; },
+        async resolve(itemId, { signal }) { return { contextText: "...", suggestedTools: [] }; },
       });
+      // 需 chat:tools：向全部 5 个宿主 Provider（Claude / Pi / Antigravity / OpenCode / Codex）统一注册受控工具
+      // - 宿主通过单一 loopback HTTP MCP（mcode-plugins）暴露，命名空间 plugin_<pluginId>_<name>（^[a-z][a-z0-9_]{1,47}$），返回 ≤64KiB，超时 30s
+      // - activation: "on-mention"（推荐默认，仅本会话 @ 提及本插件后激活）| "always"（无需 @ 即可用，宿主每轮预启动 worker 发现）
+      // - riskLevel: "readonly"（全 Provider 全模式免审批放行）| "write"（统一经宿主审批卡，支持本会话始终允许；无审批桥时 fail-closed）
+      bridge.tools.register(
+        { name: "my_tool", description: "...", inputSchema: { type: "object", properties: {} }, riskLevel: "readonly", activation: "on-mention" },
+        async (args, { sessionId, signal }) => ({ content: "..." }),
+      );
+      // 唤起并聚焦本插件面板（如 AI 提议写操作时拉起确认弹窗，需 ui:panel）
+      // await bridge.panels.reveal("panelId", { placement: "mainTab" });
       bridge.onDispose(() => {});
     }
     \`\`\`
+  - **零改宿主代码原则**：严禁要求修改 Mcode 宿主源码来接入新插件；所有对外能力必须通过 \`mcode-plugin.json\`（\`contributes.mentions\` + \`capabilities\`）与 \`worker.mjs\`（\`bridge.mentions.register\` / \`bridge.tools.register\`）声明，建议在 \`resolve()\` 中返回 \`suggestedTools\`（填写完整 \`plugin_<pluginId>_<name>\`）引导模型优先调用对应工具。
+  - **工具设计规范**：① 工具名使用简短小写下划线（\`list_items\` / \`get_item\` / \`create_item\` / \`update_item\` / \`delete_item\`）；② 所有写操作必须标 \`riskLevel: "write"\` 并提供清晰的 \`description\`（会直接展示在审批卡中）；③ 返回精简纯文本（JSON 或 Markdown），避免倾倒大段无关数据。
 
 ## 5. 完成交付要求
 1. 写完所有文件后，逐项自查 \`mcode-plugin.json\` 是否存在未知键、\`capabilities\` 与功能是否匹配、所有引用文件（\`entry\` / \`icon\` / \`main\`）是否存在。

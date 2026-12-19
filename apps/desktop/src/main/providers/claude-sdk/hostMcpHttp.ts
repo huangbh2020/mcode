@@ -48,6 +48,9 @@ export interface HostMcpTool {
   /** zod raw shape (the object's properties) — the single source for both
    *  the advertised JSON Schema and the call-time validation. */
   inputSchema: z.ZodRawShape;
+  /** Optional raw JSON Schema override (used by plugin-registered tools whose
+   *  schema arrives as plain JSON Schema from an isolated worker). */
+  rawInputSchema?: Record<string, unknown>;
   handler: (args: Record<string, unknown>) => Promise<HostMcpToolResult> | HostMcpToolResult;
 }
 
@@ -224,7 +227,7 @@ export async function startHostMcpServer(opts: HostMcpServerOptions): Promise<Ho
     opts.tools.map((tool) => ({
       name: tool.name,
       description: tool.description,
-      inputSchema: zodToJsonSchema(toolArgValidator(tool)),
+      inputSchema: tool.rawInputSchema ?? zodToJsonSchema(toolArgValidator(tool)),
       ...(opts.alwaysLoad ? { _meta: { "anthropic/alwaysLoad": true } } : {}),
     }));
 
@@ -233,13 +236,19 @@ export async function startHostMcpServer(opts: HostMcpServerOptions): Promise<Ho
     const tool = typeof name === "string" ? opts.tools.find((t) => t.name === name) : undefined;
     if (!tool) throw new RpcFailure(-32602, `Unknown tool: ${String(name)}`);
     const args = (params["arguments"] ?? {}) as Record<string, unknown>;
-    const parsed = toolArgValidator(tool).safeParse(args);
-    if (!parsed.success) {
-      const detail = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
-      return { content: [{ type: "text", text: `Invalid arguments for ${tool.name}: ${detail}` }], isError: true };
+    let validatedArgs: Record<string, unknown>;
+    if (tool.rawInputSchema) {
+      validatedArgs = args && typeof args === "object" ? args : {};
+    } else {
+      const parsed = toolArgValidator(tool).safeParse(args);
+      if (!parsed.success) {
+        const detail = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
+        return { content: [{ type: "text", text: `Invalid arguments for ${tool.name}: ${detail}` }], isError: true };
+      }
+      validatedArgs = parsed.data as Record<string, unknown>;
     }
     try {
-      return (await tool.handler(parsed.data as Record<string, unknown>)) as unknown as Record<string, unknown>;
+      return (await tool.handler(validatedArgs)) as unknown as Record<string, unknown>;
     } catch (err) {
       // A tool that throws is a tool error, not a protocol error: the model
       // reads the message and can recover.

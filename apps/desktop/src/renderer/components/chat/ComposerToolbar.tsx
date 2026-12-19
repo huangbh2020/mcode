@@ -50,9 +50,12 @@ export function ComposerToolbar({
   sessionId,
   layout = "pill",
   compact = false,
+  keepModelLabel = false,
   attachDisabled = false,
   onPickFiles,
   onPickImages,
+  onPickVideos,
+  onPickLocalFiles,
   onPickSessions,
   onSlashCommand,
 }: {
@@ -62,6 +65,9 @@ export function ComposerToolbar({
   layout?: "pill" | "row";
   /** Pill only: collapse segment labels to icons (tier 1). */
   compact?: boolean;
+  /** Pill only: keep the model+effort label visible even when `compact`
+   *  collapses the other segments (used by the mobile composer). */
+  keepModelLabel?: boolean;
   /** Pill only: forwarded to the attach segment's disabled state (input is
    *  blocked while an approval / question prompt owns the composer). */
   attachDisabled?: boolean;
@@ -69,6 +75,8 @@ export function ComposerToolbar({
    *  AttachMenuButton took in ChatPane). */
   onPickFiles?: () => void;
   onPickImages?: () => void;
+  onPickVideos?: () => void;
+  onPickLocalFiles?: () => void;
   onPickSessions?: () => void;
   onSlashCommand?: () => void;
 }) {
@@ -140,7 +148,11 @@ export function ComposerToolbar({
   // The mini pill: attach → model(+effort) → permission → orch → ring
   const hasAttach = !!onPickFiles && !!onPickImages && !!onSlashCommand;
   return (
-    <div className="composer-minipill" data-compact={compact ? "1" : "0"}>
+    <div
+      className="composer-minipill"
+      data-compact={compact ? "1" : "0"}
+      data-keep-model-label={keepModelLabel ? "1" : undefined}
+    >
       {hasAttach && (
         <>
           <AttachMenuButton
@@ -148,13 +160,15 @@ export function ComposerToolbar({
             disabled={attachDisabled}
             onPickFiles={onPickFiles}
             onPickImages={onPickImages}
+            onPickVideos={onPickVideos}
+            onPickLocalFiles={onPickLocalFiles}
             onPickSessions={onPickSessions}
             onSlashCommand={onSlashCommand}
           />
           <span className="composer-minipill-mid" aria-hidden />
         </>
       )}
-      <ModelDropdown layout="pill" sessionId={sessionId} />
+      <ModelDropdown layout="pill" sessionId={sessionId} keepLabel={keepModelLabel} />
       {hasPerm && (
         <>
           <span className="composer-minipill-mid" aria-hidden />

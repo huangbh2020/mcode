@@ -85,18 +85,54 @@ function UsagePopover({
 }) {
   const { t, locale } = useI18n();
   const panelRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [pos, setPos] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+    maxHeight: number;
+  } | null>(null);
   useSuppressBrowserView(true);
 
   useLayoutEffect(() => {
-    const el = panelRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const margin = 8;
-    const left = Math.max(margin, Math.min(anchorRect.left, window.innerWidth - rect.width - margin));
-    const aboveTop = anchorRect.top - rect.height - 6;
-    const top = aboveTop >= margin ? aboveTop : Math.min(anchorRect.bottom + 6, window.innerHeight - rect.height - margin);
-    setPos({ left, top });
+    const recompute = () => {
+      const el = panelRef.current;
+      if (!el) return;
+      const vv = window.visualViewport;
+      const vvTop = vv?.offsetTop ?? 0;
+      const vvLeft = vv?.offsetLeft ?? 0;
+      const vvWidth = vv?.width ?? window.innerWidth;
+      const vvHeight = vv?.height ?? window.innerHeight;
+      const rect = el.getBoundingClientRect();
+      const margin = 8;
+      const left = Math.max(
+        vvLeft + margin,
+        Math.min(anchorRect.left, vvLeft + vvWidth - rect.width - margin),
+      );
+      const availAbove = Math.max(0, anchorRect.top - 6 - (vvTop + margin));
+      const availBelow = Math.max(0, vvTop + vvHeight - margin - (anchorRect.bottom + 6));
+      const placeAbove = rect.height <= availAbove || availAbove >= availBelow;
+      const maxHeight = Math.max(96, placeAbove ? availAbove : availBelow);
+      setPos(
+        placeAbove
+          ? {
+              left,
+              bottom: Math.max(margin, window.innerHeight - anchorRect.top + 6),
+              maxHeight,
+            }
+          : {
+              left,
+              top: Math.max(vvTop + margin, anchorRect.bottom + 6),
+              maxHeight,
+            },
+      );
+    };
+    recompute();
+    window.addEventListener("resize", recompute);
+    window.visualViewport?.addEventListener("resize", recompute);
+    return () => {
+      window.removeEventListener("resize", recompute);
+      window.visualViewport?.removeEventListener("resize", recompute);
+    };
   }, [anchorRect]);
 
   useEffect(() => {
@@ -114,12 +150,17 @@ function UsagePopover({
         ref={panelRef}
         style={
           pos
-            ? { left: `${pos.left}px`, top: `${pos.top}px` }
+            ? {
+                left: `${pos.left}px`,
+                ...(pos.top !== undefined ? { top: `${pos.top}px` } : {}),
+                ...(pos.bottom !== undefined ? { bottom: `${pos.bottom}px` } : {}),
+                maxHeight: `${pos.maxHeight}px`,
+              }
             : { left: `${anchorRect.left}px`, top: `${anchorRect.top}px`, visibility: "hidden" }
         }
-        className="fixed z-50 w-[320px] max-w-[calc(100vw-16px)] rounded-xl border border-edge bg-surface p-3 shadow-2xl"
+        className="fixed z-50 flex w-[320px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-xl border border-edge bg-surface p-3 shadow-2xl"
       >
-        <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
           <span className="truncate text-xs font-medium text-content">
             {t("chat.agyUsage.title")}
             {accountLabel ? (
@@ -131,7 +172,7 @@ function UsagePopover({
           </span>
         </div>
 
-        <div className="space-y-3">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain">
           {usage.groups.map((group) => (
             <div key={group.name} className="space-y-1.5">
               <div className="text-[11px] font-medium text-content-muted">{group.name}</div>

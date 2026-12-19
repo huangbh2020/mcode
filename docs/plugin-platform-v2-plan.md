@@ -397,6 +397,20 @@ document 同步协议（§7）+ `FileEditor` preview 槽接线 + bytes 形态。
 
 `utilityProcess` 承载 `main` 入口（`activate(bridge)` 默认导出契约）；env 过滤（扣 token/shell-rc/DISPLAY，保 PATH/HOME/USER/SSH_AUTH_SOCK，强制 `GIT_TERMINAL_PROMPT=0`）；panel↔worker RPC（`panels.handle`/`plugin.request`）；空闲停机 + 崩溃重启防循环 + 槽位池（简化版监督）。**不做**：跨插件通信、全量 Orca 监督框架。
 
+### Phase 3.5 — AI 联动扩展（`pluginApi 1.1`，已落地）
+
+- **新增能力（3 项）**：`"chat:mention"`（`trusted-worker`）、`"chat:tools"`（`trusted-worker`）、`"ai:complete"`（`sandboxed-ui` / `trusted-worker`），均纳入 FNV-1a 审批指纹与差异展示（含 `addedMentions`）。
+- **`contributes.mentions`**：`prefix` 匹配 `^[a-z][a-z0-9_-]{0,23}$`，禁用保留前缀（`file`/`folder`/`code`/`web`/`session`），多插件冲突自动消歧为 `<pluginId>.<prefix>`。
+- **Worker Bridge 扩展**：`bridge.mentions.register`、`bridge.tools.register`、`bridge.panels.reveal`，并支持 `abort` 帧透传 `AbortSignal`（搜索超时 `2s`、解析 `3s`、工具 `30s`）。
+- **主对话接入（2026-12-19 统一收口至全部 5 个 Provider）**：`FileMentionPicker` 支持 `@` 列出插件前缀及 `@<prefix>:` 防抖搜索；`handleSend` 预解析提及并处理失败确认；新增纯 Node `pluginToolsMcpNames.ts` + `pluginToolsMcpHost.ts`（镜像 `desktopMcpHost.ts`），作为全应用唯一 loopback Streamable-HTTP MCP 代理 `mcode-plugins`：
+  - 会话级路由 `POST /<token>/s/<sessionId>` 供 **Claude CLI / Pi / Antigravity ACP** 使用，按 `always` + 本会话已 `@` 提及插件返回 `tools/list`，并将工具名纳入会话传输指纹；
+  - 进程共享路由 `POST /<token>/p/<providerId>?v=<hash>` 供 **OpenCode / Codex** 使用，`tools/list` 暴露已注册工具全集、URL 携带工具哈希以触发指纹刷新，`tools/call` 仍严格按当前活跃会话执行激活与审批校验；
+  - `RuntimeManager.sendTurn` / `dispose` 集中维护会话绑定，全部 4 个原生权限桥（Claude / Pi / Antigravity / OpenCode）通过 `isPluginToolsMcpTool(...)` 直通交由 `PluginToolsMcpHost` 单点判定：消除 Claude `default` 模式下误拦 `readonly` 工具与 `write` 工具双重弹窗的问题；`write` 工具在无审批桥时 fail-closed；
+  - 插件创作规范已同步更新至 `packages/contracts/src/pluginAuthorPrompt.ts` 与插件仓库 `PLUGIN_SPEC.md` §4.6.1。
+- **`activation` 两种语义（2026-12-19 补齐）**：`on-mention` 工具只在插件被 `@` 提及的会话里注入（`activePluginToolKeys` 会话级粘性）；`always` 工具无需提及即可用——但工具定义是 worker 运行时注册的，worker 空闲停机（10 min）后定义会随之消失。因此 `prebootPluginToolWorkers` 在每轮开始前与 MCP `tools/list` / `tools/call` 时**预启动** worker：本轮提及的插件、已知含 `always` 工具的插件（`workerManager.pluginHasAlwaysTools`，进程内记忆）、以及每个 `chat:tools` 插件的首次探测（未知插件只探测一次）；预启动整体 4s 预算封顶，慢 worker 的工具留到下一轮出现。`isPluginToolsMcpTool` 与 `isReadOnlyPluginTool` 对各 provider 拼写都识别（Claude `mcp__mcode-plugins__plugin_…`、Pi 把 `-` 清洗成 `_` 的 `mcp__mcode_plugins__…`、agy `mcp_…_plugin_…`、OpenCode `mcode-plugins_…`、裸名）。首个消费方：`todos` 插件 v2.1（`task_lists/list/get/summary` 只读 + `task_create/update/delete` 写 + `@todos` 提及），worker 侧 KV 分桶任务存储让 AI 在面板关闭时也能读写任务。
+- **宿主 `ai.complete`**：校验 `ai:complete` 能力与 UI 点击手势，限制 Prompt `≤ 32 KiB`、`maxTokens ≤ 2048`、单插件 `20 次/分钟`；复用 `runClaudeOneShot`（`tools: []`，不写入主会话列表）。
+- **配套 Schema / 类型**：已同步至 `docs/schemas/mcode-plugin.v1.schema.json` 与 `docs/schemas/plugin-types.d.ts`；冒烟用例见 `scripts/plugin-apps-smoke/main.ts`（26/26 通过）。
+
 ---
 
 ## 10. 威胁模型与安全边界

@@ -15,6 +15,7 @@
  *    dismisses overlays cleanly instead of leaving the app.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type TouchEvent } from "react";
+import { Menu } from "@base-ui/react/menu";
 import { ChatPane } from "./components/chat/ChatPane.js";
 import { ModelConfigPrompt } from "./components/chat/ModelConfigPrompt.js";
 import { Toaster } from "./components/layout/Toaster.js";
@@ -55,6 +56,8 @@ import {
   IconMessage,
   IconGitBranch,
   IconPlus,
+  IconDots,
+  IconCheck,
   IconRefresh,
   IconAlertCircle,
   SpinnerIcon,
@@ -272,6 +275,20 @@ function MobileShell() {
   const showConnBanner =
     conn.state === "reconnecting" || conn.state === "offline" || conn.state === "connecting";
   const contextLabel = worktree ? worktree.name : activeProject?.name ?? null;
+  const connStatusLabel =
+    conn.state === "connected"
+      ? t("layout.mobile.connConnected")
+      : conn.state === "offline"
+        ? t("layout.mobile.connOffline")
+        : conn.state === "connecting"
+          ? t("layout.mobile.connConnecting")
+          : t("layout.mobile.connReconnecting");
+  const connDotClass =
+    conn.state === "connected"
+      ? "bg-success"
+      : conn.state === "offline"
+        ? "bg-danger"
+        : "bg-warning";
 
   return (
     <div
@@ -279,120 +296,155 @@ function MobileShell() {
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
     >
-      {/* Unified 40px top bar — hosts drawer trigger, single-line context pill,
-          segmented Chat/Files/Git pill (replacing the bottom tab bar), quick
-          new-session button, and settings/connection dot. */}
-      <header className="flex h-10 shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
+      {/* Clean 44px mobile header: drawer trigger, two-line title+context
+          stack, primary quick action (+ on chat, back-to-chat on Files/Git),
+          and a single ⋯ menu hosting Chat/Files/Git switching & Settings. */}
+      <header className="flex h-11 shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
         <button
           type="button"
           aria-label={t("layout.mobile.openDrawer")}
           onClick={() => setDrawerOpen(true)}
-          className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
+          className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
         >
           <IconMenu2 size={18} />
           {(totalPendingCount > 0 || otherRunningCount > 0) && (
             <span
               className={cn(
-                "absolute right-1 top-1 h-1.5 w-1.5 rounded-full ring-2 ring-surface-muted",
+                "absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full ring-2 ring-surface-muted",
                 totalPendingCount > 0 ? "bg-warning" : "bg-accent",
               )}
             />
           )}
         </button>
 
-        {/* Single-line compact context trigger (title + inline project/worktree badge). */}
+        {/* Clean title + subtle second-line context (no cramped inline pills). */}
         <button
           type="button"
           onClick={() => setDrawerOpen(true)}
-          className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1 text-left active:bg-surface-hover/60"
+          className="flex min-w-0 flex-1 flex-col justify-center rounded-lg px-1 py-0.5 text-left active:bg-surface-hover/60"
         >
-          {running && (
-            <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
-          )}
-          <span className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-none text-content">
-            {title}
+          <span className="flex min-w-0 items-center gap-1.5">
+            {running && (
+              <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
+            )}
+            <span className="min-w-0 truncate text-[13.5px] font-semibold leading-tight text-content">
+              {title}
+            </span>
           </span>
-          {contextLabel && (
+          {(view !== "chat" || contextLabel) && (
             <span
               title={worktree ? worktree.path : activeProject?.path}
-              className={cn(
-                "hidden max-w-[68px] shrink-0 items-center gap-0.5 truncate rounded px-1 py-0.5 text-[10px] font-medium leading-none min-[360px]:inline-flex",
-                worktree
-                  ? "bg-accent/12 text-accent"
-                  : "bg-surface-hover/80 text-content-subtle",
-              )}
+              className="flex min-w-0 items-center gap-1 text-[10.5px] leading-tight text-content-subtle"
             >
-              {worktree && <IconGitFork size={9} className="shrink-0" />}
-              <span className="truncate">{contextLabel}</span>
+              {view !== "chat" && (
+                <span className="shrink-0 font-medium text-accent">
+                  {t(view === "files" ? "layout.nav.files" : "layout.nav.git")}
+                </span>
+              )}
+              {view !== "chat" && contextLabel && <span aria-hidden>·</span>}
+              {worktree && <IconGitFork size={9} className="shrink-0 text-accent" />}
+              {contextLabel && <span className="min-w-0 truncate">{contextLabel}</span>}
             </span>
           )}
         </button>
 
-        {/* Segmented pill view switcher — active tab shows icon + short label;
-            inactive tabs collapse to icon-only to save horizontal space. */}
-        <nav
-          aria-label="Primary navigation"
-          className="flex shrink-0 items-center gap-0.5 rounded-lg border border-edge/80 bg-surface-card-well p-0.5"
-        >
-          {BOTTOM_TABS.map(({ id, labelKey, icon: NavIcon }) => {
-            const active = view === id;
-            return (
+        <div className="flex shrink-0 items-center gap-0.5">
+          {view === "chat" ? (
+            newSessionProjectId && (
               <button
-                key={id}
                 type="button"
-                aria-label={t(labelKey)}
-                aria-current={active ? "page" : undefined}
-                onClick={() => setView(id)}
-                className={cn(
-                  "relative flex h-6 items-center justify-center gap-1 rounded-md text-[11px] font-semibold transition-colors active:opacity-80",
-                  active
-                    ? "bg-surface px-2 text-accent-strong shadow-sm"
-                    : "px-1.5 text-content-subtle",
-                )}
+                aria-label={t("layout.newSession")}
+                onClick={handleQuickNewSession}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
               >
-                <NavIcon size={14} stroke={active ? 2.1 : 1.75} className="shrink-0" />
-                {active && <span className="leading-none">{t(labelKey)}</span>}
-                {id === "chat" && totalPendingCount > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-warning px-1 text-[9px] font-bold leading-none text-surface">
-                    {totalPendingCount}
-                  </span>
-                )}
+                <IconPlus size={18} />
               </button>
-            );
-          })}
-        </nav>
+            )
+          ) : (
+            <button
+              type="button"
+              aria-label={t("layout.nav.chat")}
+              onClick={() => setView("chat")}
+              className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-accent active:bg-surface-hover"
+            >
+              <IconMessage size={18} />
+              {totalPendingCount > 0 && (
+                <span className="absolute right-1 top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-warning px-1 text-[9px] font-bold leading-none text-surface">
+                  {totalPendingCount}
+                </span>
+              )}
+            </button>
+          )}
 
-        {/* Quick new-session action on the chat screen (one tap, no drawer detour). */}
-        {view === "chat" && newSessionProjectId && (
-          <button
-            type="button"
-            aria-label={t("layout.newSession")}
-            onClick={handleQuickNewSession}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
-          >
-            <IconPlus size={17} />
-          </button>
-        )}
-
-        <button
-          type="button"
-          aria-label={t("layout.settings")}
-          onClick={() => setSettingsOpen(true)}
-          className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
-        >
-          <IconSettings size={16} />
-          <span
-            aria-hidden
-            className={cn(
-              "absolute bottom-1.5 right-1.5 h-1.5 w-1.5 rounded-full",
-              conn.state === "connected"
-                ? "bg-success"
-                : conn.state === "offline"
-                  ? "bg-danger"
-                  : "bg-warning",
-            )}
-          />
-        </button>
+          <Menu.Root>
+            <Menu.Trigger
+              aria-label={t("layout.mobile.moreActions")}
+              className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-content-muted outline-none active:bg-surface-hover"
+            >
+              <IconDots size={18} />
+              {conn.state !== "connected" && (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "absolute bottom-1.5 right-1.5 h-1.5 w-1.5 rounded-full ring-2 ring-surface-muted",
+                    connDotClass,
+                  )}
+                />
+              )}
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Positioner
+                side="bottom"
+                align="end"
+                sideOffset={4}
+                collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}
+                className="z-50"
+              >
+                <Menu.Popup className="z-50 max-h-[min(var(--available-height,calc(100dvh-24px)),calc(100dvh-env(safe-area-inset-top,0px)-24px))] w-52 max-w-[calc(100vw-16px)] origin-top-right overflow-y-auto overscroll-contain rounded-2xl border border-edge bg-surface py-1.5 shadow-2xl transition-[transform,opacity] duration-100 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0">
+                  {BOTTOM_TABS.map(({ id, labelKey, icon: NavIcon }) => {
+                    const active = view === id;
+                    return (
+                      <Menu.Item
+                        key={id}
+                        onClick={() => setView(id)}
+                        className={cn(
+                          "flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[13.5px] outline-none select-none",
+                          "active:bg-surface-muted data-[highlighted]:bg-surface-muted",
+                          active ? "font-semibold text-accent-strong" : "text-content",
+                        )}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <NavIcon size={16} className="shrink-0 opacity-85" />
+                          <span>{t(labelKey)}</span>
+                          {id === "chat" && totalPendingCount > 0 && (
+                            <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning px-1 text-[10px] font-bold leading-none text-surface">
+                              {totalPendingCount}
+                            </span>
+                          )}
+                        </span>
+                        {active && <IconCheck size={15} className="shrink-0 text-accent" />}
+                      </Menu.Item>
+                    );
+                  })}
+                  <div className="my-1 border-t border-edge/70" />
+                  <Menu.Item
+                    onClick={() => setSettingsOpen(true)}
+                    className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[13.5px] text-content outline-none select-none active:bg-surface-muted data-[highlighted]:bg-surface-muted"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <IconSettings size={16} className="shrink-0 opacity-85" />
+                      <span>{t("layout.settings")}</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 text-[11px] text-content-subtle">
+                      <span className={cn("h-1.5 w-1.5 rounded-full", connDotClass)} />
+                      <span className="max-w-[72px] truncate">{connStatusLabel}</span>
+                    </span>
+                  </Menu.Item>
+                </Menu.Popup>
+              </Menu.Positioner>
+            </Menu.Portal>
+          </Menu.Root>
+        </div>
       </header>
 
       {/* Non-intrusive live connection banner — zero height while connected. */}
@@ -441,16 +493,21 @@ function MobileShell() {
             setView(v);
             setDrawerOpen(false);
           }}
+          connState={conn.state}
+          onOpenSettings={() => {
+            setDrawerOpen(false);
+            setSettingsOpen(true);
+          }}
         />
 
         {view === "chat" ? (
           <div className="min-h-0 flex-1">
-            {/* Explicitly pass chipsMode="collapsed" so mobile renders the compact
-                collapsible composer bar instead of desktop's cramped pill row. */}
+            {/* Explicitly pass chipsMode="mobile" so mobile keeps the model name
+                & effort visible inline without the cramped desktop pill labels. */}
             <ChatPane
               key={activeSessionId ?? "empty"}
               sessionId={activeSessionId}
-              chipsMode="collapsed"
+              chipsMode="mobile"
             />
           </div>
         ) : view === "files" ? (

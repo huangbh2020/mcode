@@ -63,12 +63,12 @@ export function ContextPanelContent({
   return (
     <div
       className={cn(
-        "max-w-[calc(100vw-16px)]",
+        "flex max-h-full min-h-0 flex-col max-w-[calc(100vw-16px)]",
         view === "history" ? "w-[380px]" : "w-[300px]",
       )}
     >
       {/* Top segmented tabs: freely switch between Overview and Turns */}
-      <div className="flex items-center gap-1 border-b border-edge/70 bg-surface-muted/40 px-2 py-1.5">
+      <div className="flex shrink-0 items-center gap-1 border-b border-edge/70 bg-surface-muted/40 px-2 py-1.5">
         <button
           type="button"
           onClick={() => onViewChange("current")}
@@ -99,7 +99,9 @@ export function ContextPanelContent({
         </button>
       </div>
       {view === "current" ? (
-        <ContextTooltipBody snapshot={snapshot} breakdown={breakdown} />
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <ContextTooltipBody snapshot={snapshot} breakdown={breakdown} />
+        </div>
       ) : (
         <HistoryView history={history} maxTokens={maxTokens} />
       )}
@@ -138,35 +140,60 @@ export function ContextStatsPopover({
   // Computed after first measure so we can read the panel's own height.
   const [placeAbove, setPlaceAbove] = useState(true);
 
-  // Measure once mounted and decide above/below. Also re-check on resize so
-  // a window shrink doesn't leave the panel overflowing the top edge.
+  // Measure once mounted and decide above/below + available maxHeight against
+  // visualViewport so mobile soft keyboard / short screens never clip the panel.
+  const [viewportBox, setViewportBox] = useState(() => {
+    const vv = window.visualViewport;
+    const vvTop = vv?.offsetTop ?? 0;
+    const vvLeft = vv?.offsetLeft ?? 0;
+    const vvWidth = vv?.width ?? window.innerWidth;
+    const vvHeight = vv?.height ?? window.innerHeight;
+    const margin = 8;
+    const availAbove = Math.max(0, anchorRect.top - 4 - (vvTop + margin));
+    const availBelow = Math.max(0, vvTop + vvHeight - margin - (anchorRect.bottom + 4));
+    return { vvTop, vvLeft, vvWidth, vvHeight, availAbove, availBelow };
+  });
   useLayoutEffect(() => {
     const recompute = () => {
+      const vv = window.visualViewport;
+      const vvTop = vv?.offsetTop ?? 0;
+      const vvLeft = vv?.offsetLeft ?? 0;
+      const vvWidth = vv?.width ?? window.innerWidth;
+      const vvHeight = vv?.height ?? window.innerHeight;
+      const margin = 8;
+      const availAbove = Math.max(0, anchorRect.top - 4 - (vvTop + margin));
+      const availBelow = Math.max(0, vvTop + vvHeight - margin - (anchorRect.bottom + 4));
       const el = panelRef.current;
-      if (!el) return;
-      // 4px gap between panel and ring (mirrors the old mb-1).
-      setPlaceAbove(anchorRect.top - 4 - el.offsetHeight >= 0);
+      const h = el ? el.offsetHeight : 0;
+      setPlaceAbove(h > 0 ? (availAbove >= h || availAbove >= availBelow) : availAbove >= availBelow);
+      setViewportBox({ vvTop, vvLeft, vvWidth, vvHeight, availAbove, availBelow });
     };
     recompute();
     window.addEventListener("resize", recompute);
-    return () => window.removeEventListener("resize", recompute);
-  }, [anchorRect.top, view]);
+    window.visualViewport?.addEventListener("resize", recompute);
+    return () => {
+      window.removeEventListener("resize", recompute);
+      window.visualViewport?.removeEventListener("resize", recompute);
+    };
+  }, [anchorRect.top, anchorRect.bottom, view]);
 
-  // Fixed positioning relative to the viewport (portaled to <body> so the
-  // composer card's overflow-hidden can't clip the panel — the same reason
-  // the thinking-level dropdown portals through Menu.Portal). Right-align to
-  // the ring's right edge; clamp the left so a wide panel never overflows
-  // the viewport. Vertically: sit just above (or below) the ring.
-  const right = window.innerWidth - anchorRect.right;
+  // Fixed positioning relative to the visual viewport (portaled to <body> so
+  // the composer card's overflow-hidden can't clip the panel). Right-align to
+  // the ring's right edge; clamp the left so a wide panel never overflows.
+  const margin = 8;
+  const maxHeight = Math.max(
+    96,
+    placeAbove ? viewportBox.availAbove : viewportBox.availBelow,
+  );
+  const right = viewportBox.vvLeft + viewportBox.vvWidth - anchorRect.right;
   const style: React.CSSProperties = {
     position: "fixed",
-    right: Math.max(right, 8),
-    // When right-clamped (panel wider than the space on the right), switch
-    // to a left anchor so it stays on screen.
-    ...(right < 8 ? { left: 8, right: "auto" as const } : {}),
+    right: Math.max(right, margin),
+    ...(right < margin ? { left: viewportBox.vvLeft + margin, right: "auto" as const } : {}),
     ...(placeAbove
-      ? { bottom: window.innerHeight - anchorRect.top + 4 }
-      : { top: anchorRect.bottom + 4 }),
+      ? { bottom: Math.max(margin, window.innerHeight - anchorRect.top + 4) }
+      : { top: Math.max(viewportBox.vvTop + margin, anchorRect.bottom + 4) }),
+    maxHeight,
   };
 
   return createPortal(
@@ -177,7 +204,7 @@ export function ContextStatsPopover({
       <div
         ref={panelRef}
         style={style}
-        className="z-50 overflow-hidden rounded-lg border border-edge bg-surface shadow-2xl"
+        className="z-50 flex flex-col overflow-hidden rounded-lg border border-edge bg-surface shadow-2xl"
         // Stop-click so interacting with the panel doesn't hit the backdrop.
         onClick={(e) => e.stopPropagation()}
       >
@@ -243,13 +270,13 @@ function HistoryView({
   );
 
   return (
-    <div>
+    <div className="flex min-h-0 flex-1 flex-col">
       {ordered.length === 0 ? (
         <div className="px-3 py-6 text-center text-[11px] text-content-subtle">
           {t("chat.context.historyEmpty")}
         </div>
       ) : (
-        <div className="max-h-80 overflow-y-auto">
+        <div className="min-h-0 max-h-80 flex-1 overflow-auto overscroll-contain">
           <table className="w-full border-collapse text-[10px] tabular-nums">
             <thead className="sticky top-0 bg-surface text-content-subtle">
               <tr className="border-b border-edge/70">

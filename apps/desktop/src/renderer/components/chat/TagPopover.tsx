@@ -113,22 +113,51 @@ export function TagPopover({
     };
   }, [isImage, tag.filePath]);
 
-  // Measure once mounted and decide above/below. Also re-check on resize so
-  // a window shrink doesn't leave the popover overflowing the top edge. For
-  // image tags, re-measure when the data URL arrives so placement accounts
-  // for the real image height (not the small loading spinner).
+  // Measure once mounted and decide above/below + available maxHeight against
+  // visualViewport (respects mobile soft keyboard & short screens).
+  const [viewportBox, setViewportBox] = useState(() => {
+    const vv = window.visualViewport;
+    const vvTop = vv?.offsetTop ?? 0;
+    const vvLeft = vv?.offsetLeft ?? 0;
+    const vvWidth = vv?.width ?? window.innerWidth;
+    const vvHeight = vv?.height ?? window.innerHeight;
+    const margin = 8;
+    const availAbove = Math.max(0, anchorRect.top - margin - (vvTop + margin));
+    const availBelow = Math.max(0, vvTop + vvHeight - margin - (anchorRect.bottom + margin));
+    return {
+      vvTop,
+      vvLeft,
+      vvWidth,
+      vvHeight,
+      availAbove,
+      availBelow,
+      placeAbove: availAbove >= availBelow,
+    };
+  });
   useLayoutEffect(() => {
     const recompute = () => {
+      const vv = window.visualViewport;
+      const vvTop = vv?.offsetTop ?? 0;
+      const vvLeft = vv?.offsetLeft ?? 0;
+      const vvWidth = vv?.width ?? window.innerWidth;
+      const vvHeight = vv?.height ?? window.innerHeight;
+      const margin = 8;
+      const availAbove = Math.max(0, anchorRect.top - margin - (vvTop + margin));
+      const availBelow = Math.max(0, vvTop + vvHeight - margin - (anchorRect.bottom + margin));
       const el = popoverRef.current;
-      if (!el) return;
-      const h = el.offsetHeight;
-      // 8px gap between popover and chip.
-      setPlaceAbove(anchorRect.top - 8 - h >= 0);
+      const h = el ? el.offsetHeight : 0;
+      const placeAbove = h > 0 ? (availAbove >= h || availAbove >= availBelow) : availAbove >= availBelow;
+      setPlaceAbove(placeAbove);
+      setViewportBox({ vvTop, vvLeft, vvWidth, vvHeight, availAbove, availBelow, placeAbove });
     };
     recompute();
     window.addEventListener("resize", recompute);
-    return () => window.removeEventListener("resize", recompute);
-  }, [anchorRect.top, dataUrl, sessionPreview]);
+    window.visualViewport?.addEventListener("resize", recompute);
+    return () => {
+      window.removeEventListener("resize", recompute);
+      window.visualViewport?.removeEventListener("resize", recompute);
+    };
+  }, [anchorRect.top, anchorRect.bottom, dataUrl, sessionPreview]);
 
   // Outside-click + ESC close. Mirrors ModelDropdown's pattern.
   useEffect(() => {
@@ -170,21 +199,24 @@ export function TagPopover({
     }
   };
 
-  // Fixed positioning relative to the viewport. Right-align to the chip's
-  // right edge; clamp the left so a wide popover never overflows the left
-  // edge of the viewport. Vertically: sit just above (or below) the chip
-  // with an 8px gap.
-  const right = window.innerWidth - anchorRect.right;
-  const minLeft = 8;
+  // Fixed positioning relative to the visual viewport. Right-align to the
+  // chip's right edge; clamp the left so a wide popover never overflows the
+  // viewport edge. Vertically: sit just above (or below) the chip with an 8px
+  // gap and clamp maxHeight to the remaining space on that side.
+  const minMargin = 8;
+  const availHeight = Math.max(
+    96,
+    placeAbove ? viewportBox.availAbove : viewportBox.availBelow,
+  );
+  const right = viewportBox.vvLeft + viewportBox.vvWidth - anchorRect.right;
   const style: React.CSSProperties = {
     position: "fixed",
-    right: Math.max(right, minLeft - 0) + 0,
-    // When right-clamped (popover wider than available space on the right),
-    // switch to a left anchor so it stays on screen.
-    ...(right < minLeft ? { left: minLeft, right: "auto" as const } : {}),
+    right: Math.max(right, minMargin),
+    ...(right < minMargin ? { left: viewportBox.vvLeft + minMargin, right: "auto" as const } : {}),
     ...(placeAbove
-      ? { bottom: window.innerHeight - anchorRect.top + 8 }
-      : { top: anchorRect.bottom + 8 }),
+      ? { bottom: Math.max(minMargin, window.innerHeight - anchorRect.top + minMargin) }
+      : { top: Math.max(viewportBox.vvTop + minMargin, anchorRect.bottom + minMargin) }),
+    maxHeight: availHeight,
   };
 
   // Image tags: pop up the bare image with no frame — no header bar, border,
@@ -193,7 +225,7 @@ export function TagPopover({
   // / ESC (handled above); click the image to toggle zoom-to-fit / enlarged.
   if (isImage) {
     return (
-      <div ref={popoverRef} style={style} className="z-30">
+      <div ref={popoverRef} style={style} className="z-50 overflow-auto">
         {dataUrl === null ? (
           <div className="flex items-center gap-1.5 rounded-md bg-surface/95 px-2.5 py-1.5 text-[11px] text-content-subtle shadow-lg">
             <IconLoader2 size={12} className="animate-spin" /> {t("chat.tagPopover.loadingImage")}
@@ -210,13 +242,13 @@ export function TagPopover({
             onClick={() => setNatural((n) => !n)}
             title={natural ? t("chat.tagPopover.shrink") : t("chat.tagPopover.enlarge")}
             className={cn(
-              "rounded-md shadow-2xl",
+              "block rounded-md shadow-2xl",
               natural ? "cursor-zoom-out" : "cursor-zoom-in",
             )}
             style={
               natural
-                ? { maxWidth: "calc(100vw - 16px)", maxHeight: "90vh" }
-                : { maxWidth: "min(32rem, calc(100vw - 16px))", maxHeight: "70vh" }
+                ? { maxWidth: "calc(100vw - 16px)", maxHeight: `min(90dvh, ${availHeight}px)` }
+                : { maxWidth: "min(32rem, calc(100vw - 16px))", maxHeight: `min(70dvh, ${availHeight}px)` }
             }
           />
         )}
@@ -229,14 +261,15 @@ export function TagPopover({
       ? appResourceUrl(tag.filePath)
       : (authenticatedMediaUrl(tag.filePath) ?? "");
     return (
-      <div ref={popoverRef} style={style} className="z-30">
+      <div ref={popoverRef} style={style} className="z-50 overflow-hidden">
         {videoSrc ? (
           <video
             src={videoSrc}
             controls
             playsInline
             preload="metadata"
-            className="max-h-[60vh] max-w-[min(28rem,calc(100vw-16px))] rounded-md bg-black shadow-2xl"
+            style={{ maxHeight: `min(60dvh, ${availHeight}px)` }}
+            className="block max-w-[min(28rem,calc(100vw-16px))] rounded-md bg-black shadow-2xl"
           />
         ) : (
           <div className="flex flex-col items-center gap-1.5 rounded-md bg-surface/95 px-4 py-3 text-center text-content-subtle shadow-lg">
@@ -252,8 +285,8 @@ export function TagPopover({
     return (
       <div
         ref={popoverRef}
-        style={style}
-        className="z-30 flex max-h-72 w-[min(30rem,calc(100vw-16px))] flex-col overflow-hidden rounded-md border border-edge bg-surface shadow-2xl"
+        style={{ ...style, maxHeight: Math.min(288, availHeight) }}
+        className="z-50 flex w-[min(30rem,calc(100vw-16px))] flex-col overflow-hidden rounded-md border border-edge bg-surface shadow-2xl"
       >
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge bg-surface-muted px-2.5 py-1.5">
           <div className="min-w-0 flex-1">
@@ -311,7 +344,7 @@ export function TagPopover({
             </button>
           </div>
         </div>
-        <div className="max-h-56 overflow-auto px-3 py-2">
+        <div className="min-h-0 flex-1 overflow-auto overscroll-contain px-3 py-2">
           {sessionPreview === undefined ? (
             <div className="flex items-center gap-1.5 py-4 text-[11px] text-content-subtle">
               <IconLoader2 size={12} className="animate-spin" /> {t("chat.tagPopover.loadingSession")}
@@ -334,8 +367,8 @@ export function TagPopover({
   return (
     <div
       ref={popoverRef}
-      style={style}
-      className="z-30 flex max-h-60 w-[min(28rem,calc(100vw-16px))] flex-col overflow-hidden rounded-md border border-edge bg-surface shadow-2xl"
+      style={{ ...style, maxHeight: Math.min(240, availHeight) }}
+      className="z-50 flex w-[min(28rem,calc(100vw-16px))] flex-col overflow-hidden rounded-md border border-edge bg-surface shadow-2xl"
     >
       {/* Header: char count + copy/close */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge bg-surface-muted px-2 py-1">
@@ -387,7 +420,7 @@ export function TagPopover({
       </div>
       {/* Content: scrollable, preserves whitespace, monospace so code/log
           pastes keep their original column alignment. */}
-      <pre className="max-h-52 overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono [font-size:var(--chat-fs-xs)] leading-relaxed text-content">
+      <pre className="min-h-0 flex-1 overflow-auto overscroll-contain whitespace-pre-wrap break-words px-3 py-2 font-mono [font-size:var(--chat-fs-xs)] leading-relaxed text-content">
         {tag.content}
       </pre>
     </div>

@@ -10,7 +10,7 @@
  * State is owned by the composer (ChatPane); it is intentionally not in the
  * Zustand store because it's ephemeral per-turn UI state, not session data.
  */
-import type { PickedElement } from "@contracts/ipc";
+import type { PickedElement, PluginMentionRef } from "@contracts/ipc";
 import { browserUuid } from "@renderer/lib/uuid.js";
 import { formatAnnotationsPrompt, type MdAnnotation } from "@renderer/lib/mdAnnotations.js";
 import {
@@ -90,7 +90,7 @@ export const TAG_THRESHOLD_LINES = 3;
  *  for a batch of Markdown preview review annotations, "session" for an
  *  explicitly referenced historical conversation (assembled main-side via
  *  `referencedSessions` without bloating the prompt or UI bubble). */
-export type ContentTagKind = "paste" | "file" | "element" | "annotation" | "session";
+export type ContentTagKind = "paste" | "file" | "element" | "annotation" | "session" | "pluginMention";
 
 /** One content tag. `id` is the React key + removal handle. `content` is the
  *  full pasted text (for paste) or the `@path` reference string (for file),
@@ -111,6 +111,8 @@ export interface ContentTag {
     projectId: string;
     untilMessageId?: string;
   };
+  /** Structured metadata when kind === "pluginMention". */
+  pluginMentionMeta?: PluginMentionRef;
   /** Structured summary metadata when kind === "annotation". */
   annotationMeta?: {
     count: number;
@@ -304,9 +306,9 @@ export function composePromptWithTags(
   const parts: string[] = [];
   let pasteIdx = 0;
   for (const tag of tags) {
-    if (tag.kind === "session") {
-      // Historical session references are loaded and assembled in main via
-      // `referencedSessions` — never inlined into the raw composer prompt text.
+    if (tag.kind === "session" || tag.kind === "pluginMention") {
+      // Historical session references and plugin mentions are assembled in main
+      // via `referencedSessions` / `pluginMentions` — never inlined raw here.
       continue;
     } else if (tag.kind === "file") {
       parts.push(tag.content); // already "@path"
@@ -376,6 +378,20 @@ export function appendUniqueSessionTags(
     next.push(makeSessionTag(s));
   }
   return next;
+}
+
+/** Build a ContentTag referencing a plugin `@<prefix>` mention item. */
+export function makePluginMentionTag(ref: PluginMentionRef): ContentTag {
+  const full = `@${ref.prefix}:${ref.label}`;
+  const preview =
+    full.length > TAG_PREVIEW_CHARS ? full.slice(0, TAG_PREVIEW_CHARS) + "…" : full;
+  return {
+    id: cryptoRandomId(),
+    kind: "pluginMention",
+    preview,
+    content: full,
+    pluginMentionMeta: ref,
+  };
 }
 
 /** Append file tags, skipping paths already present (by absolute filePath). */

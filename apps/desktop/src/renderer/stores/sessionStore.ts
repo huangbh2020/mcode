@@ -139,6 +139,7 @@ import {
   parsePluginPanelTabKey,
   type PluginAppInfo,
   type PluginAppLogEntry,
+  type PluginMentionRef,
   AUTO_ARCHIVE_SETTING_KEY,
   AUTOMATION_CONFIRMED_PROPOSALS_SETTING_KEY,
   DEFAULT_AUTO_ARCHIVE_CONFIG,
@@ -693,11 +694,12 @@ export type Block =
       kind: "attachment";
       preview: string;
       content: string;
-      attachmentKind?: "paste" | "file" | "quote" | "session";
+      attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention";
       filePath?: string;
       referencedSessionId?: string;
       referencedProviderId?: string;
       untilMessageId?: string;
+      pluginMention?: PluginMentionRef;
     }
   | {
       kind: "plan";
@@ -973,11 +975,12 @@ export interface QueuedPrompt {
 export interface PromptAttachment {
   preview: string;
   content: string;
-  attachmentKind?: "paste" | "file" | "quote" | "session";
+  attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention";
   filePath?: string;
   referencedSessionId?: string;
   referencedProviderId?: string;
   untilMessageId?: string;
+  pluginMention?: PluginMentionRef;
 }
 
 /** One-shot hand-off item for queuing a historical session reference into a
@@ -8619,6 +8622,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
                 p.key === ev.pluginKey ? { ...p, workerStatus: ev.status } : p,
               ),
             }));
+          } else if (ev.kind === "revealPanel") {
+            const st = get();
+            const plugin = st.pluginApps.find((p) => p.key === ev.pluginKey);
+            const panel = plugin?.panels.find((pl) => pl.id === ev.panelId);
+            const targetPlacement = ev.placement ?? panel?.defaultPlacement ?? "sidebar";
+            if (targetPlacement === "mainTab" && panel?.allowMainTab) {
+              st.openPluginPanelTab(ev.pluginKey, ev.panelId);
+            } else {
+              st.selectRightPluginPanel(makePluginPanelTabKey(ev.pluginKey, ev.panelId));
+            }
           }
         });
       }
@@ -10986,6 +10999,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ...(a.referencedSessionId ? { referencedSessionId: a.referencedSessionId } : {}),
           ...(a.referencedProviderId ? { referencedProviderId: a.referencedProviderId } : {}),
           ...(a.untilMessageId ? { untilMessageId: a.untilMessageId } : {}),
+          ...(a.pluginMention ? { pluginMention: a.pluginMention } : {}),
         });
       }
     }
@@ -11096,6 +11110,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             sessionId: a.referencedSessionId,
             ...(a.untilMessageId ? { untilMessageId: a.untilMessageId } : {}),
           }));
+        const pluginMentions = attachments
+          ?.filter(
+            (a): a is PromptAttachment & { pluginMention: PluginMentionRef } =>
+              a.attachmentKind === "pluginMention" && Boolean(a.pluginMention),
+          )
+          .map((a) => a.pluginMention);
         ({ session: updated } = await api.claude.sendTurn({
           sessionId,
           prompt,
@@ -11115,6 +11135,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           images: images && images.length > 0 ? images : undefined,
           referencedSessions:
             referencedSessions && referencedSessions.length > 0 ? referencedSessions : undefined,
+          pluginMentions:
+            pluginMentions && pluginMentions.length > 0 ? pluginMentions : undefined,
           // Cross-client echo: main re-broadcasts this bubble to every OTHER
           // client (phone ⇄ PC) as a `user.message` event keyed by the id.
           // The local copy appended above makes the echo a no-op here.
@@ -11268,6 +11290,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ...(a.referencedSessionId ? { referencedSessionId: a.referencedSessionId } : {}),
           ...(a.referencedProviderId ? { referencedProviderId: a.referencedProviderId } : {}),
           ...(a.untilMessageId ? { untilMessageId: a.untilMessageId } : {}),
+          ...(a.pluginMention ? { pluginMention: a.pluginMention } : {}),
         });
       }
     }
@@ -11359,6 +11382,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             sessionId: a.referencedSessionId,
             ...(a.untilMessageId ? { untilMessageId: a.untilMessageId } : {}),
           }));
+        const pluginMentions = attachments
+          ?.filter(
+            (a): a is PromptAttachment & { pluginMention: PluginMentionRef } =>
+              a.attachmentKind === "pluginMention" && Boolean(a.pluginMention),
+          )
+          .map((a) => a.pluginMention);
         ({ session: updated } = await api.claude.sendTurn({
           sessionId,
           // Carries the preserved plan payload (if any) — the bubble's text
@@ -11375,6 +11404,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           images: preservedImages.length > 0 ? preservedImages : undefined,
           referencedSessions:
             referencedSessions && referencedSessions.length > 0 ? referencedSessions : undefined,
+          pluginMentions:
+            pluginMentions && pluginMentions.length > 0 ? pluginMentions : undefined,
           // Cross-client echo (same as sendPrompt): other clients append the
           // re-sent bubble by id. Their stale pre-edit tail is a separate
           // cross-client sync concern; this at least surfaces the new prompt.

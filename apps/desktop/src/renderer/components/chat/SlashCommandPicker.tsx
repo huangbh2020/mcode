@@ -180,24 +180,38 @@ export function SlashCommandPicker({
 
   if (!open || !anchorRect) return null;
 
-  const top = Math.max(8, anchorRect.top - 8);
-  const maxViewportWidth = Math.max(240, window.innerWidth - 16);
+  const vv = window.visualViewport;
+  const vvTop = vv?.offsetTop ?? 0;
+  const vvLeft = vv?.offsetLeft ?? 0;
+  const vvWidth = vv?.width ?? window.innerWidth;
+  const vvHeight = vv?.height ?? window.innerHeight;
+  const margin = 8;
+  const availAbove = Math.max(0, anchorRect.top - margin - (vvTop + margin));
+  const availBelow = Math.max(0, vvTop + vvHeight - margin - (anchorRect.bottom + margin));
+  const placeAbove = availAbove >= 140 || availAbove >= availBelow;
+  const maxHeight = Math.max(96, Math.min(256, placeAbove ? availAbove : availBelow));
+  const maxViewportWidth = Math.max(200, vvWidth - margin * 2);
   const width = Math.min(Math.max(anchorRect.width, 280), 420, maxViewportWidth);
-  const left = Math.min(Math.max(8, anchorRect.left), Math.max(8, window.innerWidth - width - 8));
+  const left = Math.min(
+    Math.max(vvLeft + margin, anchorRect.left),
+    Math.max(vvLeft + margin, vvLeft + vvWidth - width - margin),
+  );
 
   return (
     <div
-      className="fixed z-[70] flex max-h-64 flex-col overflow-hidden rounded-lg border border-edge bg-surface shadow-xl"
+      className="fixed z-[70] flex flex-col overflow-hidden rounded-lg border border-edge bg-surface shadow-xl"
       style={{
         left,
         width,
-        top,
-        transform: "translateY(-100%)",
+        maxHeight,
+        ...(placeAbove
+          ? { bottom: Math.max(margin, window.innerHeight - anchorRect.top + margin) }
+          : { top: Math.max(vvTop + margin, anchorRect.bottom + margin) }),
       }}
       onMouseDown={(e) => e.preventDefault()}
     >
       {/* Tab bar: Skill | 命令. Each tab shows its live result count. */}
-      <div className="flex items-stretch border-b border-edge">
+      <div className="flex shrink-0 items-stretch border-b border-edge">
         <TabButton
           active={activeTab === "skill"}
           tone="accent"
@@ -218,7 +232,7 @@ export function SlashCommandPicker({
         )}
       </div>
 
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-1">
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
         {commands.length === 0 ? (
           <div className="px-3 py-6 text-center text-[12px] text-content-subtle">
             {activeTab === "skill"

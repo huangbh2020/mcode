@@ -104,6 +104,11 @@ import { buildPluginAuthorPrompt } from "@contracts/pluginApp";
 import { gateBrowserNavigation } from "@main/browser/domainGate.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 import { prepareDesktopMcpForSession } from "@main/desktop/desktopService.js";
+import {
+  PLUGIN_TOOLS_MCP_SERVER,
+  isPluginToolsMcpTool,
+  preparePluginToolsMcpForSession,
+} from "@main/pluginApp/aiBridge.js";
 
 /** Anthropic image content-block media-type allowlist — mirrors
  *  SendTurnImageSchema.mimeType (the zod enum already restricts to this set). */
@@ -275,7 +280,11 @@ interface LiveTransport {
  *  deliberately excluded: turn 1 of a fresh session spawns with no CLI
  *  session id and turn 2 resumes with one — same process identity either
  *  way (follow-ups never re-resume; fresh spawns use the current binding). */
-function transportFingerprint(req: StartTurnRequest, options: ClaudeCliOptions): string {
+function transportFingerprint(
+  req: StartTurnRequest,
+  options: ClaudeCliOptions,
+  pluginToolNames: readonly string[] = [],
+): string {
   return JSON.stringify({
     cwd: req.cwd,
     model: options.model ?? null,
@@ -289,6 +298,7 @@ function transportFingerprint(req: StartTurnRequest, options: ClaudeCliOptions):
       ...Object.keys(options.mcpServers ?? {}),
       ...Object.keys(options.hostMcpServers ?? {}),
     ].sort(),
+    pluginTools: pluginToolNames,
     settings: options.settings ?? null,
     systemAppend: options.systemPrompt?.type === "preset" ? options.systemPrompt.append ?? "" : "",
   });
@@ -329,6 +339,11 @@ function shouldAutoApprove(mode: PermissionMode | undefined, toolName: string): 
   // self-target guard and emergency stop inside DesktopMcpHost — let it through
   // here so the user is never double-prompted.
   if (isDesktopMcpTool(toolName)) return true;
+  // mcode-plugins handles activation checks, `readonly` auto-approval, and
+  // `write` approval prompts inside PluginToolsMcpHost — let it through here
+  // so `readonly` tools never prompt in default mode and `write` tools never
+  // double-prompt.
+  if (isPluginToolsMcpTool(toolName)) return true;
   if (!mode) return false;
   if (mode === "bypassPermissions" || mode === "dontAsk") return true;
   // Read-only browser tools never need approval — they can't change anything.
@@ -1206,6 +1221,23 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
         [ORCH_PLAN_MCP_SERVER]: buildOrchPlanHostServer(req.sessionId),
       };
     }
+    const pluginToolsMcp = await preparePluginToolsMcpForSession(
+      {
+        sessionId: req.sessionId,
+        providerId: this.id,
+        getActivePluginToolKeys: () => req.activePluginToolKeys ?? [],
+        getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+        isToolAlwaysAllowed: ctx.isToolAlwaysAllowed,
+        requestApproval: ctx.requestApproval,
+      },
+      { signal: ac.signal },
+    );
+    if (pluginToolsMcp) {
+      options.mcpServers = {
+        ...(options.mcpServers ?? {}),
+        [PLUGIN_TOOLS_MCP_SERVER]: { type: "http", url: pluginToolsMcp.url },
+      };
+    }
     const projectMcpNames = Object.keys(projectMcpRecord);
     if (projectMcpNames.length > 0) {
       const enabledSet = new Set(
@@ -1318,7 +1350,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     // every "permission ask dies instantly" incident. A fingerprint
     // difference (model / mode / env / config changed) reaps the old
     // process first: per-process options can't change mid-flight.
-    const fingerprint = transportFingerprint(req, options);
+    const fingerprint = transportFingerprint(req, options, pluginToolsMcp?.toolNames ?? []);
     const existing = this.transports.get(req.sessionId);
     if (
       existing &&

@@ -199,11 +199,13 @@ export function WorktreeModeChip({
             side={cascade ? "right" : "top"}
             align="start"
             sideOffset={cascade ? 6 : 4}
+            collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}
+            className="z-50"
           >
             <Menu.Popup
               ref={popupRef}
               className={cn(
-                "z-50 min-w-[240px] rounded-lg border border-edge bg-surface py-1 shadow-2xl",
+                "z-50 max-h-[min(var(--available-height,calc(100dvh-24px)),calc(100dvh-env(safe-area-inset-top,0px)-24px))] min-w-[240px] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-lg border border-edge bg-surface py-1 shadow-2xl",
                 cascade ? "origin-top-left" : "origin-bottom-left",
                 "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
                 "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",

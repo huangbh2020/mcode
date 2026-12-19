@@ -24,6 +24,7 @@ const KNOWN_METHODS = new Set([
   "editor.flushAck",
   "plugin.request",
   "plugin.post",
+  "ai.complete",
 ]);
 
 interface HostErrorPayload {
@@ -85,7 +86,8 @@ async function hostCall(
   if (options?.signal?.aborted) {
     throw new McodeHostError({ code: "cancelled", message: "Request aborted" });
   }
-  const userGesture = method === "shell.openExternal" ? hasRecentUserGesture() : false;
+  const userGesture =
+    method === "shell.openExternal" || method === "ai.complete" ? hasRecentUserGesture() : false;
   const invokePromise = ipcRenderer.invoke("pluginHost:call", {
     method,
     params: params ?? {},
@@ -271,7 +273,7 @@ function createEditorSession<T = string>(opts: {
 }
 
 const mcodeApi = Object.freeze({
-  api: Object.freeze({ major: 1, minor: 0 }),
+  api: Object.freeze({ major: 1, minor: 1 }),
   host: Object.freeze({
     call: hostCall,
     has(method: string): boolean {

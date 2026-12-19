@@ -30,7 +30,7 @@ import { IconLoader2, IconAlertTriangle } from "@renderer/lib/icons.js";
 
 /** Shared menu styling - mirrors OpenTabsBar/FileTree for consistency. */
 const MENU_POPUP_CLASS = cn(
-  "z-50 min-w-[220px] max-w-[400px] rounded-md border border-edge bg-surface py-1 shadow-2xl",
+  "z-50 flex max-h-[min(var(--available-height,calc(100dvh-24px)),calc(100dvh-env(safe-area-inset-top,0px)-24px))] min-w-[220px] max-w-[min(400px,calc(100vw-16px))] flex-col overflow-hidden rounded-md border border-edge bg-surface py-1 shadow-2xl",
   "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
   "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
   "transition-[transform,opacity] duration-100",
@@ -237,7 +237,14 @@ export function FileLink({
 
       <Menu.Root open={menuOpen} onOpenChange={(open) => setMenuOpen(open)}>
         <Menu.Portal>
-          <Menu.Positioner anchor={anchor} side="bottom" align="start" sideOffset={4}>
+          <Menu.Positioner
+            anchor={anchor}
+            side="bottom"
+            align="start"
+            sideOffset={4}
+            collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}
+            className="z-50"
+          >
             <Menu.Popup className={MENU_POPUP_CLASS}>
               {candidates === null ? null : candidates.length === 0 ? (
                 <div className={cn(MENU_ITEM_CLASS, "cursor-default opacity-70")}>
@@ -246,22 +253,24 @@ export function FileLink({
                 </div>
               ) : (
                 <>
-                  <div className="px-2.5 py-1 text-[10px] uppercase tracking-wide text-content-subtle">
+                  <div className="shrink-0 px-2.5 py-1 text-[10px] uppercase tracking-wide text-content-subtle">
                     {t("chatStream.fileLink.matchCount", { n: candidates.length })}
                   </div>
-                  {candidates.map((c) => (
-                    <Menu.Item
-                      key={c.path}
-                      className={MENU_ITEM_CLASS}
-                      onClick={() => openCandidate(c)}
-                    >
-                      <FileTypeIcon path={c.path} size={14} className="shrink-0" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium text-content">{basename(c.path)}</span>
-                        <span className="block truncate text-[10px] text-content-subtle">{c.relativePath}</span>
-                      </span>
-                    </Menu.Item>
-                  ))}
+                  <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                    {candidates.map((c) => (
+                      <Menu.Item
+                        key={c.path}
+                        className={MENU_ITEM_CLASS}
+                        onClick={() => openCandidate(c)}
+                      >
+                        <FileTypeIcon path={c.path} size={14} className="shrink-0" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium text-content">{basename(c.path)}</span>
+                          <span className="block truncate text-[10px] text-content-subtle">{c.relativePath}</span>
+                        </span>
+                      </Menu.Item>
+                    ))}
+                  </div>
                 </>
               )}
             </Menu.Popup>

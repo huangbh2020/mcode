@@ -55,7 +55,10 @@
           "terminal:send",
           "storage:own",
           "settings:own",
-          "shell:openExternal"
+          "shell:openExternal",
+          "chat:mention",
+          "chat:tools",
+          "ai:complete"
         ]
       }
     },
@@ -112,6 +115,25 @@
               },
               "path": { "type": "string", "minLength": 1 },
               "aliases": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "prefix", "title"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+              "prefix": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,23}$",
+                "not": { "enum": ["file", "folder", "code", "web", "session"] }
+              },
+              "title": { "$ref": "#/$defs/localizedText" },
+              "description": { "$ref": "#/$defs/localizedText" },
+              "icon": { "type": "string", "minLength": 1, "maxLength": 128 }
             }
           }
         }

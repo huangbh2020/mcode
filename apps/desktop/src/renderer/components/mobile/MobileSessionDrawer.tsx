@@ -38,6 +38,7 @@ import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { normWorktreeKey, worktreeDisplayName } from "@renderer/lib/worktree.js";
 import { Input } from "@renderer/components/ui/index.js";
+import type { MobileConnectionState } from "@renderer/lib/webApi.js";
 import type { Project, Session } from "@contracts/session";
 import {
   IconX,
@@ -47,6 +48,9 @@ import {
   IconChevronRight,
   IconFolder,
   IconGitFork,
+  IconGitBranch,
+  IconMessage,
+  IconSettings,
   IconArchive,
   IconPin,
   IconPinnedFilled,
@@ -69,6 +73,10 @@ export function MobileSessionDrawer({
   open,
   onClose,
   onPickSession,
+  view,
+  onPickView,
+  connState,
+  onOpenSettings,
 }: {
   open: boolean;
   onClose: () => void;
@@ -77,6 +85,8 @@ export function MobileSessionDrawer({
   onPickSession: () => void;
   view?: MobileView;
   onPickView?: (view: MobileView) => void;
+  connState?: MobileConnectionState;
+  onOpenSettings?: () => void;
 }) {
   const projects = useSessionStore((s) => s.projects);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
@@ -324,7 +334,12 @@ export function MobileSessionDrawer({
         )}
 
         {/* Body */}
-        <div className="pb-safe-3 min-h-0 flex-1 select-none overflow-y-auto overscroll-contain pt-1">
+        <div
+          className={cn(
+            "min-h-0 flex-1 select-none overflow-y-auto overscroll-contain pt-1",
+            onPickView || onOpenSettings ? "pb-2" : "pb-safe-3",
+          )}
+        >
           {results ? (
             <ul className="px-1">
               {results.length === 0 ? (
@@ -504,6 +519,63 @@ export function MobileSessionDrawer({
             </>
           )}
         </div>
+
+        {(onPickView || onOpenSettings) && (
+          <div className="pb-safe-2 flex shrink-0 items-center gap-2 border-t border-edge/80 bg-surface-muted px-2 pt-2">
+            {onPickView && (
+              <div className="flex min-w-0 flex-1 items-center gap-0.5 rounded-xl border border-edge/80 bg-surface-card-well p-0.5">
+                {(
+                  [
+                    { id: "chat", labelKey: "layout.nav.chat", Icon: IconMessage },
+                    { id: "files", labelKey: "layout.nav.files", Icon: IconFolder },
+                    { id: "git", labelKey: "layout.nav.git", Icon: IconGitBranch },
+                  ] as const
+                ).map(({ id, labelKey, Icon }) => {
+                  const active = view === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => onPickView(id)}
+                      className={cn(
+                        "flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors active:opacity-80",
+                        active
+                          ? "bg-surface font-semibold text-accent-strong shadow-sm"
+                          : "text-content-muted",
+                      )}
+                    >
+                      <Icon size={14} className="shrink-0" />
+                      <span className="truncate">{t(labelKey)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {onOpenSettings && (
+              <button
+                type="button"
+                aria-label={t("layout.settings")}
+                onClick={onOpenSettings}
+                className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-edge/80 bg-surface/80 text-content-muted active:bg-surface-hover"
+              >
+                <IconSettings size={17} />
+                {connState && (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "absolute bottom-1.5 right-1.5 h-1.5 w-1.5 rounded-full",
+                      connState === "connected"
+                        ? "bg-success"
+                        : connState === "offline"
+                          ? "bg-danger"
+                          : "bg-warning",
+                    )}
+                  />
+                )}
+              </button>
+            )}
+          </div>
+        )}
       </aside>
 
       {/* Sheets render above the drawer panel (later sibling + inset-0). */}
@@ -607,7 +679,7 @@ function SheetShell({
       />
       <div
         className={cn(
-          "pb-safe-3 absolute inset-x-0 bottom-0 rounded-t-3xl border-t border-edge bg-surface-muted shadow-2xl",
+          "pb-safe-3 absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-3xl border-t border-edge bg-surface-muted shadow-2xl",
           "transition-transform duration-200 ease-out",
           entered ? "translate-y-0" : "translate-y-full",
         )}

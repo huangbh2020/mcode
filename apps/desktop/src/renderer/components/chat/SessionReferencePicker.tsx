@@ -191,24 +191,38 @@ export function SessionReferencePicker({
 
   if (!open || !anchorRect) return null;
 
-  const top = Math.max(8, anchorRect.top - 8);
-  const maxViewportWidth = Math.max(260, window.innerWidth - 16);
+  const vv = window.visualViewport;
+  const vvTop = vv?.offsetTop ?? 0;
+  const vvLeft = vv?.offsetLeft ?? 0;
+  const vvWidth = vv?.width ?? window.innerWidth;
+  const vvHeight = vv?.height ?? window.innerHeight;
+  const margin = 8;
+  const availAbove = Math.max(0, anchorRect.top - margin - (vvTop + margin));
+  const availBelow = Math.max(0, vvTop + vvHeight - margin - (anchorRect.bottom + margin));
+  const placeAbove = availAbove >= 140 || availAbove >= availBelow;
+  const maxHeight = Math.max(96, Math.min(288, placeAbove ? availAbove : availBelow));
+  const maxViewportWidth = Math.max(200, vvWidth - margin * 2);
   const width = Math.min(Math.max(anchorRect.width, 320), 480, maxViewportWidth);
-  const left = Math.min(Math.max(8, anchorRect.left), Math.max(8, window.innerWidth - width - 8));
+  const left = Math.min(
+    Math.max(vvLeft + margin, anchorRect.left),
+    Math.max(vvLeft + margin, vvLeft + vvWidth - width - margin),
+  );
 
   return (
     <div
       ref={rootRef}
-      className="fixed z-[70] flex max-h-72 flex-col overflow-hidden rounded-lg border border-edge bg-surface shadow-xl"
+      className="fixed z-[70] flex flex-col overflow-hidden rounded-lg border border-edge bg-surface shadow-xl"
       style={{
         left,
         width,
-        top,
-        transform: "translateY(-100%)",
+        maxHeight,
+        ...(placeAbove
+          ? { bottom: Math.max(margin, window.innerHeight - anchorRect.top + margin) }
+          : { top: Math.max(vvTop + margin, anchorRect.bottom + margin) }),
       }}
     >
       {/* Search input + confirm button */}
-      <div className="flex items-center gap-1.5 border-b border-edge px-2 py-1">
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-edge px-2 py-1">
         <IconSearch size={12} className="shrink-0 text-content-muted" />
         <input
           ref={inputRef}
@@ -229,7 +243,7 @@ export function SessionReferencePicker({
       </div>
 
       {/* Scope toggle: current project vs all projects */}
-      <div className="flex items-center justify-between gap-2 border-b border-edge/60 bg-surface-muted/30 px-2 py-1 text-[11px]">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge/60 bg-surface-muted/30 px-2 py-1 text-[11px]">
         <div className="flex items-center gap-1">
           {projectId && (
             <button
@@ -267,7 +281,7 @@ export function SessionReferencePicker({
       </div>
 
       {/* Session list */}
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-1">
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
         {loading && sessions.length === 0 ? (
           <div className="flex items-center justify-center gap-1.5 px-3 py-6 text-[12px] text-content-subtle">
             <IconLoader2 size={14} className="animate-spin" />

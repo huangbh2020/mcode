@@ -33,6 +33,7 @@ import { guardReadPath } from "@main/lib/readGuard.js";
 import { normalizeBashCommand } from "@main/lib/msysPath.js";
 import { isOrchPlanToolName, isReadOnlyBrowserTool } from "@main/providers/browserMcpNames.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
+import { isPluginToolsMcpTool } from "@main/pluginApp/pluginToolsMcpNames.js";
 import {
   AcpElicitationFormSchema,
   AcpPlanUpdateSchema,
@@ -995,7 +996,9 @@ export class AntigravityMessageAdapter {
       isDesktopMcpTool(norm.toolName) ||
       isDesktopMcpTool(rawToolCandidate) ||
       rawToolCandidate.startsWith(`${DESKTOP_MCP_SERVER}:`) ||
-      rawToolCandidate.startsWith(`${DESKTOP_MCP_SERVER}_`)
+      rawToolCandidate.startsWith(`${DESKTOP_MCP_SERVER}_`) ||
+      isPluginToolsMcpTool(norm.toolName) ||
+      isPluginToolsMcpTool(rawToolCandidate)
     ) {
       return pickAllowOption(options, false);
     }

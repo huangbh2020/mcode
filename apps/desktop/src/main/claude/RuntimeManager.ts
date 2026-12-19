@@ -7,7 +7,12 @@
  */
 import { app } from "electron";
 import { sendToRenderer } from "@main/window.js";
-import { IPC, type ReferencedSessionInput } from "@contracts/ipc";
+import { IPC, type ReferencedSessionInput, type PluginMentionRef } from "@contracts/ipc";
+import {
+  buildPluginContextSection,
+  registerPluginToolsSession,
+  unregisterPluginToolsSession,
+} from "@main/pluginApp/aiBridge.js";
 import type { RuntimeEvent, PermissionMode, ContextSnapshot, TurnUsageRecord, TurnFileEntry, UserMessageEvent, UpstreamIssueEvent, SubagentTranscriptBlock, SubagentSnapshot, BashTaskSnapshot, SessionRevisedEvent } from "@contracts/runtime";
 import type { Session, MessageRecord } from "@contracts/session";
 import type { ProviderContext, TurnHandle, StartTurnRequest, UserInputAnswers, PlanApprovalDecision, RevisionGuiPrompt } from "@contracts/provider";
@@ -131,6 +136,9 @@ interface SessionRuntime {
   turnStartSeq: number;
   interruptedBeforeStartSeq: number;
   inFlightStart?: Promise<void>;
+  /** Plugin keys mentioned at any point in this session (keeps `on-mention`
+   *  tools active across follow-up turns in the same conversation). */
+  mentionedPluginKeys: Set<string>;
 }
 
 const approvalBridge = new ApprovalBridge();
@@ -606,6 +614,7 @@ class RuntimeManager {
       handleSettled: true,
       turnStartSeq: 0,
       interruptedBeforeStartSeq: 0,
+      mentionedPluginKeys: new Set(),
     });
   }
 
@@ -701,6 +710,8 @@ class RuntimeManager {
       images?: { data: string; mimeType: string }[];
       /** Historical sessions explicitly referenced in this turn (Phase 2). */
       referencedSessions?: ReferencedSessionInput[];
+      /** Plugin `@<prefix>` mentions attached to this turn. */
+      pluginMentions?: PluginMentionRef[];
       /** The originating client's user message (id / createdAt / display
        *  blocks). Echoed to every client as a `user.message` RuntimeEvent so
        *  a prompt typed on one device (phone ⇄ PC) renders on the others in
@@ -1068,9 +1079,24 @@ class RuntimeManager {
       }
     }
 
+    let pluginContextsSection: string | null = null;
+    if (input.pluginMentions && input.pluginMentions.length > 0) {
+      for (const pm of input.pluginMentions) {
+        rt.mentionedPluginKeys.add(pm.pluginKey);
+      }
+      const builtPlugin = await buildPluginContextSection(input.pluginMentions);
+      if (builtPlugin.section) {
+        pluginContextsSection = builtPlugin.section;
+        log.info(
+          `runtime: injecting ${builtPlugin.count} plugin mention context(s) into turn for session ${session.id}${builtPlugin.truncated ? " (truncated)" : ""}`,
+        );
+      }
+    }
+
     const effectivePrompt = composeTurnPromptWithContext(input.prompt, {
       carryover: carryoverSection,
       referencedSessions: referencedSection,
+      pluginContexts: pluginContextsSection,
     });
 
     const req: StartTurnRequest = {
@@ -1099,6 +1125,8 @@ class RuntimeManager {
       // 与 orch_submit_plan 工具;不支持该能力的 provider 忽略。
       orchestration: input.orchestration,
       historyCarryoverApplied: historyCarryoverApplied || undefined,
+      activePluginToolKeys:
+        rt.mentionedPluginKeys.size > 0 ? Array.from(rt.mentionedPluginKeys) : undefined,
     };
 
     if (rt.interruptedBeforeStartSeq >= seq) {
@@ -1106,6 +1134,19 @@ class RuntimeManager {
       rt.ctx.emit({ type: "turn.done", sessionId: session.id, reason: "interrupted" });
       return;
     }
+
+    // Register this session's live plugin-tools binding in the unified
+    // `mcode-plugins` MCP host before starting the turn so every provider
+    // (per-session or process-shared) resolves the right active plugins,
+    // permission mode, always-allow grants, and approval bridge.
+    registerPluginToolsSession({
+      sessionId: session.id,
+      providerId: session.providerId,
+      getActivePluginToolKeys: () => Array.from(rt.mentionedPluginKeys),
+      getPermissionMode: () => approvalBridge.getPermissionMode(session.id),
+      isToolAlwaysAllowed: (toolName) => approvalBridge.isAlwaysAllowed(session.id, toolName),
+      requestApproval: rt.ctx.requestApproval,
+    });
 
     const handle = await provider.startTurn(req, rt.ctx);
     rt.handle = handle;
@@ -1191,6 +1232,7 @@ class RuntimeManager {
         /* ignore */
       }
     }
+    unregisterPluginToolsSession(sessionId);
     approvalBridge.rejectAll(sessionId);
     // Release any OpenAI bridge this session was holding, so the ref count
     // drops and the shared server can shut down when no session needs it.

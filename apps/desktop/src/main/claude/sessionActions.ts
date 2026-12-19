@@ -80,6 +80,7 @@ export async function executeSendTurn(
     skills: input.skills,
     images: input.images,
     referencedSessions: input.referencedSessions,
+    pluginMentions: input.pluginMentions,
     userMessage: input.userMessage,
     orchestration: input.orchestration,
   });

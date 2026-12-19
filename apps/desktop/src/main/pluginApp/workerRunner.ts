@@ -16,9 +16,41 @@ interface ParentPortLike {
 type MsgFromHost =
   | { type: "init"; pluginKey: string; pluginRoot: string; mainFile: string }
   | { type: "rpcRequest"; id: string; method: string; params: unknown }
+  | { type: "mentionSearch"; id: string; mentionId: string; query: string; limit: number }
+  | { type: "mentionResolve"; id: string; mentionId: string; itemId: string }
+  | { type: "toolCall"; id: string; name: string; args: Record<string, unknown>; sessionId: string }
+  | { type: "abort"; id: string }
   | { type: "panelPost"; event: string; payload: unknown }
   | { type: "hostResponse"; id: string; ok: boolean; data?: unknown; error?: unknown }
   | { type: "dispose" };
+
+interface MentionProviderLike {
+  search(
+    query: string,
+    opts: { signal?: AbortSignal; limit: number },
+  ): Promise<unknown[]> | unknown[];
+  resolve(
+    id: string,
+    opts: { signal?: AbortSignal },
+  ): Promise<{ contextText: string; summary?: string; suggestedTools?: string[] }> | {
+    contextText: string;
+    summary?: string;
+    suggestedTools?: string[];
+  };
+}
+
+interface ToolDefinitionLike {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  riskLevel: "readonly" | "write";
+  activation?: "always" | "on-mention";
+}
+
+type ToolHandlerLike = (
+  args: Record<string, unknown>,
+  ctx: { sessionId: string; signal: AbortSignal },
+) => Promise<{ content: string; isError?: boolean }> | { content: string; isError?: boolean };
 
 function getParentPort(): ParentPortLike {
   const proc = process as unknown as {
@@ -40,6 +72,9 @@ function getParentPort(): ParentPortLike {
 
 const port = getParentPort();
 const rpcHandlers = new Map<string, (params: unknown) => unknown | Promise<unknown>>();
+const mentionProviders = new Map<string, MentionProviderLike>();
+const toolRegistry = new Map<string, { def: ToolDefinitionLike; handler: ToolHandlerLike }>();
+const activeControllers = new Map<string, AbortController>();
 const postListeners = new Map<string, Set<(payload: unknown) => void>>();
 const pendingHostCalls = new Map<
   string,
@@ -74,6 +109,52 @@ const bridge = {
     },
     emit(event: string, payload?: unknown) {
       port.postMessage({ type: "panelEvent", event, payload });
+    },
+    async reveal(panelId: string, opts?: { placement?: "sidebar" | "mainTab" }) {
+      port.postMessage({
+        type: "panelReveal",
+        panelId: String(panelId),
+        placement: opts?.placement,
+      });
+    },
+  },
+  mentions: {
+    register(mentionId: string, provider: MentionProviderLike) {
+      mentionProviders.set(mentionId, provider);
+      port.postMessage({ type: "mentionRegistered", mentionId });
+      return {
+        dispose() {
+          if (mentionProviders.get(mentionId) === provider) {
+            mentionProviders.delete(mentionId);
+            port.postMessage({ type: "mentionUnregistered", mentionId });
+          }
+        },
+      };
+    },
+  },
+  tools: {
+    register(def: ToolDefinitionLike, handler: ToolHandlerLike) {
+      const cleanDef: ToolDefinitionLike = {
+        name: String(def.name),
+        description: String(def.description ?? ""),
+        inputSchema:
+          def.inputSchema && typeof def.inputSchema === "object"
+            ? def.inputSchema
+            : { type: "object", properties: {} },
+        riskLevel: def.riskLevel === "readonly" ? "readonly" : "write",
+        activation: def.activation === "always" ? "always" : "on-mention",
+      };
+      toolRegistry.set(cleanDef.name, { def: cleanDef, handler });
+      port.postMessage({ type: "toolRegistered", tool: cleanDef });
+      return {
+        dispose() {
+          const entry = toolRegistry.get(cleanDef.name);
+          if (entry?.handler === handler) {
+            toolRegistry.delete(cleanDef.name);
+            port.postMessage({ type: "toolUnregistered", name: cleanDef.name });
+          }
+        },
+      };
     },
   },
   host: {
@@ -163,6 +244,124 @@ async function handleRpcRequest(msg: Extract<MsgFromHost, { type: "rpcRequest" }
   }
 }
 
+async function handleMentionSearch(
+  msg: Extract<MsgFromHost, { type: "mentionSearch" }>,
+): Promise<void> {
+  const provider = mentionProviders.get(msg.mentionId);
+  if (!provider) {
+    port.postMessage({
+      type: "rpcResponse",
+      id: msg.id,
+      ok: false,
+      error: { code: "invalid_params", message: `Unknown mention provider "${msg.mentionId}"` },
+    });
+    return;
+  }
+  const ac = new AbortController();
+  activeControllers.set(msg.id, ac);
+  try {
+    const items = await provider.search(msg.query, { signal: ac.signal, limit: msg.limit });
+    port.postMessage({
+      type: "rpcResponse",
+      id: msg.id,
+      ok: true,
+      data: { candidates: Array.isArray(items) ? items : [] },
+    });
+  } catch (err) {
+    port.postMessage({
+      type: "rpcResponse",
+      id: msg.id,
+      ok: false,
+      error: {
+        code: ac.signal.aborted ? "cancelled" : "action_failed",
+        message: err instanceof Error ? err.message : String(err),
+      },
+    });
+  } finally {
+    activeControllers.delete(msg.id);
+  }
+}
+
+async function handleMentionResolve(
+  msg: Extract<MsgFromHost, { type: "mentionResolve" }>,
+): Promise<void> {
+  const provider = mentionProviders.get(msg.mentionId);
+  if (!provider) {
+    port.postMessage({
+      type: "rpcResponse",
+      id: msg.id,
+      ok: false,
+      error: { code: "invalid_params", message: `Unknown mention provider "${msg.mentionId}"` },
+    });
+    return;
+  }
+  const ac = new AbortController();
+  activeControllers.set(msg.id, ac);
+  try {
+    const result = await provider.resolve(msg.itemId, { signal: ac.signal });
+    port.postMessage({
+      type: "rpcResponse",
+      id: msg.id,
+      ok: true,
+      data: result,
+    });
+  } catch (err) {
+    port.postMessage({
+      type: "rpcResponse",
+      id: msg.id,
+      ok: false,
+      error: {
+        code: ac.signal.aborted ? "cancelled" : "action_failed",
+        message: err instanceof Error ? err.message : String(err),
+      },
+    });
+  } finally {
+    activeControllers.delete(msg.id);
+  }
+}
+
+async function handleToolCall(msg: Extract<MsgFromHost, { type: "toolCall" }>): Promise<void> {
+  const entry = toolRegistry.get(msg.name);
+  if (!entry) {
+    port.postMessage({
+      type: "rpcResponse",
+      id: msg.id,
+      ok: false,
+      error: { code: "invalid_params", message: `Unknown plugin tool "${msg.name}"` },
+    });
+    return;
+  }
+  const ac = new AbortController();
+  activeControllers.set(msg.id, ac);
+  try {
+    const res = await entry.handler(msg.args ?? {}, {
+      sessionId: msg.sessionId,
+      signal: ac.signal,
+    });
+    port.postMessage({
+      type: "rpcResponse",
+      id: msg.id,
+      ok: true,
+      data: {
+        content: typeof res?.content === "string" ? res.content : String(res?.content ?? ""),
+        ...(res?.isError ? { isError: true } : {}),
+      },
+    });
+  } catch (err) {
+    port.postMessage({
+      type: "rpcResponse",
+      id: msg.id,
+      ok: false,
+      error: {
+        code: ac.signal.aborted ? "cancelled" : "action_failed",
+        message: err instanceof Error ? err.message : String(err),
+      },
+    });
+  } finally {
+    activeControllers.delete(msg.id);
+  }
+}
+
 port.on("message", (ev) => {
   const msg = ev.data as MsgFromHost | null;
   if (!msg || typeof msg !== "object") return;
@@ -174,6 +373,23 @@ port.on("message", (ev) => {
     case "rpcRequest":
       void handleRpcRequest(msg);
       break;
+    case "mentionSearch":
+      void handleMentionSearch(msg);
+      break;
+    case "mentionResolve":
+      void handleMentionResolve(msg);
+      break;
+    case "toolCall":
+      void handleToolCall(msg);
+      break;
+    case "abort": {
+      const ac = activeControllers.get(msg.id);
+      if (ac) {
+        ac.abort();
+        activeControllers.delete(msg.id);
+      }
+      break;
+    }
     case "panelPost": {
       const set = postListeners.get(msg.event);
       if (set) {

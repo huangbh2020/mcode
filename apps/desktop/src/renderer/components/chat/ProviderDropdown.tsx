@@ -233,11 +233,16 @@ export function ProviderDropdown({
     >
       <Menu.Trigger render={chip} />
       <Menu.Portal>
-        <Menu.Positioner side={segment ? "top" : "top"} align="start">
+        <Menu.Positioner
+          side={segment ? "top" : "top"}
+          align="start"
+          collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}
+          className="z-50"
+        >
           <Menu.Popup
             ref={popupRef}
             className={cn(
-              "z-50 min-w-[232px] origin-bottom-left rounded-lg border border-edge bg-surface py-1.5 shadow-2xl",
+              "z-50 max-h-[min(var(--available-height,calc(100dvh-24px)),calc(100dvh-env(safe-area-inset-top,0px)-24px))] min-w-[232px] max-w-[calc(100vw-16px)] origin-bottom-left overflow-y-auto overscroll-contain rounded-lg border border-edge bg-surface py-1.5 shadow-2xl",
               "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
               "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
               "transition-[transform,opacity] duration-100",

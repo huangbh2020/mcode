@@ -51,6 +51,7 @@ export const KNOWN_HOST_API_METHODS = new Set<string>([
   "editor.flushAck",
   "plugin.request",
   "plugin.post",
+  "ai.complete",
 ]);
 
 /* ── Publisher derivation (anti-spoofing, §3.4) ── */
@@ -342,6 +343,7 @@ export function summarizeManifestContributes(m: PluginAppManifest): PluginAppCon
     syntaxes: (m.contributes?.syntaxes ?? []).map((s) => s.id).sort(),
     panels: (m.panels ?? []).map((p) => p.id).sort(),
     customEditors: (m.customEditors ?? []).map((e) => e.id).sort(),
+    mentions: (m.contributes?.mentions ?? []).map((mt) => `${mt.id}:${mt.prefix}`).sort(),
     hasMainWorker: Boolean(m.main),
   };
 }

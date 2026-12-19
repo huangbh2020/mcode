@@ -544,9 +544,9 @@ function SubagentCopyButton({ text, labeled = false }: { text: string; labeled?:
         title={copied ? t("common.copied") : t("common.copy")}
         aria-label={copied ? t("common.copied") : t("common.copy")}
         className={cn(
-          "inline-flex items-center gap-1 rounded-md transition-colors hover:bg-surface-hover",
+          "inline-flex items-center justify-center rounded-md transition-colors hover:bg-surface-hover",
           copied ? "text-accent" : "text-content-subtle hover:text-content",
-          isElectron ? "h-6 px-1.5 text-[11.5px]" : "h-7 px-2 text-xs active:bg-surface-hover",
+          isElectron ? "h-6 gap-1 px-1.5 text-[11.5px]" : "h-7 w-7 active:bg-surface-hover",
         )}
       >
         {copied ? (
@@ -554,7 +554,7 @@ function SubagentCopyButton({ text, labeled = false }: { text: string; labeled?:
         ) : (
           <IconCopy size={isElectron ? 13.5 : 14} />
         )}
-        <span>{copied ? t("common.copied") : t("common.copy")}</span>
+        {isElectron && <span>{copied ? t("common.copied") : t("common.copy")}</span>}
       </button>
     );
   }
@@ -953,14 +953,14 @@ function SubagentView({
                           title={t("chatStream.backToTurnTopTooltip")}
                           aria-label={t("chatStream.backToTurnTopTooltip")}
                           className={cn(
-                            "inline-flex items-center gap-1 rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
+                            "inline-flex items-center justify-center rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
                             isElectron
-                              ? "h-6 px-1.5 text-[11.5px]"
-                              : "h-7 px-2 text-xs active:bg-surface-hover",
+                              ? "h-6 gap-1 px-1.5 text-[11.5px]"
+                              : "h-7 w-7 active:bg-surface-hover",
                           )}
                         >
                           <IconArrowUp size={isElectron ? 13.5 : 14} />
-                          <span>{t("chatStream.backToTurnTop")}</span>
+                          {isElectron && <span>{t("chatStream.backToTurnTop")}</span>}
                         </button>
                       </div>
                       {(footerDurationMs !== undefined || agent.totalTokens !== undefined) && (
