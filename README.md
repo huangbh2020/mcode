@@ -14,7 +14,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Why Mcode](#-why-mcode) · [Comparison](#-how-mcode-compares) · [Quick Install](#-quick-install) · [Core Capabilities](#-core-capabilities) · [Development](#-requirements--development) · [Community](#-community--contributing)
+[Why Mcode](#-why-mcode) · [Comparison](#-how-mcode-compares) · [Quick Install](#-quick-install) · [Core Capabilities](#-core-capabilities) · [Plugin Platform](#-plugin-platform-extend-mcode-itself) · [Development](#-requirements--development) · [Community](#-community--contributing)
 
 </div>
 
@@ -33,6 +33,7 @@ Modern AI coding workflows are split across terminal windows and single-vendor a
 1. **Zero Lock-in, Native Protocols**: Mcode directly spawns your local `claude` CLI (`stream-json`) and `agy` CLI (`ACP`) — **no Agent SDK middleman, no bundled binaries, no system-prompt injection**. Your **Claude Pro/Max** and **Google Antigravity** logins work out of the box.
 2. **True Parallel Execution**: Orchestrate multiple agents across isolated **Git worktrees**, review diffs in a multi-repo Git panel, and rewind any turn in one click.
 3. **Code From Anywhere**: Pair your phone via LAN QR code or your own SSH reverse tunnel to monitor streaming output, approve tool calls, and inspect diffs without third-party relay servers.
+4. **Extend the App Itself**: An open [plugin platform](#-plugin-platform-extend-mcode-itself) — themes, sandboxed panels, custom editors, and background workers that plug into the chat with `@mentions` and AI-callable tools. Write one by describing it to your agent with `/plugin`.
 
 ---
 
@@ -109,6 +110,55 @@ Switch agent providers per session (`Claude Code`, `Codex`, `Antigravity`, `Pi`,
 - **IDE Essentials**: Monaco Editor (30+ languages + side-by-side Diff), GitHub PR/Issue panel, cross-engine Plugins & MCP manager, and one-click LSP setup (TS, Python, Go, Java).
 
 👉 See [docs/features.md](docs/features.md) for the complete feature breakdown.
+
+---
+
+## 🧩 Plugin Platform: Extend Mcode Itself
+
+Mcode is extensible — not just for the agent (skills, slash commands, MCP servers), but for the **application itself**: themes, UI panels, custom file editors, and background workers that plug straight into your AI chat.
+
+<div align="center">
+
+**📦 Official plugin repository · [github.com/huangbh2020/mcode-plugins](https://github.com/huangbh2020/mcode-plugins)**
+
+[![Plugin repository](https://img.shields.io/badge/Plugin_Repo-huangbh2020%2Fmcode--plugins-22c55e?style=flat-square)](https://github.com/huangbh2020/mcode-plugins)
+[![Plugin spec](https://img.shields.io/badge/Spec-PLUGIN__SPEC.md-38bdf8?style=flat-square)](https://github.com/huangbh2020/mcode-plugins/blob/master/PLUGIN_SPEC.md)
+
+</div>
+
+### What a plugin can do
+
+| Execution tier | Build | Trust model |
+| :--- | :--- | :--- |
+| **Data** | Monaco editor themes, terminal themes, syntax grammars | One-click install — pure data, no code runs |
+| **Sandboxed UI** | Panels in the right sidebar or as main editor tabs; custom editors for your own file types | Isolated frame with its own origin & storage partition, **network fully blocked**, versioned `window.mcode` Host API |
+| **Trusted Worker** | All of the above + a background Node.js worker (SQLite/MySQL/PostgreSQL, HTTP/WebSocket, local files, CLI) | Explicit approval required; runs as a separate `utilityProcess` |
+
+**AI-native by design** (`pluginApi 1.1`):
+
+- **`@mentions`** — plugins register `@todos`, `@db`, … in the composer: search as you type, pick an item, and the plugin injects live context into the prompt.
+- **Chat tools** — plugins expose controlled tools (`readonly` / `write`) to **all five engines** (Claude Code, Codex, Antigravity, Pi, OpenCode) through one loopback MCP bridge. Read-only tools run without prompts; write tools go through the standard approval card.
+- **`ai.complete`** — plugins can request rate-limited one-shot completions from the host model, never written into your session history.
+
+**Permission model**: every install is fingerprinted by *tier × capabilities × contributions*. Same-permission updates apply silently; any new capability, tier upgrade, or source change needs explicit re-approval — including plugins an AI agent writes for you.
+
+### Ready-made plugins
+
+| Plugin | What it does |
+| :--- | :--- |
+| **Todos** (`todos`) | TickTick-inspired task workbench: nested subtasks, Markdown notes, scheduling. Use `@todos` in chat and let the AI list / create / update tasks even with the panel closed. |
+| **DB Console** (`dbconsole`) | MySQL / PostgreSQL / SQLite workbench with autocomplete, snippets, CRUD, and dangerous-SQL confirmations. `@db` a table and ask the AI about it. |
+
+### Install in seconds
+
+Click the **🧩 puzzle icon** in the title bar, or open **Settings → Plugins → App Extensions**:
+
+1. **Extension repository** tab → one-click **Enable** on any plugin from [`huangbh2020/mcode-plugins`](https://github.com/huangbh2020/mcode-plugins) (built in, with one-click updates).
+2. Or install from a **local folder**, **`.zip`**, or **Git URL** — or mount a **Dev folder** for hot-reload while you build.
+
+### Write your own — by describing it
+
+Type **`/plugin` + what you want** in any session. Mcode injects the full [Plugin Platform spec & Host API reference](https://github.com/huangbh2020/mcode-plugins/blob/master/PLUGIN_SPEC.md), the agent writes `mcode-plugins/<id>/` in your project (**no build step** — TS/TSX is transpiled on the fly), and a **Mount & Review** card puts the permission decision in *your* hands. Schema & types: [`mcode-plugin.v1.schema.json`](docs/schemas/mcode-plugin.v1.schema.json) · [`plugin-types.d.ts`](docs/schemas/plugin-types.d.ts).
 
 ---
 

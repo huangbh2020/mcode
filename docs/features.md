@@ -45,6 +45,12 @@ This document details all IDE, Git, GitHub, LSP, Plugin, and Settings capabiliti
 - **MCP manager**: Configure stdio / HTTP MCP servers with per-server toggles and remote OAuth support.
 - **Custom model endpoints**: Configure OpenAI-compatible or Anthropic-compatible gateways (per-model context window, thinking mode, custom headers) and assign different models per role (chat, commit messages, conflict resolution).
 
+## Plugin Platform (App Extensions)
+
+- **Extend the app itself**: Beyond agent-facing plugins, Plugin Platform v2 lets extensions contribute Monaco editor themes, terminal themes, syntax grammars, sandboxed UI panels (right sidebar or main editor tabs), custom editors for your own file types, and trusted background Node.js workers.
+- **AI integration (`pluginApi 1.1`)**: Plugins register `@`-mentions (live context injected into the prompt) and controlled chat tools exposed to all five engines through one loopback MCP bridge — read-only tools are auto-approved, write tools go through the approval card; `ai.complete` gives plugins rate-limited one-shot completions from the host model.
+- **Tiered trust**: Every install is fingerprinted by tier × capabilities × contributions; any permission change requires explicit re-approval. Install from the built-in repository ([huangbh2020/mcode-plugins](https://github.com/huangbh2020/mcode-plugins)), a Git URL, local folder, or zip; mount a Dev folder for hot-reload; or type `/plugin` to have the in-app agent write one for you.
+
 ## Customization & Preferences
 
 - **Appearance**: Light/dark themes, hand-drawn sketch presets (paper light / kraft dark), custom fonts, chat density.

@@ -14,7 +14,7 @@
 
 [English](README.md) · **简体中文**
 
-[为什么选 Mcode](#-为什么选-mcode) · [竞品对比](#-竞品对比) · [快速安装](#-快速安装) · [核心能力](#-核心能力) · [源码开发](#-环境要求与源码开发) · [社区与贡献](#-社区与贡献)
+[为什么选 Mcode](#-为什么选-mcode) · [竞品对比](#-竞品对比) · [快速安装](#-快速安装) · [核心能力](#-核心能力) · [插件平台](#-插件平台扩展-mcode-本身) · [源码开发](#-环境要求与源码开发) · [社区与贡献](#-社区与贡献)
 
 </div>
 
@@ -33,6 +33,7 @@ AI 编程 Agent 散落在各自的终端和独立客户端里。**Mcode** 把你
 1. **原生协议直连，零锁定**：直接拉起本机 `claude` CLI（`stream-json`）与 `agy` CLI（`ACP`）——**无 Agent SDK 中间层、无内置魔改二进制、无系统提示词注入**。你的 **Claude Pro/Max 订阅**与 **Google Antigravity 账号**开箱即用。
 2. **真正的多 Agent 并行**：把复杂需求拆解后派发到隔离的 **Git Worktree** 并行改代码，在多仓库 Git 面板审查 Diff，随时一键回滚任意轮次。
 3. **随时随地手机遥控**：局域网扫码或通过你自己的 VPS 建立 SSH 反向隧道，在手机上实时看输出、审批工具调用、查看 Diff，零第三方中继服务器。
+4. **应用本身可扩展**：开放的[插件平台](#-插件平台扩展-mcode-本身)——主题、沙箱面板、自定义编辑器与后台 Worker，并通过 `@` 提及与 AI 可调用的工具接入对话。用 `/plugin` 向 Agent 描述需求即可写出一个插件。
 
 ---
 
@@ -109,6 +110,55 @@ Mcode 为免费 MIT 开源项目，暂未购买付费代码签名证书，直接
 - **完整 IDE 能力**：Monaco 编辑器（30+ 语言高亮与并排 Diff）、GitHub PR/Issue 面板、跨引擎插件与 MCP 管理、一键启用 LSP（TS、Python、Go、Java）。
 
 👉 完整功能清单请查看 [docs/features.md](docs/features.md)。
+
+---
+
+## 🧩 插件平台：扩展 Mcode 本身
+
+Mcode 不仅能为 Agent 扩展（技能、斜杠命令、MCP 服务），更能扩展**应用本身**：主题、UI 面板、自定义文件编辑器，以及直接接入 AI 对话的后台工作进程。
+
+<div align="center">
+
+**📦 官方插件仓库 · [github.com/huangbh2020/mcode-plugins](https://github.com/huangbh2020/mcode-plugins)**
+
+[![插件仓库](https://img.shields.io/badge/Plugin_Repo-huangbh2020%2Fmcode--plugins-22c55e?style=flat-square)](https://github.com/huangbh2020/mcode-plugins)
+[![开发规范](https://img.shields.io/badge/Spec-PLUGIN__SPEC.md-38bdf8?style=flat-square)](https://github.com/huangbh2020/mcode-plugins/blob/master/PLUGIN_SPEC.md)
+
+</div>
+
+### 插件能做什么
+
+| 执行档位 | 可构建 | 信任模型 |
+| :--- | :--- | :--- |
+| **纯数据** | Monaco 编辑器主题、终端主题、语法高亮 | 一键安装——纯数据，不运行任何代码 |
+| **沙箱 UI** | 右侧边栏面板或主编辑区 Tab 面板；为自定义文件类型提供专属编辑器 | 独立 origin 与存储分区的隔离 frame，**网络完全封闭**，版本化的 `window.mcode` Host API |
+| **可信 Worker** | 以上全部 + 后台 Node.js 工作进程（SQLite/MySQL/PostgreSQL、HTTP/WebSocket、本地文件、CLI） | 需显式批准；以独立 `utilityProcess` 运行 |
+
+**为 AI 而生**（`pluginApi 1.1`）：
+
+- **`@` 提及**——插件可注册 `@todos`、`@db` 等：输入即搜索、选中即把实时上下文注入提示词。
+- **对话工具**——插件向**全部五大引擎**（Claude Code、Codex、Antigravity、Pi、OpenCode）统一注册受控工具（`readonly` / `write`），经单一 loopback MCP 桥暴露；只读工具免审批，写工具走标准审批卡。
+- **`ai.complete`**——插件可向宿主模型请求限流的轻量单轮生成，不写入会话历史。
+
+**权限模型**：每次安装按「档位 × 能力 × 贡献点」计算指纹。权限不变的更新静默生效；新增能力、档位升级或来源变更都必须显式重新审批——即使是 AI Agent 替你写的插件。
+
+### 现成插件
+
+| 插件 | 功能 |
+| :--- | :--- |
+| **待办事项**（`todos`） | 滴答清单风格的任务工作台：多级子任务、Markdown 笔记、排期。在对话里用 `@todos` 引用任务，面板关着也能让 AI 查询 / 创建 / 更新。 |
+| **数据库工作台**（`dbconsole`） | MySQL / PostgreSQL / SQLite 工作台：自动补全、片段库、增删改查、危险 SQL 二次确认。`@db` 引用一张表，直接问 AI。 |
+
+### 几秒装好
+
+点击标题栏的 **🧩 拼图图标**，或打开 **设置 → 插件 → 应用扩展**：
+
+1. **扩展仓库**页签 → 对 [`huangbh2020/mcode-plugins`](https://github.com/huangbh2020/mcode-plugins) 里的任意插件一键**启用**（内置仓库，支持一键更新）。
+2. 也可以从**本地文件夹**、**`.zip`** 或 **Git 仓库**安装；开发时挂载「开发文件夹」实时热重载。
+
+### 说一句话，写一个插件
+
+在任意会话输入 **`/plugin` + 你的需求**。Mcode 会注入完整的[插件平台规范与 Host API 参考](https://github.com/huangbh2020/mcode-plugins/blob/master/PLUGIN_SPEC.md)，Agent 在项目内写出 `mcode-plugins/<id>/`（**无需构建**——TS/TSX 实时转译），随后弹出的**「挂载并审查」**卡片把权限决定权交还给*你*。Schema 与类型：[`mcode-plugin.v1.schema.json`](docs/schemas/mcode-plugin.v1.schema.json) · [`plugin-types.d.ts`](docs/schemas/plugin-types.d.ts)。
 
 ---
 
