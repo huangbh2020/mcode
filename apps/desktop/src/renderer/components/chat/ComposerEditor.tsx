@@ -44,7 +44,7 @@ import {
 import { useEditor, EditorContent, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Mention, type MentionNodeAttrs } from "@tiptap/extension-mention";
-import { Selection } from "@tiptap/pm/state";
+import { Selection, TextSelection } from "@tiptap/pm/state";
 import { cn } from "@renderer/lib/cn.js";
 import type { SkillInfo } from "@contracts/ipc";
 
@@ -506,10 +506,21 @@ export const ComposerEditor = forwardRef<
 
   /** Convert a plain-text offset (in the `textWithSkills` space) back to a
    *  ProseMirror document position. Used by insertSkill to map the
-   *  trigger-token range into the doc. */
+   *  trigger-token range into the doc.
+   *
+   *  Offset 0 is "the start of the text content" — the first INLINE position
+   *  (e.g. 1 for `doc(p("…"))`), never the document boundary. Returning 0
+   *  made callers insert at block level (ProseMirror then synthesizes a new
+   *  paragraph, leaving a stray blank line under a `/skill` or `@file` pill)
+   *  and made `replaceTextRange`'s `at + text.length` caret land one short, so
+   *  the trailing `:` of a `@plugin:` token was left behind the caret. */
   function textOffsetToPos(ed: typeof editor, offset: number): number {
     if (!ed) return 0;
     const { doc } = ed.state;
+    if (offset <= 0) {
+      const start = TextSelection.atStart(doc);
+      return start instanceof TextSelection ? start.from : 0;
+    }
     let pos = 0;
     let acc = 0;
     doc.descendants((node, p) => {
@@ -762,9 +773,10 @@ export const ComposerEditor = forwardRef<
           .chain()
           .focus()
           .deleteRange({ from: at, to: Math.max(from, to) })
-          .insertContentAt(at, text)
-          // Pure-text insertion advances the caret by the text length.
-          .setTextSelection(at + text.length)
+          // `updateSelection` parks the caret at the END of the inserted text by
+          // mapping the actual step — NOT `at + text.length`, which presumes
+          // `at` sits inside a text node and is off by one otherwise.
+          .insertContentAt(at, text, { updateSelection: true })
           .run();
       },
       setCaretOffset: (offset) => {

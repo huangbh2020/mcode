@@ -4858,7 +4858,7 @@ function buildThinkingPreview(raw: string, running: boolean): string {
   return flattenFileCitations(head).replace(/\s+/g, " ").trim();
 }
 
-/** 方案 B「极简社论」思考块：标题 + 2 行柔和摘要预览，点击展开完整推理段落。 */
+/** 方案 B「极简社论」思考块：标题 + 1~2 行柔和摘要预览，点击展开完整推理段落。 */
 const Collapsible = memo(function Collapsible({
   label,
   hint,
@@ -4888,8 +4888,9 @@ const Collapsible = memo(function Collapsible({
   }, [open, rawBody, running, hint]);
   const previewBoxRef = useRef<HTMLSpanElement>(null);
 
-  // 折叠态高度严格锁定为 2 行（h-[3.2em] + leading-[1.6]）：流式阶段贴底滚动展示最新两行，
-  // 收尾后回到顶部并由内层 line-clamp-2 截断，杜绝少于/多于 2 行造成的高度跳动。
+  // 折叠态高度在 1~2 行间自适应（min-h-[1.6em] + max-h-[3.2em]，行高 leading-[1.6]）：
+  // 一行思考不再预留第二行空白；流式阶段贴底滚动展示最新两行，收尾后回到顶部并由内层
+  // line-clamp-2 截断。代价是预览从 1 行长到 2 行时高度变化一次（与正文流式换行同性质）。
   useLayoutEffect(() => {
     const el = previewBoxRef.current;
     if (!el || open) return;
@@ -4935,7 +4936,7 @@ const Collapsible = memo(function Collapsible({
         >
           <span
             ref={previewBoxRef}
-            className="block h-[3.2em] w-full overflow-hidden"
+            className="block min-h-[1.6em] max-h-[3.2em] w-full overflow-hidden"
           >
             <span
               className={cn(
