@@ -260,13 +260,15 @@ export const zh = {
   // ── UpdateNotification (global bottom-right update notice card) ──
   "settings.update.availableTitle": "发现新版本 v{version}",
   "settings.update.availableBodyWin": "下载完成后可重启安装,退出应用时也会自动安装;若安装失败,请前往发布页手动下载安装。",
-  "settings.update.availableBodyManual": "当前安装包暂不支持应用内自动更新,请前往发布页下载最新版本。",
+  "settings.update.availableBodyMac": "支持应用内直接下载并校验,重启后自动替换安装,无需手动下载或去隐私设置点击允许。",
+  "settings.update.availableBodyManual": "当前运行位置暂不支持应用内自动更新(如直接从镜像打开或目录无写权限),请拖入「应用程序」后重试,或前往发布页下载最新版本。",
   "settings.update.downloadNow": "立即下载",
   "settings.update.remindLater": "稍后提醒",
   "settings.update.goToDownload": "前往下载",
   "settings.update.downloadingTitle": "正在下载 v{version}",
   "settings.update.downloadedTitle": "v{version} 已就绪",
   "settings.update.downloadedBody": "重启应用后完成安装(退出时也会自动安装);若安装失败,请前往发布页手动下载安装。",
+  "settings.update.downloadedBodyMac": "点击「重启安装」将自动替换并重新打开应用;若安装失败,请前往发布页手动下载安装。",
 
   // ── AppearancePanel (+ FontSizeStepper) ──
   "settings.appearance.title": "外观",

@@ -235,8 +235,11 @@ export function AboutPanel() {
   const onQuitAndInstall = async () => {
     try {
       await api.app.quitAndInstall();
-    } catch {
-      // If install fails, the app is still running; leave the state as-is.
+    } catch (err) {
+      setUpdateState({
+        kind: "error",
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
   };
 

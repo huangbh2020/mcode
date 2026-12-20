@@ -17,6 +17,17 @@
  *  - `update-downloaded` -> push `update:downloaded`; the renderer offers
  *    "restart & install" -> `app.quitAndInstall()`.
  *
+ *  - Windows / Developer-ID signed macOS: uses electron-updater (NSIS /
+ *    Squirrel.Mac) as before.
+ *  - Ad-hoc signed macOS (no Apple Developer ID): uses `macSelfUpdater.ts`,
+ *    which downloads the release `.zip` directly over HTTPS (via Electron's
+ *    `net.fetch` so system proxies work and macOS never attaches
+ *    `com.apple.quarantine`), verifies SHA-512 + bundle integrity, extracts
+ *    with `ditto`, and spawns a detached swap+relaunch script on
+ *    "restart & install". If the running bundle is in a read-only location
+ *    (`/AppTranslocation/` or `/Volumes/`) or its parent directory isn't
+ *    writable, it falls back to `manualInstallRequired: true`.
+ *
  * The download/downloaded states are persisted to the settings table
  * (UPDATE_STATE_SETTING_KEY) so that remounting the About panel or restarting
  * the app mid-flow restores the banner instead of dropping back to idle.
@@ -24,9 +35,10 @@
  * Every public function is wrapped so update failures never crash the app -
  * the updater is a convenience, not a core path.
  */
-import { app } from "electron";
+import { app, net } from "electron";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 // electron-updater ships as CommonJS and exposes `autoUpdater` as a
 // getter-defined named export on `module.exports`:
 //   Object.defineProperty(exports, "autoUpdater", { enumerable: true, get() {...} })
@@ -60,10 +72,21 @@ import {
   type CheckForUpdatesResult,
   type PersistedUpdateState,
 } from "@contracts/ipc";
-import { sendToRenderer } from "@main/window.js";
+import { requestQuit, sendToRenderer } from "@main/window.js";
 import { log } from "@main/lib/logger.js";
 import { is } from "@main/utils.js";
 import { SettingRepo } from "@main/store/repositories.js";
+import {
+  canSelfReplaceApp,
+  checkMacUpdate,
+  clearMacUpdatesDir,
+  downloadAndStageMacUpdate,
+  isNewerVersion,
+  readStagedMacUpdate,
+  resolveRunningAppBundle,
+  spawnMacReplaceScript,
+  type MacAvailableUpdate,
+} from "@main/macSelfUpdater.js";
 
 /** Delay before the first automatic update check after boot (ms). */
 const FIRST_CHECK_DELAY_MS = 10_000;
@@ -76,6 +99,12 @@ let initialized = false;
 /** Track the latest update info so the check RPC can report it synchronously. */
 let pendingVersion: string | null = null;
 
+/** Pending macOS self-updater manifest entry (when running an ad-hoc build). */
+let pendingMacUpdate: MacAvailableUpdate | null = null;
+
+/** Guards against concurrent macOS zip downloads. */
+let macDownloadInFlight: Promise<void> | null = null;
+
 /** Source of the most recently initiated check ("auto" = boot/interval timer,
  *  "manual" = About panel RPC). The `update-available` listener reads this to
  *  tag its push, so the global notification card can distinguish a background
@@ -86,16 +115,21 @@ let lastCheckSource: "auto" | "manual" = "manual";
  *  *  completion/error). Used to tag download-progress events with a version. */
 let downloadingVersion: string | null = null;
 
+/** Cached result of {@link isMacAdhocSigned}. Undefined before first check. */
+let macAdhocSignedCache: boolean | undefined;
+
 /** Cached result of {@link detectManualInstallRequired}. Undefined before the
  *  first computation. On macOS with an ad-hoc signed app (no Apple Developer
- *  ID), Squirrel.Mac silently fails to apply updates, so we must guide the
- *  user to a manual download instead. */
+ *  ID), Squirrel.Mac can't apply updates, so we use our own in-place updater
+ *  when the `.app` bundle is writable and only fall back to manual download
+ *  when running from a read-only/unwritable path (AppTranslocation, DMG, etc). */
 let manualInstallRequiredCache: boolean | undefined;
 
 /** True once quitAndInstall has handed control to the installer. electron-updater
- *  spawns the installer (NSIS on Windows) as a DIRECT child of this process and
- *  only then quits — the before-quit reaper (killDescendants) would force-kill
- *  it mid-flight, so it reads this flag to skip reaping for this quit. */
+ *  spawns the installer (NSIS on Windows) — or macSelfUpdater spawns the swap
+ *  script — as a DIRECT child of this process and only then quits; the
+ *  before-quit reaper (killDescendants) would force-kill it mid-flight, so it
+ *  reads this flag to skip reaping for this quit. */
 let quittingForUpdateInstall = false;
 
 /** Whether the app is quitting in order to install a downloaded update. */
@@ -104,43 +138,99 @@ export function isQuittingForUpdate(): boolean {
 }
 
 /** Detect whether the running macOS app is ad-hoc signed (TeamIdentifier not
- *  set), in which case Squirrel.Mac can't reliably auto-install updates and
- *  we must fall back to guiding the user to a manual download.
- *
- *  Returns false on non-macOS platforms (Windows uses NSIS, which doesn't
- *  verify a code-signing chain). The result is cached on first call.
- *  Guarded: any codesign failure conservatively returns true on macOS so the
- *  user is never left with a no-op "restart & install" button. */
-function detectManualInstallRequired(): boolean {
-  if (manualInstallRequiredCache !== undefined) return manualInstallRequiredCache;
-  // Windows / Linux use installer-based update flows that don't depend on a
-  // verifiable signature chain.
+ *  set). Checks the outer `.app` bundle rather than `app.asar`. */
+function isMacAdhocSigned(): boolean {
+  if (macAdhocSignedCache !== undefined) return macAdhocSignedCache;
   if (process.platform !== "darwin") {
-    manualInstallRequiredCache = false;
+    macAdhocSignedCache = false;
     return false;
   }
+  const bundlePath = resolveRunningAppBundle(process.execPath, app.getAppPath()) ?? app.getAppPath();
   try {
     // `codesign -dv` writes the signing info to STDERR (not stdout) and exits
     // 0 on success. TeamIdentifier is "not set" for ad-hoc ("-") signatures.
-    const output = execFileSync("codesign", ["-dv", app.getAppPath()], {
+    const output = execFileSync("codesign", ["-dv", bundlePath], {
       encoding: "utf8",
       stdio: ["ignore", "ignore", "pipe"],
     });
     const isAdhoc = /TeamIdentifier\s*=\s*not set/.test(output);
-    manualInstallRequiredCache = isAdhoc;
-    log.info(`updater: macOS ad-hoc signature detected (manual install ${isAdhoc ? "required" : "not required"})`);
+    macAdhocSignedCache = isAdhoc;
+    log.info(`updater: macOS signature check on ${bundlePath} (ad-hoc=${isAdhoc})`);
     return isAdhoc;
   } catch (err) {
-    // If we can't determine the signature, conservatively assume manual install
-    // is needed so the user isn't left with a silent no-op.
-    log.warn(`updater: codesign check failed, assuming manual install required: ${err instanceof Error ? err.message : String(err)}`);
-    manualInstallRequiredCache = true;
+    // Conservatively treat an unreadable signature as ad-hoc so we never hand
+    // an unverified bundle to Squirrel.Mac.
+    log.warn(`updater: codesign check failed, assuming ad-hoc: ${err instanceof Error ? err.message : String(err)}`);
+    macAdhocSignedCache = true;
     return true;
   }
 }
 
-/** Wire autoUpdater event listeners and schedule periodic checks.
- *  Safe to call in dev - it short-circuits and does nothing.
+/** Whether this process should use the custom macOS in-place updater instead
+ *  of Squirrel.Mac (electron-updater). */
+function useMacSelfUpdater(): boolean {
+  return process.platform === "darwin" && isMacAdhocSigned();
+}
+
+/** Detect whether updates must be installed manually by the user.
+ *  - Windows / Linux: false (installer-based flow).
+ *  - Developer-ID signed macOS: false (Squirrel.Mac).
+ *  - Ad-hoc signed macOS: false when the running `.app` bundle can be replaced
+ *    in place by `macSelfUpdater`; true only when running from AppTranslocation,
+ *    a mounted DMG volume, or an unwritable parent directory. */
+function detectManualInstallRequired(): boolean {
+  if (manualInstallRequiredCache !== undefined) return manualInstallRequiredCache;
+  if (!useMacSelfUpdater()) {
+    manualInstallRequiredCache = false;
+    return false;
+  }
+  const bundlePath = resolveRunningAppBundle(process.execPath, app.getAppPath());
+  const capability = canSelfReplaceApp(bundlePath);
+  manualInstallRequiredCache = !capability.supported;
+  if (!capability.supported) {
+    log.info(`updater: macOS self-replace unavailable (${capability.reason}); manual install required`);
+  } else {
+    log.info(`updater: macOS self-replace available for ${capability.targetAppPath}`);
+  }
+  return manualInstallRequiredCache;
+}
+
+/** Remove stale persisted update state / staged bundles on startup. */
+function reconcilePersistedStateOnBoot(): void {
+  const userDataDir = app.getPath("userData");
+  const persisted = getPersistedUpdateState();
+  if (!persisted) {
+    if (process.platform === "darwin") {
+      clearMacUpdatesDir(userDataDir);
+    }
+    return;
+  }
+
+  // After upgrading to the downloaded version, clear the leftover banner and
+  // staged artifacts immediately.
+  if (persisted.status === "downloaded" && !isNewerVersion(persisted.version, app.getVersion())) {
+    clearPersistedUpdateState();
+    clearMacUpdatesDir(userDataDir);
+    return;
+  }
+
+  if (useMacSelfUpdater()) {
+    if (persisted.status === "downloading") {
+      // Interrupted self-update download doesn't auto-resume across restarts.
+      clearPersistedUpdateState();
+      clearMacUpdatesDir(userDataDir);
+      return;
+    }
+    const staged = readStagedMacUpdate(userDataDir);
+    if (!staged || staged.version !== persisted.version) {
+      clearPersistedUpdateState();
+      clearMacUpdatesDir(userDataDir);
+    }
+  }
+}
+
+/** Wire autoUpdater event listeners (or macOS self-updater) and schedule
+ *  periodic checks. Safe to call in dev - it short-circuits and does nothing.
  *  Async because electron-updater is lazy-loaded on first use. */
 export async function initUpdater(): Promise<void> {
   if (!is.prod) {
@@ -149,6 +239,21 @@ export async function initUpdater(): Promise<void> {
   }
 
   try {
+    reconcilePersistedStateOnBoot();
+
+    if (useMacSelfUpdater()) {
+      detectManualInstallRequired();
+      setTimeout(() => {
+        void checkForUpdates("auto");
+      }, FIRST_CHECK_DELAY_MS);
+      setInterval(() => {
+        void checkForUpdates("auto");
+      }, RECURRING_CHECK_INTERVAL_MS);
+      initialized = true;
+      log.info("updater: initialized (macOS self-updater, GitHub Releases channel)");
+      return;
+    }
+
     const autoUpdater = loadAutoUpdater();
     // Don't auto-download - let the user opt in from the About panel.
     autoUpdater.autoDownload = false;
@@ -157,9 +262,6 @@ export async function initUpdater(): Promise<void> {
 
     autoUpdater.on("update-available", (info) => {
       pendingVersion = info.version ?? null;
-      // Detect the ad-hoc signature at discovery time so macOS users are
-      // guided to the releases page before downloading ~100MB that Squirrel.Mac
-      // could never install. Cached after the first call.
       const manualInstallRequired = detectManualInstallRequired();
       log.info(`updater: update available ${pendingVersion ?? "(unknown version)"}`);
       sendToRenderer(IPC.UPDATE_AVAILABLE, {
@@ -184,9 +286,6 @@ export async function initUpdater(): Promise<void> {
     autoUpdater.on("update-downloaded", (info) => {
       const version = info.version ?? "";
       downloadingVersion = null;
-      // On macOS with an ad-hoc signature, Squirrel.Mac will silently fail to
-      // apply this update. Detect that up front so the renderer can guide the
-      // user to a manual download instead of offering a no-op "restart".
       const manualInstallRequired = detectManualInstallRequired();
       log.info(`updater: update downloaded ${version}${manualInstallRequired ? " (manual install required)" : ""}`);
       persistUpdateState({ status: "downloaded", version, manualInstallRequired });
@@ -249,16 +348,56 @@ export async function initUpdater(): Promise<void> {
 }
 
 /** Check for updates. In dev, returns "up-to-date" without hitting the network.
- *  In prod, triggers autoUpdater.checkForUpdates() and resolves once the check
- *  completes (or errors). `source` tags the originating check so the
- *  `update-available` push can tell the renderer whether this was a background
- *  (auto) or user-initiated (manual) discovery. */
+ *  In prod, triggers macSelfUpdater (ad-hoc macOS) or autoUpdater (Windows /
+ *  signed macOS) and resolves once the check completes (or errors). */
 export async function checkForUpdates(source: "auto" | "manual" = "manual"): Promise<CheckForUpdatesResult> {
   if (!is.prod || !initialized) {
     return { status: "up-to-date", version: app.getVersion() };
   }
 
   lastCheckSource = source;
+
+  if (useMacSelfUpdater()) {
+    try {
+      const available = await checkMacUpdate({
+        currentVersion: app.getVersion(),
+        arch: process.arch,
+        fetchImpl: net.fetch,
+      });
+      if (!available) {
+        pendingVersion = null;
+        pendingMacUpdate = null;
+        clearPersistedUpdateState();
+        clearMacUpdatesDir(app.getPath("userData"));
+        log.info(`updater: up-to-date (${app.getVersion()})`);
+        return { status: "up-to-date", version: app.getVersion() };
+      }
+
+      pendingMacUpdate = available;
+      pendingVersion = available.version;
+      const manualInstallRequired = detectManualInstallRequired();
+      log.info(
+        `updater: macOS update available v${available.version} (manualInstallRequired=${manualInstallRequired})`,
+      );
+      sendToRenderer(IPC.UPDATE_AVAILABLE, {
+        channel: IPC.UPDATE_AVAILABLE,
+        version: available.version,
+        releaseDate: available.releaseDate,
+        source: lastCheckSource,
+        manualInstallRequired,
+      });
+      return {
+        status: "available",
+        version: available.version,
+        manualInstallRequired,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.error(`updater: macOS checkForUpdates failed ${msg}`);
+      return { status: "error", error: msg };
+    }
+  }
+
   try {
     const autoUpdater = loadAutoUpdater();
     const result = await autoUpdater.checkForUpdates();
@@ -284,6 +423,83 @@ export async function checkForUpdates(source: "auto" | "manual" = "manual"): Pro
  *  No-op in dev or when no update is pending. */
 export async function downloadUpdate(): Promise<void> {
   if (!is.prod || !initialized) return;
+
+  if (useMacSelfUpdater()) {
+    if (macDownloadInFlight) return macDownloadInFlight;
+    const bundlePath = resolveRunningAppBundle(process.execPath, app.getAppPath());
+    const capability = canSelfReplaceApp(bundlePath);
+    if (!capability.supported || !capability.targetAppPath) {
+      throw new Error(capability.reason ?? "Current macOS app bundle cannot be updated in place");
+    }
+    let update = pendingMacUpdate;
+    if (!update) {
+      update = await checkMacUpdate({
+        currentVersion: app.getVersion(),
+        arch: process.arch,
+        fetchImpl: net.fetch,
+      });
+      if (!update) {
+        throw new Error("Already up to date");
+      }
+      pendingMacUpdate = update;
+      pendingVersion = update.version;
+    }
+
+    const version = update.version;
+    downloadingVersion = version;
+    persistUpdateState({ status: "downloading", version });
+
+    const run = downloadAndStageMacUpdate({
+      update,
+      targetAppPath: capability.targetAppPath,
+      userDataDir: app.getPath("userData"),
+      currentVersion: app.getVersion(),
+      fetchImpl: net.fetch,
+      onProgress: (progress) => {
+        log.info(
+          `updater: macOS downloading ${progress.percent.toFixed(1)}% (${progress.transferred}/${progress.total})`,
+        );
+        persistUpdateState({
+          status: "downloading",
+          version,
+          percent: progress.percent,
+          transferred: progress.transferred,
+          total: progress.total,
+        });
+        sendToRenderer(IPC.UPDATE_DOWNLOAD_PROGRESS, {
+          channel: IPC.UPDATE_DOWNLOAD_PROGRESS,
+          version,
+          percent: progress.percent,
+          transferred: progress.transferred,
+          total: progress.total,
+          bytesPerSecond: progress.bytesPerSecond,
+        });
+      },
+    })
+      .then(() => {
+        downloadingVersion = null;
+        log.info(`updater: macOS update staged v${version}`);
+        persistUpdateState({ status: "downloaded", version, manualInstallRequired: false });
+        sendToRenderer(IPC.UPDATE_DOWNLOADED, {
+          channel: IPC.UPDATE_DOWNLOADED,
+          version,
+          manualInstallRequired: false,
+        });
+      })
+      .catch((err) => {
+        downloadingVersion = null;
+        clearPersistedUpdateState();
+        log.error(`updater: macOS downloadUpdate failed ${err instanceof Error ? err.message : String(err)}`);
+        throw err;
+      })
+      .finally(() => {
+        macDownloadInFlight = null;
+      });
+
+    macDownloadInFlight = run;
+    return run;
+  }
+
   try {
     const autoUpdater = loadAutoUpdater();
     // Record the version being downloaded so download-progress events can tag
@@ -305,19 +521,40 @@ export async function downloadUpdate(): Promise<void> {
   }
 }
 
-/** Quit the app and install the downloaded update. No-op if nothing downloaded,
- *  or on macOS with an ad-hoc signature (Squirrel.Mac would silently fail to
- *  apply the update — the renderer guides the user to a manual download). */
+/** Quit the app and install the downloaded update. No-op if nothing downloaded.
+ *  On ad-hoc signed macOS builds, spawns the detached swap+relaunch script
+ *  and triggers `requestQuit()` so the close interceptor doesn't block exit. */
 export async function quitAndInstall(): Promise<void> {
   if (!is.prod || !initialized) return;
-  // On macOS with an ad-hoc signature, quitAndInstall() would silently fail
-  // (Squirrel.Mac can't verify the replacement). Bail out — the renderer
-  // already knows (via manualInstallRequired on update-downloaded) and will
-  // direct the user to the releases page instead.
-  if (detectManualInstallRequired()) {
-    log.info("updater: skipping quitAndInstall (ad-hoc signed app, manual install required)");
+
+  if (useMacSelfUpdater()) {
+    const userDataDir = app.getPath("userData");
+    const staged = readStagedMacUpdate(userDataDir);
+    if (!staged || !isNewerVersion(staged.version, app.getVersion())) {
+      clearPersistedUpdateState();
+      clearMacUpdatesDir(userDataDir);
+      throw new Error("No staged macOS update found");
+    }
+    try {
+      clearPersistedUpdateState();
+      quittingForUpdateInstall = true;
+      const logFile = join(userDataDir, "logs", "mac-updater.log");
+      spawnMacReplaceScript({
+        staged,
+        userDataDir,
+        logFile,
+        pidToWait: process.pid,
+      });
+      log.info(`updater: spawned macOS swap script for v${staged.version}, quitting`);
+      requestQuit();
+    } catch (err) {
+      quittingForUpdateInstall = false;
+      log.error(`updater: macOS quitAndInstall failed ${err instanceof Error ? err.message : String(err)}`);
+      throw err;
+    }
     return;
   }
+
   try {
     const autoUpdater = loadAutoUpdater();
     // The install will swap the binary and restart; clear the persisted state
