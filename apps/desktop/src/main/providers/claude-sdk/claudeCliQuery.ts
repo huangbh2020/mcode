@@ -51,6 +51,7 @@ import {
   resolveClaudeExecutable,
   type ClaudeExecutable,
 } from "@main/lib/claudeExecutable.js";
+import { awaitShellPathReady } from "@main/lib/shellPath.js";
 
 export type ClaudeCliSystemPrompt =
   | { type: "preset"; preset: "claude_code"; append?: string }
@@ -343,7 +344,9 @@ export async function runClaudeCliQuery(
  *  them through the normal turn error path. */
 export function preloadClaudeCli(): void {
   setTimeout(() => {
-    const executable = resolveClaudeExecutable();
-    if (executable) void probeClaudeCliVersion(executable).catch(() => {});
+    void awaitShellPathReady().then(() => {
+      const executable = resolveClaudeExecutable();
+      if (executable) void probeClaudeCliVersion(executable).catch(() => {});
+    });
   }, 3_000);
 }

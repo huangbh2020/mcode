@@ -7,9 +7,20 @@
  * Callers should still handle spawn failures gracefully - the resolved binary
  * may not be executable at runtime (permissions, broken symlink, etc.).
  */
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
+
+/** True when `filePath` exists and resolves (following symlinks) to a regular
+ *  file — skips directories with the same name and broken symlinks. */
+function isExistingFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
 
 /** Try to locate `name` on PATH (and a few well-known install dirs on Win).
  *
@@ -69,11 +80,20 @@ export function which(name: string): string | null {
   for (const dir of pathEnv.split(delimiter)) {
     if (!dir) continue;
     const full = join(dir, name);
-    if (existsSync(full)) return full;
+    if (isExistingFile(full)) return full;
   }
-  // Common absolute locations.
-  for (const full of [`/bin/${name}`, `/usr/bin/${name}`, `/usr/local/bin/${name}`]) {
-    if (existsSync(full)) return full;
+  // Common absolute locations not always present in a GUI app's default PATH.
+  const home = homedir();
+  const commonDirs = [
+    join(home, ".local", "bin"),
+    ...(process.platform === "darwin" ? ["/opt/homebrew/bin", "/opt/homebrew/sbin"] : []),
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+  ];
+  for (const dir of commonDirs) {
+    const full = join(dir, name);
+    if (isExistingFile(full)) return full;
   }
   return null;
 }

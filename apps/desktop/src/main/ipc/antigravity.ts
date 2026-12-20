@@ -10,10 +10,12 @@ import {
   type AntigravityCliStatus,
 } from "@contracts/ipc";
 import {
+  invalidateAntigravityExecutableCache,
   MIN_ANTIGRAVITY_CLI_VERSION,
   probeAntigravityCliVersion,
   resolveAntigravityExecutable,
 } from "@main/lib/antigravityExecutable.js";
+import { awaitShellPathReady } from "@main/lib/shellPath.js";
 import { compareVersions } from "@main/lib/claudeExecutable.js";
 import {
   invalidateAntigravityModelsCache,
@@ -156,7 +158,9 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
   });
 
   ipcMain.handle(IPC.ANTIGRAVITY_CLI_STATUS, async (_evt, raw): Promise<AntigravityCliStatus> => {
+    await awaitShellPathReady();
     const { force } = RuntimesClaudeCliSchema.parse(raw ?? {});
+    if (force) invalidateAntigravityExecutableCache();
     const exePath = resolveAntigravityExecutable();
     if (!exePath) {
       return {

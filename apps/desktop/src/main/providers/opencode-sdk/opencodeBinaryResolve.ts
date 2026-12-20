@@ -15,11 +15,17 @@
  * 非 win32 平台 which 结果即真身，直接用。
  */
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { which } from "@main/lib/binaryResolve.js";
 
 let cache: { at: number; path: string | null } | null = null;
 const CACHE_MS = 10 * 60_000;
+
+/** Drop the cached OpenCode CLI resolution (after install/uninstall or PATH sync). */
+export function invalidateOpenCodeCliCache(): void {
+  cache = null;
+}
 
 function isExe(p: string): boolean {
   return process.platform !== "win32" || /\.exe$/i.test(p);
@@ -36,7 +42,19 @@ export function resolveOpenCodeCliPath(force = false): string | null {
 
 function resolveNow(): string | null {
   const onPath = which("opencode");
-  if (!onPath) return null;
+  if (!onPath) {
+    if (process.platform !== "win32") {
+      // OpenCode's standalone POSIX installer drops into ~/.opencode/bin or ~/.local/bin.
+      const home = homedir();
+      for (const candidate of [
+        join(home, ".opencode", "bin", "opencode"),
+        join(home, ".local", "bin", "opencode"),
+      ]) {
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+    return null;
+  }
   if (isExe(onPath)) return onPath;
   // Windows shim (extensionless bash script or .cmd): derive the npm vendor
   // exe sitting in the sibling node_modules tree.

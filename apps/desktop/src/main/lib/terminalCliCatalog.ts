@@ -24,6 +24,7 @@
  */
 import { exec } from "node:child_process";
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
   TerminalCliCheckResult,
@@ -31,10 +32,19 @@ import type {
   TerminalCliStatus,
 } from "@contracts/ipc";
 import { which } from "@main/lib/binaryResolve.js";
-import { resolveClaudeCliPath } from "@main/lib/claudeCli.js";
+import { invalidateClaudeCliProbeCache, resolveClaudeCliPath } from "@main/lib/claudeCli.js";
 import { invalidateClaudeExecutableCache } from "@main/lib/claudeExecutable.js";
-import { invalidateCodexExecutableCache } from "@main/lib/codexExecutable.js";
+import { invalidateCodexExecutableCache, resolveCodexExecutable } from "@main/lib/codexExecutable.js";
 import { invalidatePiExecutableCache } from "@main/lib/piExecutable.js";
+import {
+  invalidateAntigravityExecutableCache,
+  resolveAntigravityExecutable,
+} from "@main/lib/antigravityExecutable.js";
+import {
+  invalidateOpenCodeCliCache,
+  resolveOpenCodeCliPath,
+} from "@main/providers/opencode-sdk/opencodeBinaryResolve.js";
+import { awaitShellPathReady } from "@main/lib/shellPath.js";
 import { log } from "@main/lib/logger.js";
 
 /** One catalog row. providerId doubles as the terminal session row's
@@ -72,26 +82,31 @@ export function findTerminalCliEntry(providerId: string): TerminalCliCatalogEntr
 
 /** Resolve the CLI's executable, or null when not installed. PATH first
  *  (that's how the user's shell resolves it — `where.exe` finds .cmd shims),
- *  then per-CLI well-known fallback locations. */
-export function resolveTerminalCliPath(providerId: TerminalCliId): string | null {
+ *  then per-CLI well-known fallback locations shared with the chat providers. */
+export function resolveTerminalCliPath(providerId: TerminalCliId, force = false): string | null {
   switch (providerId) {
     case "claude-sdk":
       // Shares claudeCli.ts's resolver (PATH → native installer drop at
       // ~/.local/bin) so the probe and the session pane agree.
       return resolveClaudeCliPath();
-    case "pi-sdk":
-    case "codex-sdk":
-    case "opencode":
-      return which(providerId === "pi-sdk" ? "pi" : providerId === "codex-sdk" ? "codex" : "opencode");
-    case "antigravity": {
-      const onPath = which("agy");
+    case "pi-sdk": {
+      const onPath = which("pi");
       if (onPath) return onPath;
-      const local = process.env["LOCALAPPDATA"];
-      if (local) {
-        const exe = join(local, "agy", "bin", "agy.exe");
-        if (existsSync(exe)) return exe;
+      if (process.platform !== "win32") {
+        const local = join(homedir(), ".local", "bin", "pi");
+        if (existsSync(local)) return local;
       }
       return null;
+    }
+    case "codex-sdk": {
+      if (force) invalidateCodexExecutableCache();
+      return resolveCodexExecutable()?.path ?? null;
+    }
+    case "opencode":
+      return resolveOpenCodeCliPath(force);
+    case "antigravity": {
+      if (force) invalidateAntigravityExecutableCache();
+      return resolveAntigravityExecutable();
     }
   }
 }
@@ -136,6 +151,7 @@ export async function probeTerminalCli(
   providerId: TerminalCliId,
   force = false,
 ): Promise<TerminalCliStatus> {
+  await awaitShellPathReady();
   const entry = findTerminalCliEntry(providerId);
   if (!entry) throw new Error(`unknown terminal cli: ${providerId}`);
   const cached = probeCache.get(providerId);
@@ -149,7 +165,7 @@ export async function probeTerminalCli(
     installed: false,
   };
 
-  const path = resolveTerminalCliPath(providerId);
+  const path = resolveTerminalCliPath(providerId, force);
   if (!path) {
     const value = { ...base };
     probeCache.set(providerId, { at: Date.now(), value });
@@ -184,14 +200,26 @@ export async function listTerminalCliStatuses(force = false): Promise<TerminalCl
   return statuses;
 }
 
-/** Drop one CLI's cached probe (after install/uninstall). Claude's launch
- *  resolution (lib/claudeExecutable.ts) has its own cache — chat sessions
- *  spawn through it — so it is dropped together. */
+/** Drop one CLI's cached probe (after install/uninstall). Chat providers keep
+ *  their own executable caches — drop them together so all surfaces agree. */
 function invalidateProbe(providerId: TerminalCliId): void {
   probeCache.delete(providerId);
-  if (providerId === "claude-sdk") invalidateClaudeExecutableCache();
+  if (providerId === "claude-sdk") {
+    invalidateClaudeExecutableCache();
+    invalidateClaudeCliProbeCache();
+  }
   if (providerId === "codex-sdk") invalidateCodexExecutableCache();
   if (providerId === "pi-sdk") invalidatePiExecutableCache();
+  if (providerId === "opencode") invalidateOpenCodeCliCache();
+  if (providerId === "antigravity") invalidateAntigravityExecutableCache();
+}
+
+/** Drop every CLI probe & executable cache (invoked when shell PATH sync
+ *  enriches `process.env.PATH` after startup). */
+export function invalidateAllCliCaches(): void {
+  for (const entry of TERMINAL_CLI_CATALOG) {
+    invalidateProbe(entry.providerId);
+  }
 }
 
 /* ── npm actions ── */
@@ -208,6 +236,7 @@ const NPM_VIEW_TIMEOUT_MS = 30_000;
  *  After a successful npm install the probe cache is dropped so the next
  *  list reflects the new version immediately. */
 export async function installTerminalCli(providerId: TerminalCliId): Promise<{ ok: boolean; error?: string }> {
+  await awaitShellPathReady();
   const entry = findTerminalCliEntry(providerId);
   if (!entry) return { ok: false, error: `unknown terminal cli: ${providerId}` };
   if (!entry.packageName) {
@@ -232,6 +261,7 @@ export async function installTerminalCli(providerId: TerminalCliId): Promise<{ o
  *  re-probe and report the leftover honestly instead of showing
  *  "uninstalled" next to a CLI that still runs. */
 export async function uninstallTerminalCli(providerId: TerminalCliId): Promise<{ ok: boolean; error?: string }> {
+  await awaitShellPathReady();
   const entry = findTerminalCliEntry(providerId);
   if (!entry) return { ok: false, error: `unknown terminal cli: ${providerId}` };
   if (!entry.packageName) {
@@ -261,6 +291,7 @@ export async function uninstallTerminalCli(providerId: TerminalCliId): Promise<{
  *  External CLIs are skipped — there is no registry to ask. Never throws;
  *  each result carries its own error. */
 export async function checkTerminalCliUpdates(): Promise<TerminalCliCheckResult[]> {
+  await awaitShellPathReady();
   const results = await Promise.all(
     TERMINAL_CLI_CATALOG.filter((e) => e.packageName).map(async (e): Promise<TerminalCliCheckResult> => {
       try {
