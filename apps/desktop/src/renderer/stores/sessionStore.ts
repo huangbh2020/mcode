@@ -17815,6 +17815,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       ideActiveFileByProject: { ...s.ideActiveFileByProject, [pid]: canonicalPath },
       ideFileViewModeByProject: { ...s.ideFileViewModeByProject, [pid]: viewMode },
       ideDiffBeforeByProject: { ...s.ideDiffBeforeByProject, [pid]: diffBefore },
+      // Yield any active plugin mainTab so the newly opened file takes over the
+      // center / center-split editor (sidebar placement hosts files in the right
+      // panel, leaving the center plugin tab untouched).
+      ...(s.tabsFilePreviewPlacement !== "sidebar"
+        ? { activePluginPanelTab: null }
+        : {}),
       // Bump the focus nonce so App opens the right panel if collapsed — but
       // only for real file opens. A diff review renders in the CENTER editor;
       // forcing the right panel (files tab + tree reveal) open for it is pure

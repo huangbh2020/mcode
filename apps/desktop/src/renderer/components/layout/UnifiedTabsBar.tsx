@@ -968,6 +968,7 @@ interface AllFileTabsPopoverProps {
   editorFocused: boolean;
   showPlanTab: boolean;
   planTabActive: boolean;
+  hasActivePluginTab: boolean;
   dirtySet: Set<string>;
   projectRoot: string | null;
   multiRow: boolean;
@@ -985,6 +986,7 @@ function AllFileTabsPopover({
   editorFocused,
   showPlanTab,
   planTabActive,
+  hasActivePluginTab,
   dirtySet,
   projectRoot,
   multiRow,
@@ -1014,7 +1016,7 @@ function AllFileTabsPopover({
         name,
         dir: dir === "." ? "" : dir,
         title: path,
-        active: editorFocused && path === activeFile && !planTabActive,
+        active: editorFocused && path === activeFile && !planTabActive && !hasActivePluginTab,
         dirty: dirtySet.has(path),
       };
     });
@@ -1025,7 +1027,7 @@ function AllFileTabsPopover({
         name: t("ide.editor.planTab"),
         dir: "",
         title: t("ide.editor.viewPlan"),
-        active: editorFocused && planTabActive,
+        active: editorFocused && planTabActive && !hasActivePluginTab,
         dirty: false,
       });
     }
@@ -1033,7 +1035,7 @@ function AllFileTabsPopover({
     return list.filter(
       (item) => item.name.toLowerCase().includes(q) || item.dir.toLowerCase().includes(q),
     );
-  }, [openFiles, activeFile, editorFocused, showPlanTab, planTabActive, dirtySet, projectRoot, query, t]);
+  }, [openFiles, activeFile, editorFocused, showPlanTab, planTabActive, hasActivePluginTab, dirtySet, projectRoot, query, t]);
 
   useEffect(() => {
     if (!open) return;
@@ -1372,10 +1374,10 @@ export function CenterFileSubbar() {
   }, [displayOpenFiles.length, displayShowPlanTab, displayEditorFocused, multiRow, recomputeScrollState]);
 
   const activeTabKey = displayEditorFocused
-    ? displayPlanTabActive
-      ? PLAN_TAB_KEY
-      : displayActiveFile
+    ? displayActivePluginPanelTab ?? (displayPlanTabActive ? PLAN_TAB_KEY : displayActiveFile)
     : null;
+  const isPlanTabActive =
+    displayPlanTabActive && displayEditorFocused && !displayActivePluginPanelTab;
   useEffect(() => {
     if (!activeTabKey) return;
     let raf1 = 0;
@@ -1510,7 +1512,12 @@ export function CenterFileSubbar() {
                           path={path}
                           variant="vscode"
                           multiRow={multiRow}
-                          isActive={path === displayActiveFile && displayEditorFocused && !displayPlanTabActive}
+                          isActive={
+                            path === displayActiveFile &&
+                            displayEditorFocused &&
+                            !displayPlanTabActive &&
+                            !displayActivePluginPanelTab
+                          }
                           dirty={dirtySet.has(path)}
                           registerNode={(node) => {
                             if (node) tabNodes.current.set(path, node);
@@ -1539,7 +1546,7 @@ export function CenterFileSubbar() {
                         else tabNodes.current.delete(PLAN_TAB_KEY);
                       }}
                       role="tab"
-                      aria-selected={displayPlanTabActive && displayEditorFocused}
+                      aria-selected={isPlanTabActive}
                       title={t("ide.editor.viewPlan")}
                       onClick={() => {
                         if (activeId) {
@@ -1552,12 +1559,12 @@ export function CenterFileSubbar() {
                         multiRow
                           ? "min-w-[120px] flex-1 border-b border-edge/60"
                           : "max-w-[150px] shrink-0",
-                        displayPlanTabActive && displayEditorFocused
+                        isPlanTabActive
                           ? "bg-surface font-medium text-content"
                           : "bg-transparent text-content-muted hover:bg-surface/60 hover:text-content",
                       )}
                     >
-                      {displayPlanTabActive && displayEditorFocused && (
+                      {isPlanTabActive && (
                         <span
                           aria-hidden
                           className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-accent"
@@ -1690,6 +1697,7 @@ export function CenterFileSubbar() {
                   editorFocused={displayEditorFocused}
                   showPlanTab={displayShowPlanTab}
                   planTabActive={displayPlanTabActive}
+                  hasActivePluginTab={!!displayActivePluginPanelTab}
                   dirtySet={dirtySet}
                   projectRoot={projectRoot}
                   multiRow={multiRow}

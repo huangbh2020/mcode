@@ -14,6 +14,9 @@
 import { useEffect, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import {
+  IconArchive,
+  IconChevronDown,
+  IconChevronUp,
   IconCopy,
   IconFolder,
   IconGitFork,
@@ -24,6 +27,7 @@ import {
   IconPin,
   IconPinnedFilled,
   IconPlus,
+  IconStack2,
   IconTrash,
   IconX,
 } from "@renderer/lib/icons.js";
@@ -94,12 +98,29 @@ export interface SessionContextMenuProps {
   /** "Close tab" — removes the session from open tabs / stream view without
    *  archiving or deleting it. Wired only by StreamSidebar. */
   onCloseTab?: (session: Session) => void;
+  /** Vertical-tab bulk close actions (StreamSidebar only). */
+  onCloseOtherTabs?: (session: Session) => void;
+  canCloseOtherTabs?: boolean;
+  onCloseTabsAbove?: (session: Session) => void;
+  canCloseTabsAbove?: boolean;
+  onCloseTabsBelow?: (session: Session) => void;
+  canCloseTabsBelow?: boolean;
+  onCloseAllTabs?: () => void;
+  canCloseAllTabs?: boolean;
+  onCloseProjectTabs?: (session: Session) => void;
+  onCloseOtherProjectTabs?: (session: Session) => void;
+  /** Optional archive / delete actions (StreamSidebar wires them here since
+   *  its vertical tab rows only keep the close button on hover). */
+  onArchive?: (session: Session) => void;
+  onDelete?: (session: Session) => void;
 }
 
 export function SessionContextMenu({
   ctxMenu, onClose, onRename, onCopyTitle, onFork, onReferenceInCurrent, onReferenceInNew, activeSessionId, onOpenFolder, onTogglePin,
   onNewWorktreeSession, onMergeWorktree, onRenameWorktree, onRemoveWorktree, onOpenInSplit,
-  onCloseTab,
+  onCloseTab, onCloseOtherTabs, canCloseOtherTabs, onCloseTabsAbove, canCloseTabsAbove,
+  onCloseTabsBelow, canCloseTabsBelow, onCloseAllTabs, canCloseAllTabs,
+  onCloseProjectTabs, onCloseOtherProjectTabs, onArchive, onDelete,
 }: SessionContextMenuProps) {
   const { t } = useI18n();
   // Virtual anchor pinned to the cursor coords so the popup opens where the
@@ -109,9 +130,19 @@ export function SessionContextMenu({
   const session = ctxMenu?.session;
   const isPinned = !!session?.pinnedAt;
   const isWorktree = !!session?.worktreePath;
+  const hasTabCloseGroup = !!(
+    onCloseTab ||
+    onCloseOtherTabs ||
+    onCloseTabsAbove ||
+    onCloseTabsBelow ||
+    onCloseAllTabs ||
+    onCloseProjectTabs ||
+    onCloseOtherProjectTabs
+  );
   const itemClass = cn(
     "flex w-full items-center gap-2 px-3 py-1.5 text-left [font-size:var(--rp-fs-sm)] outline-none select-none",
     "text-content-muted data-[highlighted]:bg-surface-muted",
+    "data-[disabled]:pointer-events-none data-[disabled]:opacity-40",
   );
 
   return (
@@ -236,16 +267,104 @@ export function SessionContextMenu({
               <IconFolder size={14} className="shrink-0" />
               {t("layout.openInFileManager")}
             </Menu.Item>
-            {onCloseTab && (
+            {hasTabCloseGroup && (
               <>
                 <Menu.Separator className="my-1 h-px bg-edge" />
-                <Menu.Item
-                  onClick={() => session && onCloseTab(session)}
-                  className={itemClass}
-                >
-                  <IconX size={14} className="shrink-0" />
-                  {t("layout.closeTab")}
-                </Menu.Item>
+                {onCloseTab && (
+                  <Menu.Item
+                    onClick={() => session && onCloseTab(session)}
+                    className={itemClass}
+                  >
+                    <IconX size={14} className="shrink-0" />
+                    {t("layout.closeTab")}
+                  </Menu.Item>
+                )}
+                {onCloseOtherTabs && (
+                  <Menu.Item
+                    disabled={canCloseOtherTabs === false}
+                    onClick={() => session && onCloseOtherTabs(session)}
+                    className={itemClass}
+                  >
+                    <IconX size={14} className="shrink-0 opacity-50" />
+                    {t("ide.editor.closeOthers")}
+                  </Menu.Item>
+                )}
+                {onCloseTabsAbove && (
+                  <Menu.Item
+                    disabled={canCloseTabsAbove === false}
+                    onClick={() => session && onCloseTabsAbove(session)}
+                    className={itemClass}
+                  >
+                    <IconChevronUp size={14} className="shrink-0 opacity-50" />
+                    {t("layout.closeTabsAbove")}
+                  </Menu.Item>
+                )}
+                {onCloseTabsBelow && (
+                  <Menu.Item
+                    disabled={canCloseTabsBelow === false}
+                    onClick={() => session && onCloseTabsBelow(session)}
+                    className={itemClass}
+                  >
+                    <IconChevronDown size={14} className="shrink-0 opacity-50" />
+                    {t("layout.closeTabsBelow")}
+                  </Menu.Item>
+                )}
+                {onCloseAllTabs && (
+                  <Menu.Item
+                    disabled={canCloseAllTabs === false}
+                    onClick={() => onCloseAllTabs()}
+                    className={itemClass}
+                  >
+                    <IconStack2 size={14} className="shrink-0" />
+                    {t("ide.editor.closeAll")}
+                  </Menu.Item>
+                )}
+                {(onCloseProjectTabs || onCloseOtherProjectTabs) && (
+                  <>
+                    <Menu.Separator className="my-1 h-px bg-edge" />
+                    {onCloseProjectTabs && (
+                      <Menu.Item
+                        onClick={() => session && onCloseProjectTabs(session)}
+                        className={itemClass}
+                      >
+                        <IconX size={14} className="shrink-0 opacity-60" />
+                        {t("layout.closeProjectTabs")}
+                      </Menu.Item>
+                    )}
+                    {onCloseOtherProjectTabs && (
+                      <Menu.Item
+                        onClick={() => session && onCloseOtherProjectTabs(session)}
+                        className={itemClass}
+                      >
+                        <IconX size={14} className="shrink-0 opacity-60" />
+                        {t("layout.closeOtherProjectTabs")}
+                      </Menu.Item>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+            {(onArchive || onDelete) && (
+              <>
+                <Menu.Separator className="my-1 h-px bg-edge" />
+                {onArchive && (
+                  <Menu.Item
+                    onClick={() => session && onArchive(session)}
+                    className={itemClass}
+                  >
+                    <IconArchive size={14} className="shrink-0" />
+                    {t("layout.archive")}
+                  </Menu.Item>
+                )}
+                {onDelete && (
+                  <Menu.Item
+                    onClick={() => session && onDelete(session)}
+                    className={cn(itemClass, "text-danger")}
+                  >
+                    <IconTrash size={14} className="shrink-0" />
+                    {t("common.delete")}
+                  </Menu.Item>
+                )}
               </>
             )}
           </Menu.Popup>

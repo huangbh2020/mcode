@@ -172,6 +172,8 @@ export const zh = {
   "layout.tabStatusBackground": "后台服务",
   "layout.tabStatusIdle": "空闲",
   "layout.closeTab": "关闭标签页",
+  "layout.closeTabsAbove": "关闭上方标签",
+  "layout.closeTabsBelow": "关闭下方标签",
   "layout.groupTabsByProject": "按项目归组排序",
   "layout.closeProjectTabs": "关闭该项目全部标签",
   "layout.closeOtherProjectTabs": "关闭其他项目标签",

@@ -176,6 +176,7 @@ export function OpenTabsBar({
   // gives viewport-accurate positions regardless of offsetParent nesting. A
   // small right-edge buffer keeps the close button clear of the fade gradient.
   const activeTabKey = activePluginPanelTab ?? (planTabActive ? PLAN_TAB_KEY : activeFile);
+  const isPlanTabActive = planTabActive && !activePluginPanelTab;
   useEffect(() => {
     if (!activeTabKey) return;
     let raf1 = 0;
@@ -331,7 +332,7 @@ export function OpenTabsBar({
                   key={path}
                   path={path}
                   variant="attached"
-                  isActive={path === activeFile && !planTabActive}
+                  isActive={path === activeFile && !planTabActive && !activePluginPanelTab}
                   dirty={dirtySet.has(path)}
                   multiRow={multiRow}
                   registerNode={(node) => {
@@ -365,7 +366,7 @@ export function OpenTabsBar({
                 else tabNodes.current.delete(PLAN_TAB_KEY);
               }}
               role="tab"
-              aria-selected={planTabActive}
+              aria-selected={isPlanTabActive}
               title={t("ide.editor.viewPlan")}
               onClick={() => {
                 if (activeSessionId) {
@@ -378,12 +379,12 @@ export function OpenTabsBar({
                 multiRow
                   ? "min-w-[120px] flex-1"
                   : "min-w-0 max-w-[180px] shrink-0",
-                planTabActive
+                isPlanTabActive
                   ? "z-10 pb-px bg-surface text-content font-medium border-t border-x border-edge"
                   : "text-content-muted hover:text-content hover:bg-surface-hover/50 border-t border-x border-transparent",
               )}
             >
-              {planTabActive && <TabInverseCorners />}
+              {isPlanTabActive && <TabInverseCorners />}
               <IconClipboard size={12} className="shrink-0 text-accent" />
               <span className="min-w-0 flex-1 truncate">{t("ide.editor.planTab")}</span>
               {/* Close button keeps a fixed slot so hovering never shifts the label. */}
@@ -397,7 +398,7 @@ export function OpenTabsBar({
                 onPointerDown={(e) => e.stopPropagation()}
                 className={cn(
                   "ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-all hover:bg-black/10 dark:hover:bg-white/15 hover:text-content",
-                  planTabActive
+                  isPlanTabActive
                     ? "opacity-100"
                     : "opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100",
                 )}
@@ -510,14 +511,14 @@ export function OpenTabsBar({
                   key: path,
                   label: basename(path),
                   title: path,
-                  active: path === activeFile && !planTabActive,
+                  active: path === activeFile && !planTabActive && !activePluginPanelTab,
                   dotClass: dirtySet.has(path) ? "bg-accent animate-pulse" : undefined,
                 })),
                 ...(hasPlanTab ? [{
                   key: "__plan__",
                   label: t("ide.editor.planTab"),
                   title: t("ide.editor.viewPlan"),
-                  active: planTabActive,
+                  active: isPlanTabActive,
                   dotClass: undefined as string | undefined,
                 }] : []),
               ]}

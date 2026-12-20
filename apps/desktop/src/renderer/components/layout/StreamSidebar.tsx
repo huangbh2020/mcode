@@ -32,7 +32,6 @@ import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } fro
 import { Menu } from "@base-ui/react/menu";
 import {
   IconAlertCircle,
-  IconArchive,
   IconInbox,
   IconListTree,
   IconCheck,
@@ -50,7 +49,6 @@ import {
   IconClock,
   IconSettings,
   IconSun,
-  IconTrash,
   IconX,
   IconTerminal,
 } from "@renderer/lib/icons.js";
@@ -588,7 +586,41 @@ function StreamSidebarBase() {
     }
   }, [scope, allStreamPool.length, scopedSessions.length, scopedProjectId, setScope]);
 
-  const sortWithinProject = useCallback(
+  // Fixed project order independent of session `updatedAt` so active project
+  // sections never jump around when turns update or finish.
+  const projectOrderById = useMemo(() => {
+    const sorted = projects.slice().sort((a, b) => {
+      if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+      if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+      return a.id.localeCompare(b.id);
+    });
+    const map = new Map<string, number>();
+    sorted.forEach((p, idx) => map.set(p.id, idx));
+    return map;
+  }, [projects]);
+
+  // Open tabs act like vertical browser tabs: their position stays fixed
+  // (tab-strip order / creation time fallback) instead of jumping on updatedAt.
+  const sortInProgress = useCallback(
+    (list: Session[]): Session[] =>
+      list.slice().sort((a, b) => {
+        const aPinned = a.pinnedAt != null;
+        const bPinned = b.pinnedAt != null;
+        if (aPinned !== bPinned) return aPinned ? -1 : 1;
+        if (aPinned && bPinned && a.pinnedAt !== b.pinnedAt) {
+          return (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
+        }
+        const aOrder = openOrderById.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const bOrder = openOrderById.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        if (aOrder !== bOrder) return aOrder - bOrder;
+        if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+        return a.id.localeCompare(b.id);
+      }),
+    [openOrderById],
+  );
+
+  // History drawer rows remain newest-first by updatedAt.
+  const sortCompleted = useCallback(
     (list: Session[]): Session[] =>
       list.slice().sort((a, b) => {
         const aPinned = a.pinnedAt != null;
@@ -598,9 +630,10 @@ function StreamSidebarBase() {
           return (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
         }
         if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
-        return (openOrderById.get(a.id) ?? 0) - (openOrderById.get(b.id) ?? 0);
+        if (a.createdAt !== b.createdAt) return b.createdAt - a.createdAt;
+        return a.id.localeCompare(b.id);
       }),
-    [openOrderById],
+    [],
   );
 
   // ── Live duration ticker: only ticks while a turn or orchestration is actively
@@ -638,8 +671,9 @@ function StreamSidebarBase() {
   );
 
   // Group sessions by project and split each project into "进行中" and
-  // "已完成（历史会话）". Projects with active in-progress work sort above
-  // history-only projects, then by most recent activity (`updatedAt` desc).
+  // "已完成（历史会话）". Active project sections keep a fixed order based
+  // on project sortOrder so they never jump when a session's updatedAt bumps;
+  // dormant history-only projects still sort by most recent activity.
   const projectSections = useMemo(() => {
     const buckets = new Map<
       string,
@@ -647,7 +681,6 @@ function StreamSidebarBase() {
         projectId: string;
         inProgress: Session[];
         completed: Session[];
-        maxInProgressAt: number;
         maxUpdatedAt: number;
         firstIdx: number;
       }
@@ -659,7 +692,6 @@ function StreamSidebarBase() {
           projectId: s.projectId,
           inProgress: [],
           completed: [],
-          maxInProgressAt: 0,
           maxUpdatedAt: s.updatedAt,
           firstIdx: idx,
         };
@@ -668,7 +700,6 @@ function StreamSidebarBase() {
       const st = statusOf(s, statusSignals);
       if (isInProgressSession(s, st, openSessionSet)) {
         bucket.inProgress.push(s);
-        if (s.updatedAt > bucket.maxInProgressAt) bucket.maxInProgressAt = s.updatedAt;
       } else {
         bucket.completed.push(s);
       }
@@ -679,7 +710,6 @@ function StreamSidebarBase() {
         projectId: scopedProjectId,
         inProgress: [],
         completed: [],
-        maxInProgressAt: 0,
         maxUpdatedAt: 0,
         firstIdx: 0,
       });
@@ -688,9 +718,8 @@ function StreamSidebarBase() {
       .map((b) => ({
         projectId: b.projectId,
         project: projectById.get(b.projectId) ?? null,
-        inProgress: sortWithinProject(b.inProgress),
-        completed: sortWithinProject(b.completed),
-        maxInProgressAt: b.maxInProgressAt,
+        inProgress: sortInProgress(b.inProgress),
+        completed: sortCompleted(b.completed),
         maxUpdatedAt: b.maxUpdatedAt,
         firstIdx: b.firstIdx,
       }))
@@ -698,13 +727,16 @@ function StreamSidebarBase() {
         const aHasLive = a.inProgress.length > 0;
         const bHasLive = b.inProgress.length > 0;
         if (aHasLive !== bHasLive) return aHasLive ? -1 : 1;
-        if (aHasLive && bHasLive && a.maxInProgressAt !== b.maxInProgressAt) {
-          return b.maxInProgressAt - a.maxInProgressAt;
+        if (aHasLive && bHasLive) {
+          const aOrder = projectOrderById.get(a.projectId) ?? Number.MAX_SAFE_INTEGER;
+          const bOrder = projectOrderById.get(b.projectId) ?? Number.MAX_SAFE_INTEGER;
+          if (aOrder !== bOrder) return aOrder - bOrder;
+          return a.projectId.localeCompare(b.projectId);
         }
         if (a.maxUpdatedAt !== b.maxUpdatedAt) return b.maxUpdatedAt - a.maxUpdatedAt;
         return a.firstIdx - b.firstIdx;
       });
-  }, [scopedSessions, scopedProjectId, projectById, statusSignals, openSessionSet, sortWithinProject]);
+  }, [scopedSessions, scopedProjectId, projectById, projectOrderById, statusSignals, openSessionSet, sortInProgress, sortCompleted]);
 
   // Scheme A: active focus cards (inProgress > 0) sit on top with a collapsed
   // footer history drawer; dormant projects (inProgress === 0) collapse into
@@ -738,7 +770,7 @@ function StreamSidebarBase() {
   const archivedCount = archivedProjects.length + archivedList.length;
 
   // ── Dialogs / menus (same wiring as the tree view).
-  const [ctxMenu, setCtxMenu] = useState<{ session: Session; x: number; y: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ session: Session; x: number; y: number; isTab?: boolean } | null>(null);
   const [forkSessionTarget, setForkSessionTarget] = useState<Session | null>(null);
   const [renaming, setRenaming] = useState<
     { id: string; title: string; kind: "session" | "project" | "worktree" | "group" } | null
@@ -859,6 +891,47 @@ function StreamSidebarBase() {
     }
   }, []);
 
+  const closeSessionTabsFromStream = useCallback(
+    (sessionIds: string[]) => {
+      const unique = Array.from(new Set(sessionIds));
+      for (const id of unique) {
+        closeSessionFromStream(id);
+      }
+    },
+    [closeSessionFromStream],
+  );
+
+  // Visual top-to-bottom order of open vertical tabs in the current view.
+  const visibleTabIds = useMemo(
+    () =>
+      activeSections.flatMap((sec) =>
+        sec.inProgress.filter((s) => openSessionSet.has(s.id)).map((s) => s.id),
+      ),
+    [activeSections, openSessionSet],
+  );
+
+  const ctxTabMeta = useMemo(() => {
+    if (!ctxMenu?.isTab || !openSessionSet.has(ctxMenu.session.id)) return null;
+    const targetId = ctxMenu.session.id;
+    const targetProjectId = ctxMenu.session.projectId;
+    const idx = visibleTabIds.indexOf(targetId);
+    const otherIds = visibleTabIds.filter((id) => id !== targetId);
+    const aboveIds = idx > 0 ? visibleTabIds.slice(0, idx) : [];
+    const belowIds = idx >= 0 && idx < visibleTabIds.length - 1 ? visibleTabIds.slice(idx + 1) : [];
+    const sameProjectIds = visibleTabIds.filter((id) => sessionById.get(id)?.projectId === targetProjectId);
+    const otherProjectIds = visibleTabIds.filter((id) => sessionById.get(id)?.projectId !== targetProjectId);
+    return {
+      total: visibleTabIds.length,
+      otherIds,
+      aboveIds,
+      belowIds,
+      sameProjectIds,
+      otherProjectIds,
+    };
+  }, [ctxMenu, openSessionSet, visibleTabIds, sessionById]);
+
+  const isCtxWorking = ctxMenu ? statusOf(ctxMenu.session, statusSignals).kind === "working" : false;
+
   // ── Shared card renderer inside project sections.
   const renderCard = useCallback(
     (s: Session, opts: { pinned: boolean }) => {
@@ -882,13 +955,8 @@ function StreamSidebarBase() {
           worktreeUnmerged={unmerged}
           localBranch={localBranchOf(s)}
           onSelect={() => void openSession(s.id)}
-          onArchive={() => void archiveSession(s.id, true)}
-          // Same two-step as the tree's SessionRow: the inline √ IS the
-          // confirmation — no extra dialog (the ConfirmDialog below is only
-          // for the archived shelf, mirroring the tree's bin).
-          onDelete={() => void deleteSession(s.id)}
           onCloseTab={() => closeSessionFromStream(s.id)}
-          onContext={(x, y) => setCtxMenu({ session: s, x, y })}
+          onContext={(x, y) => setCtxMenu({ session: s, x, y, isTab: true })}
           registerNode={registerNode}
         />
       );
@@ -898,7 +966,7 @@ function StreamSidebarBase() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [projectById, projectColors, openSessionSet, nowTick, activeSessionId, runningBySession, runningTurnStartedAt,
       orchRunningAt, pendingQuestionBySession, turnErrorBySession, unreadBySession, worktreeOf,
-      localBranchOf, openSession, archiveSession, deleteSession, closeSessionFromStream, registerNode],
+      localBranchOf, openSession, closeSessionFromStream, registerNode],
   );
 
   const { effective: effectiveTheme } = useTheme();
@@ -1240,7 +1308,7 @@ function StreamSidebarBase() {
                                     key={s.id}
                                     session={s}
                                     onSelect={() => void openSession(s.id)}
-                                    onContext={(x, y) => setCtxMenu({ session: s, x, y })}
+                                    onContext={(x, y) => setCtxMenu({ session: s, x, y, isTab: false })}
                                   />
                                 ))}
                               </ul>
@@ -1351,7 +1419,7 @@ function StreamSidebarBase() {
                                         key={s.id}
                                         session={s}
                                         onSelect={() => void openSession(s.id)}
-                                        onContext={(x, y) => setCtxMenu({ session: s, x, y })}
+                                        onContext={(x, y) => setCtxMenu({ session: s, x, y, isTab: false })}
                                       />
                                     ))}
                                   </ul>
@@ -1464,7 +1532,35 @@ function StreamSidebarBase() {
           if (proj) void api.shell.openPath({ path: proj.path });
         }}
         onTogglePin={(s) => { setCtxMenu(null); void setSessionPinned(s.id, s.pinnedAt == null); }}
-        onCloseTab={(s) => { setCtxMenu(null); closeSessionFromStream(s.id); }}
+        onCloseTab={ctxTabMeta ? (s) => { setCtxMenu(null); closeSessionFromStream(s.id); } : undefined}
+        onCloseOtherTabs={ctxTabMeta ? () => { const ids = ctxTabMeta.otherIds; setCtxMenu(null); closeSessionTabsFromStream(ids); } : undefined}
+        canCloseOtherTabs={ctxTabMeta ? ctxTabMeta.otherIds.length > 0 : false}
+        onCloseTabsAbove={ctxTabMeta ? () => { const ids = ctxTabMeta.aboveIds; setCtxMenu(null); closeSessionTabsFromStream(ids); } : undefined}
+        canCloseTabsAbove={ctxTabMeta ? ctxTabMeta.aboveIds.length > 0 : false}
+        onCloseTabsBelow={ctxTabMeta ? () => { const ids = ctxTabMeta.belowIds; setCtxMenu(null); closeSessionTabsFromStream(ids); } : undefined}
+        canCloseTabsBelow={ctxTabMeta ? ctxTabMeta.belowIds.length > 0 : false}
+        onCloseAllTabs={ctxTabMeta ? () => { const ids = visibleTabIds; setCtxMenu(null); closeSessionTabsFromStream(ids); } : undefined}
+        canCloseAllTabs={ctxTabMeta ? ctxTabMeta.total > 0 : false}
+        onCloseProjectTabs={
+          ctxTabMeta && ctxTabMeta.sameProjectIds.length >= 2
+            ? () => { const ids = ctxTabMeta.sameProjectIds; setCtxMenu(null); closeSessionTabsFromStream(ids); }
+            : undefined
+        }
+        onCloseOtherProjectTabs={
+          ctxTabMeta && ctxTabMeta.otherProjectIds.length > 0
+            ? () => { const ids = ctxTabMeta.otherProjectIds; setCtxMenu(null); closeSessionTabsFromStream(ids); }
+            : undefined
+        }
+        onArchive={
+          !isCtxWorking
+            ? (s) => { setCtxMenu(null); void archiveSession(s.id, true); }
+            : undefined
+        }
+        onDelete={
+          !isCtxWorking
+            ? (s) => { setCtxMenu(null); setConfirmDelete({ kind: "session", id: s.id, title: s.title }); }
+            : undefined
+        }
         onNewWorktreeSession={(s) => {
           setCtxMenu(null);
           void startSession(s.projectId, { worktreePath: s.worktreePath ?? undefined });
@@ -1567,7 +1663,7 @@ export const StreamSidebar = memo(StreamSidebarBase);
 
 function StreamCard({
   session, projectName, projectColor, showProjectIdentity = true, canCloseTab = true, status, now, active, pinned,
-  worktreeBranch, worktreeUnmerged, localBranch, onSelect, onArchive, onDelete,
+  worktreeBranch, worktreeUnmerged, localBranch, onSelect,
   onCloseTab, onContext, registerNode,
 }: {
   session: Session;
@@ -1590,18 +1686,15 @@ function StreamCard({
    *  not landed / not a git repo / worktree session). */
   localBranch: string | null;
   onSelect: () => void;
-  onArchive: () => void;
-  onDelete: () => void;
   onCloseTab: () => void;
   onContext: (x: number, y: number) => void;
   registerNode: (id: string, el: HTMLLIElement | null) => void;
 }) {
   const { t } = useI18n();
-  const [pendingConfirm, setPendingConfirm] = useState<null | "archive" | "delete">(null);
   const [hovered, setHovered] = useState(false);
   // True while this card is the active HTML5 drag source (split-view drag).
   const [dragging, setDragging] = useState(false);
-  const showHoverActions = pendingConfirm === null && hovered && (canCloseTab || status.kind !== "working");
+  const showCloseButton = hovered && canCloseTab;
   const { Icon: ProviderIcon, color: providerColor, label: providerLabel, dot: providerDot } =
     getProviderIcon(session.providerId);
 
@@ -1723,65 +1816,15 @@ function StreamCard({
 
   const rightSlot = (
     <span className="flex shrink-0 items-center justify-end">
-      {!showHoverActions && pendingConfirm === null && statusChip}
-      {showHoverActions && (
-        <span className="flex items-center gap-0.5">
-          {canCloseTab && (
-            <HoverIconButton
-              onClick={onCloseTab}
-              title={t("layout.stream.finishSession")}
-              className="opacity-100 hover:bg-accent/15 hover:text-accent-strong"
-            >
-              <IconX size={12} />
-            </HoverIconButton>
-          )}
-          {status.kind !== "working" && (
-            <>
-              <HoverIconButton onClick={() => setPendingConfirm("archive")} title={t("layout.archive")} className="opacity-100">
-                <IconArchive size={12} />
-              </HoverIconButton>
-              <HoverIconButton onClick={() => setPendingConfirm("delete")} title={t("common.delete")} danger className="opacity-100">
-                <IconTrash size={12} />
-              </HoverIconButton>
-            </>
-          )}
-        </span>
-      )}
-      {pendingConfirm === "archive" && (
-        <span className="flex items-center gap-0.5">
-          <button
-            onClick={(e) => { e.stopPropagation(); setPendingConfirm(null); onArchive(); }}
-            className="flex items-center rounded px-1 text-accent hover:bg-surface-hover"
-            title={t("layout.confirmArchive")}
-          >
-            <IconCheck size={12} />
-          </button>
-          <button
-            onClick={(e) => { e.stopPropagation(); setPendingConfirm(null); }}
-            className="flex items-center rounded px-1 text-content-subtle hover:bg-surface-hover hover:text-content"
-            title={t("common.cancel")}
-          >
-            <IconX size={12} />
-          </button>
-        </span>
-      )}
-      {pendingConfirm === "delete" && (
-        <span className="flex items-center gap-0.5">
-          <button
-            onClick={(e) => { e.stopPropagation(); setPendingConfirm(null); onDelete(); }}
-            className="flex items-center rounded px-1 text-danger hover:bg-surface-hover"
-            title={t("layout.confirmDelete")}
-          >
-            <IconCheck size={12} />
-          </button>
-          <button
-            onClick={(e) => { e.stopPropagation(); setPendingConfirm(null); }}
-            className="flex items-center rounded px-1 text-content-subtle hover:bg-surface-hover hover:text-content"
-            title={t("common.cancel")}
-          >
-            <IconX size={12} />
-          </button>
-        </span>
+      {!showCloseButton && statusChip}
+      {showCloseButton && (
+        <HoverIconButton
+          onClick={onCloseTab}
+          title={t("layout.closeTab")}
+          className="opacity-100 hover:bg-accent/15 hover:text-accent-strong"
+        >
+          <IconX size={12} />
+        </HoverIconButton>
       )}
     </span>
   );
@@ -1803,14 +1846,13 @@ function StreamCard({
         setDragging(true);
       }}
       onDragEnd={() => setDragging(false)}
-      onClick={() => { setPendingConfirm(null); onSelect(); }}
+      onClick={onSelect}
       onMouseEnter={() => {
         setHovered(true);
         void useSessionStore.getState().prefetchSessionMessages(session.id);
       }}
       onMouseLeave={() => setHovered(false)}
       onContextMenu={(e) => {
-        if (pendingConfirm) return;
         e.preventDefault();
         onContext(e.clientX, e.clientY);
       }}

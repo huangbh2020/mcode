@@ -170,6 +170,8 @@ export const en = {
   "layout.tabStatusBackground": "Service",
   "layout.tabStatusIdle": "Idle",
   "layout.closeTab": "Close tab",
+  "layout.closeTabsAbove": "Close tabs above",
+  "layout.closeTabsBelow": "Close tabs below",
   "layout.groupTabsByProject": "Group tabs by project",
   "layout.closeProjectTabs": "Close project tabs",
   "layout.closeOtherProjectTabs": "Close other projects' tabs",
