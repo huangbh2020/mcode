@@ -123,6 +123,8 @@ export const en = {
   "layout.stream.emptyInProgress": "No active sessions",
   "layout.stream.emptyCompleted": "No completed sessions yet",
   "layout.stream.viewCompleted": "Completed ({n})",
+  "layout.stream.closeProject": "Close project",
+  "layout.stream.closeProjectTitle": "Close project (close all tabs in this project)",
 
   /* ── project groups ── */
   "layout.moveToGroup": "Move to group",
