@@ -303,15 +303,27 @@ export function ActivityCluster({
   const running = subagents.filter((a) => a.status === "running");
   const failed = subagents.filter((a) => a.status === "failed");
   const runningCommands = commands.filter((c) => c.status === "running");
+  const failedCommands = commands.filter((c) => c.status === "failed" || c.status === "killed");
+  const backgroundedCommands = commands.filter((c) => c.isBackgrounded);
   const runningSideChats = sideChatList.filter((s) => sideChatRunningIds?.has(s.id));
   const done = todos.filter((x) => x.status === "completed").length;
   const pct = todos.length > 0 ? Math.round((done / todos.length) * 100) : 0;
   const primary = primaryKind(subagents, todos, planBlocks, bookmarks, commands, serviceList);
 
-  const attn = !!waiting || (running.length === 0 && failed.length > 0);
+  const attn =
+    !!waiting ||
+    (running.length === 0 && failed.length > 0) ||
+    (runningCommands.length === 0 && failedCommands.length > 0);
+  const attnTarget: ActivityNodeKey = waiting
+    ? primary
+    : runningCommands.length === 0 && failedCommands.length > 0
+      ? "commands"
+      : "subagents";
   const attnText = waiting
     ? t("chatStream.activity.cluster.waiting")
-    : t("chatStream.activity.cluster.failed", { n: failed.length });
+    : runningCommands.length === 0 && failedCommands.length > 0
+      ? t("chatStream.activity.cluster.commandsFailed", { n: failedCommands.length })
+      : t("chatStream.activity.cluster.failed", { n: failed.length });
 
   const assetsCount =
     planBlocks.length + bookmarks.length + sideChatList.length + automations.length;
@@ -341,7 +353,7 @@ export function ActivityCluster({
         >
           <div ref={bookmarkNodeRef} className="pointer-events-none flex flex-wrap items-center justify-end gap-1.5">
             {attn && (
-              <TrayChip tone="warning" onClick={() => openConsole(waiting ? primary : "subagents")}>
+              <TrayChip tone="warning" onClick={() => openConsole(attnTarget)}>
                 <span className="apple-live-dot bg-warning" />
                 <span>{attnText}</span>
               </TrayChip>
@@ -426,9 +438,9 @@ export function ActivityCluster({
       {attn && (
         <DockCard
           tone="warning"
-          active={openKind === (waiting ? primary : "subagents")}
-          ariaExpanded={openKind === (waiting ? primary : "subagents")}
-          onClick={() => openConsole(waiting ? primary : "subagents")}
+          active={openKind === attnTarget}
+          ariaExpanded={openKind === attnTarget}
+          onClick={() => openConsole(attnTarget)}
           title={attnText}
         >
           <span className="apple-live-dot bg-warning" />
@@ -451,8 +463,8 @@ export function ActivityCluster({
         </DockCard>
       )}
 
-      {/* 3. 运行中命令 */}
-      {runningCommands.length > 0 && (
+      {/* 3. 运行中命令（有已结算后台命令时保留轻量入口以便查看日志） */}
+      {runningCommands.length > 0 ? (
         <DockCard
           tone="accent"
           active={openKind === "commands"}
@@ -467,7 +479,20 @@ export function ActivityCluster({
             {t("chatStream.activity.deck.shortCommands", { n: runningCommands.length })}
           </DockLabel>
         </DockCard>
-      )}
+      ) : backgroundedCommands.length > 0 && attnTarget !== "commands" ? (
+        <DockCard
+          active={openKind === "commands"}
+          ariaExpanded={openKind === "commands"}
+          onClick={() => openConsole("commands")}
+          title={t("chatStream.activity.deck.shortCommands", { n: backgroundedCommands.length })}
+        >
+          <IconTerminal2 size={12} className="shrink-0" />
+          <span className="font-mono font-semibold tabular-nums">{backgroundedCommands.length}</span>
+          <DockLabel expanded={dockExpanded}>
+            {t("chatStream.activity.deck.shortCommands", { n: backgroundedCommands.length })}
+          </DockLabel>
+        </DockCard>
+      ) : null}
 
       {/* 4. 子代理（运行中突出；仅历史时轻量展示） */}
       {running.length > 0 ? (

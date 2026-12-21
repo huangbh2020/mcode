@@ -1554,6 +1554,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
             transport.feed = retryFeed;
             transport.feedClosed = false;
             transport.query = activeQuery;
+            transport.adapter?.stopLivePollers();
             transport.adapter = this.createTurnAdapter(
         req,
         ctx,
@@ -1613,6 +1614,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
   ): TurnHandle {
     const turn = makeTurnTracker();
     const snapshot = getFileSnapshot(req.sessionId);
+    transport.adapter?.stopLivePollers();
     transport.adapter = this.createTurnAdapter(
       req,
       ctx,

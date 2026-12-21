@@ -150,7 +150,7 @@ function LeftBarBase() {
   // Background work running past the turn's end — per-session string
   // signatures folded into a Set (selector-stability rule; see sessionStore).
   const backgroundSig = useSessionStore((s) =>
-    Object.keys({ ...s.bashTasksBySession, ...s.subagentsBySession })
+    Object.keys({ ...s.bashTasksBySession, ...s.subagentsBySession, ...s.servicesBySession })
       .map((id) => `${id}:${backgroundActivityKey(s, id)}`)
       .join("|"),
   );

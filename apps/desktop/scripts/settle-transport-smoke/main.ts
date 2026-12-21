@@ -36,7 +36,7 @@
 // both electron-adjacent and orthogonal here). White-box internals access
 // follows the tool-media-smoke precedent (private fields are compile-time
 // only under esbuild).
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SdkMessageAdapter, type AdapterCarryover } from "@main/providers/claude-sdk/SdkMessageAdapter.js";
@@ -315,6 +315,60 @@ async function main(): Promise<void> {
         status: "completed",
       } as never);
       check("follow-up carryover: feed closes after inherited service completes", h2.feedCloseCount() >= 1, h2.feedCloseCount());
+    }
+
+    // ── 8. Live background Bash output-file polling + carryover ──
+    {
+      const outFile = join(project, "claude-bg.log");
+      await writeFile(outFile, "line 1: collector started\n", "utf8");
+
+      const h1 = makeHarness(project);
+      // task_started with is_backgrounded=false initially (mimics run_in_background
+      // or mid-command backgrounding where output_file is only in tool_result)
+      await h1.adapter.dispatch({
+        type: "system",
+        subtype: "task_started",
+        task_id: "bg-live-1",
+        tool_use_id: "tu-bg-live-1",
+        task_type: "local_bash",
+        description: "python collect.py",
+        is_backgrounded: false,
+      } as never);
+      // tool_result carries the background handoff notice + output path
+      await h1.adapter.dispatch({
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tu-bg-live-1",
+              is_error: false,
+              content: `Command running in background with ID: bg-live-1. Output is being written to: ${outFile}. You will be notified when it completes.`,
+            },
+          ],
+        },
+      } as never);
+      // Give the immediate fire-and-forget pollRunningBashOutputs() a tick
+      await sleep(150);
+      const snap1 = h1.internals.state.bashTasks.get("bg-live-1");
+      check("bg live output: task stays running + isBackgrounded", snap1?.status === "running" && snap1?.isBackgrounded === true, snap1);
+      check("bg live output: initial file content tailed while running", snap1?.output?.includes("collector started") === true, snap1);
+
+      // Carryover preserves bashOutputFiles so turn 2 continues live tailing
+      const seed = h1.internals.exportCarryover();
+      h1.adapter.stopLivePollers();
+      check(
+        "bg live output: carryover preserves output file path",
+        seed.bashOutputFiles?.some(([id, file]) => id === "bg-live-1" && file === outFile) === true,
+        seed.bashOutputFiles,
+      );
+
+      await writeFile(outFile, "line 1: collector started\nline 2: 20/54 done\n", "utf8");
+      const h2 = makeHarness(project, seed);
+      await (h2.internals as unknown as { pollRunningBashOutputs(): Promise<void> }).pollRunningBashOutputs();
+      const snap2 = h2.internals.state.bashTasks.get("bg-live-1");
+      check("bg live output: follow-up adapter tails updated file content", snap2?.output?.includes("20/54 done") === true, snap2);
+      h2.adapter.stopLivePollers();
     }
   } finally {
     await rm(project, { recursive: true, force: true });

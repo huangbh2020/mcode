@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { RuntimeEvent } from "@contracts/runtime";
 import type { ProviderContext } from "@contracts/provider";
 import {
@@ -49,6 +50,13 @@ import {
   parseSystemMessageHeader,
   unwrapTranscriptArgValue,
 } from "@main/providers/antigravity-acp/antigravitySubagentTracker.js";
+import {
+  AntigravityBackgroundTaskTracker,
+  isManageTaskTool,
+  parseAgyBackgroundNotice,
+  parseAgyTaskCompletionMessage,
+  resolveAgyLogFilePath,
+} from "@main/providers/antigravity-acp/antigravityBackgroundTasks.js";
 import {
   AcpAuthRequiredError,
   AcpPromptResponseSchema,
@@ -1224,6 +1232,213 @@ async function run(): Promise<void> {
     assert.ok(truncated.includes("earlier turns omitted"));
   } finally {
     rmSync(carryRoot, { recursive: true, force: true });
+  }
+
+  // 11. Background-command tracker (run_command backgrounding, live .log tailing,
+  //     transcript.jsonl SYSTEM_MESSAGE completion, manage_task status/kill,
+  //     turn-finalize preservation, and dispose honesty)
+  const bgRoot = mkdtempSync(join(tmpdir(), "mcode-agy-bgtask-"));
+  try {
+    // Pure parser unit checks
+    assert.equal(isManageTaskTool("manage_task"), true);
+    assert.equal(isManageTaskTool("run_command"), false);
+    const sampleLogPath = join(bgRoot, "sample-task-1.log");
+    const sampleLogUrl = pathToFileURL(sampleLogPath).href;
+    assert.equal(resolveAgyLogFilePath(`${sampleLogUrl}.`), sampleLogPath);
+
+    const parsedBg = parseAgyBackgroundNotice(
+      `Tool is running as a background task with task id: conv-bg/task-1\n` +
+        `Task logs are available at: ${sampleLogUrl}\n` +
+        `Log output:\nbooting worker...\n`,
+    );
+    assert.equal(parsedBg?.taskId, "conv-bg/task-1");
+    assert.equal(parsedBg?.logFile, sampleLogPath);
+    assert.equal(parsedBg?.initialLog, "booting worker...");
+
+    const parsedOk = parseAgyTaskCompletionMessage(
+      'Task id "conv-bg/task-1" finished with result:\nCommand exited with code 0.\nLog: file:///tmp/task-1.log',
+    );
+    assert.equal(parsedOk?.taskId, "conv-bg/task-1");
+    assert.equal(parsedOk?.status, "completed");
+    assert.equal(parsedOk?.exitCode, 0);
+
+    const parsedFail = parseAgyTaskCompletionMessage(
+      'Task id "conv-bg/task-2" finished with result:\nCommand exited with code 2.\nTraceback...',
+    );
+    assert.equal(parsedFail?.taskId, "conv-bg/task-2");
+    assert.equal(parsedFail?.status, "failed");
+    assert.equal(parsedFail?.exitCode, 2);
+    assert.equal(parsedFail?.error, "Exited with code 2");
+
+    // End-to-end tracker + AntigravityMessageAdapter integration
+    const acpSessionId = "conv-bg-live";
+    const tasksDir = join(bgRoot, "brain", acpSessionId, ".system_generated", "tasks");
+    const logsDir = join(bgRoot, "brain", acpSessionId, ".system_generated", "logs");
+    mkdirSync(tasksDir, { recursive: true });
+    mkdirSync(logsDir, { recursive: true });
+    const logFile1 = join(tasksDir, "task-1.log");
+    const logFile2 = join(tasksDir, "task-2.log");
+    const transcriptFile = join(logsDir, "transcript.jsonl");
+    writeFileSync(logFile1, "step 1: starting collector\n", "utf8");
+    writeFileSync(logFile2, "starting worker 2\n", "utf8");
+    writeFileSync(transcriptFile, "", "utf8");
+
+    const bgEvents: RuntimeEvent[] = [];
+    const lastBashTasks = () => {
+      for (let i = bgEvents.length - 1; i >= 0; i--) {
+        const ev = bgEvents[i];
+        if (ev?.type === "bash-tasks.update") return ev.tasks;
+      }
+      return [];
+    };
+
+    const tracker = new AntigravityBackgroundTaskTracker({
+      sessionId: "sess-agy-bg",
+      acpSessionId,
+      appDataRoot: bgRoot,
+      emit: (e) => bgEvents.push(e),
+      pollMs: 60_000, // drive polls deterministically in smoke
+    });
+    const bgCtx = {
+      emit: (e: RuntimeEvent) => bgEvents.push(e),
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    } as unknown as ProviderContext;
+    const bgAdapter = new AntigravityMessageAdapter({
+      sessionId: "sess-agy-bg",
+      acpSessionId,
+      cwd: bgRoot,
+      appDataRoot: bgRoot,
+      backgroundTasks: tracker,
+      ctx: bgCtx,
+      snapshot: new FileSnapshot("sess-agy-bg"),
+      abortSignal: new AbortController().signal,
+    });
+
+    // (a) Foreground command failing with non-zero exit code
+    bgAdapter.handleSessionNotification({
+      sessionId: acpSessionId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-fg-fail",
+        title: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: { CommandLine: "python bad.py" },
+      },
+    });
+    assert.equal(lastBashTasks().find((t) => t.taskId === "tc-fg-fail")?.status, "running");
+
+    bgAdapter.handleSessionNotification({
+      sessionId: acpSessionId,
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-fg-fail",
+        title: "run_command",
+        kind: "execute",
+        status: "completed",
+        rawOutput: { combinedOutput: "SyntaxError: invalid syntax\n", exitCode: 1 },
+      },
+    });
+    const fgFailSnap = lastBashTasks().find((t) => t.taskId === "tc-fg-fail");
+    assert.equal(fgFailSnap?.status, "failed");
+    assert.equal(fgFailSnap?.exitCode, 1);
+    assert.ok(fgFailSnap?.output?.includes("SyntaxError"));
+
+    // (b) Backgrounded run_command handoff + live log polling + survives finalize()
+    const fileUrl1 = pathToFileURL(logFile1).href;
+    bgAdapter.handleSessionNotification({
+      sessionId: acpSessionId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-bg-1",
+        title: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: { CommandLine: "python tools/run_w2_collect.py", WaitMsBeforeAsync: 500 },
+      },
+    });
+    bgAdapter.handleSessionNotification({
+      sessionId: acpSessionId,
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-bg-1",
+        title: "run_command",
+        kind: "execute",
+        status: "completed",
+        rawOutput:
+          `Tool is running as a background task with task id: ${acpSessionId}/task-1\n` +
+          `Task logs are available at: ${fileUrl1}\n`,
+      },
+    });
+    // End the turn — backgrounded task MUST remain running
+    await bgAdapter.finalize("end_turn");
+    const afterFinalize = lastBashTasks().find((t) => t.taskId === `${acpSessionId}/task-1`);
+    assert.equal(afterFinalize?.status, "running");
+    assert.equal(afterFinalize?.isBackgrounded, true);
+
+    // Poll live log file updates
+    writeFileSync(logFile1, "step 1: starting collector\nstep 2: 12/54 done\n", "utf8");
+    await tracker.pollOnce();
+    const afterPoll1 = lastBashTasks().find((t) => t.taskId === `${acpSessionId}/task-1`);
+    assert.equal(afterPoll1?.status, "running");
+    assert.ok(afterPoll1?.output?.includes("12/54 done"));
+
+    // (c) Second background task (crashes with exit code 2 via transcript.jsonl)
+    const fileUrl2 = `file:///${logFile2.replace(/\\/g, "/")}`;
+    tracker.onBashToolStart("tc-bg-2", "python worker2.py", false);
+    tracker.onBashToolEnd(
+      "tc-bg-2",
+      false,
+      `Tool is running as a background task with task id: ${acpSessionId}/task-2\nTask logs are available at: ${fileUrl2}\n`,
+    );
+    writeFileSync(logFile2, "starting worker 2\nRuntimeError: boom\n", "utf8");
+
+    // Append SYSTEM_MESSAGE completion entries for task-1 (exit 0) and task-2 (exit 2)
+    writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({
+          type: "SYSTEM_MESSAGE",
+          content: `[Message] sender=${acpSessionId}/task-1 content=Task id "${acpSessionId}/task-1" finished with result:\nCommand exited with code 0.\nLog: ${fileUrl1}`,
+        }),
+        JSON.stringify({
+          type: "SYSTEM_MESSAGE",
+          content: `[Message] sender=${acpSessionId}/task-2 content=Task id "${acpSessionId}/task-2" finished with result:\nCommand exited with code 2.\nLog: ${fileUrl2}`,
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    await tracker.pollOnce();
+    const settled1 = lastBashTasks().find((t) => t.taskId === `${acpSessionId}/task-1`);
+    const settled2 = lastBashTasks().find((t) => t.taskId === `${acpSessionId}/task-2`);
+    assert.equal(settled1?.status, "completed");
+    assert.equal(settled1?.exitCode, 0);
+    assert.equal(settled2?.status, "failed");
+    assert.equal(settled2?.exitCode, 2);
+    assert.ok(settled2?.output?.includes("RuntimeError: boom"));
+
+    // (d) manage_task kill settles running task-3 immediately
+    tracker.onBashToolStart("tc-bg-3", "npm run dev", true);
+    tracker.onBashToolEnd(
+      "tc-bg-3",
+      false,
+      `Tool is running as a background task with task id: ${acpSessionId}/task-3\n`,
+    );
+    assert.equal(lastBashTasks().find((t) => t.taskId === `${acpSessionId}/task-3`)?.status, "running");
+    tracker.onManageTask({ Action: "kill", TaskId: `${acpSessionId}/task-3` }, "completed", "Killed task");
+    assert.equal(lastBashTasks().find((t) => t.taskId === `${acpSessionId}/task-3`)?.status, "killed");
+
+    // (e) dispose() honestly marks still-running task-4 as killed
+    tracker.onBashToolStart("tc-bg-4", "python server.py", true);
+    tracker.onBashToolEnd(
+      "tc-bg-4",
+      false,
+      `Tool is running as a background task with task id: ${acpSessionId}/task-4\n`,
+    );
+    tracker.dispose();
+    assert.equal(lastBashTasks().find((t) => t.taskId === `${acpSessionId}/task-4`)?.status, "killed");
+  } finally {
+    rmSync(bgRoot, { recursive: true, force: true });
   }
 
   console.log("antigravity-acp-smoke: ALL ASSERTIONS PASSED");

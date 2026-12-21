@@ -35,7 +35,7 @@ import {
 } from "@main/lib/serviceScanner.js";
 import { sent } from "./stub-window.js";
 import { events as mobileEvents } from "./stub-mobile-bus.js";
-import { stubState } from "./stub-runtime-manager.js";
+import { runtimeManager, stubState } from "./stub-runtime-manager.js";
 
 let passed = 0;
 let failed = 0;
@@ -351,6 +351,53 @@ function lastServiceEvent(sessionId: string): ServicesEvent | undefined {
     } catch {
       /* already gone */
     }
+  }
+}
+
+/* ── 4. runtime-observer automatic bash-window tracking (all providers) ── */
+{
+  const sessionId3 = "sess-smoke-observer";
+  serviceScanner.start();
+  let obsListener: { pid: number; port: number } | null = null;
+  try {
+    // Emit a non-Claude shell tool (`run_command`) via RuntimeManager observer
+    runtimeManager.emitObserved({
+      type: "tool.use",
+      sessionId: sessionId3,
+      toolCallId: "tc-obs-1",
+      toolName: "run_command",
+      input: { CommandLine: "node server.js" },
+    });
+    // Wait for async baseline capture triggered by the observer
+    await new Promise((r) => setTimeout(r, 800));
+    obsListener = await spawnStandaloneListener();
+    runtimeManager.emitObserved({
+      type: "tool.result",
+      sessionId: sessionId3,
+      toolCallId: "tc-obs-1",
+      content: "started",
+      isError: false,
+    });
+    // Poll briefly for the immediate post-claim scan kicked by noteBashToolEnd
+    let foundObs: ServiceSnapshot | undefined;
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 150));
+      foundObs = lastServiceEvent(sessionId3)?.services.find(
+        (s) => s.port === obsListener!.port && s.pid === obsListener!.pid,
+      );
+      if (foundObs) break;
+    }
+    check("observer: non-Claude shell tool auto-claims detached listener", !!foundObs);
+  } finally {
+    if (obsListener) {
+      await serviceScanner.stopService(sessionId3, obsListener.pid, obsListener.port).catch(() => {});
+      try {
+        process.kill(obsListener.pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+    serviceScanner.dispose();
   }
 }
 

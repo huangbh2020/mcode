@@ -706,6 +706,26 @@ console.log("D. message adapter (CLI 2.1.1 wire contract)");
     ok(ended?.tasks[0]?.status === "completed" && ended?.tasks[0]?.endedAt === 1796135000000, "D12f shell.ended settles the entry with the server's timestamp");
     ok((ended?.tasks[0]?.output ?? "").includes("line2 done"), "D12g shell.ended output attached");
   }
+  // D12h: v2.3.2 Shell.Info crash shape (status:"exited", exit:1, object output envelope)
+  {
+    const sink: RuntimeEvent[] = [];
+    const ad = adapter({ events: sink });
+    ad.dispatch(ev("session.tool.called", { sessionID: "oc-sess-1", assistantMessageID: "am-1", id: "call-crash", input: { command: "python run.py", background: true } }));
+    ad.dispatch(ev("session.tool.success", {
+      sessionID: "oc-sess-1",
+      id: "call-crash",
+      content: [{ type: "text", text: "running in the background" }],
+      metadata: { status: "running", shellID: "sh_crash1", pid: 7777 },
+    }));
+    ad.dispatch(ev("session.shell.ended", {
+      sessionID: "oc-sess-1",
+      shell: { id: "sh_crash1", status: "exited", exit: 1, time: { completed: 1796136000000 }, metadata: {} },
+      output: { output: "Traceback (most recent call last):\nRuntimeError: boom", cursor: 52, size: 52, truncated: false },
+    }));
+    const last = (sink.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ taskId: string; status: string; exitCode?: number; pid?: number; output?: string }> }>).pop();
+    ok(last?.tasks.length === 1 && last.tasks[0]?.status === "failed" && last.tasks[0]?.exitCode === 1, "D12h exited+exit:1 maps to failed (not completed) with exitCode");
+    ok((last?.tasks[0]?.output ?? "").includes("RuntimeError: boom") && last?.tasks[0]?.pid === 7777, "D12i v2.3.2 object output extracted + pid captured");
+  }
   // D13: background:true on the Task tool detaches the child — finalize leaves it running.
   {
     const sink: RuntimeEvent[] = [];
@@ -934,7 +954,7 @@ console.log("H. background watcher (job roster projection + settle + stop)");
     });
     watcher.start();
     await new Promise((r) => setTimeout(r, 40));
-    ok(events.some((e) => e.type === "bash-tasks.update"), "H3a job-less flush still emitted (empty roster)");
+    ok(events.length === 0, "H3a job-less watcher does not clobber foreground rosters with empty flush");
     ok(!watcher.hasRunning(), "H3b watcher releases without the job API");
     watcher.handleBusEventPublic({ type: "session.shell.started", data: { sessionID: "oc-9", shell: { id: "spE", command: "x", status: "running", time: {}, metadata: { background: true } } } });
     const bash = (events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ taskId: string; status: string }> }>).pop();
@@ -990,6 +1010,198 @@ console.log("H. background watcher (job roster projection + settle + stop)");
     const subs = events.filter((e) => e.type === "subagent.update") as Array<{ agents: Array<{ taskId: string }> }>;
     ok(bash[bash.length - 1]?.tasks[0]?.taskId === "sp_bg1" && bash[bash.length - 1]?.tasks[0]?.startedAt === 42, "H5a absorbed bash entry survives the handoff with its start time");
     ok(subs[subs.length - 1]?.agents[0]?.taskId === "child-9", "H5b absorbed subagent entry survives the handoff");
+  }
+
+  // H6 (2026-12-21 regression): transient listJobs() failure (ECONNREFUSED / 500)
+  // must NEVER mark running absorbed jobs completed, and rebind() after server
+  // restart switches the cached watcher onto the live server handle.
+  {
+    const events: RuntimeEvent[] = [];
+    const deadServer = {
+      fetch: async (): Promise<Response> => {
+        throw new Error("connect ECONNREFUSED 127.0.0.1:55107");
+      },
+    };
+    const jobs: unknown[] = [
+      { kind: "shell", id: "job-live", sessionID: "oc-9", status: "running", time: { started: 1000 }, shellID: "sh_live", command: "python collect.py" },
+    ];
+    const shells = new Map([["sh_live", { pid: 8888, status: "running", output: "question 12/54 done" }]]);
+    const liveServer = fakeServer(jobs, shells);
+    let busListeners = 0;
+    const watcher = new OpencodeBackgroundWatcher({
+      sessionId: "gui-9",
+      opencodeSessionId: "oc-9",
+      cwd: PROJ,
+      server: deadServer,
+      emit: (e) => events.push(e),
+      onEvent: () => {
+        busListeners++;
+        return () => {
+          busListeners--;
+        };
+      },
+      isPidAlive: (pid) => pid === 8888,
+      pollMs: 15,
+      now: () => 50_000,
+    });
+    watcher.absorb(
+      [{ taskId: "sh_live", shellId: "sh_live", description: "python collect.py", status: "running", isBackgrounded: true, startedAt: 1000, pid: 8888 } as never],
+      [],
+    );
+    watcher.start();
+    await new Promise((r) => setTimeout(r, 40));
+    const afterErr = (events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ status: string }> }>).pop();
+    ok(afterErr?.tasks[0]?.status === "running", "H6a ECONNREFUSED on listJobs does NOT mark running shell completed");
+    ok(busListeners === 1, "H6b watcher keeps bus hold open during transient error (server not idle-killed)");
+
+    watcher.rebind({ server: liveServer, cwd: PROJ, emit: (e) => events.push(e) });
+    await new Promise((r) => setTimeout(r, 45));
+    const afterRebind = (events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ taskId: string; shellId?: string; status: string; output?: string }> }>).pop();
+    ok(
+      afterRebind?.tasks.length === 1 &&
+        afterRebind.tasks[0]?.taskId === "job-live" &&
+        afterRebind.tasks[0]?.shellId === "sh_live" &&
+        afterRebind.tasks[0]?.status === "running",
+      "H6c rebind() switches to live server and deduplicates absorbed sh_live into job-live (no phantom duplicate)",
+    );
+    ok((afterRebind?.tasks[0]?.output ?? "").includes("question 12/54 done"), "H6d live output pulled after rebind");
+    watcher.stop();
+  }
+
+  // H7 (2026-12-21 regression): OpenCode v2.3.2 envelope + cursor tail seeking
+  // + honest failure mapping on Shell.Info{status:"exited", exit:1} + final output fetch on crash.
+  {
+    const events: RuntimeEvent[] = [];
+    let shellState: { status: string; exit?: number; pid: number } = { status: "running", pid: 6161 };
+    const fullLog = "A".repeat(10_000) + "\nFINAL_CRASH_LINE: ValueError\n";
+    const v2Server = {
+      fetch: async (path: string): Promise<Response> => {
+        if (path.startsWith("/api/experimental/job")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  kind: "shell",
+                  id: "job-v2",
+                  sessionID: "oc-9",
+                  status: shellState.status === "running" ? "running" : "completed",
+                  time: { started: 1000 },
+                  shellID: "sh_v2",
+                  command: "python collect.py",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (path.includes("/api/shell/sh_v2/output")) {
+          const url = new URL(`http://127.0.0.1${path}`);
+          const cursor = Number(url.searchParams.get("cursor") ?? "0");
+          const limit = Number(url.searchParams.get("limit") ?? "8192");
+          const size = fullLog.length;
+          const out = cursor >= size ? "" : fullLog.slice(cursor, cursor + limit);
+          return new Response(
+            JSON.stringify({
+              location: { directory: PROJ },
+              data: { output: out, cursor: Math.min(size, cursor + out.length), size, truncated: cursor > 0 },
+            }),
+            { status: 200 },
+          );
+        }
+        if (path.includes("/api/shell/sh_v2")) {
+          return new Response(
+            JSON.stringify({
+              location: { directory: PROJ },
+              data: { id: "sh_v2", status: shellState.status, exit: shellState.exit, pid: shellState.pid, command: "python collect.py", time: { started: 1000 } },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(null, { status: 404 });
+      },
+    };
+    const watcher = new OpencodeBackgroundWatcher({
+      sessionId: "gui-9",
+      opencodeSessionId: "oc-9",
+      cwd: PROJ,
+      server: v2Server,
+      emit: (e) => events.push(e),
+      onEvent: () => () => {},
+      isPidAlive: () => true,
+      pollMs: 15,
+      now: () => 50_000,
+    });
+    watcher.start();
+    await new Promise((r) => setTimeout(r, 40));
+    const live = (events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ status: string; output?: string; outputTruncated?: boolean }> }>).pop();
+    ok(
+      live?.tasks[0]?.status === "running" &&
+        (live?.tasks[0]?.output ?? "").includes("FINAL_CRASH_LINE: ValueError") &&
+        live?.tasks[0]?.outputTruncated === true,
+      "H7a v2.3.2 {data:{output,cursor,size}} envelope unwrapped and tail-seeked past first 8KB",
+    );
+
+    // Now simulate process crash (status:"exited", exit:1) — even if job API reports completed,
+    // Shell.Info exit:1 + final output fetch must settle as failed with exitCode=1.
+    shellState = { status: "exited", exit: 1, pid: 6161 };
+    await new Promise((r) => setTimeout(r, 45));
+    const crashed = (events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ status: string; exitCode?: number; error?: string; output?: string }> }>).pop();
+    ok(
+      crashed?.tasks[0]?.status === "failed" && crashed?.tasks[0]?.exitCode === 1,
+      "H7b Shell.Info status=exited exit=1 settles as failed (not completed) with exitCode",
+    );
+    ok((crashed?.tasks[0]?.output ?? "").includes("FINAL_CRASH_LINE: ValueError"), "H7c final crash output preserved");
+    watcher.stop();
+  }
+
+  // H8: session.shell.ended / shell.exited match migrated job-id entries by shellId,
+  // and session.execution.started holds the bus open until execution finishes.
+  {
+    const events: RuntimeEvent[] = [];
+    let busHandler: ((ev: { type?: string; data?: Record<string, unknown> }) => void) | null = null;
+    let busActive = false;
+    const jobs: unknown[] = [
+      { kind: "shell", id: "job-bus1", sessionID: "oc-9", status: "running", time: { started: 1000 }, shellID: "sh_bus1", command: "python run.py" },
+    ];
+    const shells = new Map([["sh_bus1", { pid: 3333, status: "running" }]]);
+    const watcher = new OpencodeBackgroundWatcher({
+      sessionId: "gui-9",
+      opencodeSessionId: "oc-9",
+      cwd: PROJ,
+      server: fakeServer(jobs, shells),
+      emit: (e) => events.push(e),
+      onEvent: (h) => {
+        busHandler = h;
+        busActive = true;
+        return () => {
+          busActive = false;
+        };
+      },
+      isPidAlive: () => true,
+      pollMs: 500,
+      now: () => 50_000,
+    });
+    watcher.start();
+    await new Promise((r) => setTimeout(r, 30));
+    busHandler?.({
+      type: "session.shell.ended",
+      data: {
+        sessionID: "oc-9",
+        shell: { id: "sh_bus1", status: "timeout", time: { completed: 55_000 }, metadata: {} },
+        output: { output: "timed out after 600s", cursor: 20, size: 20, truncated: false },
+      },
+    });
+    const afterEnd = (events.filter((e) => e.type === "bash-tasks.update") as Array<{ tasks: Array<{ taskId: string; status: string; output?: string }> }>).pop();
+    ok(
+      afterEnd?.tasks.find((t) => t.taskId === "job-bus1")?.status === "failed" &&
+        (afterEnd?.tasks.find((t) => t.taskId === "job-bus1")?.output ?? "").includes("timed out"),
+      "H8a session.shell.ended matches job-bus1 via shellId, maps timeout→failed, unwraps object output",
+    );
+    busHandler?.({ type: "session.execution.started", data: { sessionID: "oc-9" } });
+    watcher.maybeStop();
+    ok(busActive === true, "H8b server-initiated auto-resume holds bus open");
+    busHandler?.({ type: "session.execution.succeeded", data: { sessionID: "oc-9" } });
+    ok(busActive === false, "H8c bus hold released once auto-resume finishes");
   }
 }
 

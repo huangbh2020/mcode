@@ -74,6 +74,8 @@ interface TaskStartedEnvelope {
    *  roster. See SDKTaskStartedMessage docs. */
   ambient?: boolean;
   skip_transcript?: boolean;
+  /** Optional spool output file path when supplied early by newer CLI builds. */
+  output_file?: string;
 }
 
 interface TaskProgressEnvelope {
@@ -212,6 +214,10 @@ export interface AdapterCarryover {
   subagents: SubagentSnapshot[];
   ignoredTaskIds: string[];
   backgroundTaskIds: string[];
+  /** Known live output spool files for running background bash tasks
+   *  (`[taskId, filePath]`), carried across turns so live tail polling
+   *  continues seamlessly on the follow-up adapter. */
+  bashOutputFiles?: Array<[string, string]>;
 }
 
 /** Trailing punctuation that never legitimately ends a COMPLETE final reply:
@@ -408,6 +414,10 @@ interface AdapterState {
    *  emit a closing task_updated for foreground commands), and the
    *  background_tasks_changed level set dropping a backgrounded id. */
   bashTasks: Map<string, BashTaskSnapshot>;
+  /** Spool output file paths for running background bash tasks (learned from
+   *  Bash tool_result "Output is being written to: <path>" or task_started),
+   *  polled periodically so live output appears while the command runs. */
+  bashOutputFiles: Map<string, string>;
   /** Whether the model is currently in plan mode. Set true on EnterPlanMode,
    *  false on the matching ExitPlanMode or when a `mode.change` to default
    *  arrives (covers rejection / interruption). Drives `plan.update` emit. */
@@ -596,6 +606,7 @@ export class SdkMessageAdapter {
       subagentPendingTools: new Map(),
       ignoredTaskIds: new Set(turnSetup?.carryover?.ignoredTaskIds ?? []),
       bashTasks: new Map((turnSetup?.carryover?.bashTasks ?? []).map((t) => [t.taskId, t])),
+      bashOutputFiles: new Map(turnSetup?.carryover?.bashOutputFiles ?? []),
       inPlanMode: false,
       pendingContextUsage: null,
       assistantMessageCount: 0,
@@ -617,10 +628,73 @@ export class SdkMessageAdapter {
       lastResultAt: 0,
       lastAgentActivityAt: 0,
     };
+    if (this.hasPollableRunningBashOutput()) {
+      this.ensureBashOutputPolling();
+    }
   }
 
   /** Transport hooks (see AdapterTurnHooks). Null in tests. */
   private hooks: AdapterTurnHooks | null;
+  private bashOutputPollTimer: ReturnType<typeof setInterval> | null = null;
+  private bashOutputPolling = false;
+
+  /** Stop background live-output polling (called on generator close or when a
+   *  follow-up turn replaces this adapter on the same persistent transport). */
+  stopLivePollers(): void {
+    if (this.bashOutputPollTimer) {
+      clearInterval(this.bashOutputPollTimer);
+      this.bashOutputPollTimer = null;
+    }
+  }
+
+  private hasPollableRunningBashOutput(): boolean {
+    for (const [id, task] of this.state.bashTasks) {
+      if (task.status === "running" && this.state.bashOutputFiles.has(id)) return true;
+    }
+    return false;
+  }
+
+  private ensureBashOutputPolling(): void {
+    if (this.bashOutputPollTimer || !this.hasPollableRunningBashOutput()) return;
+    this.bashOutputPollTimer = setInterval(() => {
+      void this.pollRunningBashOutputs();
+    }, 3_000);
+    this.bashOutputPollTimer.unref?.();
+  }
+
+  private async pollRunningBashOutputs(): Promise<void> {
+    if (this.bashOutputPolling) return;
+    if (!this.hasPollableRunningBashOutput()) {
+      this.stopLivePollers();
+      return;
+    }
+    this.bashOutputPolling = true;
+    try {
+      let changed = false;
+      for (const [id, task] of this.state.bashTasks) {
+        if (task.status !== "running") continue;
+        const filePath = this.state.bashOutputFiles.get(id);
+        if (!filePath) continue;
+        const { output, truncated } = await readTaskOutputTail(filePath);
+        if (!output) continue;
+        const cur = this.state.bashTasks.get(id);
+        if (!cur || cur.status !== "running") continue;
+        const nextTrunc = truncated || undefined;
+        if (output !== cur.output || nextTrunc !== cur.outputTruncated) {
+          this.state.bashTasks.set(id, {
+            ...cur,
+            output,
+            outputTruncated: nextTrunc,
+          });
+          changed = true;
+        }
+      }
+      if (changed) this.flushBashTasks();
+    } finally {
+      this.bashOutputPolling = false;
+      if (!this.hasPollableRunningBashOutput()) this.stopLivePollers();
+    }
+  }
 
   /** Snapshot of the roster state a FOLLOW-UP adapter must inherit so
    *  lifecycle edges of this turn's background tasks (which keep running
@@ -632,6 +706,7 @@ export class SdkMessageAdapter {
       subagents: Array.from(this.state.subagents.values()),
       ignoredTaskIds: Array.from(this.state.ignoredTaskIds),
       backgroundTaskIds: Array.from(this.state.backgroundTaskIds),
+      bashOutputFiles: Array.from(this.state.bashOutputFiles.entries()),
     };
   }
 
@@ -851,6 +926,7 @@ export class SdkMessageAdapter {
    * Async because freeze() now reads each file's post-turn on-disk content
    * to compute the +N -M tallies and carry the pre-turn `before` payload. */
   async flushFinal(finalReason?: TurnDoneEvent["reason"]): Promise<void> {
+    this.stopLivePollers();
     // Close any Bash attribution windows that never saw their tool_result
     // (the stream died mid-command). The diff-at-close still claims sockets
     // bound during the window; for aborted turns the CLI killed the tools,
@@ -1148,6 +1224,10 @@ export class SdkMessageAdapter {
           isBackgrounded: m.is_backgrounded ?? existing?.isBackgrounded,
           startedAt: existing?.startedAt ?? Date.now(),
         });
+        if (m.output_file) {
+          this.state.bashOutputFiles.set(m.task_id, m.output_file);
+          this.ensureBashOutputPolling();
+        }
         this.flushBashTasks();
       }
       this.state.ignoredTaskIds.add(m.task_id);
@@ -2077,7 +2157,7 @@ export class SdkMessageAdapter {
         // a mis-marked entry on its next payload).
         // 工具已完成并返回结果，重置前置叙述消息锚点，防止后续新周期的独立工具倒挂
         this.state.lastNarrationMessageId = null;
-        this.settleBashTaskByToolResult(b.tool_use_id, !!b.is_error);
+        this.settleBashTaskByToolResult(b.tool_use_id, !!b.is_error, b.content);
         this.ctx.emit({
           type: "tool.result",
           sessionId: this.sessionId,
@@ -2089,9 +2169,60 @@ export class SdkMessageAdapter {
     }
   }
 
+  /** Extract the CLI's background-task handoff notice from a Bash tool_result
+   *  ("Command running in background with ID: <id>. Output is being written to: <path>"). */
+  private extractClaudeBgOutputNotice(
+    content: unknown,
+  ): { taskId?: string; outputFile?: string } | null {
+    const text =
+      typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content
+              .map((c) =>
+                c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string"
+                  ? ((c as { text: string }).text)
+                  : "",
+              )
+              .filter(Boolean)
+              .join("\n")
+          : "";
+    if (!text) return null;
+    const idMatch = /(?:Command running in background with ID:|moved to the background \(ID:)\s*([^\s\r\n.)]+)/i.exec(text);
+    const fileMatch = /Output is being written to:\s*([^\r\n]+?)(?:\.\s+You will be notified|\s*$)/i.exec(text);
+    if (!idMatch && !fileMatch) return null;
+    const outputFile = fileMatch?.[1]?.trim().replace(/[.)]+$/, "") || undefined;
+    return {
+      taskId: idMatch?.[1]?.trim(),
+      outputFile,
+    };
+  }
+
   /** Mark the bash-task entry whose Bash tool_use just returned as settled.
-   *  No-op for ids that don't map to a tracked running command. */
-  private settleBashTaskByToolResult(toolUseId: string, isError: boolean): void {
+   *  When the tool_result is actually a background handoff notice, keep the
+   *  entry running + isBackgrounded and start live tail polling on its output file. */
+  private settleBashTaskByToolResult(toolUseId: string, isError: boolean, content?: unknown): void {
+    const bgNotice = !isError ? this.extractClaudeBgOutputNotice(content) : null;
+    if (bgNotice) {
+      let matchedId: string | undefined;
+      for (const [id, entry] of this.state.bashTasks) {
+        if (entry.toolUseId === toolUseId || (bgNotice.taskId && id === bgNotice.taskId)) {
+          matchedId = id;
+          if (!entry.isBackgrounded) {
+            this.state.bashTasks.set(id, { ...entry, isBackgrounded: true });
+            this.flushBashTasks();
+          }
+          break;
+        }
+      }
+      const targetId = matchedId ?? bgNotice.taskId;
+      if (targetId && bgNotice.outputFile) {
+        this.state.bashOutputFiles.set(targetId, bgNotice.outputFile);
+        this.ensureBashOutputPolling();
+        void this.pollRunningBashOutputs();
+      }
+      return;
+    }
     for (const [id, entry] of this.state.bashTasks) {
       if (entry.toolUseId !== toolUseId || entry.status !== "running" || entry.isBackgrounded) continue;
       this.state.bashTasks.set(id, {

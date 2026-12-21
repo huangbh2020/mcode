@@ -39,10 +39,13 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { ThinkTagSplitter, type ThinkSegment } from "@main/lib/thinkTagSplitter.js";
 import { registerImageArtifact } from "@main/lib/imageArtifacts.js";
+import { stripAnsiEscapes } from "@main/lib/taskOutputFile.js";
 import type {
   RuntimeEvent,
   TurnDoneReason,
   ContextUsageEvent,
+  BashTaskSnapshot,
+  BashTasksEvent,
   SubagentSnapshot,
   SubagentTranscriptBlock,
   SubagentUpdateEvent,
@@ -111,6 +114,11 @@ export class CodexMessageAdapter {
   private liveTranscriptThreads = new Set<string>();
   /** Dedupes processed subagent item edges (id × started/completed). */
   private transcriptEdgesSeen = new Set<string>();
+  /** Main-thread commandExecution roster projected onto `bash-tasks.update` so
+   *  long-running commands show live status, duration, and output tail in the
+   *  activity console / background bar. */
+  private bashTasks = new Map<string, BashTaskSnapshot>();
+  private bashFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly ctx: ProviderContext,
@@ -254,6 +262,26 @@ export class CodexMessageAdapter {
         if (message) this.ctx.log.warn(`codex: ${message}`);
         break;
       }
+      case "item/commandExecution/outputDelta": {
+        if (this.aborted) return;
+        const delta = p.delta as string | undefined;
+        const itemId = p.itemId as string | undefined;
+        const threadId = typeof p.threadId === "string" ? p.threadId : null;
+        if (!delta || !itemId) break;
+        if (threadId && this.mainThreadId && threadId !== this.mainThreadId) break;
+        const cur = this.bashTasks.get(itemId);
+        if (!cur || cur.status !== "running") break;
+        const combined = `${cur.output ?? ""}${stripAnsiEscapes(delta).replace(/\r\n/g, "\n")}`;
+        const CAP = 16 * 1024;
+        const truncated = cur.outputTruncated || combined.length > CAP || undefined;
+        this.bashTasks.set(itemId, {
+          ...cur,
+          output: combined.slice(-CAP),
+          ...(truncated ? { outputTruncated: true } : {}),
+        });
+        this.scheduleBashTasksFlush();
+        break;
+      }
       case "turn/completed": {
         const turn = p.turn as { id?: string; status?: string } | undefined;
         const status = turn?.status ?? "completed";
@@ -312,14 +340,49 @@ export class CodexMessageAdapter {
       case "commandExecution":
         if (!completed) {
           this.emitToolUse(item.id, "Bash", { command: item.command ?? "", ...(item.cwd ? { cwd: item.cwd } : {}) });
+          this.bashTasks.set(item.id, {
+            taskId: item.id,
+            toolUseId: item.id,
+            description: item.command ?? "",
+            status: "running",
+            startedAt: Date.now(),
+          });
+          this.flushBashTasks();
         } else {
-          const failed = item.status === "failed" || (typeof item.exitCode === "number" && item.exitCode !== 0);
+          const exitCode = typeof item.exitCode === "number" ? item.exitCode : undefined;
+          const failed = item.status === "failed" || (exitCode !== undefined && exitCode !== 0);
+          const outputRaw = item.aggregatedOutput ?? "";
+          const cleaned = outputRaw
+            ? stripAnsiEscapes(outputRaw).replace(/\r\n/g, "\n").trimEnd()
+            : undefined;
+          const prev = this.bashTasks.get(item.id);
+          this.bashTasks.set(item.id, {
+            taskId: item.id,
+            toolUseId: item.id,
+            description: item.command ?? prev?.description ?? "",
+            status: failed ? "failed" : "completed",
+            startedAt: prev?.startedAt ?? Date.now(),
+            endedAt: Date.now(),
+            ...(exitCode !== undefined ? { exitCode } : {}),
+            ...(failed && exitCode !== undefined && exitCode !== 0
+              ? { error: `Exited with code ${exitCode}` }
+              : {}),
+            ...(cleaned
+              ? {
+                  output: cleaned.slice(-16 * 1024),
+                  outputTruncated: cleaned.length > 16 * 1024 || undefined,
+                }
+              : prev?.output
+                ? { output: prev.output, outputTruncated: prev.outputTruncated }
+                : {}),
+          });
+          this.flushBashTasks();
           this.emit({
             type: "tool.result",
             sessionId: this.sessionId,
             toolCallId: item.id,
             isError: failed,
-            content: item.aggregatedOutput ?? "",
+            content: outputRaw,
           });
         }
         break;
@@ -833,6 +896,44 @@ export class CodexMessageAdapter {
     if (changed) this.flushSubagents();
   }
 
+  private scheduleBashTasksFlush(): void {
+    if (this.bashFlushTimer !== null) return;
+    this.bashFlushTimer = setTimeout(() => {
+      this.bashFlushTimer = null;
+      this.flushBashTasks();
+    }, 250);
+  }
+
+  private flushBashTasks(): void {
+    if (this.bashFlushTimer !== null) {
+      clearTimeout(this.bashFlushTimer);
+      this.bashFlushTimer = null;
+    }
+    if (this.bashTasks.size === 0) return;
+    this.emit({
+      type: "bash-tasks.update",
+      sessionId: this.sessionId,
+      tasks: [...this.bashTasks.values()],
+    } satisfies BashTasksEvent);
+  }
+
+  private closeRunningBashTasks(reason: TurnDoneReason): void {
+    if (this.bashFlushTimer !== null) {
+      clearTimeout(this.bashFlushTimer);
+      this.bashFlushTimer = null;
+    }
+    let changed = false;
+    const endStatus: BashTaskSnapshot["status"] =
+      reason === "interrupted" ? "killed" : reason === "error" ? "failed" : "completed";
+    for (const [id, task] of this.bashTasks) {
+      if (task.status === "running") {
+        this.bashTasks.set(id, { ...task, status: endStatus, endedAt: Date.now() });
+        changed = true;
+      }
+    }
+    if (changed) this.flushBashTasks();
+  }
+
   /* ── turn lifecycle ── */
 
   private finishTurn(reason: TurnDoneReason): void {
@@ -848,8 +949,9 @@ export class CodexMessageAdapter {
     this.transcriptFlushPending.clear();
     for (const id of pendingFlush) this.flushSubagentTranscript(id);
     // Roster sweep BEFORE turn.done — the renderer's busy gate reads running
-    // subagents when processing the turn end.
+    // subagents/commands when processing the turn end.
     this.closeRunningSubagents();
+    this.closeRunningBashTasks(reason);
     this.emit({ type: "turn.done", sessionId: this.sessionId, reason });
     this.turnDoneResolve?.(reason);
     this.turnDoneResolve = null;
