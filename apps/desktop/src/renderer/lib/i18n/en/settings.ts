@@ -257,13 +257,15 @@ export const en = {
   // ── UpdateNotification (global bottom-right update notice card) ──
   "settings.update.availableTitle": "New version v{version} available",
   "settings.update.availableBodyWin": "Restart to install once downloaded, or it installs automatically when you quit the app. If the install fails, download the installer from the releases page.",
-  "settings.update.availableBodyManual": "In-app auto-update isn't supported by this build. Please download the latest version from the releases page.",
+  "settings.update.availableBodyMac": "Downloads and verifies in-app, then replaces the app on restart — no manual download or Privacy & Security prompt needed.",
+  "settings.update.availableBodyManual": "This location doesn't support in-app replacement (e.g. launched from a DMG or unwritable folder). Move the app to Applications and try again, or download from the releases page.",
   "settings.update.downloadNow": "Download now",
   "settings.update.remindLater": "Remind me later",
   "settings.update.goToDownload": "Go to downloads",
   "settings.update.downloadingTitle": "Downloading v{version}",
   "settings.update.downloadedTitle": "v{version} ready to install",
   "settings.update.downloadedBody": "Restart the app to finish installing (it also installs automatically on quit). If the install fails, download the installer from the releases page.",
+  "settings.update.downloadedBodyMac": "Click Restart & install to replace and relaunch the app automatically. If it fails, download the installer from the releases page.",
 
   // ── AppearancePanel (+ FontSizeStepper) ──
   "settings.appearance.title": "Appearance",

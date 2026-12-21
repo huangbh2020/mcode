@@ -5685,7 +5685,10 @@ function ChatPaneForSession({
   );
 
   const listFooter = useMemo(() => {
-    const showBg = !isRunning && !orchBlocking && (bashTasks.length > 0 || subagents.length > 0);
+    const showBg =
+      !isRunning &&
+      !orchBlocking &&
+      (bashTasks.length > 0 || subagents.length > 0 || services.length > 0);
     if (!showBg && !showQuickReplies) return null;
     return (
       <>
@@ -5693,6 +5696,7 @@ function ChatPaneForSession({
           <BackgroundTasksBar
             bashTasks={bashTasks}
             subagents={subagents}
+            services={services}
             turnEnded={!isRunning && !orchBlocking}
             onStopBashTask={stopBashTask ? (task) => void stopBashTask(sessionId, task.taskId) : undefined}
             onStopSubagent={
@@ -5700,6 +5704,8 @@ function ChatPaneForSession({
                 ? (agent) => void stopBashTask(sessionId, agent.taskId).catch(() => undefined)
                 : undefined
             }
+            onStopService={stopService ? (service) => void stopService(sessionId, service) : undefined}
+            onOpenService={(service) => openUrlInBrowser(`http://localhost:${service.port}`)}
             onOpenNode={(kind) => activityClusterHandle.current?.openNode(kind)}
           />
         )}
@@ -5718,8 +5724,11 @@ function ChatPaneForSession({
     orchBlocking,
     bashTasks,
     subagents,
+    services,
     sessionId,
     stopBashTask,
+    stopService,
+    openUrlInBrowser,
     showQuickReplies,
     isActivePane,
     hasComposerContent,

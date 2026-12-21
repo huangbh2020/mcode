@@ -74,6 +74,7 @@ import {
 import { AcpHostPool } from "./acpHostPool.js";
 import { AcpTransport } from "./acpTransport.js";
 import { AntigravityMessageAdapter } from "./AntigravityMessageAdapter.js";
+import { AntigravityBackgroundTaskTracker } from "./antigravityBackgroundTasks.js";
 import type { AntigravitySubagentCarryover } from "./antigravitySubagentTracker.js";
 import {
   getCachedAntigravityCatalog,
@@ -124,6 +125,7 @@ interface LiveAcpHost {
   currentModel?: string;
   lastWindowSize?: number;
   activeAdapter: AntigravityMessageAdapter | null;
+  backgroundTasks: AntigravityBackgroundTaskTracker;
   turnNumberBox: { n?: number };
   hostMcpServers: HostMcpServer[];
   log: ProviderContext["log"];
@@ -226,6 +228,7 @@ export class AntigravityAcpProvider implements AgentProvider {
         );
       }
       host.activeAdapter = null;
+      host.backgroundTasks.dispose();
       host.transport.close();
       closeHostMcpServers(host.hostMcpServers);
     },
@@ -353,6 +356,7 @@ export class AntigravityAcpProvider implements AgentProvider {
           getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
         };
 
+        liveHost.backgroundTasks.rebindEmit(liveCtx.emit);
         adapter = new AntigravityMessageAdapter({
           sessionId: req.sessionId,
           acpSessionId: liveHost.acpSessionId,
@@ -360,6 +364,7 @@ export class AntigravityAcpProvider implements AgentProvider {
           appDataRoot: liveHost.appDataRoot,
           sessionOpenedAt: liveHost.openedAt,
           subagentCarryover: this.subagentCarryovers.get(req.sessionId),
+          backgroundTasks: liveHost.backgroundTasks,
           model: !modelSetFailed && req.model && req.model !== "default" ? req.model : liveHost.currentModel,
           contextWindow: liveHost.lastWindowSize,
           permissionMode: req.permissionMode,
@@ -603,6 +608,7 @@ export class AntigravityAcpProvider implements AgentProvider {
       onClose: () => {
         unregisterDesktopSession(req.sessionId);
         closeHostMcpServers(startedMcp);
+        hostRef.current?.backgroundTasks.dispose();
         const current = hostRef.current;
         if (current && current.transport === transport) {
           this.hostPool.removeIfMatch(req.sessionId, current);
@@ -715,6 +721,12 @@ export class AntigravityAcpProvider implements AgentProvider {
         openedAt: Date.now(),
         currentModel: sessionRes.models?.currentModelId,
         activeAdapter: null,
+        backgroundTasks: new AntigravityBackgroundTaskTracker({
+          sessionId: req.sessionId,
+          acpSessionId: sessionRes.sessionId,
+          appDataRoot: launchCtx.appDataRoot,
+          emit: ctx.emit,
+        }),
         turnNumberBox,
         hostMcpServers: startedMcp,
         log: ctx.log,

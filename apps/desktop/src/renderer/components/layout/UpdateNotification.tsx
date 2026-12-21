@@ -8,13 +8,14 @@
  * is mounted only while the settings page is open.
  *
  * Platform flows:
- *  - Windows: "new version" card → user confirms → in-app download with a
- *    live progress bar → "restart & install" (autoInstallOnAppQuit backs up a
- *    dismissed install prompt).
- *  - macOS: the shipped app is ad-hoc signed, so Squirrel.Mac can never
- *    auto-install — the card goes straight to "download from the releases
- *    page" (`manualInstallRequired` is detected at discovery time, before any
- *    bytes are wasted on an in-app download).
+ *  - Windows & self-updatable macOS (including ad-hoc builds in a writable
+ *    location like `/Applications`): "new version" card → user confirms →
+ *    in-app download with a live progress bar → "restart & install" (on
+ *    macOS, the app downloads the zip directly without `com.apple.quarantine`
+ *    and swaps the bundle in place via a detached script).
+ *  - Read-only / unwritable macOS builds (e.g. AppTranslocation or mounted
+ *    DMG): `manualInstallRequired` is true at discovery time, so the card
+ *    goes straight to "download from the releases page".
  *
  * Anti-noise rules ("good UX" requirements):
  *  - Only reacts to `source === "auto"` checks; a manual check from the About
@@ -90,6 +91,7 @@ export function UpdateNotification() {
     const offProgress = api.on.updateDownloadProgress((msg) => {
       // Only track downloads this card owns; About-panel downloads update the
       // panel's own banner via the same event.
+      if (!cardInitiatedDownloadRef.current) return;
       setState((prev) =>
         prev.kind === "downloading"
           ? {
@@ -192,9 +194,11 @@ export function UpdateNotification() {
       {!showProgress && (
         <div className="mt-2 flex items-center justify-end gap-1.5">
           {state.kind === "available" ? (
-            // Windows (or any auto-installable build): confirm → in-app download.
-            // macOS ad-hoc: straight to the releases page, no wasted download.
-            state.manualInstallRequired || !isWindows ? (
+            // Auto-installable builds (Windows, signed macOS, or ad-hoc macOS
+            // in a writable location): confirm → in-app download.
+            // Unwritable macOS builds (DMG / AppTranslocation): straight to
+            // the releases page, no wasted download.
+            state.manualInstallRequired ? (
               <>
                 <Button variant="ghost" size="sm" onClick={dismiss}>
                   {t("settings.update.remindLater")}
@@ -253,10 +257,11 @@ export function UpdateNotification() {
 /** "New version discovered" title + platform-appropriate body. */
 function AvailableContent({ state }: { state: Extract<NoticeState, { kind: "available" }> }) {
   const { t } = useI18n();
-  const body =
-    state.manualInstallRequired || !isWindows
-      ? t("settings.update.availableBodyManual")
-      : t("settings.update.availableBodyWin");
+  const body = state.manualInstallRequired
+    ? t("settings.update.availableBodyManual")
+    : isWindows
+      ? t("settings.update.availableBodyWin")
+      : t("settings.update.availableBodyMac");
   return (
     <>
       <div className="flex items-center gap-1.5 text-[13px] font-medium text-content">
@@ -299,13 +304,14 @@ function DownloadingContent({ state }: { state: Extract<NoticeState, { kind: "do
 /** Download finished: prompt restart (or manual download as a fallback). */
 function DownloadedContent({ state }: { state: Extract<NoticeState, { kind: "downloaded" }> }) {
   const { t } = useI18n();
+  const body = isWindows ? t("settings.update.downloadedBody") : t("settings.update.downloadedBodyMac");
   return (
     <>
       <div className="flex items-center gap-1.5 text-[13px] font-medium text-content">
         <IconRocket size={15} className="shrink-0 text-accent" />
         {t("settings.update.downloadedTitle", { version: state.version })}
       </div>
-      <div className="mt-0.5 text-[12px] text-content-muted">{t("settings.update.downloadedBody")}</div>
+      <div className="mt-0.5 text-[12px] text-content-muted">{body}</div>
     </>
   );
 }

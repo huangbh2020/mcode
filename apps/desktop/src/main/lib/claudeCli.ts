@@ -15,6 +15,7 @@ import { join } from "node:path";
 import type { Session } from "@contracts/session";
 import type { TerminalCliProbeResult } from "@contracts/ipc";
 import { which } from "@main/lib/binaryResolve.js";
+import { awaitShellPathReady } from "@main/lib/shellPath.js";
 import { SessionRepo } from "@main/store/repositories.js";
 import { broadcastSessionChanged } from "@main/lib/sessionSync.js";
 import { log } from "@main/lib/logger.js";
@@ -42,6 +43,11 @@ export function resolveClaudeCliPath(): string | null {
 let cached: { at: number; value: TerminalCliProbeResult } | null = null;
 const PROBE_CACHE_MS = 10 * 60_000;
 
+/** Drop the cached terminal Claude CLI probe (after install/uninstall or PATH sync). */
+export function invalidateClaudeCliProbeCache(): void {
+  cached = null;
+}
+
 /** Probe the user's CLI: resolve the executable, then run `claude --version`
  *  (through a shell — npm-installed CLIs on Windows are .cmd shims that
  *  CreateProcess cannot launch directly). The command string is a fixed
@@ -49,6 +55,7 @@ const PROBE_CACHE_MS = 10 * 60_000;
  *  containing quotes are rejected outright, so there is no injection
  *  surface from user-controlled input. */
 export async function probeClaudeCli(force = false): Promise<TerminalCliProbeResult> {
+  await awaitShellPathReady();
   if (!force && cached && Date.now() - cached.at < PROBE_CACHE_MS) return cached.value;
   const path = resolveClaudeCliPath();
   if (!path) {

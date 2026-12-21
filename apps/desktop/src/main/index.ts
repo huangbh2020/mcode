@@ -29,6 +29,8 @@ import { registerPluginFrameScheme, initPluginFrameProtocol } from "@main/plugin
 import { initPluginAppsRuntime, disposePluginAppsRuntime } from "@main/ipc/pluginApps.js";
 import { is } from "@main/utils.js";
 import { preloadClaudeCli } from "@main/providers/claude-sdk/claudeCliQuery.js";
+import { initShellPath, onShellPathChanged } from "@main/lib/shellPath.js";
+import { invalidateAllCliCaches } from "@main/lib/terminalCliCatalog.js";
 import { logStartup } from "@main/lib/startupTimer.js";
 import { log } from "@main/lib/logger.js";
 import {
@@ -151,6 +153,14 @@ registerPluginFrameScheme(protocol);
 
 app.whenReady().then(async () => {
   logStartup("whenReady entered");
+
+  // On macOS / Linux GUI launches (Finder / Dock / desktop launcher),
+  // process.env.PATH lacks user shell customizations (~/.zprofile, ~/.zshrc,
+  // Homebrew, nvm, ~/.local/bin). Sync well-known bin dirs immediately and
+  // load the user's real shell PATH asynchronously so CLI detection works
+  // without delaying window creation.
+  onShellPathChanged(() => invalidateAllCliCaches());
+  void initShellPath((msg) => log.info(msg));
 
   // Kick off DB init in the background (better-sqlite3 loads its native
   // binding + opens the file + migrates). We DON'T await it - the window is

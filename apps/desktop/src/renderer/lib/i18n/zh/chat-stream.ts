@@ -208,6 +208,7 @@ export const zh = {
   "chatStream.activity.cluster.commands": "{n} 个命令运行中",
   "chatStream.activity.cluster.services": "{n} 个服务运行中",
   "chatStream.activity.cluster.failed": "{n} 个子代理失败",
+  "chatStream.activity.cluster.commandsFailed": "{n} 个命令失败",
   "chatStream.activity.cluster.waiting": "等待你的回答",
   "chatStream.activity.cluster.tasks": "任务 {done}/{total}",
   "chatStream.activity.cluster.plans": "{n} 计划",
@@ -323,9 +324,11 @@ export const zh = {
   // ── In-stream background tasks bar（流内后台任务条，回合结束后仍可见）──
   "chatStream.background.runningCount": "{n} 个后台任务运行中",
   "chatStream.background.command": "命令",
+  "chatStream.background.service": "服务",
   "chatStream.background.subagent": "子代理",
   "chatStream.background.lastOutput": "最新输出",
   "chatStream.background.settledSummary": "{done} 个已完成 · {failed} 个失败/停止",
+  "chatStream.background.settledFailedSummary": "{failed} 个后台任务已异常退出/停止",
   "chatStream.background.settledTitle": "本轮后台任务（已全部结束）",
   "chatStream.background.openConsole": "查看详情",
 

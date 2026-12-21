@@ -41,6 +41,7 @@ export function PluginMainTabHost({
   const pluginApps = useSessionStore((s) => s.pluginApps);
   const closePluginPanelTab = useSessionStore((s) => s.closePluginPanelTab);
   const selectRightPluginPanel = useSessionStore((s) => s.selectRightPluginPanel);
+  const setPluginPanelPlacement = useSessionStore((s) => s.setPluginPanelPlacement);
   const [reloadMap, setReloadMap] = useState<Record<string, number>>({});
   const [syncingTabKey, setSyncingTabKey] = useState<string | null>(null);
 
@@ -104,6 +105,7 @@ export function PluginMainTabHost({
               <button
                 type="button"
                 onClick={() => {
+                  setPluginPanelPlacement(tabKey, "sidebar");
                   closePluginPanelTab(tabKey);
                   selectRightPluginPanel(tabKey);
                 }}

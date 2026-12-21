@@ -35,7 +35,7 @@
  * active turn as evidence for that work.
  */
 import { killProcessTree } from "@main/lib/procTree.js";
-import { stripAnsiEscapes } from "@main/lib/taskOutputFile.js";
+import { readTaskOutputTail, stripAnsiEscapes } from "@main/lib/taskOutputFile.js";
 import { log } from "@main/lib/logger.js";
 import type {
   BashTaskSnapshot,
@@ -74,11 +74,69 @@ interface OpenCodeShellInfo {
   id?: string;
   status?: string;
   command?: string;
+  file?: string;
   pid?: number;
   exit?: number;
   signal?: string;
   time?: { started?: number; completed?: number };
   metadata?: Record<string, unknown>;
+}
+
+type ListJobsResult =
+  | { kind: "ok"; jobs: OpenCodeJob[] }
+  | { kind: "unsupported" }
+  | { kind: "error"; reason: string };
+
+/** Map OpenCode Shell.Info terminal fields to Mcode's BashTaskSnapshot status.
+ *  OpenCode v2.3.2 Shell.Info.status is `"running" | "exited" | "timeout" | "killed"`.
+ *  An `"exited"` shell with non-zero exit code crashed/failed — never report it as completed. */
+export function mapOpenCodeShellEndStatus(shell: Record<string, unknown>): BashTaskSnapshot["status"] {
+  const status = typeof shell["status"] === "string" ? shell["status"] : "";
+  const exit = typeof shell["exit"] === "number" ? shell["exit"] : undefined;
+  const signal = typeof shell["signal"] === "string" && shell["signal"] ? shell["signal"] : undefined;
+  if (status === "error" || status === "timeout") return "failed";
+  if (status === "cancelled" || status === "killed") return "killed";
+  if (status === "exited") {
+    if (exit !== undefined && exit !== 0) return "failed";
+    if (signal) return "killed";
+    return "completed";
+  }
+  if (exit !== undefined && exit !== 0) return "failed";
+  return "completed";
+}
+
+/** Extract text + truncated flag from `session.shell.ended`'s `output` field,
+ *  which is an object `{ output, cursor, size, truncated }` on OpenCode v2.3.2
+ *  (and may be a plain string in mocks / older builds). */
+export function extractOpenCodeShellOutput(raw: unknown): { text?: string; truncated?: boolean } {
+  if (typeof raw === "string") {
+    return raw ? { text: raw } : {};
+  }
+  if (raw && typeof raw === "object") {
+    const rec = raw as { output?: unknown; truncated?: unknown; data?: unknown };
+    const inner =
+      rec.data && typeof rec.data === "object"
+        ? (rec.data as { output?: unknown; truncated?: unknown })
+        : rec;
+    if (typeof inner.output === "string" && inner.output) {
+      return {
+        text: inner.output,
+        truncated: inner.truncated === true ? true : undefined,
+      };
+    }
+  }
+  return {};
+}
+
+function describeShellFailure(shell: Record<string, unknown>, status: BashTaskSnapshot["status"]): string | undefined {
+  if (status === "completed" || status === "running") return undefined;
+  const rawStatus = typeof shell["status"] === "string" ? shell["status"] : "";
+  const exit = typeof shell["exit"] === "number" ? shell["exit"] : undefined;
+  const signal = typeof shell["signal"] === "string" && shell["signal"] ? shell["signal"] : undefined;
+  if (rawStatus === "timeout") return "Command timed out";
+  if (signal) return `Terminated by signal ${signal}`;
+  if (exit !== undefined && exit !== 0) return `Exited with code ${exit}`;
+  return undefined;
 }
 
 /** Minimal surface of the server handle the watcher needs (the real handle
@@ -126,6 +184,22 @@ function defaultIsPidAlive(pid: number): boolean {
   }
 }
 
+interface TrackedShell {
+  shellId: string;
+  command: string;
+  status: BashTaskSnapshot["status"];
+  startedAt: number;
+  endedAt?: number;
+  pid?: number;
+  file?: string;
+  output?: string;
+  outputTruncated?: boolean;
+  exitCode?: number;
+  error?: string;
+  /** True once a terminal shell has already fetched its final output tail. */
+  finalOutputFetched?: boolean;
+}
+
 export class OpencodeBackgroundWatcher {
   private readonly deps: BackgroundWatcherDeps;
   private readonly isPidAlive: (pid: number) => boolean;
@@ -133,21 +207,8 @@ export class OpencodeBackgroundWatcher {
   private readonly pollMs: number;
 
   /** shell jobs keyed by the JOB id (the roster snapshot's taskId). The
-   *  shellID (sp_…) is kept alongside for the shell/output/stop routes. */
-  private readonly shells = new Map<
-    string,
-    {
-      shellId: string;
-      command: string;
-      status: BashTaskSnapshot["status"];
-      startedAt: number;
-      endedAt?: number;
-      pid?: number;
-      output?: string;
-      outputTruncated?: boolean;
-      exitCode?: number;
-    }
-  >();
+   *  shellID (sh_… / sp_…) is kept alongside for the shell/output/stop routes. */
+  private readonly shells = new Map<string, TrackedShell>();
   /** Background subagent jobs keyed by the JOB id. */
   private readonly subagents = new Map<
     string,
@@ -168,21 +229,67 @@ export class OpencodeBackgroundWatcher {
    *  poll request is in flight must not double-poll). */
   private refreshing = false;
   /** Set once the job listing proves unavailable on this server — polling
-   *  stops, bus edges alone drive the roster. */
+   *  skips /api/experimental/job and relies on bus edges + per-shell polling. */
   private jobApiUnavailable = false;
   /** Set once the watcher decided it has nothing left to track — it stops
    *  holding the bus and timer until the next turn re-kicks it. */
   private stopped = false;
+  /** True while the server is running an auto-resume execution after a
+   *  background job finished — keeps the bus hold alive so the server doesn't
+   *  idle-shutdown mid-resume. */
+  private serverExecuting = false;
+  /** Whether this watcher has ever emitted non-empty shell/subagent rosters.
+   *  Prevents an empty watcher from clobbering turn-scoped foreground rosters. */
+  private emittedShells = false;
+  private emittedSubagents = false;
   /** callID → job id, learned when the adapter hands a backgrounded bash
    *  tool call over (see adoptBackgroundedShell). Improves toolUseId
    *  correlation in the renderer; absent for jobs adopted mid-watch. */
   private readonly callIdByJobId = new Map<string, string>();
 
   constructor(deps: BackgroundWatcherDeps) {
-    this.deps = deps;
+    this.deps = { ...deps };
     this.isPidAlive = deps.isPidAlive ?? defaultIsPidAlive;
     this.now = deps.now ?? (() => Date.now());
     this.pollMs = deps.pollMs ?? POLL_MS;
+  }
+
+  /** Rebind to the current live server handle / cwd / emit sink at the start
+   *  of every turn. The embedded `opencode serve` restarts on idle shutdown
+   *  and config drift onto a new ephemeral port — keeping the old handle would
+   *  send every watcher poll to a dead port (ECONNREFUSED). */
+  rebind(next: {
+    server: BackgroundFetchLike;
+    cwd: string;
+    emit: (e: RuntimeEvent) => void;
+  }): void {
+    const serverChanged = this.deps.server !== next.server;
+    this.deps.server = next.server;
+    this.deps.cwd = next.cwd;
+    this.deps.emit = next.emit;
+    if (serverChanged) {
+      this.jobApiUnavailable = false;
+    }
+  }
+
+  /** Find an existing shell entry by job id OR by its underlying shellId. */
+  private findShellEntry(idOrShellId: string): [string, TrackedShell] | null {
+    const direct = this.shells.get(idOrShellId);
+    if (direct) return [idOrShellId, direct];
+    for (const [k, s] of this.shells) {
+      if (s.shellId === idOrShellId) return [k, s];
+    }
+    return null;
+  }
+
+  /** Find an existing subagent entry by job id OR by its childSessionId. */
+  private findSubagentEntry(idOrChildId: string) {
+    const direct = this.subagents.get(idOrChildId);
+    if (direct) return [idOrChildId, direct] as const;
+    for (const [k, a] of this.subagents) {
+      if (a.childSessionId === idOrChildId) return [k, a] as const;
+    }
+    return null;
   }
 
   /** Adopt the turn adapter's current background rosters so lifecycle edges
@@ -194,28 +301,37 @@ export class OpencodeBackgroundWatcher {
   ): void {
     for (const t of bashTasks) {
       if (t.status !== "running") continue;
-      this.shells.set(t.taskId, {
-        shellId: t.shellId ?? t.taskId,
-        command: t.description,
+      const shellId = t.shellId ?? t.taskId;
+      const existing = this.findShellEntry(shellId) ?? this.findShellEntry(t.taskId);
+      const key = existing ? existing[0] : t.taskId;
+      const prev = existing?.[1];
+      this.shells.set(key, {
+        shellId,
+        command: t.description || prev?.command || "",
         status: "running",
-        startedAt: t.startedAt ?? this.now(),
-        endedAt: t.endedAt,
-        pid: t.pid,
-        output: t.output,
-        outputTruncated: t.outputTruncated,
+        startedAt: prev?.startedAt ?? t.startedAt ?? this.now(),
+        endedAt: undefined,
+        pid: t.pid ?? prev?.pid,
+        file: prev?.file,
+        output: t.output ?? prev?.output,
+        outputTruncated: t.outputTruncated ?? prev?.outputTruncated,
+        finalOutputFetched: false,
       });
-      if (t.toolUseId) this.callIdByJobId.set(t.taskId, t.toolUseId);
+      if (t.toolUseId) this.callIdByJobId.set(key, t.toolUseId);
     }
     for (const a of subagents) {
       if (a.status !== "running") continue;
-      this.subagents.set(a.taskId, {
-        childSessionId: a.taskId,
-        description: a.description,
-        prompt: a.prompt,
-        agent: a.subagentType,
+      const existing = this.findSubagentEntry(a.taskId);
+      const key = existing ? existing[0] : a.taskId;
+      const prev = existing?.[1];
+      this.subagents.set(key, {
+        childSessionId: prev?.childSessionId ?? a.taskId,
+        description: a.description || prev?.description || "",
+        prompt: a.prompt ?? prev?.prompt,
+        agent: a.subagentType ?? prev?.agent,
         status: "running",
-        startedAt: a.startedAt ?? this.now(),
-        endedAt: a.endedAt,
+        startedAt: prev?.startedAt ?? a.startedAt ?? this.now(),
+        endedAt: undefined,
       });
     }
   }
@@ -234,16 +350,17 @@ export class OpencodeBackgroundWatcher {
   }
 
   /** Called by the provider when its turn listener unsubscribes: keep the
-   *  watcher alive ONLY while jobs are running; otherwise release everything
-   *  (bus hold + timer) so the server can idle out normally. */
+   *  watcher alive ONLY while jobs are running (or while an initial refresh is
+   *  still in flight); otherwise release everything so the server can idle out. */
   maybeStop(): void {
-    if (this.hasRunning()) return;
+    if (this.refreshing || this.hasRunning() || this.serverExecuting) return;
     this.stop();
   }
 
   /** Release the bus hold and timer unconditionally (session dispose). */
   stop(): void {
     this.stopped = true;
+    this.serverExecuting = false;
     if (this.pollTimer) {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;
@@ -265,8 +382,11 @@ export class OpencodeBackgroundWatcher {
    *  child session. Returns false when the id is unknown (caller maps that to
    *  "nothing to stop"). */
   async stopJob(jobId: string): Promise<boolean> {
-    const shell = this.shells.get(jobId);
-    if (shell) {
+    const shellHit = this.findShellEntry(jobId);
+    if (shellHit) {
+      const [, shell] = shellHit;
+      // Grab the latest output BEFORE DELETE removes the shell record server-side.
+      await this.fetchShellOutputTail(shell);
       try {
         const res = await this.deps.server.fetch(
           `/api/shell/${encodeURIComponent(shell.shellId)}?location[${encodeURIComponent("directory")}]=${encodeURIComponent(this.deps.cwd)}`,
@@ -290,11 +410,13 @@ export class OpencodeBackgroundWatcher {
       }
       shell.status = "killed";
       shell.endedAt = this.now();
+      shell.finalOutputFetched = true;
       this.flush();
       return true;
     }
-    const sub = this.subagents.get(jobId);
-    if (sub) {
+    const subHit = this.findSubagentEntry(jobId);
+    if (subHit) {
+      const [, sub] = subHit;
       try {
         const res = await this.deps.server.fetch(
           `/api/session/${encodeURIComponent(sub.childSessionId)}/interrupt`,
@@ -333,22 +455,29 @@ export class OpencodeBackgroundWatcher {
       // Only jobs of this session family (the watcher is session-scoped;
       // foreign sessions' shells belong to their own watchers).
       if (sid && sid !== this.deps.opencodeSessionId) return;
-      const id = shell["id"];
-      // The adapter already tracks in-turn foreground calls; adopt only what
-      // looks backgrounded (metadata.background === true) or unknown.
+      const shellId = shell["id"];
       const meta = (shell["metadata"] ?? {}) as Record<string, unknown>;
       const background = meta["background"] === true;
-      if (!background && this.shells.has(id)) return;
-      this.shells.set(id, {
-        shellId: id,
-        command: typeof shell["command"] === "string" ? shell["command"] : "",
+      const existing = this.findShellEntry(shellId);
+      if (!background && existing) return;
+      const key = existing ? existing[0] : shellId;
+      const prev = existing?.[1];
+      this.shells.set(key, {
+        shellId,
+        command: (typeof shell["command"] === "string" && shell["command"]) || prev?.command || "",
         status: "running",
         startedAt:
           this.readTime((shell["time"] as Record<string, unknown> | undefined)?.["started"]) ??
+          prev?.startedAt ??
           this.now(),
-        pid: typeof shell["pid"] === "number" ? shell["pid"] : undefined,
+        pid: typeof shell["pid"] === "number" ? shell["pid"] : prev?.pid,
+        file: typeof shell["file"] === "string" ? shell["file"] : prev?.file,
+        output: prev?.output,
+        outputTruncated: prev?.outputTruncated,
+        finalOutputFetched: false,
       });
       this.flush();
+      if (!this.stopped) this.armPoll();
       return;
     }
     if (type === "session.shell.ended") {
@@ -356,36 +485,80 @@ export class OpencodeBackgroundWatcher {
       const sid = data["sessionID"] as string | undefined;
       if (!shell || typeof shell["id"] !== "string") return;
       if (sid && sid !== this.deps.opencodeSessionId) return;
-      const cur = this.shells.get(shell["id"]);
-      if (!cur || cur.status !== "running") return;
+      const hit = this.findShellEntry(shell["id"]);
+      if (!hit) return;
+      const [, cur] = hit;
+      if (cur.status !== "running") return;
       cur.status = this.shellEndStatus(shell);
       cur.endedAt =
         this.readTime((shell["time"] as Record<string, unknown> | undefined)?.["completed"]) ??
         this.now();
       if (typeof shell["exit"] === "number") cur.exitCode = shell["exit"];
-      const output = typeof data["output"] === "string" ? data["output"] : undefined;
-      if (output) {
-        cur.output = stripAnsiEscapes(output).slice(-OUTPUT_TAIL_BYTES);
-        cur.outputTruncated = output.length > OUTPUT_TAIL_BYTES || undefined;
+      if (typeof shell["file"] === "string") cur.file = shell["file"];
+      cur.error = describeShellFailure(shell, cur.status) ?? cur.error;
+      const { text, truncated } = extractOpenCodeShellOutput(data["output"]);
+      if (text) {
+        const stripped = stripAnsiEscapes(text).replace(/\r\n/g, "\n").trimEnd();
+        cur.output = stripped.slice(-OUTPUT_TAIL_BYTES);
+        cur.outputTruncated = truncated || stripped.length > OUTPUT_TAIL_BYTES || undefined;
+        cur.finalOutputFetched = true;
+      } else {
+        void this.fetchShellOutputTail(cur).then((updated) => {
+          if (updated) this.flush();
+        });
       }
       this.flush();
       return;
     }
+    if (type === "shell.exited") {
+      const id = typeof data["id"] === "string" ? data["id"] : undefined;
+      if (!id) return;
+      const hit = this.findShellEntry(id);
+      if (!hit) return;
+      const [, cur] = hit;
+      if (cur.status !== "running") return;
+      cur.status = this.shellEndStatus(data);
+      cur.endedAt = this.now();
+      if (typeof data["exit"] === "number") cur.exitCode = data["exit"];
+      cur.error = describeShellFailure(data, cur.status) ?? cur.error;
+      this.flush();
+      void this.fetchShellOutputTail(cur).then((updated) => {
+        if (updated) this.flush();
+      });
+      return;
+    }
     if (type === "session.execution.started") {
+      const sid = data["sessionID"] as string | undefined;
+      if (sid && sid !== this.deps.opencodeSessionId) return;
+      this.serverExecuting = true;
       // Evidence for the (future) auto-resume rendering: the server started a
       // turn nobody in Mcode asked for — almost certainly the job-completion
-      // wake. Logged only; the NEXT step builds the renderer path on this.
+      // wake. Keeping serverExecuting=true holds the bus open so the embedded
+      // server doesn't idle-shutdown while the auto-resume is running.
       log.info(
-        `opencode background: server-initiated execution on ${this.deps.opencodeSessionId} (auto-resume?) — no active turn in Mcode`,
+        `opencode background: server-initiated execution on ${this.deps.opencodeSessionId} (auto-resume?) — holding server alive`,
       );
+      return;
+    }
+    if (
+      type === "session.execution.succeeded" ||
+      type === "session.execution.failed" ||
+      type === "session.execution.interrupted" ||
+      type === "session.idle"
+    ) {
+      const sid = data["sessionID"] as string | undefined;
+      if (sid && sid !== this.deps.opencodeSessionId) return;
+      if (this.serverExecuting) {
+        this.serverExecuting = false;
+        if (!this.hasRunning() && !this.refreshing) {
+          this.stop();
+        }
+      }
     }
   }
 
   private shellEndStatus(shell: Record<string, unknown>): BashTaskSnapshot["status"] {
-    const status = typeof shell["status"] === "string" ? shell["status"] : "";
-    if (status === "error") return "failed";
-    if (status === "cancelled" || status === "killed") return "killed";
-    return "completed";
+    return mapOpenCodeShellEndStatus(shell);
   }
 
   private readTime(v: unknown): number | undefined {
@@ -395,12 +568,20 @@ export class OpencodeBackgroundWatcher {
   /* ── level poll ── */
 
   private armPoll(): void {
-    if (this.pollTimer || this.stopped || this.jobApiUnavailable) return;
+    if (this.pollTimer || this.stopped) return;
+    // Even if /api/experimental/job is unavailable (404), keep polling while
+    // shells are running so /api/shell/:id liveness + live output keep updating.
+    if (this.jobApiUnavailable && !this.hasRunningShell()) return;
     this.pollTimer = setTimeout(() => {
       this.pollTimer = null;
       void this.refresh();
     }, this.pollMs);
     this.pollTimer.unref?.();
+  }
+
+  private hasRunningShell(): boolean {
+    for (const s of this.shells.values()) if (s.status === "running") return true;
+    return false;
   }
 
   /** One job-list poll: reconcile the rosters against the server's level
@@ -411,47 +592,53 @@ export class OpencodeBackgroundWatcher {
     this.refreshing = true;
     try {
       if (!this.jobApiUnavailable) {
-        const jobs = await this.listJobs();
-        if (jobs === null) {
-          this.jobApiUnavailable = true; // degrade to bus-edges-only
+        const res = await this.listJobs();
+        if (res.kind === "unsupported") {
+          this.jobApiUnavailable = true; // degrade to bus-edges + per-shell polling
+        } else if (res.kind === "ok") {
+          this.reconcile(res.jobs);
         } else {
-          this.reconcile(jobs);
+          // Transient error (network / 5xx / parse): NEVER reconcile against an
+          // empty array — that would falsely mark still-running jobs completed
+          // and release the server idle timer. Keep existing entries and retry.
+          log.warn(`opencode background: listJobs failed (${res.reason}); keeping roster and retrying`);
         }
       }
-      await this.refreshRunningShellDetails();
+      await this.refreshShellDetails();
     } finally {
       this.refreshing = false;
     }
     this.flush();
     if (this.hasRunning()) {
       this.armPoll();
-    } else {
+    } else if (!this.serverExecuting) {
       this.stop();
     }
   }
 
-  /** GET the job list; null = endpoint missing (degrade), [] on transient
-   *  errors (keep polling — the next tick retries). */
-  private async listJobs(): Promise<OpenCodeJob[] | null> {
+  /** GET the job list; distinguishes authoritative results, missing endpoint
+   *  (404/405/501 → degrade), and transient failures (retry without wiping). */
+  private async listJobs(): Promise<ListJobsResult> {
     let res: Response;
     try {
       res = await this.deps.server.fetch(
         `/api/experimental/job?sessionID=${encodeURIComponent(this.deps.opencodeSessionId)}&descendants=true`,
       );
-    } catch {
-      return [];
+    } catch (err) {
+      return { kind: "error", reason: err instanceof Error ? err.message : String(err) };
     }
-    if (isMissingEndpoint(res.status)) return null;
-    if (!res.ok) return [];
+    if (isMissingEndpoint(res.status)) return { kind: "unsupported" };
+    if (!res.ok) return { kind: "error", reason: `HTTP ${res.status}` };
     try {
       const body = (await res.json()) as { data?: unknown } | unknown[];
       const rows = Array.isArray(body) ? body : ((body as { data?: unknown })?.data);
-      if (!Array.isArray(rows)) return [];
-      return rows.filter(
-        (r): r is OpenCodeJob => !!r && typeof r === "object",
-      );
-    } catch {
-      return [];
+      if (!Array.isArray(rows)) return { kind: "error", reason: "unexpected payload shape" };
+      return {
+        kind: "ok",
+        jobs: rows.filter((r): r is OpenCodeJob => !!r && typeof r === "object"),
+      };
+    } catch (err) {
+      return { kind: "error", reason: err instanceof Error ? err.message : String(err) };
     }
   }
 
@@ -461,18 +648,34 @@ export class OpencodeBackgroundWatcher {
    *  status; absence alone maps to completed). */
   private reconcile(jobs: readonly OpenCodeJob[]): void {
     let changed = false;
-    const seenShells = new Set<string>();
-    const seenSubs = new Set<string>();
+    const seenShellKeys = new Set<string>();
+    const seenSubKeys = new Set<string>();
     for (const job of jobs) {
       const id = typeof job.id === "string" ? job.id : null;
       if (!id) continue;
       const status = typeof job.status === "string" ? job.status : "";
-      const started =
-        this.readTime(job.time?.started) ?? undefined;
+      const started = this.readTime(job.time?.started) ?? undefined;
       if (job.kind === "shell") {
-        seenShells.add(id);
         const shellId = typeof job.shellID === "string" ? job.shellID : id;
-        const cur = this.shells.get(id);
+        // Deduplicate against an entry previously absorbed or learned from the
+        // bus under `shellId` instead of `job.id`: migrate it onto `job.id` so
+        // we never keep a phantom duplicate that gets falsely retired below.
+        let cur = this.shells.get(id);
+        if (!cur && shellId !== id) {
+          const hit = this.findShellEntry(shellId);
+          if (hit) {
+            const [oldKey, prev] = hit;
+            this.shells.delete(oldKey);
+            this.shells.set(id, prev);
+            const prevCallId = this.callIdByJobId.get(oldKey);
+            if (prevCallId) {
+              this.callIdByJobId.delete(oldKey);
+              this.callIdByJobId.set(id, prevCallId);
+            }
+            cur = prev;
+          }
+        }
+        seenShellKeys.add(id);
         if (status === "running") {
           if (!cur) {
             this.shells.set(id, {
@@ -482,12 +685,17 @@ export class OpencodeBackgroundWatcher {
               startedAt: started ?? this.now(),
             });
             changed = true;
-          } else if (cur.status !== "running") {
-            // Level says running, our snapshot said settled (an adopt raced
-            // the completion edge) — trust the level.
-            cur.status = "running";
-            cur.endedAt = undefined;
-            changed = true;
+          } else {
+            if (cur.shellId !== shellId) cur.shellId = shellId;
+            if (!cur.command && typeof job.command === "string") cur.command = job.command;
+            if (cur.status !== "running") {
+              // Level says running, our snapshot said settled (an adopt raced
+              // the completion edge) — trust the level.
+              cur.status = "running";
+              cur.endedAt = undefined;
+              cur.finalOutputFetched = false;
+              changed = true;
+            }
           }
         } else if (cur && cur.status === "running") {
           cur.status =
@@ -508,9 +716,18 @@ export class OpencodeBackgroundWatcher {
           changed = true;
         }
       } else if (job.kind === "subagent") {
-        seenSubs.add(id);
         const child = typeof job.childSessionID === "string" ? job.childSessionID : id;
-        const cur = this.subagents.get(id);
+        let cur = this.subagents.get(id);
+        if (!cur && child !== id) {
+          const hit = this.findSubagentEntry(child);
+          if (hit) {
+            const [oldKey, prev] = hit;
+            this.subagents.delete(oldKey);
+            this.subagents.set(id, prev);
+            cur = prev;
+          }
+        }
+        seenSubKeys.add(id);
         if (status === "running") {
           if (!cur) {
             this.subagents.set(id, {
@@ -546,140 +763,231 @@ export class OpencodeBackgroundWatcher {
       }
     }
     // Running entries the level set no longer knows: settled (or the server
-    // restarted and forgot them — the pid cross-check below catches that
-    // case for shells we have a pid for; absence here is still the honest
-    // default because the level set IS the server's ground truth).
+    // restarted and forgot them — the detail/pid cross-check below verifies
+    // exit code & final output).
     for (const [id, s] of this.shells) {
-      if (s.status === "running" && !seenShells.has(id)) {
+      if (s.status === "running" && !seenShellKeys.has(id)) {
         s.status = s.pid && !this.isPidAlive(s.pid) ? "killed" : "completed";
         s.endedAt = s.endedAt ?? this.now();
         changed = true;
       }
     }
     for (const [id, a] of this.subagents) {
-      if (a.status === "running" && !seenSubs.has(id)) {
+      if (a.status === "running" && !seenSubKeys.has(id)) {
         a.status = "completed";
         a.endedAt = this.now();
         changed = true;
       }
     }
-    if (changed) log.info(
-      `opencode background: reconciled ${jobs.length} job(s) — shells=${this.shells.size} subagents=${this.subagents.size}`,
-    );
+    if (changed) {
+      log.info(
+        `opencode background: reconciled ${jobs.length} job(s) — shells=${this.shells.size} subagents=${this.subagents.size}`,
+      );
+    }
   }
 
-  /** Fetch pid/exit for running shell jobs and pull a fresh output tail;
-   *  cross-check pid liveness so a server-restart orphan doesn't sit on
-   *  "running" forever. */
-  private async refreshRunningShellDetails(): Promise<void> {
+  /** Fetch pid/exit for running shell jobs (and final exit/output for newly
+   *  settled ones) and pull a fresh output tail; cross-check pid liveness so
+   *  a dead process never sits on "running" forever. */
+  private async refreshShellDetails(): Promise<void> {
     for (const s of this.shells.values()) {
-      if (s.status !== "running") continue;
+      const needsFinalFetch = s.status !== "running" && !s.finalOutputFetched;
+      if (s.status !== "running" && !needsFinalFetch) continue;
       let info: OpenCodeShellInfo | null = null;
       try {
         const res = await this.deps.server.fetch(
           `/api/shell/${encodeURIComponent(s.shellId)}?location[${encodeURIComponent("directory")}]=${encodeURIComponent(this.deps.cwd)}`,
         );
         if (res.ok) {
-          const body = (await res.json()) as { data?: unknown } | unknown;
-          const raw = Array.isArray(body) ? body : (body as { data?: unknown })?.data;
-          if (raw && typeof raw === "object") info = raw as OpenCodeShellInfo;
+          const body = (await res.json()) as unknown;
+          const raw =
+            body && typeof body === "object" && "data" in (body as Record<string, unknown>)
+              ? (body as { data?: unknown }).data
+              : body;
+          if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+            info = raw as OpenCodeShellInfo;
+          }
         } else if (isMissingEndpoint(res.status) || res.status === 404) {
-          // The shell record is gone server-side → it exited (route removes
-          // on terminate; a restarted server forgot it).
-          s.status = s.pid && !this.isPidAlive(s.pid) ? "killed" : "completed";
-          s.endedAt = s.endedAt ?? this.now();
+          if (s.status === "running") {
+            // The shell record is gone server-side → it exited (route removes
+            // on terminate; a restarted server forgot it).
+            s.status = s.pid && !this.isPidAlive(s.pid) ? "killed" : "completed";
+            s.endedAt = s.endedAt ?? this.now();
+          }
+          await this.fetchShellOutputFromFile(s);
+          s.finalOutputFetched = true;
           continue;
         }
       } catch {
-        continue; // transient — next tick retries
-      }
-      if (!info) continue;
-      if (typeof info.pid === "number") s.pid = info.pid;
-      const status = typeof info.status === "string" ? info.status : "";
-      if (status && status !== "running") {
-        s.status = this.shellEndStatus(info as unknown as Record<string, unknown>);
-        s.endedAt =
-          this.readTime((info.time as Record<string, unknown> | undefined)?.["completed"]) ??
-          s.endedAt ??
-          this.now();
-        if (typeof info.exit === "number") s.exitCode = info.exit;
+        // Server temporarily unreachable — still verify PID liveness locally
+        // so a crashed process is caught honestly instead of spinning forever.
+        if (s.status === "running" && s.pid && !this.isPidAlive(s.pid)) {
+          s.status = "killed";
+          s.endedAt = s.endedAt ?? this.now();
+          await this.fetchShellOutputFromFile(s);
+          s.finalOutputFetched = true;
+        }
         continue;
+      }
+      if (info) {
+        if (typeof info.pid === "number") s.pid = info.pid;
+        if (typeof info.file === "string" && info.file) s.file = info.file;
+        if (typeof info.exit === "number") s.exitCode = info.exit;
+        const status = typeof info.status === "string" ? info.status : "";
+        if (status && status !== "running") {
+          s.status = this.shellEndStatus(info as unknown as Record<string, unknown>);
+          s.endedAt =
+            this.readTime((info.time as Record<string, unknown> | undefined)?.["completed"]) ??
+            s.endedAt ??
+            this.now();
+          s.error = describeShellFailure(info as unknown as Record<string, unknown>, s.status) ?? s.error;
+          await this.fetchShellOutputTail(s);
+          s.finalOutputFetched = true;
+          continue;
+        }
       }
       // Still running per the detail — but if we have a pid and the OS says
-      // it's gone, the server's record is stale (restart survivor).
-      if (s.pid && !this.isPidAlive(s.pid)) {
+      // it's gone, the server's record is stale (restart survivor or crash).
+      if (s.status === "running" && s.pid && !this.isPidAlive(s.pid)) {
         s.status = "killed";
         s.endedAt = s.endedAt ?? this.now();
+        await this.fetchShellOutputTail(s);
+        s.finalOutputFetched = true;
         continue;
       }
-      // Fresh output tail (best-effort).
-      try {
-        const res = await this.deps.server.fetch(
-          `/api/shell/${encodeURIComponent(s.shellId)}/output?location[${encodeURIComponent("directory")}]=${encodeURIComponent(this.deps.cwd)}&limit=${OUTPUT_TAIL_BYTES}`,
-        );
-        if (res.ok) {
-          const body = (await res.json()) as { output?: unknown; truncated?: unknown };
-          if (typeof body.output === "string" && body.output) {
-            const stripped = stripAnsiEscapes(body.output).replace(/\r\n/g, "\n").trimEnd();
-            const capped = stripped.slice(-OUTPUT_TAIL_BYTES);
-            if (capped !== s.output) {
-              s.output = capped;
-              s.outputTruncated =
-                body.truncated === true || stripped.length > OUTPUT_TAIL_BYTES || undefined;
-            }
-          }
-        }
-      } catch {
-        /* output is optional */
+      await this.fetchShellOutputTail(s);
+      if (s.status !== "running") {
+        s.finalOutputFetched = true;
       }
     }
   }
 
+  /** Pull the latest tail of combined stdout/stderr for one shell.
+   *  Handles OpenCode v2.3.2's `{ location, data: { output, cursor, size, truncated } }`
+   *  envelope + byte-cursor tail seeking, while staying compatible with flat
+   *  `{ output, truncated }` mock responses, and falling back to `Shell.Info.file`
+   *  on disk if HTTP output is unavailable. */
+  private async fetchShellOutputTail(s: TrackedShell): Promise<boolean> {
+    const base = `/api/shell/${encodeURIComponent(s.shellId)}/output?location[${encodeURIComponent("directory")}]=${encodeURIComponent(this.deps.cwd)}`;
+    const readChunk = async (
+      querySuffix: string,
+    ): Promise<{ output?: string; size?: number; truncated?: boolean } | null> => {
+      try {
+        const res = await this.deps.server.fetch(`${base}${querySuffix}`);
+        if (!res.ok) return null;
+        const body = (await res.json()) as unknown;
+        const raw =
+          body && typeof body === "object" && "data" in (body as Record<string, unknown>)
+            ? (body as { data?: unknown }).data
+            : body;
+        if (!raw || typeof raw !== "object") return null;
+        const rec = raw as { output?: unknown; size?: unknown; truncated?: unknown };
+        return {
+          output: typeof rec.output === "string" ? rec.output : undefined,
+          size: typeof rec.size === "number" && Number.isFinite(rec.size) ? rec.size : undefined,
+          truncated: rec.truncated === true ? true : undefined,
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    // Probe the end of the file first: on real v2.3.2 servers, cursor=MAX_SAFE_INTEGER
+    // returns `{ output: "", size, cursor: size }` so we can seek directly to
+    // `max(0, size - OUTPUT_TAIL_BYTES)` and always see the LATEST lines.
+    // On mocks/older builds that ignore cursor, the first call returns the output directly.
+    let chunk = await readChunk(`&cursor=${Number.MAX_SAFE_INTEGER}&limit=${OUTPUT_TAIL_BYTES}`);
+    if (chunk && !chunk.output && typeof chunk.size === "number" && chunk.size > 0) {
+      const startCursor = Math.max(0, chunk.size - OUTPUT_TAIL_BYTES);
+      const tailChunk = await readChunk(`&cursor=${startCursor}&limit=${OUTPUT_TAIL_BYTES}`);
+      if (tailChunk) {
+        chunk = {
+          ...tailChunk,
+          truncated: tailChunk.truncated || startCursor > 0 || undefined,
+        };
+      }
+    }
+    if (chunk?.output) {
+      const stripped = stripAnsiEscapes(chunk.output).replace(/\r\n/g, "\n").trimEnd();
+      const capped = stripped.slice(-OUTPUT_TAIL_BYTES);
+      const trunc = chunk.truncated || stripped.length > OUTPUT_TAIL_BYTES || undefined;
+      if (capped !== s.output || trunc !== s.outputTruncated) {
+        s.output = capped;
+        s.outputTruncated = trunc;
+        return true;
+      }
+      return false;
+    }
+    return this.fetchShellOutputFromFile(s);
+  }
+
+  private async fetchShellOutputFromFile(s: TrackedShell): Promise<boolean> {
+    if (!s.file) return false;
+    const { output, truncated } = await readTaskOutputTail(s.file);
+    if (!output) return false;
+    const capped = output.slice(-OUTPUT_TAIL_BYTES);
+    const trunc = truncated || output.length > OUTPUT_TAIL_BYTES || undefined;
+    if (capped !== s.output || trunc !== s.outputTruncated) {
+      s.output = capped;
+      s.outputTruncated = trunc;
+      return true;
+    }
+    return false;
+  }
+
   /* ── roster projection ── */
 
-  /** Emit the current state as one `bash-tasks.update` + one
-   *  `subagent.update` pair (REPLACE semantics, mirroring the adapter's
-   *  flushes). Called on every edge; the renderer dedupes by content. */
+  /** Emit the current state as `bash-tasks.update` and/or `subagent.update`
+   *  (REPLACE semantics, mirroring the adapter's flushes). Skips emitting an
+   *  empty roster if this watcher never owned any entries of that kind, so a
+   *  background-free turn's foreground commands/subagents aren't wiped away. */
   flush(): void {
-    const tasks: BashTaskSnapshot[] = [];
-    for (const [jobId, s] of this.shells) {
-      tasks.push({
-        taskId: jobId,
-        toolUseId: this.callIdByJobId.get(jobId),
-        shellId: s.shellId,
-        pid: s.pid,
-        description: s.command,
-        status: s.status,
-        isBackgrounded: true,
-        startedAt: s.startedAt,
-        endedAt: s.endedAt,
-        ...(s.exitCode !== undefined ? { exitCode: s.exitCode } : {}),
-        ...(s.output ? { output: s.output, outputTruncated: s.outputTruncated } : {}),
-      });
+    if (this.shells.size > 0 || this.emittedShells) {
+      if (this.shells.size > 0) this.emittedShells = true;
+      const tasks: BashTaskSnapshot[] = [];
+      for (const [jobId, s] of this.shells) {
+        tasks.push({
+          taskId: jobId,
+          toolUseId: this.callIdByJobId.get(jobId),
+          shellId: s.shellId,
+          pid: s.pid,
+          description: s.command,
+          status: s.status,
+          isBackgrounded: true,
+          startedAt: s.startedAt,
+          endedAt: s.endedAt,
+          ...(s.error ? { error: s.error } : {}),
+          ...(s.exitCode !== undefined ? { exitCode: s.exitCode } : {}),
+          ...(s.output ? { output: s.output, outputTruncated: s.outputTruncated } : {}),
+        });
+      }
+      this.deps.emit({
+        type: "bash-tasks.update",
+        sessionId: this.deps.sessionId,
+        tasks,
+      } satisfies RuntimeEvent);
     }
-    this.deps.emit({
-      type: "bash-tasks.update",
-      sessionId: this.deps.sessionId,
-      tasks,
-    } satisfies RuntimeEvent);
-    const agents: SubagentSnapshot[] = [];
-    for (const [jobId, a] of this.subagents) {
-      agents.push({
-        taskId: jobId,
-        toolUseId: a.childSessionId,
-        description: a.description,
-        prompt: a.prompt,
-        subagentType: a.agent,
-        status: a.status,
-        startedAt: a.startedAt,
-        endedAt: a.endedAt,
-        isBackgrounded: true,
-      });
+    if (this.subagents.size > 0 || this.emittedSubagents) {
+      if (this.subagents.size > 0) this.emittedSubagents = true;
+      const agents: SubagentSnapshot[] = [];
+      for (const [jobId, a] of this.subagents) {
+        agents.push({
+          taskId: jobId,
+          toolUseId: a.childSessionId,
+          description: a.description,
+          prompt: a.prompt,
+          subagentType: a.agent,
+          status: a.status,
+          startedAt: a.startedAt,
+          endedAt: a.endedAt,
+          isBackgrounded: true,
+        });
+      }
+      this.deps.emit({
+        type: "subagent.update",
+        sessionId: this.deps.sessionId,
+        agents,
+      } satisfies RuntimeEvent);
     }
-    this.deps.emit({
-      type: "subagent.update",
-      sessionId: this.deps.sessionId,
-      agents,
-    } satisfies RuntimeEvent);
   }
 }

@@ -51,6 +51,7 @@ import {
 import {
   getCodexCliStatus,
 } from "@main/lib/codexExecutable.js";
+import { awaitShellPathReady } from "@main/lib/shellPath.js";
 import {
   checkRuntimeUpdates,
   installRuntime,
@@ -138,6 +139,7 @@ export function registerRuntimesHandlers(ipcMain: IpcMain): void {
   // still fail at launch with the "too old" card. `force` drops the ~10 min
   // resolver/probe caches (a CLI installed moments ago).
   ipcMain.handle(IPC.RUNTIMES_CLAUDE_CLI, async (_evt, raw) => {
+    await awaitShellPathReady();
     const { force } = RuntimesClaudeCliSchema.parse(raw ?? {});
     if (force) invalidateClaudeExecutableCache();
     const executable = resolveClaudeExecutable();
@@ -159,11 +161,13 @@ export function registerRuntimesHandlers(ipcMain: IpcMain): void {
   });
 
   ipcMain.handle(IPC.RUNTIMES_PI_CLI, async (_evt, raw) => {
+    await awaitShellPathReady();
     const { force } = RuntimesPiCliSchema.parse(raw ?? {});
     return await getPiCliStatus(force ?? false);
   });
 
   ipcMain.handle(IPC.RUNTIMES_CODEX_CLI, async (_evt, raw) => {
+    await awaitShellPathReady();
     const { force } = RuntimesCodexCliSchema.parse(raw ?? {});
     return await getCodexCliStatus(force ?? false);
   });

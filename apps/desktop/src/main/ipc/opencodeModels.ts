@@ -17,14 +17,17 @@ import {
   connectOpenCodeKey,
   logoutOpenCode,
 } from "@main/providers/opencode-sdk/opencodeModels.js";
+import { awaitShellPathReady } from "@main/lib/shellPath.js";
 
 export function registerOpenCodeHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.OPENCODE_LIST_MODELS, async (_evt, raw) => {
+    await awaitShellPathReady();
     const input = OpenCodeListModelsSchema.parse(raw ?? {});
     return listOpenCodeModels(input.directory);
   });
 
   ipcMain.handle(IPC.OPENCODE_AUTH_STATUS, async () => {
+    await awaitShellPathReady();
     return openCodeAuthStatus();
   });
 
