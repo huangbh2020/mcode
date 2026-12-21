@@ -52,6 +52,10 @@ import {
   parseChildToolCallId,
   type AntigravitySubagentCarryover,
 } from "./antigravitySubagentTracker.js";
+import {
+  AntigravityBackgroundTaskTracker,
+  isManageTaskTool,
+} from "./antigravityBackgroundTasks.js";
 
 const DEFAULT_CONTEXT_WINDOW = 1_000_000;
 const NEAR_WINDOW_WARNING_PCT = 80;
@@ -123,6 +127,8 @@ export interface AntigravityAdapterDeps {
   sessionOpenedAt?: number;
   /** Carryover subagent roster/transcripts from earlier turns on the same session. */
   subagentCarryover?: AntigravitySubagentCarryover;
+  /** Session-scoped background-command tracker owned by the persistent ACP host. */
+  backgroundTasks?: AntigravityBackgroundTaskTracker;
   model?: string;
   /** Last known context window ceiling from an earlier turn on the same host. */
   contextWindow?: number;
@@ -414,11 +420,20 @@ export class AntigravityMessageAdapter {
   private lastUsedTokens: number | undefined;
   private lastCostUsd: number | undefined;
   private readonly subagents: AntigravitySubagentTracker;
+  private readonly backgroundTasks: AntigravityBackgroundTaskTracker;
 
   constructor(private readonly deps: AntigravityAdapterDeps) {
     if (deps.contextWindow && deps.contextWindow > 0) {
       this.windowSize = Math.round(deps.contextWindow);
     }
+    this.backgroundTasks =
+      deps.backgroundTasks ??
+      new AntigravityBackgroundTaskTracker({
+        sessionId: deps.sessionId,
+        acpSessionId: deps.acpSessionId,
+        appDataRoot: deps.appDataRoot,
+        emit: deps.ctx.emit,
+      });
     this.subagents = new AntigravitySubagentTracker({
       sessionId: deps.sessionId,
       acpSessionId: deps.acpSessionId,
@@ -835,6 +850,21 @@ export class AntigravityMessageAdapter {
       this.emitTodosIfChanged(todos);
     }
 
+    // Track Antigravity bash/command tools (`run_command`) into `bash-tasks.update`
+    // so foreground commands and backgrounded tasks/daemons stay visible live.
+    if (nextToolName === "Bash") {
+      const cmd =
+        firstString(asRecord(input), ["command", "CommandLine", "cmd"]) ??
+        firstString(asRecord(update.rawInput), ["CommandLine", "command", "cmd"]) ??
+        "";
+      const isDaemon = asRecord(update.rawInput)?.IsDaemon === true;
+      if (!existing) {
+        this.backgroundTasks.onBashToolStart(update.toolCallId, cmd, isDaemon);
+      } else {
+        this.backgroundTasks.onBashToolUpdate(update.toolCallId, cmd, isDaemon);
+      }
+    }
+
     // Track Antigravity subagent lifecycle tools (`invoke_subagent` / `send_message` / `manage_subagents`).
     const rawToolLabel = update.name ?? update.title;
     if (nextToolName === "Task" || isSubagentSpawnTool(rawToolLabel)) {
@@ -923,6 +953,18 @@ export class AntigravityMessageAdapter {
           }
         }
         const output = extractAgyToolOutput(update);
+        if (tracked.toolName === "Bash") {
+          const rawOutRec = asRecord(update.rawOutput);
+          const exitCode = firstInt(rawOutRec, ["exitCode", "exit_code"]);
+          this.backgroundTasks.onBashToolEnd(
+            update.toolCallId,
+            update.status === "failed",
+            output || update.rawOutput,
+            exitCode,
+          );
+        } else if (isManageTaskTool(rawToolLabel)) {
+          this.backgroundTasks.onManageTask(update.rawInput, update.status, output);
+        }
         this.deps.ctx.emit({
           type: "tool.result",
           sessionId: this.deps.sessionId,
@@ -1245,6 +1287,7 @@ export class AntigravityMessageAdapter {
     this.finalized = true;
 
     await this.subagents.finalize(reason);
+    this.backgroundTasks.onTurnFinalize(reason);
 
     if (this.emittedPlan) {
       this.deps.ctx.emit({

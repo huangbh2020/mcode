@@ -45,6 +45,10 @@ import type {
 import type { FileSnapshot } from "@main/lib/fileSnapshot.js";
 import { stripAnsiEscapes } from "@main/lib/taskOutputFile.js";
 import { parseQuestions } from "@main/lib/askQuestion.js";
+import {
+  extractOpenCodeShellOutput,
+  mapOpenCodeShellEndStatus,
+} from "./opencodeBackground.js";
 
 const ASK_BEGIN = "<<<ASK_USER_QUESTION>>>";
 const ASK_END = "<<<END_ASK_USER_QUESTION>>>";
@@ -689,18 +693,36 @@ export class OpencodeMessageAdapter {
         return;
       }
       case "session.tool.progress": {
-        // Live output chunks (observed on bash runs). Defensive: only the
-        // content's text parts feed the bash roster's rolling output.
+        // Live output chunks + metadata (observed on bash runs). Defensive:
+        // read both content/structured and metadata.output/pid/shellID.
         const sessionID = data["sessionID"] as string;
         const callID = (data["id"] ?? data["callID"]) as string;
         if (sessionID !== this.deps.opencodeSessionId) return;
-        const task = this.bashTasks.get(callID);
-        if (!task) return;
-        const text = toolContentText(data["content"] ?? data["structured"]);
-        if (text) {
-          this.bashTasks.set(callID, {
+        let taskKey: string | undefined = this.bashTasks.has(callID) ? callID : undefined;
+        if (!taskKey) {
+          for (const [k, t] of this.bashTasks) {
+            if (t.toolUseId === callID) {
+              taskKey = k;
+              break;
+            }
+          }
+        }
+        if (!taskKey) return;
+        const task = this.bashTasks.get(taskKey)!;
+        const meta = (data["metadata"] ?? {}) as Record<string, unknown>;
+        const metaOutput = typeof meta["output"] === "string" ? meta["output"] : undefined;
+        const text = toolContentText(data["content"] ?? data["structured"]) ?? metaOutput;
+        const pid = typeof meta["pid"] === "number" ? meta["pid"] : task.pid;
+        const shellId = typeof meta["shellID"] === "string" ? meta["shellID"] : task.shellId;
+        if (text || pid !== task.pid || shellId !== task.shellId) {
+          const nextOutput = text
+            ? stripAnsiEscapes(metaOutput ? text : `${task.output ?? ""}${text}`).slice(-64 * 1024)
+            : task.output;
+          this.bashTasks.set(taskKey, {
             ...task,
-            output: `${task.output ?? ""}${text}`.slice(-64 * 1024),
+            ...(pid !== undefined ? { pid } : {}),
+            ...(shellId ? { shellId } : {}),
+            ...(nextOutput ? { output: nextOutput } : {}),
           });
           this.emitBashTasks();
         }
@@ -721,8 +743,17 @@ export class OpencodeMessageAdapter {
             isError: false,
             content,
           });
-          const task = this.bashTasks.get(callID);
-          if (task) {
+          let taskKey: string | undefined = this.bashTasks.has(callID) ? callID : undefined;
+          if (!taskKey) {
+            for (const [k, t] of this.bashTasks) {
+              if (t.toolUseId === callID) {
+                taskKey = k;
+                break;
+              }
+            }
+          }
+          const task = taskKey ? this.bashTasks.get(taskKey) : undefined;
+          if (task && taskKey) {
             // 2.3.x backgrounds a long-running command at its timeout (or via
             // the tool's background flag): the tool RESULT arrives while the
             // process keeps running server-side. Signals, most to least
@@ -737,27 +768,35 @@ export class OpencodeMessageAdapter {
             const backgrounded =
               metadata["status"] === "running" ||
               typeof metadata["shellID"] === "string" ||
-              contentText.includes("is still running");
+              /still running|running in the background/i.test(contentText);
             if (backgrounded) {
-              const shellId = typeof metadata["shellID"] === "string" ? metadata["shellID"] : undefined;
-              this.bashTasks.set(callID, {
+              const shellId =
+                typeof metadata["shellID"] === "string" ? metadata["shellID"] : task.shellId;
+              const pid = typeof metadata["pid"] === "number" ? metadata["pid"] : task.pid;
+              const nextKey = shellId ?? taskKey;
+              if (nextKey !== taskKey) this.bashTasks.delete(taskKey);
+              this.bashTasks.set(nextKey, {
                 ...task,
+                taskId: shellId ?? task.taskId,
                 status: "running",
                 isBackgrounded: true,
                 ...(shellId ? { shellId } : {}),
-                ...(shellId ? { taskId: shellId } : {}),
-                ...(contentText ? { output: contentText.slice(-8 * 1024) } : {}),
+                ...(pid !== undefined ? { pid } : {}),
+                ...(contentText ? { output: stripAnsiEscapes(contentText).slice(-8 * 1024) } : {}),
               });
               this.emitBashTasks();
               // Hand the call→shell correlation to the background watcher so
               // the stop flow and the stream card can find the job again.
               this.deps.onBackgroundedShell?.(callID, shellId);
             } else {
-              this.bashTasks.set(callID, {
+              const exit = typeof metadata["exit"] === "number" ? metadata["exit"] : undefined;
+              const status = mapOpenCodeShellEndStatus(metadata);
+              this.bashTasks.set(taskKey, {
                 ...task,
-                status: "completed",
+                status,
                 endedAt: Date.now(),
-                ...(toolContentText(content) ? { output: toolContentText(content)!.slice(-64 * 1024) } : {}),
+                ...(exit !== undefined ? { exitCode: exit } : {}),
+                ...(contentText ? { output: stripAnsiEscapes(contentText).slice(-64 * 1024) } : {}),
               });
               this.emitBashTasks();
             }
@@ -986,17 +1025,24 @@ export class OpencodeMessageAdapter {
     const shellId = shell["id"];
     const meta = (shell["metadata"] ?? {}) as Record<string, unknown>;
     if (type === "session.shell.started") {
-      // Find the in-turn entry awaiting adoption: by the shell's callID
-      // metadata when present, otherwise the single running non-backgrounded
-      // entry whose command matches (the timeout-backgrounding path doesn't
-      // surface a callID on the shell record).
+      // Find an existing entry by shellId first, then by callID metadata, then
+      // the single running non-backgrounded entry awaiting adoption.
       const metaCall =
         typeof meta["callID"] === "string"
           ? meta["callID"]
           : typeof meta["callId"] === "string"
             ? (meta["callId"] as string)
             : undefined;
-      let entryId = metaCall && this.bashTasks.has(metaCall) ? metaCall : undefined;
+      let entryId: string | undefined = this.bashTasks.has(shellId) ? shellId : undefined;
+      if (!entryId) {
+        for (const [id, t] of this.bashTasks) {
+          if (t.shellId === shellId) {
+            entryId = id;
+            break;
+          }
+        }
+      }
+      if (!entryId && metaCall && this.bashTasks.has(metaCall)) entryId = metaCall;
       if (!entryId) {
         for (const [id, t] of this.bashTasks) {
           if (t.status === "running" && !t.isBackgrounded && !t.shellId) {
@@ -1017,7 +1063,7 @@ export class OpencodeMessageAdapter {
         (typeof shellTime?.["started"] === "number" ? (shellTime["started"] as number) : undefined) ??
         cur?.startedAt ??
         Date.now();
-      const pid = typeof shell["pid"] === "number" ? shell["pid"] : undefined;
+      const pid = typeof shell["pid"] === "number" ? shell["pid"] : cur?.pid;
       const next: BashTaskSnapshot = {
         ...(cur ?? { toolUseId: entryId }),
         taskId: shellId,
@@ -1027,12 +1073,12 @@ export class OpencodeMessageAdapter {
         isBackgrounded: true,
         startedAt,
         shellId,
-        ...(pid ? { pid } : {}),
+        ...(pid !== undefined ? { pid } : {}),
       };
       if (entryId && entryId !== shellId) this.bashTasks.delete(entryId);
       this.bashTasks.set(shellId, next);
       this.emitBashTasks();
-      this.deps.onBackgroundedShell?.(entryId ?? shellId, shellId);
+      this.deps.onBackgroundedShell?.(cur?.toolUseId ?? entryId ?? shellId, shellId);
       return;
     }
     // ended — settle whichever entry carries this shell (by shellId, or by
@@ -1040,11 +1086,9 @@ export class OpencodeMessageAdapter {
     const shellTime = shell["time"] as Record<string, unknown> | undefined;
     const endedTime =
       typeof shellTime?.["completed"] === "number" ? (shellTime["completed"] as number) : Date.now();
-    const status = typeof shell["status"] === "string" ? shell["status"] : "";
-    const mapped: BashTaskSnapshot["status"] =
-      status === "error" ? "failed" : status === "cancelled" || status === "killed" ? "killed" : "completed";
+    const mapped: BashTaskSnapshot["status"] = mapOpenCodeShellEndStatus(shell);
     const exit = typeof shell["exit"] === "number" ? shell["exit"] : undefined;
-    const output = typeof data["output"] === "string" ? data["output"] : undefined;
+    const { text: output, truncated: outputTruncated } = extractOpenCodeShellOutput(data["output"]);
     let settled = false;
     for (const [id, t] of this.bashTasks) {
       const match =
@@ -1052,6 +1096,7 @@ export class OpencodeMessageAdapter {
         t.taskId === shellId ||
         (!t.shellId && !!t.toolUseId && meta["callID"] === t.toolUseId);
       if (!match || t.status !== "running") continue;
+      const cleaned = output ? stripAnsiEscapes(output).replace(/\r\n/g, "\n").trimEnd() : undefined;
       this.bashTasks.set(id, {
         ...t,
         taskId: t.shellId ?? shellId,
@@ -1059,10 +1104,10 @@ export class OpencodeMessageAdapter {
         status: mapped,
         endedAt: endedTime,
         ...(exit !== undefined ? { exitCode: exit } : {}),
-        ...(output
+        ...(cleaned
           ? {
-              output: stripAnsiEscapes(output).slice(-8 * 1024),
-              outputTruncated: output.length > 8 * 1024 || undefined,
+              output: cleaned.slice(-8 * 1024),
+              outputTruncated: outputTruncated || cleaned.length > 8 * 1024 || undefined,
             }
           : {}),
       });

@@ -43,7 +43,7 @@
 import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import { IPC } from "@contracts/ipc";
-import type { ServiceSnapshot, ServicesEvent } from "@contracts/runtime";
+import type { RuntimeEvent, ServiceSnapshot, ServicesEvent } from "@contracts/runtime";
 import { sendToRenderer } from "@main/window.js";
 import { mobileEventBus } from "@main/mobile/MobileEventBus.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
@@ -248,6 +248,17 @@ function socketKey(pid: number, port: number): string {
   return `${pid}:${port}`;
 }
 
+function isShellToolName(name: string | undefined): boolean {
+  if (!name) return false;
+  const lower = name.trim().toLowerCase();
+  return (
+    lower === "bash" ||
+    lower === "shell" ||
+    lower === "powershell" ||
+    lower === "run_command"
+  );
+}
+
 function emitServices(sessionId: string, services: ServiceSnapshot[]): void {
   const e: ServicesEvent = { type: "services.update", sessionId, services };
   sendToRenderer(IPC.CLAUDE_EVENT, { channel: IPC.CLAUDE_EVENT, sessionId, event: e });
@@ -294,17 +305,76 @@ class ServiceScanner {
   /** Backoff timer and failure counter to avoid hammering WMI/PowerShell when Windows is under load. */
   private consecutiveFailures = 0;
   private errorBackoffUntil = 0;
+  /** Provider-neutral RuntimeEvent observer detacher so ALL providers
+   *  (Claude, OpenCode, Antigravity, Codex, Pi) participate in bash-window
+   *  port discovery without coupling individual adapters to serviceScanner. */
+  private offRuntimeObserver: (() => void) | null = null;
+  /** Open shell toolCallIds observed via RuntimeManager per session. */
+  private observerOpenShellCalls = new Map<string, Set<string>>();
 
   start(): void {
     if (this.timer || this.disposed) return;
     this.timer = setInterval(() => void this.tick(), TICK_MS);
     this.timer.unref();
-    log.info(`service scanner: started (${TICK_MS / 1000}s tick, ancestry + bash-window attribution)`);
+    const addObs = (runtimeManager as { addObserver?: (fn: (e: RuntimeEvent) => void) => () => void }).addObserver;
+    if (typeof addObs === "function" && !this.offRuntimeObserver) {
+      this.offRuntimeObserver = addObs.call(runtimeManager, (e) => this.handleRuntimeEvent(e));
+    }
+    log.info(`service scanner: started (${TICK_MS / 1000}s tick, ancestry + all-provider bash-window attribution)`);
+  }
+
+  private handleRuntimeEvent(e: RuntimeEvent): void {
+    if (this.disposed) return;
+    if (e.type === "tool.use" && isShellToolName(e.toolName)) {
+      let set = this.observerOpenShellCalls.get(e.sessionId);
+      if (!set) {
+        set = new Set();
+        this.observerOpenShellCalls.set(e.sessionId, set);
+      }
+      if (!set.has(e.toolCallId)) {
+        set.add(e.toolCallId);
+        void this.noteBashToolStart(e.sessionId).catch(() => {});
+      }
+      return;
+    }
+    if (e.type === "tool.use.update" && isShellToolName(e.toolName)) {
+      let set = this.observerOpenShellCalls.get(e.sessionId);
+      if (!set) {
+        set = new Set();
+        this.observerOpenShellCalls.set(e.sessionId, set);
+      }
+      if (!set.has(e.toolCallId)) {
+        set.add(e.toolCallId);
+        void this.noteBashToolStart(e.sessionId).catch(() => {});
+      }
+      return;
+    }
+    if (e.type === "tool.result") {
+      const set = this.observerOpenShellCalls.get(e.sessionId);
+      if (set?.delete(e.toolCallId)) {
+        if (set.size === 0) this.observerOpenShellCalls.delete(e.sessionId);
+        void this.noteBashToolEnd(e.sessionId).catch(() => {});
+      }
+      return;
+    }
+    if (e.type === "turn.done") {
+      const set = this.observerOpenShellCalls.get(e.sessionId);
+      if (set && set.size > 0) {
+        const count = set.size;
+        this.observerOpenShellCalls.delete(e.sessionId);
+        for (let i = 0; i < count; i++) {
+          void this.noteBashToolEnd(e.sessionId).catch(() => {});
+        }
+      }
+    }
   }
 
   dispose(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.offRuntimeObserver?.();
+    this.offRuntimeObserver = null;
+    this.observerOpenShellCalls.clear();
     this.disposed = true;
     this.tracked.clear();
     this.liveCliPids.clear();
@@ -638,12 +708,24 @@ class ServiceScanner {
     const preExisting = (key: string): boolean =>
       (win.baseline?.has(key) ?? false) ||
       this.scanHistory.some((s) => s.at <= win.startedAt && s.keys.has(key));
+    let claimedAny = false;
     for (const l of listening) {
       const key = socketKey(l.pid, l.port);
       if (this.claimed.has(key) || this.tracked.has(key)) continue;
       if (preExisting(key)) continue;
       this.claimed.set(key, { sessionId, claimedAt: Date.now() });
+      claimedAny = true;
       log.info(`service scanner: claimed ${key} for session ${sessionId} (bash-window diff)`);
+    }
+    // Kick an immediate adoption pass so newly-claimed services surface right
+    // away instead of waiting up to TICK_MS (5s).
+    if (claimedAny && !this.scanning && !this.disposed) {
+      this.scanning = true;
+      void this.scanOnce()
+        .catch(() => {})
+        .finally(() => {
+          this.scanning = false;
+        });
     }
   }
 }

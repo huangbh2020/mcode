@@ -381,6 +381,11 @@ export class OpencodeProvider implements AgentProvider {
           onOpenCodeEvent((ev) => handler(ev as { type?: string; data?: Record<string, unknown> })),
       });
       backgroundWatchers.set(opencodeSessionId, watcher);
+    } else {
+      // Refresh the server handle / cwd / emit sink — if `opencode serve`
+      // shut down on idle or restarted on config drift between turns, the
+      // cached watcher would otherwise poll the dead port.
+      watcher.rebind({ server, cwd: req.cwd, emit: ctx.emit });
     }
 
     const contextWindow = await resolveOpenCodeModelContext(req.model, req.cwd);
@@ -504,7 +509,7 @@ export class OpencodeProvider implements AgentProvider {
     // consistent across the turn→watcher handoff.
     const offWatcherBridge = onOpenCodeEvent((ev) => {
       const type = (ev as { type?: unknown }).type as string | undefined;
-      if (type === "session.shell.started" || type === "session.shell.ended") {
+      if (type === "session.shell.started" || type === "session.shell.ended" || type === "shell.exited") {
         watcher.handleBusEventPublic({
           type,
           data: (ev as { data?: Record<string, unknown> }).data,
@@ -563,14 +568,14 @@ export class OpencodeProvider implements AgentProvider {
         offWatcherBridge();
         finished = true;
         // Hand the still-running rosters over to the session-scoped watcher:
-        // it keeps polling + emitting while anything runs, and releases the
-        // bus hold once the last job settles (idle shutdown can then fire).
+        // it runs an immediate refresh (reconciling server-side jobs even if
+        // the adapter missed an edge), keeps polling + emitting while anything
+        // runs, and releases the bus hold once the last job settles.
         watcher.absorb(
           adapter.exportBashTasks().filter((t) => t.status === "running"),
           adapter.exportRunningChildren(),
         );
         watcher.start();
-        watcher.maybeStop();
       }
     })();
 

@@ -203,6 +203,7 @@ export const en = {
   "chatStream.activity.cluster.commands": "{n} commands running",
   "chatStream.activity.cluster.services": "{n} services running",
   "chatStream.activity.cluster.failed": "{n} subagents failed",
+  "chatStream.activity.cluster.commandsFailed": "{n} commands failed",
   "chatStream.activity.cluster.waiting": "Waiting for your answer",
   "chatStream.activity.cluster.tasks": "Tasks {done}/{total}",
   "chatStream.activity.cluster.plans": "{n} plans",
@@ -318,9 +319,11 @@ export const en = {
   // ── In-stream background tasks bar (visible after the turn ends) ──
   "chatStream.background.runningCount": "{n} background task(s) running",
   "chatStream.background.command": "command",
+  "chatStream.background.service": "service",
   "chatStream.background.subagent": "subagent",
   "chatStream.background.lastOutput": "latest output",
   "chatStream.background.settledSummary": "{done} completed · {failed} failed/stopped",
+  "chatStream.background.settledFailedSummary": "{failed} background task(s) failed/stopped",
   "chatStream.background.settledTitle": "Background tasks from this turn (all settled)",
   "chatStream.background.openConsole": "details",
 

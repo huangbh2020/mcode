@@ -89,7 +89,7 @@ export function UnifiedTabsBar() {
   const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
   const runningBySession = useSessionStore((s) => s.runningBySession);
   const backgroundSig = useSessionStore((s) =>
-    Object.keys({ ...s.bashTasksBySession, ...s.subagentsBySession })
+    Object.keys({ ...s.bashTasksBySession, ...s.subagentsBySession, ...s.servicesBySession })
       .map((id) => `${id}:${backgroundActivityKey(s, id)}`)
       .join("|"),
   );

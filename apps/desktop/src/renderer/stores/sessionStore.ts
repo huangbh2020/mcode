@@ -3659,7 +3659,11 @@ export const EMPTY_BOOKMARKS: SessionBookmark[] = [];
  * jobs). Surfaces: the in-stream background bar, sidebar status and tab dots.
  */
 export function backgroundActivityKey(s: SessionState, sessionId: string): string {
-  const bash = s.bashTasksBySession[sessionId]?.some((t) => t.status === "running") ? "1" : "0";
+  const bash =
+    s.bashTasksBySession[sessionId]?.some((t) => t.status === "running") ||
+    (s.servicesBySession[sessionId]?.length ?? 0) > 0
+      ? "1"
+      : "0";
   const subs = s.subagentsBySession[sessionId]?.some((a) => a.status === "running") ? "1" : "0";
   return `${bash}${subs}`;
 }

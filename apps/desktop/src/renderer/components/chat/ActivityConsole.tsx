@@ -519,6 +519,23 @@ export function BashTaskRow({
             {t("chatStream.bashTask.backgrounded")}
           </span>
         )}
+        {running && task.pid !== undefined && (
+          <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-slate-600 dark:bg-white/10 dark:text-white/60">
+            PID {task.pid}
+          </span>
+        )}
+        {!running && task.exitCode !== undefined && (
+          <span
+            className={cn(
+              "rounded-md px-1.5 py-0.5 font-mono text-[9.5px] font-medium tabular-nums",
+              task.exitCode !== 0
+                ? "bg-danger/15 text-danger"
+                : "bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-white/60",
+            )}
+          >
+            exit {task.exitCode}
+          </span>
+        )}
         <span className="ml-auto shrink-0 text-[10px] tabular-nums text-slate-500 dark:text-white/50">
           {formatClock(start)} → {running ? t("chatStream.activity.now") : formatClock(end)}
         </span>
