@@ -404,6 +404,9 @@ export interface AgentProvider {
   /** Optional: clean up per-session provider resources (e.g. persistent child process). */
   disposeSession?(sessionId: string): void;
 
+  /** Optional: clean up all live provider resources on app shutdown. */
+  disposeAll?(): void;
+
   /** Optional: quick health / version probe for settings UI. */
   healthCheck?(): Promise<{ ok: boolean; version?: string; error?: string }>;
 }

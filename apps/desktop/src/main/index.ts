@@ -6,6 +6,7 @@ import { disposeOpenCodeBrowserMcp } from "@main/providers/opencode-sdk/opencode
 import { initDb, closeDb, awaitDb } from "@main/store/db.js";
 import { initTheme } from "@main/lib/theme.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
+import { providerRegistry } from "@main/providers/registry.js";
 import { TerminalManager } from "@main/terminal/TerminalManager.js";
 import { BridgeRegistry } from "@main/providers/bridge/bridgeRegistry.js";
 import { lspManager } from "@main/lsp/LspManager.js";
@@ -393,6 +394,13 @@ app.on("before-quit", (event) => {
   }
   void shutdownDesktopService().catch(() => {});
   void disposeOpenCodeBrowserMcp().catch(() => {});
+  for (const p of providerRegistry.list()) {
+    try {
+      p.disposeAll?.();
+    } catch {
+      /* ignore */
+    }
+  }
   BridgeRegistry.disposeAll();
   TerminalManager.disposeAll();
   lspManager.disposeAll();

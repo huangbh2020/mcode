@@ -5,7 +5,8 @@
  * Architecture:
  *   - Discovers `agy` via `antigravityExecutable.ts` (`which` → `%LOCALAPPDATA%\agy\bin`)
  *     and enforces `MIN_ANTIGRAVITY_CLI_VERSION` (`1.5.5`).
- *   - Keeps one `AcpTransport` alive per GUI session when `cwd` and
+ *   - Keeps a bounded pool of live `AcpTransport` instances (one per GUI
+ *     session, idle-reaped after 10 min and LRU-capped at 3) when `cwd` and
  *     `bypassPermissions` match, falling back to `session/resume` / `session/new`
  *     if the child restarts or settings change.
  *   - Translates ACP notifications & incoming requests (`session/request_permission`,
@@ -70,6 +71,7 @@ import {
   type AcpInitializeResponse,
   type AcpPromptContentBlock,
 } from "./acpProtocol.js";
+import { AcpHostPool } from "./acpHostPool.js";
 import { AcpTransport } from "./acpTransport.js";
 import { AntigravityMessageAdapter } from "./AntigravityMessageAdapter.js";
 import type { AntigravitySubagentCarryover } from "./antigravitySubagentTracker.js";
@@ -124,6 +126,7 @@ interface LiveAcpHost {
   activeAdapter: AntigravityMessageAdapter | null;
   turnNumberBox: { n?: number };
   hostMcpServers: HostMcpServer[];
+  log: ProviderContext["log"];
   pendingCarryover: {
     reason: AntigravitySessionMissReason | "fork-or-fresh";
     notice: string | null;
@@ -215,19 +218,30 @@ export class AntigravityAcpProvider implements AgentProvider {
     supportsOrchestrationPlanning: true,
   };
 
-  private readonly hosts = new Map<string, LiveAcpHost>();
+  private readonly hostPool = new AcpHostPool<LiveAcpHost>({
+    onDispose: (sessionId, host, reason) => {
+      if (reason === "idle" || reason === "lru") {
+        host.log.info(
+          `antigravity-acp: closing ${reason === "idle" ? "idle" : "LRU-evicted"} agy host for session ${sessionId} (remaining=${this.hostPool.size})`,
+        );
+      }
+      host.activeAdapter = null;
+      host.transport.close();
+      closeHostMcpServers(host.hostMcpServers);
+    },
+  });
   private readonly subagentCarryovers = new Map<string, AntigravitySubagentCarryover>();
 
   disposeSession(sessionId: string, keepCarryover = false): void {
     if (!keepCarryover) {
       this.subagentCarryovers.delete(sessionId);
     }
-    const host = this.hosts.get(sessionId);
-    if (!host) return;
-    this.hosts.delete(sessionId);
-    host.activeAdapter = null;
-    host.transport.close();
-    closeHostMcpServers(host.hostMcpServers);
+    this.hostPool.dispose(sessionId, "manual");
+  }
+
+  disposeAll(): void {
+    this.subagentCarryovers.clear();
+    this.hostPool.disposeAll();
   }
 
   async startTurn(req: StartTurnRequest, ctx: ProviderContext): Promise<TurnHandle> {
@@ -263,11 +277,17 @@ export class AntigravityAcpProvider implements AgentProvider {
     const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${orchEnabled ? "1" : "0"}\0${activePluginToolNames.join(",")}\0${launchCtx.accountId}:${profileRev}\0${combinedPrompt}`;
 
     let finished = false;
-    let host = this.hosts.get(req.sessionId);
+    let host = this.hostPool.get(req.sessionId);
 
     if (host && (host.transport.isClosed || host.fingerprint !== fingerprint)) {
       this.disposeSession(req.sessionId, true);
       host = undefined;
+    }
+
+    // Mark reused host active synchronously before any await so idle/LRU
+    // reaping cannot tear it down mid-setup.
+    if (host) {
+      host = this.hostPool.acquire(req.sessionId);
     }
 
     const done = (async () => {
@@ -437,6 +457,9 @@ export class AntigravityAcpProvider implements AgentProvider {
         if (host && host.activeAdapter === adapter) {
           host.activeAdapter = null;
         }
+        if (host) {
+          this.hostPool.release(req.sessionId, host);
+        }
         if (adapter) {
           await adapter.finalize(reason);
           this.subagentCarryovers.set(req.sessionId, adapter.exportSubagentCarryover());
@@ -452,7 +475,7 @@ export class AntigravityAcpProvider implements AgentProvider {
       interrupt: () => {
         if (finished || ac.signal.aborted) return;
         ac.abort();
-        const live = this.hosts.get(req.sessionId);
+        const live = this.hostPool.get(req.sessionId);
         if (live && !live.transport.isClosed) {
           void live.transport.notify("session/cancel", { sessionId: live.acpSessionId }).catch(() => {});
         }
@@ -580,9 +603,9 @@ export class AntigravityAcpProvider implements AgentProvider {
       onClose: () => {
         unregisterDesktopSession(req.sessionId);
         closeHostMcpServers(startedMcp);
-        const current = this.hosts.get(req.sessionId);
+        const current = hostRef.current;
         if (current && current.transport === transport) {
-          this.hosts.delete(req.sessionId);
+          this.hostPool.removeIfMatch(req.sessionId, current);
         }
       },
       log: ctx.log,
@@ -694,10 +717,11 @@ export class AntigravityAcpProvider implements AgentProvider {
         activeAdapter: null,
         turnNumberBox,
         hostMcpServers: startedMcp,
+        log: ctx.log,
         pendingCarryover: resumedExisting ? null : pendingCarryover,
       };
       hostRef.current = liveHost;
-      this.hosts.set(req.sessionId, liveHost);
+      this.hostPool.insertActive(req.sessionId, liveHost);
       return liveHost;
     } catch (err) {
       transport.close();
