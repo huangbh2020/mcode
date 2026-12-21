@@ -771,6 +771,10 @@ function StreamSidebarBase() {
 
   // ── Dialogs / menus (same wiring as the tree view).
   const [ctxMenu, setCtxMenu] = useState<{ session: Session; x: number; y: number; isTab?: boolean } | null>(null);
+  const [projectCtxMenu, setProjectCtxMenu] = useState<
+    { projectId: string; inProgress: Session[]; x: number; y: number } | null
+  >(null);
+  const projectCtxAnchor = useCursorAnchor(projectCtxMenu);
   const [forkSessionTarget, setForkSessionTarget] = useState<Session | null>(null);
   const [renaming, setRenaming] = useState<
     { id: string; title: string; kind: "session" | "project" | "worktree" | "group" } | null
@@ -874,8 +878,19 @@ function StreamSidebarBase() {
     locateActiveSession();
   }, [activeSessionId, sessionById, setStreamProjectCollapsed, locateActiveSession]);
 
+  // Open tabs and failed/done cards can be closed/dismissed from the stream
+  // view (failed/done cards may appear even when no longer in `openTabs`).
+  const isClosable = useCallback(
+    (s: Session) => {
+      if (openSessionSet.has(s.id)) return true;
+      const st = statusOf(s, statusSignals);
+      return st.kind === "failed" || st.kind === "done";
+    },
+    [openSessionSet, statusSignals],
+  );
+
   // Close a session from the stream view (drops from openTabs or its split
-  // grid without archiving/deleting the session itself).
+  // grid and clears stale failed/unread badges without archiving/deleting it).
   const closeSessionFromStream = useCallback((sessionId: string) => {
     const st = useSessionStore.getState();
     if (st.openTabs.includes(sessionId)) {
@@ -886,32 +901,127 @@ function StreamSidebarBase() {
       void st.removeFromSplit(sessionId);
       return;
     }
-    if (st.activeSessionId === sessionId) {
-      useSessionStore.setState({ activeSessionId: null });
-    }
+    useSessionStore.setState((s) => {
+      const hadError = !!s.turnErrorBySession[sessionId];
+      const hadUnread = !!s.unreadBySession[sessionId];
+      const clearActive = s.activeSessionId === sessionId;
+      if (!hadError && !hadUnread && !clearActive) return {};
+      const turnErrorBySession = hadError ? { ...s.turnErrorBySession } : s.turnErrorBySession;
+      if (hadError) delete turnErrorBySession[sessionId];
+      const unreadBySession = hadUnread ? { ...s.unreadBySession } : s.unreadBySession;
+      if (hadUnread) delete unreadBySession[sessionId];
+      return {
+        ...(clearActive ? { activeSessionId: null } : {}),
+        ...(hadError ? { turnErrorBySession } : {}),
+        ...(hadUnread ? { unreadBySession } : {}),
+      };
+    });
   }, []);
 
   const closeSessionTabsFromStream = useCallback(
     (sessionIds: string[]) => {
       const unique = Array.from(new Set(sessionIds));
+      if (unique.length === 0) return;
+      // Pass 1: close openTabs entries first so split-group roots dissolve cleanly
+      // before any split-only member is handled (avoids removeFromSplit reopening a root).
+      const initialOpen = new Set(useSessionStore.getState().openTabs);
+      const remaining: string[] = [];
       for (const id of unique) {
-        closeSessionFromStream(id);
+        if (initialOpen.has(id)) {
+          useSessionStore.getState().closeTab(id);
+        } else {
+          remaining.push(id);
+        }
+      }
+      // Pass 2: remove any remaining split-only members.
+      const cleared: string[] = [];
+      for (const id of remaining) {
+        const st = useSessionStore.getState();
+        if (Object.values(st.splitGroupsBySession).some((members) => members.includes(id))) {
+          void st.removeFromSplit(id);
+        } else {
+          cleared.push(id);
+        }
+      }
+      // Pass 3: clear leftover active/error/unread state in one atomic update.
+      if (cleared.length > 0) {
+        const clearedSet = new Set(cleared);
+        useSessionStore.setState((s) => {
+          let turnErrorBySession = s.turnErrorBySession;
+          let unreadBySession = s.unreadBySession;
+          let hadError = false;
+          let hadUnread = false;
+          for (const id of cleared) {
+            if (s.turnErrorBySession[id]) {
+              if (!hadError) {
+                turnErrorBySession = { ...s.turnErrorBySession };
+                hadError = true;
+              }
+              delete turnErrorBySession[id];
+            }
+            if (s.unreadBySession[id]) {
+              if (!hadUnread) {
+                unreadBySession = { ...s.unreadBySession };
+                hadUnread = true;
+              }
+              delete unreadBySession[id];
+            }
+          }
+          const clearActive = s.activeSessionId != null && clearedSet.has(s.activeSessionId);
+          if (!hadError && !hadUnread && !clearActive) return {};
+          return {
+            ...(clearActive ? { activeSessionId: null } : {}),
+            ...(hadError ? { turnErrorBySession } : {}),
+            ...(hadUnread ? { unreadBySession } : {}),
+          };
+        });
       }
     },
-    [closeSessionFromStream],
+    [],
   );
 
-  // Visual top-to-bottom order of open vertical tabs in the current view.
+  // Close a project card in the stream view: close every tab, split member,
+  // and failed/unread indicator belonging to that project without archiving or
+  // deleting the project itself.
+  const closeProjectFromStream = useCallback(
+    (projectId: string, inProgress: Session[]) => {
+      const st = useSessionStore.getState();
+      const ids = new Set<string>();
+      for (const s of inProgress) ids.add(s.id);
+      for (const id of st.openTabs) {
+        if (sessionById.get(id)?.projectId === projectId) ids.add(id);
+        const members = st.splitGroupsBySession[id];
+        if (members) {
+          for (const m of members) {
+            if (sessionById.get(m)?.projectId === projectId) ids.add(m);
+          }
+        }
+      }
+      if (st.activeSessionId && sessionById.get(st.activeSessionId)?.projectId === projectId) {
+        ids.add(st.activeSessionId);
+      }
+      for (const [sid, hasErr] of Object.entries(st.turnErrorBySession)) {
+        if (hasErr && sessionById.get(sid)?.projectId === projectId) ids.add(sid);
+      }
+      for (const [sid, count] of Object.entries(st.unreadBySession)) {
+        if (count > 0 && sessionById.get(sid)?.projectId === projectId) ids.add(sid);
+      }
+      closeSessionTabsFromStream(Array.from(ids));
+    },
+    [sessionById, closeSessionTabsFromStream],
+  );
+
+  // Visual top-to-bottom order of open/dismissible vertical tabs in the current view.
   const visibleTabIds = useMemo(
     () =>
       activeSections.flatMap((sec) =>
-        sec.inProgress.filter((s) => openSessionSet.has(s.id)).map((s) => s.id),
+        sec.inProgress.filter((s) => isClosable(s)).map((s) => s.id),
       ),
-    [activeSections, openSessionSet],
+    [activeSections, isClosable],
   );
 
   const ctxTabMeta = useMemo(() => {
-    if (!ctxMenu?.isTab || !openSessionSet.has(ctxMenu.session.id)) return null;
+    if (!ctxMenu?.isTab || !isClosable(ctxMenu.session)) return null;
     const targetId = ctxMenu.session.id;
     const targetProjectId = ctxMenu.session.projectId;
     const idx = visibleTabIds.indexOf(targetId);
@@ -928,7 +1038,7 @@ function StreamSidebarBase() {
       sameProjectIds,
       otherProjectIds,
     };
-  }, [ctxMenu, openSessionSet, visibleTabIds, sessionById]);
+  }, [ctxMenu, isClosable, visibleTabIds, sessionById]);
 
   const isCtxWorking = ctxMenu ? statusOf(ctxMenu.session, statusSignals).kind === "working" : false;
 
@@ -946,7 +1056,7 @@ function StreamSidebarBase() {
           projectName={proj?.name ?? "?"}
           projectColor={proj ? projectDisplayColor(proj, projectColors) : "#71717a"}
           showProjectIdentity={false}
-          canCloseTab={openSessionSet.has(s.id)}
+          canCloseTab={isClosable(s)}
           status={status}
           now={nowTick}
           active={s.id === activeSessionId}
@@ -964,7 +1074,7 @@ function StreamSidebarBase() {
     // statusSignals fields are read inside; they're all store slices this
     // component subscribes to already, so the callback refreshes with them.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectById, projectColors, openSessionSet, nowTick, activeSessionId, runningBySession, runningTurnStartedAt,
+    [projectById, projectColors, isClosable, nowTick, activeSessionId, runningBySession, runningTurnStartedAt,
       orchRunningAt, pendingQuestionBySession, turnErrorBySession, unreadBySession, worktreeOf,
       localBranchOf, openSession, closeSessionFromStream, registerNode],
   );
@@ -1225,6 +1335,15 @@ function StreamSidebarBase() {
                           !collapsed && "border-b border-edge/65",
                         )}
                         style={headerTint ? { backgroundImage: headerTint } : undefined}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setProjectCtxMenu({
+                            projectId,
+                            inProgress,
+                            x: e.clientX,
+                            y: e.clientY,
+                          });
+                        }}
                       >
                         <button
                           type="button"
@@ -1288,6 +1407,19 @@ function StreamSidebarBase() {
                           aria-label={t("layout.newSessionHere")}
                         >
                           <IconPlus size={12} />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            closeProjectFromStream(projectId, inProgress);
+                          }}
+                          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle opacity-0 transition-all hover:bg-surface-hover hover:text-danger hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100"
+                          title={t("layout.stream.closeProjectTitle")}
+                          aria-label={t("layout.stream.closeProject")}
+                        >
+                          <IconX size={12} />
                         </button>
                       </div>
 
@@ -1594,6 +1726,54 @@ function StreamSidebarBase() {
         worktreePath={wtMerge?.worktreePath ?? ""}
         repoPath={wtMerge?.repoPath ?? null}
       />
+
+      {/* Project header context menu — new session or close all tabs in project. */}
+      <Menu.Root
+        open={!!projectCtxMenu}
+        onOpenChange={(open) => { if (!open) setProjectCtxMenu(null); }}
+      >
+        <Menu.Portal>
+          <Menu.Positioner anchor={projectCtxAnchor} side="bottom" align="start">
+            <Menu.Popup
+              className={cn(
+                "z-50 min-w-[180px] origin-top-left rounded-md border border-edge bg-surface py-1 shadow-2xl",
+                "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
+                "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
+                "transition-[transform,opacity] duration-100",
+              )}
+            >
+              <Menu.Item
+                className={menuItemClass}
+                onClick={() => {
+                  const target = projectCtxMenu;
+                  setProjectCtxMenu(null);
+                  if (!target) return;
+                  if (streamCollapsedProjects[target.projectId]) {
+                    setStreamProjectCollapsed(target.projectId, false);
+                  }
+                  void startSession(target.projectId);
+                }}
+              >
+                <IconPlus size={14} className="shrink-0" />
+                {t("layout.newSessionHere")}
+              </Menu.Item>
+              <Menu.Separator className="my-1 h-px bg-edge" />
+              <Menu.Item
+                className={cn(menuItemClass, "hover:text-danger data-[highlighted]:text-danger")}
+                onClick={() => {
+                  const target = projectCtxMenu;
+                  setProjectCtxMenu(null);
+                  if (!target) return;
+                  closeProjectFromStream(target.projectId, target.inProgress);
+                }}
+              >
+                <IconX size={14} className="shrink-0" />
+                {t("layout.stream.closeProject")}
+              </Menu.Item>
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
 
       {/* Project manage menu — opened from the ⋯ on a scope-dropdown
           project row; cursor-anchored, independent Menu.Root. */}

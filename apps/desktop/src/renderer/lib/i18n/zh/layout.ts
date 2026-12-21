@@ -126,6 +126,8 @@ export const zh = {
   "layout.stream.emptyInProgress": "当前无进行中的会话",
   "layout.stream.emptyCompleted": "暂无已完成的历史会话",
   "layout.stream.viewCompleted": "查看已完成 ({n})",
+  "layout.stream.closeProject": "关闭项目",
+  "layout.stream.closeProjectTitle": "关闭项目（关闭该项目下全部标签）",
 
   /* ── project groups ── */
   "layout.moveToGroup": "移动到分组",

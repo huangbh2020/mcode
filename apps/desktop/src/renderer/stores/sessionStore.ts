@@ -9922,7 +9922,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       : s.activeSplitRootId === root || members.includes(s.activeSessionId ?? "")
         ? root
         : s.activeSplitRootId;
-    set({ splitGroupsBySession: nextGroups, activeSplitRootId: nextSplitRoot });
+    const hadTurnError = !!s.turnErrorBySession[sessionId];
+    const turnErrorBySession = hadTurnError ? { ...s.turnErrorBySession } : s.turnErrorBySession;
+    if (hadTurnError) delete turnErrorBySession[sessionId];
+    const hadUnread = !!s.unreadBySession[sessionId];
+    const unreadBySession = hadUnread ? { ...s.unreadBySession } : s.unreadBySession;
+    if (hadUnread) delete unreadBySession[sessionId];
+    set({
+      splitGroupsBySession: nextGroups,
+      activeSplitRootId: nextSplitRoot,
+      ...(hadTurnError ? { turnErrorBySession } : {}),
+      ...(hadUnread ? { unreadBySession } : {}),
+    });
     // Focus handoff. A dissolved group's surviving member is NOT a tab
     // (split members never join the strip) — selectSession alone would
     // leave activeSessionId pointing at a session with no open tab and no
@@ -10187,6 +10198,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             pid && (s.ideActiveFileByProject[pid] ?? null) ? "editor" : "chat";
         }
       }
+      // Clear the closed tab's error and unread flags so it doesn't stay stuck
+      // in the stream sidebar's active list after its tab is closed.
+      const hadTurnError = !!s.turnErrorBySession[sessionId];
+      const turnErrorBySession = hadTurnError
+        ? { ...s.turnErrorBySession }
+        : s.turnErrorBySession;
+      if (hadTurnError) delete turnErrorBySession[sessionId];
+      const hadClosedUnread = !!s.unreadBySession[sessionId];
       // If the new active tab changed, sync its config so the composer
       // chips reflect the right provider/model/effort/permission. Also clear
       // its unread badge - it's now the visible session.
@@ -10201,6 +10220,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         );
         const unreadBySession = { ...s.unreadBySession };
         delete unreadBySession[nextActive];
+        delete unreadBySession[sessionId];
         const configPatch = sess ? buildSessionConfigPatch(s, sess) : {};
         const projectPatch =
           sess && sess.projectId !== s.activeProjectId
@@ -10217,14 +10237,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ...configPatch,
           ...projectPatch,
           unreadBySession,
+          ...(hadTurnError ? { turnErrorBySession } : {}),
           centerTabFocus,
           ...(hadGroup ? { splitGroupsBySession } : {}),
         };
       }
+      const unreadBySession = hadClosedUnread ? { ...s.unreadBySession } : s.unreadBySession;
+      if (hadClosedUnread) delete unreadBySession[sessionId];
       return {
         openTabs: nextTabs,
         activeSessionId: nextActive,
         activeSplitRootId: nextSplitRoot,
+        ...(hadClosedUnread ? { unreadBySession } : {}),
+        ...(hadTurnError ? { turnErrorBySession } : {}),
         centerTabFocus,
         ...(hadGroup ? { splitGroupsBySession } : {}),
       };
