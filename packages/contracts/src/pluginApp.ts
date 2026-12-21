@@ -24,6 +24,7 @@ export const PLUGIN_PANEL_TAB_PREFIX = "plugin-panel:";
 export const PLUGIN_APPS_INSTALLED_SETTING_KEY = "pluginApps.installed";
 export const PLUGIN_APPS_ENABLED_SETTING_KEY = "pluginApps.enabled";
 export const PLUGIN_APPS_DEV_FOLDERS_SETTING_KEY = "pluginApps.devFolders";
+export const PLUGIN_APPS_PANEL_PLACEMENTS_SETTING_KEY = "pluginApps.panelPlacements";
 export const PLUGIN_APPS_STORAGE_KEY_PREFIX = "pluginApps.storage.";
 export const PLUGIN_APPS_SETTINGS_KEY_PREFIX = "pluginApps.settings.";
 export const UI_TERMINAL_THEME_SETTING_KEY = "ui.terminalTheme";

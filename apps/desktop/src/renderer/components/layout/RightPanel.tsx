@@ -100,6 +100,7 @@ export function RightPanel() {
   const selectRightPluginPanel = useSessionStore((s) => s.selectRightPluginPanel);
   const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
   const openPluginPanelTab = useSessionStore((s) => s.openPluginPanelTab);
+  const pluginPanelPlacementOverrides = useSessionStore((s) => s.pluginPanelPlacementOverrides);
   const rightOpen = useSessionStore((s) => s.rightOpen);
   const rightPeekOpen = useSessionStore((s) => s.rightPeekOpen);
   const rightPanelMaximized = useSessionStore((s) => s.rightPanelMaximized);
@@ -286,9 +287,13 @@ export function RightPanel() {
                 attention={inMainTab}
                 onClick={() => {
                   selectRightPluginPanel(item.tabKey);
+                  const preferredPlacement =
+                    pluginPanelPlacementOverrides[item.tabKey] ??
+                    item.panel.defaultPlacement ??
+                    "sidebar";
                   if (
                     item.panel.allowMainTab &&
-                    item.panel.defaultPlacement === "mainTab" &&
+                    preferredPlacement === "mainTab" &&
                     !inMainTab
                   ) {
                     openPluginPanelTab(item.pluginKey, item.panel.id);
