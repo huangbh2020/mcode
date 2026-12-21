@@ -39,6 +39,7 @@ import {
   formatAntigravityCarryoverNotice,
   formatMessageRecordForCarryover,
 } from "@main/providers/antigravity-acp/antigravityHistoryCarryover.js";
+import { AcpHostPool, type AcpHostDisposeReason } from "@main/providers/antigravity-acp/acpHostPool.js";
 import { AcpTransport } from "@main/providers/antigravity-acp/acpTransport.js";
 import {
   AntigravityMessageAdapter,
@@ -1234,7 +1235,83 @@ async function run(): Promise<void> {
     rmSync(carryRoot, { recursive: true, force: true });
   }
 
-  // 11. Background-command tracker (run_command backgrounding, live .log tailing,
+  // 11. AcpHostPool: LRU eviction (skipping active hosts), idle expiration, and disposeAll
+  {
+    let clock = 1_000;
+    const disposed: Array<{ id: string; tag: string; reason: AcpHostDisposeReason }> = [];
+    const pool = new AcpHostPool<{ tag: string }>({
+      idleTtlMs: 40,
+      maxLiveHosts: 3,
+      now: () => clock,
+      onDispose: (id, host, reason) => disposed.push({ id, tag: host.tag, reason }),
+    });
+
+    const h1 = { tag: "h1" };
+    const h2 = { tag: "h2" };
+    const h3 = { tag: "h3" };
+    const h4 = { tag: "h4" };
+
+    // Open s1 (t=1000) -> release (t=1010)
+    pool.insertActive("s1", h1);
+    clock = 1_010;
+    pool.release("s1", h1);
+
+    // Open s2 (t=1020) -> release (t=1030)
+    clock = 1_020;
+    pool.insertActive("s2", h2);
+    clock = 1_030;
+    pool.release("s2", h2);
+
+    // Touch s1 so s2 becomes the LRU idle host
+    clock = 1_040;
+    assert.equal(pool.acquire("s1"), h1);
+    clock = 1_050;
+    pool.release("s1", h1);
+
+    // Open s3 (t=1060) — stays active; size is now 3 (at cap), nothing evicted
+    clock = 1_060;
+    pool.insertActive("s3", h3);
+    assert.equal(pool.size, 3);
+    assert.equal(disposed.length, 0);
+
+    // Open s4 (t=1070) — exceeds cap of 3; must evict LRU idle s2 (NOT active s3 or newer s1)
+    clock = 1_070;
+    pool.insertActive("s4", h4);
+    assert.equal(pool.size, 3);
+    assert.deepEqual(disposed, [{ id: "s2", tag: "h2", reason: "lru" }]);
+    assert.equal(pool.get("s1"), h1);
+    assert.equal(pool.get("s3"), h3);
+    assert.equal(pool.get("s4"), h4);
+
+    // Release s3 (t=1080) — size=3, stays warm
+    clock = 1_080;
+    pool.release("s3", h3);
+    assert.equal(pool.size, 3);
+
+    // Active s4 must NOT be reaped even after idleTtlMs elapses
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(pool.get("s4"), h4, "active host must survive idle timeout");
+    assert.equal(pool.get("s1"), undefined, "idle s1 should be reaped after idleTtlMs");
+    assert.equal(pool.get("s3"), undefined, "idle s3 should be reaped after idleTtlMs");
+    assert.ok(disposed.some((d) => d.id === "s1" && d.reason === "idle"));
+    assert.ok(disposed.some((d) => d.id === "s3" && d.reason === "idle"));
+
+    // disposeAll cleans up remaining active host
+    pool.disposeAll();
+    assert.equal(pool.size, 0);
+    assert.ok(disposed.some((d) => d.id === "s4" && d.reason === "dispose-all"));
+
+    // removeIfMatch removes without calling onDispose
+    const countBefore = disposed.length;
+    const h5 = { tag: "h5" };
+    pool.insertActive("s5", h5);
+    assert.equal(pool.removeIfMatch("s5", { tag: "other" }), false);
+    assert.equal(pool.removeIfMatch("s5", h5), true);
+    assert.equal(pool.size, 0);
+    assert.equal(disposed.length, countBefore);
+  }
+
+  // 12. Background-command tracker (run_command backgrounding, live .log tailing,
   //     transcript.jsonl SYSTEM_MESSAGE completion, manage_task status/kill,
   //     turn-finalize preservation, and dispose honesty)
   const bgRoot = mkdtempSync(join(tmpdir(), "mcode-agy-bgtask-"));
