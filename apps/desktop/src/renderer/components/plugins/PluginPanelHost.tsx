@@ -55,6 +55,7 @@ export function PluginPanelHost() {
   const openPluginPanelTab = useSessionStore((s) => s.openPluginPanelTab);
   const closePluginPanelTab = useSessionStore((s) => s.closePluginPanelTab);
   const setActivePluginPanelTab = useSessionStore((s) => s.setActivePluginPanelTab);
+  const setPluginPanelPlacement = useSessionStore((s) => s.setPluginPanelPlacement);
 
   const panels = useMemo<FlatPluginPanel[]>(() => {
     const out: FlatPluginPanel[] = [];
@@ -140,8 +141,10 @@ export function PluginPanelHost() {
               type="button"
               onClick={() => {
                 if (isInMainTab) {
+                  setPluginPanelPlacement(active.tabKey, "sidebar");
                   closePluginPanelTab(active.tabKey);
                 } else {
+                  setPluginPanelPlacement(active.tabKey, "mainTab");
                   openPluginPanelTab(active.pluginKey, active.panel.id);
                 }
               }}
@@ -177,7 +180,10 @@ export function PluginPanelHost() {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => closePluginPanelTab(active.tabKey)}
+                onClick={() => {
+                  setPluginPanelPlacement(active.tabKey, "sidebar");
+                  closePluginPanelTab(active.tabKey);
+                }}
               >
                 {t("layout.pluginPanel.dockToSidebar")}
               </Button>

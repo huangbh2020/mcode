@@ -75,6 +75,23 @@ import {
  *  once `reloadPluginApps` finishes after first-paint hydration. */
 let lastRawEditorThemeSetting: string | null = null;
 let pluginAppsEventSubscribed = false;
+
+function parsePluginPanelPlacements(
+  raw: string | null | undefined,
+): Record<string, PluginAppPanelPlacement> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, PluginAppPanelPlacement> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v === "sidebar" || v === "mainTab") out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 import { sanitizeFontFamily } from "@renderer/lib/theme.js";
 import {
   TABS_FILE_PREVIEW_PLACEMENT_SETTING_KEY,
@@ -135,10 +152,12 @@ import {
   UI_CHAT_DENSITY_SETTING_KEY,
   UI_EDITOR_THEME_SETTING_KEY,
   UI_TERMINAL_THEME_SETTING_KEY,
+  PLUGIN_APPS_PANEL_PLACEMENTS_SETTING_KEY,
   makePluginPanelTabKey,
   parsePluginPanelTabKey,
   type PluginAppInfo,
   type PluginAppLogEntry,
+  type PluginAppPanelPlacement,
   type PluginMentionRef,
   AUTO_ARCHIVE_SETTING_KEY,
   AUTOMATION_CONFIRMED_PROPOSALS_SETTING_KEY,
@@ -1437,6 +1456,9 @@ export interface SessionState {
   activePluginPanelTab: string | null;
   /** Currently selected plugin panel in the right sidebar (`plugin-panel:<key>:<panelId>`). */
   activeRightPluginPanelKey: string | null;
+  /** User-chosen placement override per plugin panel (`plugin-panel:<key>:<panelId>`).
+   *  Persisted in the `settings` table under `pluginApps.panelPlacements`. */
+  pluginPanelPlacementOverrides: Record<string, PluginAppPanelPlacement>;
   /** User's keyboard-shortcut overrides: commandId → Accelerator. Only the
    *  entries the user has rebound live here; every other command falls back
    *  to its compiled-in `defaultAccelerator` (see lib/shortcuts.ts). Persisted
@@ -2794,6 +2816,7 @@ export interface SessionState {
   closePluginPanelTab: (tabKey: string) => void;
   setActivePluginPanelTab: (tabKey: string | null) => void;
   selectRightPluginPanel: (tabKey: string) => void;
+  setPluginPanelPlacement: (tabKey: string, placement: PluginAppPanelPlacement) => void;
   /** Bind (or rebind) a keyboard shortcut for `commandId`. Pass `null` to
    *  clear the override and fall back to the compiled-in default. Persists
    *  the whole override map to the `settings` table as one JSON blob. */
@@ -7666,6 +7689,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   openPluginPanelTabs: [],
   activePluginPanelTab: null,
   activeRightPluginPanelKey: null,
+  pluginPanelPlacementOverrides: {},
   shortcutOverrides: {},
   shortcutRecording: false,
   gestureSettings: DEFAULT_GESTURE_SETTINGS,
@@ -8528,6 +8552,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           UI_ACCENT_COLOR_SETTING_KEY,
           UI_EDITOR_THEME_SETTING_KEY,
           UI_TERMINAL_THEME_SETTING_KEY,
+          PLUGIN_APPS_PANEL_PLACEMENTS_SETTING_KEY,
           UI_SHORTCUTS_SETTING_KEY,
           UI_PANE_WIDTHS_SETTING_KEY,
           UI_RIGHT_PANEL_TAB_SETTING_KEY,
@@ -8592,6 +8617,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (ds[UI_TERMINAL_THEME_SETTING_KEY]) {
         set({ terminalTheme: ds[UI_TERMINAL_THEME_SETTING_KEY] });
       }
+      if (ds[PLUGIN_APPS_PANEL_PLACEMENTS_SETTING_KEY] != null) {
+        set({
+          pluginPanelPlacementOverrides: parsePluginPanelPlacements(
+            ds[PLUGIN_APPS_PANEL_PLACEMENTS_SETTING_KEY],
+          ),
+        });
+      }
       if (isElectron && !pluginAppsEventSubscribed) {
         pluginAppsEventSubscribed = true;
         api.on.pluginAppsEvent((msg) => {
@@ -8626,11 +8658,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             const st = get();
             const plugin = st.pluginApps.find((p) => p.key === ev.pluginKey);
             const panel = plugin?.panels.find((pl) => pl.id === ev.panelId);
-            const targetPlacement = ev.placement ?? panel?.defaultPlacement ?? "sidebar";
+            const tabKey = makePluginPanelTabKey(ev.pluginKey, ev.panelId);
+            const preferredPlacement = st.pluginPanelPlacementOverrides[tabKey];
+            const targetPlacement =
+              ev.placement ?? preferredPlacement ?? panel?.defaultPlacement ?? "sidebar";
             if (targetPlacement === "mainTab" && panel?.allowMainTab) {
               st.openPluginPanelTab(ev.pluginKey, ev.panelId);
             } else {
-              st.selectRightPluginPanel(makePluginPanelTabKey(ev.pluginKey, ev.panelId));
+              st.selectRightPluginPanel(tabKey);
             }
           }
         });
@@ -14772,6 +14807,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         sessionRightTabsBySession: nextSessMap,
       };
     });
+  },
+
+  setPluginPanelPlacement: (tabKey, placement) => {
+    const prev = get().pluginPanelPlacementOverrides;
+    if (prev[tabKey] === placement) return;
+    const next = { ...prev, [tabKey]: placement };
+    set({ pluginPanelPlacementOverrides: next });
+    void api.setting
+      .set({
+        key: PLUGIN_APPS_PANEL_PLACEMENTS_SETTING_KEY,
+        value: JSON.stringify(next),
+      })
+      .catch((err) => {
+        console.error("persist pluginApps.panelPlacements failed:", err);
+      });
   },
 
   /** Bind (or rebind) a keyboard shortcut. Optimistic: the in-memory override
