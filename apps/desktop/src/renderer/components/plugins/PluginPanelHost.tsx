@@ -11,7 +11,8 @@
  * it first re-syncs from the recorded source folder, so edits made there show
  * up; every other source just reloads the guest frame.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { Button } from "@renderer/components/ui/index.js";
@@ -76,11 +77,40 @@ export function PluginPanelHost() {
     return out;
   }, [pluginApps]);
 
-  const [reloadNonce, setReloadNonce] = useState(0);
-  const [syncing, setSyncing] = useState(false);
+  const [reloadMap, setReloadMap] = useState<Record<string, number>>({});
+  const [syncingTabKey, setSyncingTabKey] = useState<string | null>(null);
+  const [visitedKeys, setVisitedKeys] = useState<string[]>([]);
 
   const active =
     panels.find((p) => p.tabKey === activeRightPluginPanelKey) ?? panels[0] ?? null;
+
+  useEffect(() => {
+    setVisitedKeys((prev) => {
+      const valid = new Set(panels.map((p) => p.tabKey));
+      const inMain = new Set(openPluginPanelTabs);
+      const next = prev.filter((k) => valid.has(k) && !inMain.has(k));
+      if (active && !inMain.has(active.tabKey) && !next.includes(active.tabKey)) {
+        next.push(active.tabKey);
+      }
+      if (next.length === prev.length && next.every((k, i) => k === prev[i])) {
+        return prev;
+      }
+      return next;
+    });
+  }, [active, panels, openPluginPanelTabs]);
+
+  // Keep every visited sidebar panel mounted with CSS `hidden` so switching
+  // between plugin panels does not destroy/reload their guest <webview>s.
+  // Panels currently open in mainTab are excluded to enforce single-instance
+  // mutual exclusion with PluginMainTabHost.
+  const mountedPanels = useMemo(() => {
+    if (!active) return [];
+    const inMain = new Set(openPluginPanelTabs);
+    const visited = new Set(visitedKeys);
+    return panels.filter(
+      (p) => !inMain.has(p.tabKey) && (p.tabKey === active.tabKey || visited.has(p.tabKey)),
+    );
+  }, [panels, active, openPluginPanelTabs, visitedKeys]);
 
   if (!active) {
     return (
@@ -96,19 +126,20 @@ export function PluginPanelHost() {
   const isInMainTab = openPluginPanelTabs.includes(active.tabKey);
   const panelTitle = resolveLocalized(active.panel.title, locale);
   const resyncable = isResyncablePlugin(active);
+  const syncing = syncingTabKey === active.tabKey;
 
   const handleReload = async () => {
     if (!resyncable) {
-      setReloadNonce((n) => n + 1);
+      setReloadMap((prev) => ({ ...prev, [active.tabKey]: (prev[active.tabKey] ?? 0) + 1 }));
       return;
     }
     // main pushes `changed` + `reloadFrame` on success, so the guest frame
     // reloads itself; no nonce bump needed here.
-    setSyncing(true);
+    setSyncingTabKey(active.tabKey);
     try {
       await resyncPluginFromPanel(active.pluginKey, t);
     } finally {
-      setSyncing(false);
+      setSyncingTabKey((cur) => (cur === active.tabKey ? null : cur));
     }
   };
 
@@ -161,9 +192,9 @@ export function PluginPanelHost() {
         </div>
       </div>
 
-      {/* Body: single-instance webview OR placeholder when open in mainTab */}
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {isInMainTab ? (
+      {/* Body: keep-alive webviews OR placeholder when active panel is open in mainTab */}
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        {isInMainTab && (
           <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
             <IconExternalLink size={24} className="text-accent/70" />
             <p className="text-xs text-content-muted">
@@ -189,18 +220,26 @@ export function PluginPanelHost() {
               </Button>
             </div>
           </div>
-        ) : (
-          <PluginPanelWebview
-            key={active.tabKey}
-            pluginKey={active.pluginKey}
-            entry={active.panel.entry}
-            surface="panel"
-            targetId={active.panel.id}
-            placement="sidebar"
-            manualReloadNonce={reloadNonce}
-            className="h-full w-full"
-          />
         )}
+        {mountedPanels.map((item) => {
+          const isVisible = !isInMainTab && item.tabKey === active.tabKey;
+          return (
+            <div
+              key={item.tabKey}
+              className={cn("absolute inset-0 h-full w-full", !isVisible && "hidden")}
+            >
+              <PluginPanelWebview
+                pluginKey={item.pluginKey}
+                entry={item.panel.entry}
+                surface="panel"
+                targetId={item.panel.id}
+                placement="sidebar"
+                manualReloadNonce={reloadMap[item.tabKey] ?? 0}
+                className="h-full w-full"
+              />
+            </div>
+          );
+        })}
       </div>
     </div>
   );

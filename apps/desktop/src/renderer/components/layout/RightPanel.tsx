@@ -138,6 +138,14 @@ export function RightPanel() {
 
   // Effective tab: an active session-scoped tab shadows the global one.
   const tab = sessionTabs?.active ?? globalTab;
+
+  // Lazy-mount PluginPanelHost on first visit, then keep it alive via CSS
+  // `hidden` so switching away from a plugin panel never destroys/reloads its
+  // guest <webview> (matching TerminalPanel, BrowserPanel, and PluginMainTabHost).
+  const [pluginsMounted, setPluginsMounted] = useState(isElectron && tab === "plugins");
+  if (isElectron && tab === "plugins" && !pluginsMounted) {
+    setPluginsMounted(true);
+  }
   const openSessionTabs = sessionTabs?.open ?? EMPTY_SESSION_TABS;
   const effectiveOpenTabs = useMemo(() => {
     let res = openSessionTabs;
@@ -456,7 +464,11 @@ export function RightPanel() {
           {tab === "turns" && <TurnFlowPanel />}
           {tab === "sidechat" && <SideChatPanel />}
           {tab === "orch" && isElectron && <OrchPanel />}
-          {tab === "plugins" && isElectron && <PluginPanelHost />}
+          {pluginsMounted && isElectron && (
+            <div className={cn("h-full w-full", tab === "plugins" ? "" : "hidden")}>
+              <PluginPanelHost />
+            </div>
+          )}
           {tab === "sched" && <SchedPanel />}
           <div className={cn("h-full w-full", tab === "browser" ? "" : "hidden")}>
             <BrowserPanel mode="sidebar" />
