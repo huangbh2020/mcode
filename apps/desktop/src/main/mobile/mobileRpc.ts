@@ -101,7 +101,10 @@ import { detectClaudeCliModelConfig } from "@main/lib/claudeCliModels.js";
 import { CodexModelsStore } from "@main/lib/codexModelsStore.js";
 import { listAvailablePiModels } from "@main/ipc/piModels.js";
 import { listOpenCodeModels, openCodeAuthStatus } from "@main/providers/opencode-sdk/opencodeModels.js";
-import { listAntigravityModels } from "@main/providers/antigravity-acp/antigravityModels.js";
+import {
+  getAllCachedAntigravityModels,
+  listAntigravityModels,
+} from "@main/providers/antigravity-acp/antigravityModels.js";
 import { getAntigravityUsage } from "@main/providers/antigravity-acp/antigravityUsage.js";
 import {
   listAntigravityAccounts,
@@ -301,7 +304,13 @@ const HANDLERS: Record<string, RpcHandler> = {
     return getAntigravityUsage(force, accountId);
   },
 
-  "antigravity:listAccounts": () => listAntigravityAccounts(),
+  "antigravity:listAccounts": () => {
+    const res = listAntigravityAccounts();
+    return {
+      ...res,
+      cachedModelsByAccount: getAllCachedAntigravityModels(res.accounts.map((a) => a.id)),
+    };
+  },
 
   "antigravity:selectAccount": async (raw) => {
     const { accountId, sessionId } = SelectAntigravityAccountSchema.parse(raw);

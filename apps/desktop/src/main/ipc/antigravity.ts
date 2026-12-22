@@ -18,6 +18,7 @@ import {
 import { awaitShellPathReady } from "@main/lib/shellPath.js";
 import { compareVersions } from "@main/lib/claudeExecutable.js";
 import {
+  getAllCachedAntigravityModels,
   invalidateAntigravityModelsCache,
   listAntigravityModels,
 } from "@main/providers/antigravity-acp/antigravityModels.js";
@@ -88,7 +89,13 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
     return getAntigravityUsage(force, accountId);
   });
 
-  ipcMain.handle(IPC.ANTIGRAVITY_LIST_ACCOUNTS, () => listAntigravityAccounts());
+  ipcMain.handle(IPC.ANTIGRAVITY_LIST_ACCOUNTS, () => {
+    const res = listAntigravityAccounts();
+    return {
+      ...res,
+      cachedModelsByAccount: getAllCachedAntigravityModels(res.accounts.map((a) => a.id)),
+    };
+  });
 
   ipcMain.handle(IPC.ANTIGRAVITY_SELECT_ACCOUNT, async (_evt, raw) => {
     const { accountId, sessionId } = SelectAccountSchema.parse(raw);
@@ -98,7 +105,7 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.ANTIGRAVITY_SAVE_ACCOUNT, (_evt, raw) => {
     const parsed = SaveAccountSchema.parse(raw);
     const res = saveAntigravityAccount(parsed);
-    if (res.ok && res.account) {
+    if (res.ok && res.account && res.authChanged !== false) {
       invalidateAntigravityModelsCache(res.account.id);
       invalidateAntigravityUsageCache(res.account.id);
     }

@@ -109,11 +109,12 @@ function writePersistedCatalogMap(map: PersistedModelCatalogMap): void {
   }
 }
 
-function readPersistedAccountCatalog(accountId: string): PersistedAccountModelCatalog | null {
-  const map = readPersistedCatalogMap();
-  const entry = map[accountId];
-  if (!entry || typeof entry !== "object" || !Array.isArray(entry.rawRows)) return null;
-  const rawRows = entry.rawRows.filter(
+function parsePersistedEntry(entry: unknown): PersistedAccountModelCatalog | null {
+  if (!entry || typeof entry !== "object" || !Array.isArray((entry as PersistedAccountModelCatalog).rawRows)) {
+    return null;
+  }
+  const typed = entry as PersistedAccountModelCatalog;
+  const rawRows = typed.rawRows.filter(
     (r): r is RawAntigravityModelEntry =>
       Boolean(r) &&
       typeof r === "object" &&
@@ -125,8 +126,13 @@ function readPersistedAccountCatalog(accountId: string): PersistedAccountModelCa
   if (rawRows.length === 0) return null;
   return {
     rawRows,
-    savedAt: typeof entry.savedAt === "number" ? entry.savedAt : Date.now(),
+    savedAt: typeof typed.savedAt === "number" ? typed.savedAt : Date.now(),
   };
+}
+
+function readPersistedAccountCatalog(accountId: string): PersistedAccountModelCatalog | null {
+  const map = readPersistedCatalogMap();
+  return parsePersistedEntry(map[accountId]);
 }
 
 function writePersistedAccountCatalog(
@@ -181,15 +187,59 @@ export function invalidateAntigravityModelsCache(accountId?: string): void {
   writePersistedCatalogMap({});
 }
 
-/** 非侵入式读取已缓存的 Antigravity 模型清单（绝不隐式拉起 agy acp 探测）。 */
+/** 非侵入式读取已缓存的 Antigravity 模型清单（内存未命中时回落到 SQLite 持久化记录，绝不隐式拉起 agy acp 探测）。 */
 export function getCachedAntigravityModels(accountId?: string): AntigravityModelOption[] {
   if (accountId) {
-    return cachedCatalogByAccount.get(accountId)?.result.models ?? [];
+    const mem = cachedCatalogByAccount.get(accountId);
+    if (mem && mem.result.models.length > 0 && !mem.result.error) return mem.result.models;
+    const persisted = readPersistedAccountCatalog(accountId);
+    if (persisted) {
+      const parsed = buildAntigravityModelCatalog(persisted.rawRows);
+      if (parsed.options.length > 0) return parsed.options;
+    }
+    return [];
   }
   for (const entry of cachedCatalogByAccount.values()) {
-    if (entry.result.models.length > 0) return entry.result.models;
+    if (entry.result.models.length > 0 && !entry.result.error) return entry.result.models;
+  }
+  const map = readPersistedCatalogMap();
+  for (const raw of Object.values(map)) {
+    const persisted = parsePersistedEntry(raw);
+    if (!persisted) continue;
+    const parsed = buildAntigravityModelCatalog(persisted.rawRows);
+    if (parsed.options.length > 0) return parsed.options;
   }
   return [];
+}
+
+/** Non-invasively return all cached Antigravity model catalogs (memory + SQLite)
+ *  for pre-hydrating renderer state on boot / account-list refresh. Never spawns `agy`. */
+export function getAllCachedAntigravityModels(
+  accountIds?: ReadonlyArray<string>,
+): Record<string, AntigravityModelOption[]> {
+  const out: Record<string, AntigravityModelOption[]> = {};
+  const allowed = accountIds ? new Set(accountIds) : null;
+  const persistedMap = readPersistedCatalogMap();
+
+  const keys = new Set<string>([
+    ...cachedCatalogByAccount.keys(),
+    ...Object.keys(persistedMap),
+  ]);
+  for (const id of keys) {
+    if (allowed && !allowed.has(id)) continue;
+    const mem = cachedCatalogByAccount.get(id);
+    if (mem && mem.result.models.length > 0 && !mem.result.error) {
+      out[id] = mem.result.models;
+      continue;
+    }
+    const persisted = parsePersistedEntry(persistedMap[id]);
+    if (!persisted) continue;
+    const parsed = buildAntigravityModelCatalog(persisted.rawRows);
+    if (parsed.options.length > 0) {
+      out[id] = parsed.options;
+    }
+  }
+  return out;
 }
 
 /** Fold raw `{ modelId, name }` entries into grouped model options + effort map. */
