@@ -1,91 +1,134 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 /**
- * Composer action-row compactness tier (prototypes/composer-redesign.html
- * 方案 B · 迷你药丸, single-pill revision). The mini pill is the ONLY inline
- * presentation of the session-config controls — attach "+", model, effort,
- * permission and the context ring all live in it at EVERY width. The tier
- * only decides how compact it renders; the pill itself never folds away
- * ("随着卡片变窄仍保持显示" — the + and the ring stay visible throughout).
+ * Composer action-row compactness tier. The mini pill is the ONLY inline
+ * presentation of the session-config controls — attach "+", model(+effort),
+ * permission and the context ring all live in it at every width. Instead of
+ * collapsing every label at once, the row degrades progressively by
+ * ACTUAL measured width so the model name stays readable whenever space allows:
  *
- *   0 — pill expanded (segment labels + ring percentage visible)
- *   1 — pill compact (labels collapse to icons + level bars + color dot; the
- *       + and the ring persist, the ring's % number collapses)
+ *   0 — full expanded (model + effort, permission, ring %, provider labels)
+ *   1 — model-first compact (model name stays visible, truncating smoothly;
+ *       effort folds first if needed so the model name isn't squeezed;
+ *       permission, ring % and provider collapse to icons)
+ *   2 — full compact (all labels collapse to icons; only when there isn't
+ *       enough room left for a readable model name)
  *
  * `forceCollapsed` (the side-chat panel / phone shell) skips measuring and
- * pins tier 1 — but the caller renders the single-icon toggle instead of the
- * pill there, so "collapsed hosts" keep the vertical-settings popup entry.
+ * pins tier 1 — mobile pairs it with `keepModelLabel`, while the side-chat
+ * panel renders the single-icon toggle instead of the pill.
  */
-export type ComposerRowTier = 0 | 1;
+export type ComposerRowTier = 0 | 1 | 2;
 
-/** Card-width threshold under which the pill renders compact. Above it the
- *  pill stays expanded, but measured overflow can still promote (long labels
- *  — locale switches, long model ids — overflow the row before the
- *  threshold does). */
-const COMPACT_BELOW_PX = 560;
+/** Matches `max-w-[160px]` on the model label span in ModelDropdown. */
+const MODEL_LABEL_MAX_PX = 160;
 
-/** After a promotion, the card must widen by at least this many px before
- *  the pill expands back — without hysteresis the decision flaps on every
- *  pixel around the boundary. */
-const RESHOW_SLACK_PX = 24;
+/** Minimum horizontal space (px) for the model name in tier 1 before
+ *  collapsing completely to icons-only tier 2. */
+const MIN_MODEL_LABEL_PX = 60;
 
-/**
- * Estimate how many additional horizontal pixels the row will need once all
- * collapsed or mid-transition `.composer-lblwrap` shells finish expanding to
- * their natural (clamped by `max-width`) width.
- *
- * Returns 0 when the row is already fully expanded. When `tier === 1` (compact)
- * or midway through the 360ms `0fr -> 1fr` grid transition, this lets us know
- * whether expanding WOULD overflow BEFORE committing `tier = 0`, preventing
- * expand-then-snap-back flicker and catching mid-transition overflow.
- */
-function estimateCollapsedLabelsWidth(row: HTMLElement): number {
-  let extra = 0;
+/** Minimum room (px) reserved for the model name before also displaying the
+ *  `· effort` suffix alongside it in tier 1. */
+const MIN_MODEL_WITH_EFFORT_PX = 72;
+
+/** Hysteresis slack (px) required before expanding back up to a roomier tier
+ *  or re-showing the effort suffix, preventing oscillation near boundaries. */
+const RESHOW_SLACK_PX = 16;
+
+/** Horizontal padding + gap delta between expanded and compact ProviderDropdown
+ *  (px-2.5 + gap-1.5 = 26px vs px-1.5 + gap-0 = 12px). */
+const PROVIDER_EXPAND_DELTA_PX = 14;
+
+/** Measure the outer `.composer-lblwrap > span` shells inside `row` and compute
+ *  exact baseline (all labels collapsed) and full-expanded widths, immune to
+ *  mid-transition `0fr <-> 1fr` animations. */
+function measureRowBudgets(row: HTMLElement): {
+  available: number;
+  baseWidth: number;
+  fullWidth: number;
+  modelNameWidth: number;
+  effortWidth: number;
+  hasModelSeg: boolean;
+} {
+  const rowStyle = getComputedStyle(row);
+  const padX =
+    (Number.parseFloat(rowStyle.paddingLeft) || 0) +
+    (Number.parseFloat(rowStyle.paddingRight) || 0);
+  const colGap = Number.parseFloat(rowStyle.columnGap) || 0;
+  const available = row.clientWidth;
+
+  const visibleChildren = Array.from(row.children).filter(
+    (el): el is HTMLElement => el instanceof HTMLElement && el.offsetWidth > 0,
+  );
+  let naturalRowWidth = padX;
+  for (let i = 0; i < visibleChildren.length; i++) {
+    naturalRowWidth += visibleChildren[i]!.getBoundingClientRect().width;
+    if (i > 0) naturalRowWidth += colGap;
+  }
+
+  const modelNameSpan = row.querySelector<HTMLElement>(".composer-model-name");
+  const effortInner = row.querySelector<HTMLElement>(".composer-effort-wrap > span");
+  const modelNameWidth = modelNameSpan ? modelNameSpan.scrollWidth : 0;
+  const effortWidth = effortInner ? effortInner.scrollWidth : 0;
+  const hasModelSeg = modelNameSpan !== null;
+
+  let currentLabelsAndGaps = 0;
+  let fullLabelsAndGaps = 0;
+
   const labels = row.querySelectorAll<HTMLElement>(".composer-lblwrap > span");
   for (const span of labels) {
     const current = span.getBoundingClientRect().width;
+    const isModel = span.closest(".composer-minipill-model-seg") !== null;
     const cs = getComputedStyle(span);
     const maxW = Number.parseFloat(cs.maxWidth);
-    const natural = Number.isFinite(maxW) ? Math.min(span.scrollWidth, maxW) : span.scrollWidth;
-    if (natural > current + 0.5) {
-      extra += natural - current;
-      const seg = span.closest<HTMLElement>(".composer-minipill-seg");
-      if (seg && Number.parseFloat(getComputedStyle(seg).columnGap || "0") < 1) {
-        extra += 5; // 0.3125rem icon↔label gap restored on expand
-      }
-      if (span.closest(".composer-minipill-ringseg")) {
-        const btn = span.closest("button");
-        if (btn && Number.parseFloat(getComputedStyle(btn).columnGap || "0") < 1) {
-          extra += 4; // gap-1 restored on expand
-        }
-      }
+    const natural = isModel
+      ? Math.min(modelNameWidth + effortWidth, MODEL_LABEL_MAX_PX)
+      : Number.isFinite(maxW)
+        ? Math.min(span.scrollWidth, maxW)
+        : span.scrollWidth;
+
+    let gapCurrent = 0;
+    let gapExpanded = 0;
+    const seg = span.closest<HTMLElement>(".composer-minipill-seg");
+    if (seg) {
+      gapCurrent = Number.parseFloat(getComputedStyle(seg).columnGap) || 0;
+      gapExpanded = 5; // 0.3125rem icon↔label gap
+    } else if (span.closest(".composer-minipill-ringseg")) {
+      const btn = span.closest("button");
+      gapCurrent = btn ? Number.parseFloat(getComputedStyle(btn).columnGap) || 0 : 0;
+      gapExpanded = 4; // gap-1
+    } else {
       const providerChip = span.closest<HTMLElement>(".composer-provider-chip");
-      if (providerChip && providerChip.dataset.compact === "1") {
-        extra += 16; // compact px-1.5 + gap-0 -> expanded px-2.5 + gap-1.5
+      if (providerChip) {
+        const isCompact = providerChip.dataset.compact === "1";
+        gapCurrent = isCompact ? 0 : PROVIDER_EXPAND_DELTA_PX;
+        gapExpanded = PROVIDER_EXPAND_DELTA_PX;
       }
     }
+
+    currentLabelsAndGaps += current + gapCurrent;
+    fullLabelsAndGaps += natural + gapExpanded;
   }
-  return extra;
+
+  const baseWidth = naturalRowWidth - currentLabelsAndGaps;
+  const fullWidth = baseWidth + fullLabelsAndGaps;
+  return { available, baseWidth, fullWidth, modelNameWidth, effortWidth, hasModelSeg };
 }
 
 export function useComposerRowFit(forceCollapsed = false) {
   // Callback-ref state so DOM swaps (e.g. switching into/out of split-view's
   // ComposerPortal) automatically re-attach the ResizeObserver to the new nodes.
   const [rowEl, setRowEl] = useState<HTMLDivElement | null>(null);
-  /** The composer card (the rounded input box) — the element whose width the
-   *  COMPACT_BELOW_PX threshold is measured against. Attached by the caller
-   *  to the card container so the decision tracks the box the user sees. */
+  /** The composer card (the rounded input box). */
   const [cardEl, setCardEl] = useState<HTMLDivElement | null>(null);
   const [tier, setTier] = useState<ComposerRowTier>(forceCollapsed ? 1 : 0);
-  /** Card width at which the LAST overflow promotion happened; re-expanding
-   *  requires clearing this + RESHOW_SLACK_PX. */
-  const collapseAtRef = useRef(0);
-  const overflowCollapsedRef = useRef(false);
+  const [hideEffort, setHideEffort] = useState(false);
 
   useLayoutEffect(() => {
-    // Forced-compact hosts: no measuring, no observer.
+    // Forced-compact hosts (side-chat / mobile): no measuring, no observer.
     if (forceCollapsed) {
       if (tier !== 1) setTier(1);
+      if (hideEffort) setHideEffort(false);
       return;
     }
 
@@ -93,85 +136,80 @@ export function useComposerRowFit(forceCollapsed = false) {
 
     const measure = () => {
       // Hidden composer (background tab / pending approval prompt with display:none):
-      // skip so zero dimensions don't clobber the active tier or hysteresis state.
+      // skip so zero dimensions don't clobber the active tier.
       if (cardEl.clientWidth <= 0 || rowEl.clientWidth <= 0) return;
 
-      let next: ComposerRowTier = cardEl.clientWidth < COMPACT_BELOW_PX ? 1 : 0;
-      // The overflow gate only holds the expansion back to the FULL pill:
-      // an overflow promotion proves the expanded labels don't fit below
-      // collapseAt, so re-expanding needs the slack; the compact pill bounds
-      // its own width and is never gated.
-      if (
-        next === 0 &&
-        tier === 1 &&
-        overflowCollapsedRef.current &&
-        cardEl.clientWidth <= collapseAtRef.current + RESHOW_SLACK_PX
-      ) {
+      const chips = rowEl.querySelector<HTMLElement>(".composer-chips");
+      const pill = rowEl.querySelector<HTMLElement>(".composer-minipill");
+      if (!pill || pill.offsetWidth <= 0) return;
+      const modelSeg = rowEl.querySelector<HTMLElement>(".composer-minipill-model-seg");
+
+      const prevWrap = rowEl.style.flexWrap;
+      const prevChipsFlex = chips?.style.flex ?? "";
+      const prevChipsMinWidth = chips?.style.minWidth ?? "";
+      const prevPillFlex = pill.style.flex;
+      const prevPillMinWidth = pill.style.minWidth;
+      const prevModelFlex = modelSeg?.style.flex ?? "";
+      const prevModelMaxWidth = modelSeg?.style.maxWidth ?? "";
+
+      rowEl.style.flexWrap = "nowrap";
+      if (chips) {
+        chips.style.flex = "0 0 auto";
+        chips.style.minWidth = "max-content";
+      }
+      pill.style.flex = "0 0 auto";
+      pill.style.minWidth = "max-content";
+      if (modelSeg) {
+        modelSeg.style.flex = "0 0 auto";
+        modelSeg.style.maxWidth = "none";
+      }
+
+      const { available, baseWidth, fullWidth, modelNameWidth, effortWidth, hasModelSeg } =
+        measureRowBudgets(rowEl);
+
+      rowEl.style.flexWrap = prevWrap;
+      if (chips) {
+        chips.style.flex = prevChipsFlex;
+        chips.style.minWidth = prevChipsMinWidth;
+      }
+      pill.style.flex = prevPillFlex;
+      pill.style.minWidth = prevPillMinWidth;
+      if (modelSeg) {
+        modelSeg.style.flex = prevModelFlex;
+        modelSeg.style.maxWidth = prevModelMaxWidth;
+      }
+
+      // Space remaining for the model label text (minus 5px icon↔label gap)
+      // when all secondary labels (permission / ring % / provider) are folded.
+      const modelRoom = available - baseWidth - 5;
+
+      let next: ComposerRowTier;
+      const tier0Threshold = tier > 0 ? fullWidth + RESHOW_SLACK_PX : fullWidth - 1;
+      const tier1Threshold = tier === 2 ? MIN_MODEL_LABEL_PX + RESHOW_SLACK_PX : MIN_MODEL_LABEL_PX;
+      if (available >= tier0Threshold) {
+        next = 0;
+      } else if (hasModelSeg && modelRoom >= tier1Threshold) {
         next = 1;
-      } else if (next === 0) {
-        overflowCollapsedRef.current = false;
+      } else {
+        next = 2;
       }
 
-      // Measured fit at tier 0: freeze the row and pill at their single-row
-      // natural widths and check whether the left + right clusters overflow —
-      // labels differ by locale, model name, and presence of ContextRing /
-      // MicButton / Provider lock, so only content can tell.
-      if (next === 0) {
-        const chips = rowEl.querySelector<HTMLElement>(".composer-chips");
-        const pill = rowEl.querySelector<HTMLElement>(".composer-minipill");
-        if (pill && pill.offsetWidth > 0) {
-          const prevWrap = rowEl.style.flexWrap;
-          const prevChipsShrink = chips?.style.flexShrink ?? "";
-          const prevChipsMinWidth = chips?.style.minWidth ?? "";
-          const prevPillMinWidth = pill.style.minWidth;
-
-          rowEl.style.flexWrap = "nowrap";
-          if (chips) {
-            chips.style.flexShrink = "0";
-            chips.style.minWidth = "max-content";
-          }
-          pill.style.minWidth = "max-content";
-
-          const rowStyle = getComputedStyle(rowEl);
-          const padX =
-            (Number.parseFloat(rowStyle.paddingLeft) || 0) +
-            (Number.parseFloat(rowStyle.paddingRight) || 0);
-          const colGap = Number.parseFloat(rowStyle.columnGap) || 0;
-          const visibleChildren = Array.from(rowEl.children).filter(
-            (el): el is HTMLElement => el instanceof HTMLElement && el.offsetWidth > 0,
-          );
-          let naturalContentWidth = padX;
-          for (let i = 0; i < visibleChildren.length; i++) {
-            naturalContentWidth += visibleChildren[i]!.getBoundingClientRect().width;
-            if (i > 0) naturalContentWidth += colGap;
-          }
-          const pendingLabelGrowth = estimateCollapsedLabelsWidth(rowEl);
-
-          const overflows =
-            rowEl.scrollWidth > rowEl.clientWidth + 1 ||
-            (chips !== null && chips.scrollWidth > chips.clientWidth + 1) ||
-            naturalContentWidth + pendingLabelGrowth > rowEl.clientWidth + 1;
-
-          rowEl.style.flexWrap = prevWrap;
-          if (chips) {
-            chips.style.flexShrink = prevChipsShrink;
-            chips.style.minWidth = prevChipsMinWidth;
-          }
-          pill.style.minWidth = prevPillMinWidth;
-
-          if (overflows) {
-            overflowCollapsedRef.current = true;
-            collapseAtRef.current = cardEl.clientWidth;
-            next = 1;
-          }
-        }
+      // In tier 1, fold the `· effort` suffix if showing it would squeeze
+      // the model name below a readable width.
+      let nextHideEffort = false;
+      if (next === 1 && effortWidth > 0) {
+        const needed = Math.min(modelNameWidth, MIN_MODEL_WITH_EFFORT_PX) + effortWidth;
+        const showEffortThreshold = hideEffort ? needed + 12 : needed;
+        nextHideEffort = modelRoom < showEffortThreshold;
       }
+
       if (next !== tier) setTier(next);
+      if (nextHideEffort !== hideEffort) setHideEffort(nextHideEffort);
     };
 
-    // Observe the row, the card, the pill (ContextRing / model / locale changes),
-    // and every direct child of the row (so right-cluster changes like MicButton
-    // or ProviderDropdown lock/width also re-trigger fit measurement).
+    // Observe the row, the card, the pill, the model segment (model/effort
+    // text changes), and every direct child of the row (right-cluster changes
+    // like MicButton or ProviderDropdown lock/width).
     const ro = new ResizeObserver(measure);
     ro.observe(rowEl);
     ro.observe(cardEl);
@@ -180,9 +218,11 @@ export function useComposerRowFit(forceCollapsed = false) {
     }
     const pill = rowEl.querySelector<HTMLElement>(".composer-minipill");
     if (pill) ro.observe(pill);
+    const modelSeg = rowEl.querySelector<HTMLElement>(".composer-minipill-model-seg");
+    if (modelSeg) ro.observe(modelSeg);
     measure();
     return () => ro.disconnect();
-  }, [tier, forceCollapsed, rowEl, cardEl]);
+  }, [tier, hideEffort, forceCollapsed, rowEl, cardEl]);
 
-  return { rowRef: setRowEl, cardRef: setCardEl, tier };
+  return { rowRef: setRowEl, cardRef: setCardEl, tier, hideEffort };
 }
