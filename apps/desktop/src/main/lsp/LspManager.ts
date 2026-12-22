@@ -100,7 +100,7 @@ interface ServerHandle {
 
 /** In-flight install/uninstall per language (so the UI can show progress). */
 interface InstallHandle {
-  proc: ChildProcess;
+  proc?: ChildProcess;
   log: string;
 }
 
@@ -168,6 +168,7 @@ class LspManagerImpl {
       enabled: byLang.get(spec.language)?.enabled ?? false,
       serverPath: byLang.get(spec.language)?.serverPath,
       args: byLang.get(spec.language)?.args,
+      javaHome: byLang.get(spec.language)?.javaHome,
     }));
   }
 
@@ -300,19 +301,7 @@ class LspManagerImpl {
     mkdirSync(destDir, { recursive: true });
 
     try {
-      await new Promise<void>((resolveP, rejectP) => {
-        const p = spawn(
-          process.platform === "win32" ? "tar.exe" : "tar",
-          ["-xzf", tarPath, "-C", destDir],
-          { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
-        );
-        let err = "";
-        p.stderr?.on("data", (c: Buffer) => (err += c.toString("utf8")));
-        p.on("error", rejectP);
-        p.on("exit", (code) =>
-          code === 0 ? resolveP() : rejectP(new Error(`tar 退出码 ${code}: ${err}`)),
-        );
-      });
+      await extractArchive(tarPath, destDir);
     } catch (err) {
       return { ok: false, error: `解压失败: ${(err as Error).message}` };
     }
@@ -325,11 +314,19 @@ class LspManagerImpl {
         : `#!/bin/sh\nexec "${join(destDir, "bin", "jdtls")}" "$@"\n`;
     writeFileSync(launcherPath, launcherContent, { mode: 0o755 });
 
+    // Check whether a usable Java 17+ runtime (override, private JRE, or
+    // system Java) is available and mention it in the install log.
+    const javaBin = resolveJavaExecutable(this.getConfig("java")?.javaHome, this.javaJreDir());
+    const versionCheck = await checkJavaVersionAtLeast(javaBin, 17);
+    const runtimeNote = versionCheck.ok
+      ? `检测到 Java ${versionCheck.version}(${javaBin})`
+      : `提示:当前未检测到 Java 17+(${javaBin})。请点击"重装"自动下载私有 JRE 21,或在"高级"中指定 JDK 17+ 路径。`;
+
     // Enable Java now that it's installed.
     this.updateConfig("java", { enabled: true });
     this.installLogs.set(
       "java",
-      `从本地文件解压 jdtls 到 ${destDir}\n启动器: ${launcherPath}\n[exit] code 0`,
+      `从本地文件解压 jdtls 到 ${destDir}\n启动器: ${launcherPath}\n${runtimeNote}\n[exit] code 0`,
     );
     log.info(`lsp: jdtls installed from file at ${destDir}`);
     return { ok: true };
@@ -396,113 +393,209 @@ class LspManagerImpl {
 
   /** Download the eclipse.jdt.ls tar.gz from the official mirror and extract it
    *  into `<userData>/lsp/java`. darwin uses brew (handled by the normal path).
-   *  Automatically selects the jdtls version compatible with the user's JDK:
+   *  Automatically provisions a private Eclipse Temurin JRE 21 into
+   *  `<userData>/lsp/java-jre` when no Java 17+ runtime is available (unless
+   *  the user explicitly configured `javaHome`).
+   *  Selects the jdtls version compatible with the resolved Java runtime:
    *    - Java 21+ -> jdtls 1.40.0 (latest stable)
-   *    - Java 17  -> jdtls 1.37.0 (last version supporting Java 17)
-   *    - < Java 17 -> error (jdtls requires at least Java 17) */
+   *    - Java 17  -> jdtls 1.37.0 (last version supporting Java 17) */
   private async installJava(): Promise<LspOpResult> {
-    const destDir = this.javaInstallDir();
-    if (existsSync(destDir)) {
-      try {
-        await removeWithRetry(destDir);
-      } catch (err) {
-        return { ok: false, error: `无法清除旧目录(可能被占用): ${(err as Error).message}` };
+    const handle: InstallHandle = { log: "" };
+    const appendLog = (line: string) => {
+      handle.log += `${line}\n`;
+      if (handle.log.length > INSTALL_LOG_MAX) {
+        handle.log = handle.log.slice(-INSTALL_LOG_MAX);
       }
-    }
-    mkdirSync(destDir, { recursive: true });
+      this.installLogs.set("java", handle.log);
+    };
+    this.installs.set("java", handle);
 
-    // Detect the Java version to pick the right jdtls version. Use the
-    // configured javaHome if set, otherwise the system java.
-    const config = this.getConfig("java");
-    const javaBin = resolveJavaExecutable(config?.javaHome);
-    const versionCheck = await checkJavaVersionAtLeast(javaBin, 17);
-    if (!versionCheck.ok) {
-      const hint =
-        versionCheck.version > 0
-          ? `当前检测到 Java ${versionCheck.version}。`
-          : `未检测到 Java(当前路径: ${javaBin})。`;
+    try {
+      const config = this.getConfig("java");
+      const jreDir = this.javaJreDir();
+      let javaBin = resolveJavaExecutable(config?.javaHome, jreDir);
+      let versionCheck = await checkJavaVersionAtLeast(javaBin, 17);
+
+      if (!versionCheck.ok) {
+        // Respect an explicit user javaHome override rather than silently
+        // ignoring a misconfigured path.
+        if (config?.javaHome?.trim()) {
+          const hint =
+            versionCheck.version > 0
+              ? `当前指定的 Java 版本为 ${versionCheck.version}。`
+              : `未在指定路径找到有效 Java(${javaBin})。`;
+          const error = `${hint}jdtls 至少需要 Java 17。请修改"高级"设置中的 JDK 路径,或清空后重新安装以自动下载私有 JRE 21。`;
+          appendLog(`[error] ${error}`);
+          return { ok: false, error };
+        }
+
+        const hint =
+          versionCheck.version > 0
+            ? `检测到系统 Java ${versionCheck.version}(低于 17)`
+            : `未检测到系统 Java 17+`;
+        appendLog(`${hint},正在自动下载私有 Eclipse Temurin JRE 21…`);
+        const jreRes = await this.installPrivateJre(appendLog);
+        if (!jreRes.ok) {
+          appendLog(`[error] ${jreRes.error ?? "私有 JRE 下载失败"}`);
+          return jreRes;
+        }
+        javaBin = jreRes.javaBin;
+        versionCheck = await checkJavaVersionAtLeast(javaBin, 17);
+        if (!versionCheck.ok) {
+          const error = `已下载私有 JRE,但版本校验失败(${javaBin})。请在"高级"设置中手动指定 JDK 17+ 路径。`;
+          appendLog(`[error] ${error}`);
+          return { ok: false, error };
+        }
+      }
+
+      const destDir = this.javaInstallDir();
+      if (existsSync(destDir)) {
+        try {
+          await removeWithRetry(destDir);
+        } catch (err) {
+          const error = `无法清除旧目录(可能被占用): ${(err as Error).message}`;
+          appendLog(`[error] ${error}`);
+          return { ok: false, error };
+        }
+      }
+      mkdirSync(destDir, { recursive: true });
+
+      const javaVersion = versionCheck.version;
+      // jdtls 1.38.0+ requires Java 21; 1.37.0 is the last version for Java 17.
+      const jdtlsVersion = javaVersion >= 21 ? "1.40.0" : "1.37.0";
+      log.info(`lsp: detected Java ${javaVersion}, selecting jdtls ${jdtlsVersion}`);
+      appendLog(`使用 Java ${javaVersion}(${javaBin}),选择 jdtls ${jdtlsVersion}`);
+
+      const baseUrl = `https://download.eclipse.org/jdtls/milestones/${jdtlsVersion}`;
+
+      let tarName: string;
+      try {
+        tarName = (await this.fetchText(`${baseUrl}/latest.txt`)).trim();
+      } catch (err) {
+        const error = `无法解析 jdtls 文件名: ${(err as Error).message}`;
+        appendLog(`[error] ${error}`);
+        return { ok: false, error };
+      }
+      if (!tarName.endsWith(".tar.gz")) {
+        const error = `jdtls latest.txt 返回了意外的文件名: ${tarName}`;
+        appendLog(`[error] ${error}`);
+        return { ok: false, error };
+      }
+
+      const tarPath = join(destDir, "jdtls.tar.gz");
+      log.info(`lsp: downloading jdtls ${tarName} to ${tarPath}`);
+      appendLog(`正在下载 ${tarName}…`);
+
+      try {
+        await this.downloadFile(`${baseUrl}/${tarName}`, tarPath);
+      } catch (err) {
+        const error = `下载失败: ${(err as Error).message}`;
+        appendLog(`[error] ${error}`);
+        return { ok: false, error };
+      }
+
+      appendLog(`正在解压 ${tarName} 到 ${destDir}…`);
+      try {
+        await extractArchive(tarPath, destDir);
+      } catch (err) {
+        const error = `解压失败: ${(err as Error).message}`;
+        appendLog(`[error] ${error}`);
+        return { ok: false, error };
+      }
+
+      // Write a small launcher script so `jdtls` is a single command regardless
+      // of platform (jdtls ships bin/jdtls on POSIX, bin/jdtls.bat on Windows,
+      // but the launcher name varies). We create a shim in destDir.
+      const launcherPath = this.javaLauncherPath();
+      const launcherContent =
+        process.platform === "win32"
+          ? `@echo off\r\n"${join(destDir, "bin", "jdtls.bat")}" %*\r\n`
+          : `#!/bin/sh\nexec "${join(destDir, "bin", "jdtls")}" "$@"\n`;
+      writeFileSync(launcherPath, launcherContent, { mode: 0o755 });
+
+      // Clean up the tarball.
+      try {
+        await unlinkWithRetry(tarPath);
+      } catch {
+        // non-fatal
+      }
+
+      appendLog(`启动器: ${launcherPath}`);
+      appendLog(`[exit] code 0`);
+      log.info(`lsp: jdtls installed at ${destDir}`);
+      return { ok: true };
+    } finally {
+      this.finishInstall("java", handle);
+    }
+  }
+
+  /** Download and extract a private Eclipse Temurin JRE 21 into
+   *  `<userData>/lsp/java-jre` so users without JDK 17+ (e.g. JDK 8 or no
+   *  Java installed) can still run jdtls without touching their project JDK. */
+  private async installPrivateJre(
+    appendLog: (line: string) => void,
+  ): Promise<{ ok: true; javaBin: string } | { ok: false; error: string }> {
+    const spec = adoptiumJreSpec();
+    if (!spec) {
       return {
         ok: false,
-        error: `${hint}jdtls 至少需要 Java 17。请在"高级"设置中指定 JDK 17+ 的路径(JAVA_HOME),jdtls 自身的运行环境不影响项目的 JDK 版本。`,
+        error: `暂不支持为当前平台(${process.platform}/${process.arch})自动下载 JRE 21。请手动安装 JDK 17+ 并在"高级"设置中指定路径。`,
       };
     }
-    const javaVersion = versionCheck.version;
-    // jdtls 1.38.0+ requires Java 21; 1.37.0 is the last version for Java 17.
-    const jdtlsVersion = javaVersion >= 21 ? "1.40.0" : "1.37.0";
-    log.info(`lsp: detected Java ${javaVersion}, selecting jdtls ${jdtlsVersion}`);
 
-    const baseUrl = `https://download.eclipse.org/jdtls/milestones/${jdtlsVersion}`;
+    const jreDir = this.javaJreDir();
+    if (existsSync(jreDir)) {
+      try {
+        await removeWithRetry(jreDir);
+      } catch (err) {
+        return { ok: false, error: `无法清除旧的私有 JRE 目录(可能被占用): ${(err as Error).message}` };
+      }
+    }
+    mkdirSync(jreDir, { recursive: true });
 
-    let tarName: string;
+    const archivePath = join(jreDir, `temurin-jre-21.${spec.ext}`);
+    log.info(`lsp: downloading private JRE 21 from ${spec.url} to ${archivePath}`);
+
     try {
-      tarName = (await this.fetchText(`${baseUrl}/latest.txt`)).trim();
+      await this.downloadFile(spec.url, archivePath);
     } catch (err) {
-      return { ok: false, error: `无法解析 jdtls 文件名: ${(err as Error).message}` };
-    }
-    if (!tarName.endsWith(".tar.gz")) {
-      return { ok: false, error: `jdtls latest.txt 返回了意外的文件名: ${tarName}` };
+      return {
+        ok: false,
+        error: `私有 JRE 21 下载失败: ${(err as Error).message}。你也可以手动安装 JDK 17+ 并在"高级"设置中指定路径。`,
+      };
     }
 
-    const tarPath = join(destDir, "jdtls.tar.gz");
-    log.info(`lsp: downloading jdtls ${tarName} to ${tarPath}`);
-
+    appendLog(`正在解压私有 JRE 21 到 ${jreDir}…`);
     try {
-      await this.downloadFile(`${baseUrl}/${tarName}`, tarPath);
+      await extractArchive(archivePath, jreDir);
     } catch (err) {
-      return { ok: false, error: `下载失败: ${(err as Error).message}` };
+      return { ok: false, error: `私有 JRE 21 解压失败: ${(err as Error).message}` };
     }
 
-    // Extract with the system tar (available on all platforms via git-bash on
-    // Windows; on win32 we fall back to tar.exe which ships in modern Windows).
     try {
-      await new Promise<void>((resolveP, rejectP) => {
-        const p = spawn(
-          process.platform === "win32" ? "tar.exe" : "tar",
-          ["-xzf", tarPath, "-C", destDir],
-          { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
-        );
-        let err = "";
-        p.stderr?.on("data", (c: Buffer) => (err += c.toString("utf8")));
-        p.on("error", rejectP);
-        p.on("exit", (code) =>
-          code === 0 ? resolveP() : rejectP(new Error(`tar 退出码 ${code}: ${err}`)),
-        );
-      });
-    } catch (err) {
-      return { ok: false, error: `解压失败: ${(err as Error).message}` };
-    }
-
-    // Write a small launcher script so `jdtls` is a single command regardless
-    // of platform (jdtls ships bin/jdtls on POSIX, bin/jdtls.bat on Windows,
-    // but the launcher name varies). We create a shim in destDir.
-    const launcherPath = this.javaLauncherPath();
-    const launcherContent =
-      process.platform === "win32"
-        ? `@echo off\r\n"${join(destDir, "bin", "jdtls.bat")}" %*\r\n`
-        : `#!/bin/sh\nexec "${join(destDir, "bin", "jdtls")}" "$@"\n`;
-    writeFileSync(launcherPath, launcherContent, { mode: 0o755 });
-
-    // Clean up the tarball.
-    try {
-      await unlinkWithRetry(tarPath);
+      await unlinkWithRetry(archivePath);
     } catch {
       // non-fatal
     }
 
-    this.installLogs.set(
-      "java",
-      `检测到 Java ${javaVersion},选择 jdtls ${jdtlsVersion}\n下载并解压 ${tarName} 到 ${destDir}\n启动器: ${launcherPath}\n[exit] code 0`,
-    );
-    log.info(`lsp: jdtls installed at ${destDir}`);
-    return { ok: true };
+    const javaBin = findPrivateJreExecutable(jreDir);
+    if (!javaBin) {
+      return { ok: false, error: `私有 JRE 解压后未找到 java 可执行文件(${jreDir})` };
+    }
+
+    appendLog(`私有 JRE 21 就绪: ${javaBin}`);
+    log.info(`lsp: private JRE 21 installed at ${javaBin}`);
+    return { ok: true, javaBin };
   }
 
   private async uninstallJava(): Promise<LspOpResult> {
     const destDir = this.javaInstallDir();
-    if (!existsSync(destDir)) return { ok: true };
+    const jreDir = this.javaJreDir();
+    if (!existsSync(destDir) && !existsSync(jreDir)) return { ok: true };
     try {
-      await removeWithRetry(destDir);
-      this.installLogs.set("java", "已删除 jdtls 目录\n[exit] code 0");
+      if (existsSync(destDir)) await removeWithRetry(destDir);
+      if (existsSync(jreDir)) await removeWithRetry(jreDir);
+      this.installLogs.set("java", "已删除 jdtls 及私有 JRE 目录\n[exit] code 0");
       return { ok: true };
     } catch (err) {
       return { ok: false, error: `删除失败: ${(err as Error).message}` };
@@ -513,37 +606,77 @@ class LspManagerImpl {
     return join(app.getPath("userData"), "lsp", "java");
   }
 
+  /** Sibling of `javaInstallDir()` so reinstalling jdtls doesn't wipe and
+   *  re-download the private JRE. */
+  private javaJreDir(): string {
+    return join(app.getPath("userData"), "lsp", "java-jre");
+  }
+
   private javaLauncherPath(): string {
     return process.platform === "win32"
       ? join(this.javaInstallDir(), "jdtls.cmd")
       : join(this.javaInstallDir(), "jdtls");
   }
 
-  /** Download `url` to `dest` with redirect handling. */
+  /** Download `url` to `dest` with redirect handling (supports relative
+   *  Location headers and multi-hop GitHub/Adoptium redirects). */
   private downloadFile(url: string, dest: string): Promise<void> {
     return new Promise((resolveP, rejectP) => {
+      let settled = false;
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        rejectP(err);
+      };
+      const succeed = () => {
+        if (settled) return;
+        settled = true;
+        resolveP();
+      };
       const tryFetch = (u: string, redirectsLeft: number) => {
-        const stream = createWriteStream(dest);
-        const req = httpRequest(u, (res) => {
-          if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            stream.close();
-            if (redirectsLeft <= 0) return rejectP(new Error("重定向次数过多"));
-            return tryFetch(res.headers.location, redirectsLeft - 1);
-          }
-          if (res.statusCode !== 200) {
-            stream.close();
-            return rejectP(new Error(`HTTP ${res.statusCode}`));
-          }
-          // res is an http.IncomingMessage, which is already a Node Readable
-          // stream - pipe directly to the file.
-          res.pipe(stream);
-          stream.on("finish", () => resolveP());
-          stream.on("error", rejectP);
-        });
-        req.on("error", rejectP);
+        let parsed: URL;
+        try {
+          parsed = new URL(u);
+        } catch (err) {
+          return fail(new Error(`无效的下载 URL: ${u} (${(err as Error).message})`));
+        }
+        if (parsed.protocol !== "https:") {
+          return fail(new Error(`不支持非 HTTPS 下载链接: ${u}`));
+        }
+        const req = httpRequest(
+          parsed,
+          { headers: { "User-Agent": "mcode-lsp-installer" } },
+          (res) => {
+            if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+              res.resume();
+              if (redirectsLeft <= 0) return fail(new Error("重定向次数过多"));
+              const nextUrl = new URL(res.headers.location, parsed).toString();
+              return tryFetch(nextUrl, redirectsLeft - 1);
+            }
+            if (res.statusCode !== 200) {
+              res.resume();
+              return fail(new Error(`HTTP ${res.statusCode}`));
+            }
+            const stream = createWriteStream(dest);
+            stream.on("error", (err) => {
+              void unlinkWithRetry(dest).catch(() => {});
+              fail(err);
+            });
+            res.on("error", (err) => {
+              stream.destroy();
+              void unlinkWithRetry(dest).catch(() => {});
+              fail(err);
+            });
+            stream.on("close", () => {
+              if (!settled) succeed();
+            });
+            res.pipe(stream);
+          },
+        );
+        req.on("error", fail);
         req.end();
       };
-      tryFetch(url, 5);
+      tryFetch(url, 10);
     });
   }
 
@@ -551,23 +684,30 @@ class LspManagerImpl {
   private fetchText(url: string): Promise<string> {
     return new Promise((resolveP, rejectP) => {
       const tryFetch = (u: string, redirectsLeft: number) => {
-        const req = httpRequest(u, (res) => {
-          if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            if (redirectsLeft <= 0) return rejectP(new Error("重定向次数过多"));
-            return tryFetch(res.headers.location, redirectsLeft - 1);
-          }
-          if (res.statusCode !== 200) {
-            return rejectP(new Error(`HTTP ${res.statusCode}`));
-          }
-          let body = "";
-          res.setEncoding("utf8");
-          res.on("data", (chunk: string) => (body += chunk));
-          res.on("end", () => resolveP(body));
-        });
+        const parsed = new URL(u);
+        const req = httpRequest(
+          parsed,
+          { headers: { "User-Agent": "mcode-lsp-installer" } },
+          (res) => {
+            if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+              res.resume();
+              if (redirectsLeft <= 0) return rejectP(new Error("重定向次数过多"));
+              return tryFetch(new URL(res.headers.location, parsed).toString(), redirectsLeft - 1);
+            }
+            if (res.statusCode !== 200) {
+              res.resume();
+              return rejectP(new Error(`HTTP ${res.statusCode}`));
+            }
+            let body = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk: string) => (body += chunk));
+            res.on("end", () => resolveP(body));
+          },
+        );
         req.on("error", rejectP);
         req.end();
       };
-      tryFetch(url, 5);
+      tryFetch(url, 10);
     });
   }
 
@@ -707,20 +847,20 @@ class LspManagerImpl {
   }
 
   private async checkJavaRuntime(language: LspLanguageId): Promise<LspOpResult> {
-    // Use the user's configured javaHome if set for this language.
+    // Priority: user javaHome override > app-managed private JRE > JAVA_HOME > PATH.
     const config = this.getConfig(language);
-    const javaBin = resolveJavaExecutable(config?.javaHome);
+    const javaBin = resolveJavaExecutable(config?.javaHome, this.javaJreDir());
     const check = await checkJavaVersionAtLeast(javaBin, 17);
     if (!check.ok) {
       if (check.version === 0) {
         return {
           ok: false,
-          error: `未找到 java 或无法获取版本。Java 语言服务器需要 JDK 17+(当前: ${javaBin})。可在高级设置中指定 JDK 17+ 的路径。`,
+          error: `未找到 java 或无法获取版本。Java 语言服务器需要 JDK/JRE 17+(当前: ${javaBin})。可点击"重装"自动下载私有 JRE 21,或在高级设置中指定 JDK 17+ 路径。`,
         };
       }
       return {
         ok: false,
-        error: `Java 版本过低:当前 Java ${check.version},jdtls 要求 Java 17+。请安装 JDK 17+ 并在高级设置中指定其路径(不影响项目本身的 JDK)。`,
+        error: `Java 版本过低:当前 Java ${check.version},jdtls 要求 Java 17+。可点击"重装"自动下载私有 JRE 21,或在高级设置中指定 JDK 17+ 路径(不影响项目本身的 JDK)。`,
       };
     }
     return { ok: true };
@@ -972,9 +1112,9 @@ class LspManagerImpl {
     // Platform-specific config directory.
     const configDir = join(installDir, javaConfigDir());
 
-    // Resolve the Java executable. If javaHome is set (user override), use
-    // that JDK; otherwise fall back to JAVA_HOME env or `java` on PATH.
-    const javaBin = resolveJavaExecutable(javaHome);
+    // Resolve the Java executable. Priority: user javaHome override >
+    // app-managed private JRE > JAVA_HOME env > `java` on PATH.
+    const javaBin = resolveJavaExecutable(javaHome, this.javaJreDir());
 
     // Verify Java version >= 17 BEFORE spawning (jdtls 1.37.0 requires Java 17;
     // if we let it start with an older JDK the bundles fail to resolve and the
@@ -983,7 +1123,7 @@ class LspManagerImpl {
     if (!versionOk.ok) {
       throw new Error(
         `Java 版本过低。jdtls 要求 Java 17+,但当前${versionOk.version ? `是 Java ${versionOk.version}` : "无法确定版本"}。` +
-          `请安装 JDK 17+ 并确保 JAVA_HOME 或 PATH 指向它。`,
+          `可在设置中点击"重装"自动下载私有 JRE 21,或指定 JDK 17+ 路径(不影响项目 JDK)。`,
       );
     }
 
@@ -991,6 +1131,7 @@ class LspManagerImpl {
       "-Declipse.application=org.eclipse.jdt.ls.core.id1",
       "-Dosgi.bundles.defaultStartLevel=4",
       "-Declipse.product=org.eclipse.jdt.ls.core.product",
+      "-Djava.import.generatesMetadataFilesAtProjectRoot=false",
       "-Dlog.level=ALL",
       "-Xmx1G",
       "--add-modules=ALL-SYSTEM",
@@ -1305,7 +1446,7 @@ class LspManagerImpl {
     }
     for (const [, install] of this.installs) {
       try {
-        install.proc.kill();
+        install.proc?.kill();
       } catch {
         // ignore
       }
@@ -1504,7 +1645,12 @@ class LspManagerImpl {
         // response so the server doesn't hang. workspace/configuration expects
         // an array (one entry per requested item); others get null.
         if (req.id !== undefined) {
-          const result = req.method === "workspace/configuration" ? [null] : null;
+          let result: unknown = null;
+          if (req.method === "workspace/configuration") {
+            const p = (req.params ?? {}) as { items?: unknown[] };
+            const count = Array.isArray(p.items) ? p.items.length : 1;
+            result = Array.from({ length: count }, () => null);
+          }
           this.sendResponse(handle, req.id, result);
         }
         break;
@@ -1734,12 +1880,105 @@ function javaConfigDir(): string {
   }
 }
 
-/** Resolve the Java executable path. Priority: explicit override >
- *  JAVA_HOME/bin/java > `java` on PATH. */
-function resolveJavaExecutable(javaHomeOverride?: string): string {
-  const home = javaHomeOverride || process.env.JAVA_HOME;
-  if (home) {
-    const exe = join(home, "bin", process.platform === "win32" ? "java.exe" : "java");
+/** Extract a `.tar.gz` / `.tgz` / `.zip` archive into `destDir` using the
+ *  system `tar` binary (`tar.exe` on Windows 10+ supports both gzip and zip). */
+function extractArchive(archivePath: string, destDir: string): Promise<void> {
+  const isZip = archivePath.toLowerCase().endsWith(".zip");
+  const cmd = process.platform === "win32" ? "tar.exe" : "tar";
+  const args = isZip ? ["-xf", archivePath, "-C", destDir] : ["-xzf", archivePath, "-C", destDir];
+  return new Promise<void>((resolveP, rejectP) => {
+    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    let err = "";
+    p.stderr?.on("data", (c: Buffer) => (err += c.toString("utf8")));
+    p.on("error", rejectP);
+    p.on("exit", (code) =>
+      code === 0 ? resolveP() : rejectP(new Error(`tar 退出码 ${code}: ${err}`)),
+    );
+  });
+}
+
+/** Build the Adoptium API v3 URL for the latest GA Temurin JRE 21 for the
+ *  current OS/arch, or null if the platform isn't mapped. */
+function adoptiumJreSpec(): { url: string; ext: "zip" | "tar.gz" } | null {
+  let os: string;
+  let ext: "zip" | "tar.gz";
+  switch (process.platform) {
+    case "win32":
+      os = "windows";
+      ext = "zip";
+      break;
+    case "darwin":
+      os = "mac";
+      ext = "tar.gz";
+      break;
+    case "linux":
+      os = "linux";
+      ext = "tar.gz";
+      break;
+    default:
+      return null;
+  }
+
+  let arch: string;
+  switch (process.arch) {
+    case "x64":
+      arch = "x64";
+      break;
+    case "arm64":
+      arch = "aarch64";
+      break;
+    default:
+      return null;
+  }
+
+  return {
+    url: `https://api.adoptium.net/v3/binary/latest/21/ga/${os}/${arch}/jre/hotspot/normal/eclipse`,
+    ext,
+  };
+}
+
+/** Locate the `java` binary inside the app-managed private JRE directory.
+ *  Handles both flat extraction (`<jreDir>/bin/java`) and Adoptium's single
+ *  top-level directory layout (`<jreDir>/jdk-21.../bin/java` or macOS
+ *  `<jreDir>/jdk-21.../Contents/Home/bin/java`). */
+function findPrivateJreExecutable(jreDir: string): string | null {
+  if (!existsSync(jreDir)) return null;
+  const binName = process.platform === "win32" ? "java.exe" : "java";
+  const direct = join(jreDir, "bin", binName);
+  if (existsSync(direct)) return direct;
+
+  let entries: string[];
+  try {
+    entries = readdirSync(jreDir);
+  } catch {
+    return null;
+  }
+  for (const entry of entries) {
+    const sub = join(jreDir, entry);
+    const candidates =
+      process.platform === "darwin"
+        ? [join(sub, "Contents", "Home", "bin", binName), join(sub, "bin", binName)]
+        : [join(sub, "bin", binName)];
+    for (const exe of candidates) {
+      if (existsSync(exe)) return exe;
+    }
+  }
+  return null;
+}
+
+/** Resolve the Java executable path. Priority: explicit user override >
+ *  app-managed private JRE > JAVA_HOME/bin/java > `java` on PATH. */
+function resolveJavaExecutable(javaHomeOverride?: string, privateJreDir?: string): string {
+  if (javaHomeOverride?.trim()) {
+    return join(javaHomeOverride.trim(), "bin", process.platform === "win32" ? "java.exe" : "java");
+  }
+  if (privateJreDir) {
+    const privateBin = findPrivateJreExecutable(privateJreDir);
+    if (privateBin) return privateBin;
+  }
+  const envHome = process.env.JAVA_HOME;
+  if (envHome) {
+    const exe = join(envHome, "bin", process.platform === "win32" ? "java.exe" : "java");
     if (existsSync(exe)) return exe;
   }
   return which("java") ?? "java";
