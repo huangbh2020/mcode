@@ -24,7 +24,7 @@
  * Pure Node (no Electron imports) so it can be exercised directly by a smoke
  * test. Callers can inject Electron's `net.fetch` to honor system proxies.
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync,
@@ -41,8 +41,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, basename, resolve } from "node:path";
-import { Readable } from "node:stream";
-import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 /** Default GitHub Releases coordinates (kept in sync with electron-builder.yml). */
 export const DEFAULT_GITHUB_OWNER = "huangbh2020";
@@ -314,6 +315,32 @@ export function resolveRunningAppBundle(execPath: string, appPath: string): stri
   return null;
 }
 
+/** Detect whether a macOS `.app` bundle is ad-hoc signed (or unsigned).
+ *
+ *  `codesign -dv` prints its metadata to STDERR (not stdout). Using
+ *  `spawnSync` and inspecting both streams avoids the classic `execFileSync`
+ *  pitfall where ignored stdout returns `null` and silently hides stderr.
+ *
+ *  Conservatively returns `true` unless `codesign -dv` succeeds AND reports a
+ *  real non-"not set" `TeamIdentifier` without `Signature=adhoc`. */
+export function isAdhocSignedBundle(bundlePath: string): boolean {
+  const result = spawnSync("/usr/bin/codesign", ["-dv", bundlePath], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.error || result.status !== 0) {
+    return true;
+  }
+  const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+  if (/Signature\s*=\s*adhoc/i.test(output) || /flags=0x[0-9a-f]+\(adhoc\)/i.test(output)) {
+    return true;
+  }
+  const teamMatch = output.match(/TeamIdentifier\s*=\s*(.+)/);
+  if (!teamMatch) return true;
+  const teamId = teamMatch[1].trim();
+  return !teamId || /^not set$/i.test(teamId);
+}
+
 /** Decide whether the running `.app` bundle can be replaced in place without
  *  requiring the user to drag it out of a DMG or run a manual install. */
 export function canSelfReplaceApp(appBundlePath: string | null): SelfReplaceCapability {
@@ -466,11 +493,9 @@ function findExtractedAppBundle(extractDir: string, preferredName: string): stri
 
 /** Strip quarantine attributes if any exist (defensive; app-downloaded files
  *  normally never get `com.apple.quarantine`). */
-function stripQuarantineBestEffort(targetPath: string): void {
+async function stripQuarantineBestEffort(targetPath: string): Promise<void> {
   try {
-    execFileSync("/usr/bin/xattr", ["-dr", "com.apple.quarantine", targetPath], {
-      stdio: ["ignore", "ignore", "pipe"],
-    });
+    await execFileAsync("/usr/bin/xattr", ["-dr", "com.apple.quarantine", targetPath]);
   } catch {
     // Non-fatal: attribute usually isn't present.
   }
@@ -478,10 +503,8 @@ function stripQuarantineBestEffort(targetPath: string): void {
 
 /** Verify the extracted bundle's signature seal (works for both Developer ID
  *  and ad-hoc signatures — confirms binaries/resources were not corrupted). */
-export function verifyBundleIntegrity(appBundlePath: string): void {
-  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", appBundlePath], {
-    stdio: ["ignore", "ignore", "pipe"],
-  });
+export async function verifyBundleIntegrity(appBundlePath: string): Promise<void> {
+  await execFileAsync("/usr/bin/codesign", ["--verify", "--deep", "--strict", appBundlePath]);
 }
 
 async function downloadFileWithSha512(opts: {
@@ -532,10 +555,13 @@ async function downloadFileWithSha512(opts: {
     opts.onProgress({ percent, transferred, total, bytesPerSecond });
   };
 
+  const reader = response.body.getReader();
   try {
-    const readable = Readable.fromWeb(response.body as unknown as NodeReadableStream<Uint8Array>);
-    for await (const chunk of readable) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
       hash.update(buf);
       transferred += buf.length;
       if (!out.write(buf)) {
@@ -565,6 +591,7 @@ async function downloadFileWithSha512(opts: {
     emitProgress(true);
     return { sha512: actualSha512, bytes: transferred };
   } catch (err) {
+    void reader.cancel().catch(() => {});
     out.destroy();
     rmSync(partPath, { force: true });
     throw err;
@@ -610,9 +637,7 @@ export async function downloadAndStageMacUpdate(opts: {
 
     // `ditto -x -k` preserves macOS bundle symlinks, framework structure, and
     // executable bits — JS unzippers and BSD tar can break Electron.framework.
-    execFileSync("/usr/bin/ditto", ["-x", "-k", zipPath, extractDir], {
-      stdio: ["ignore", "ignore", "pipe"],
-    });
+    await execFileAsync("/usr/bin/ditto", ["-x", "-k", zipPath, extractDir]);
 
     // Zip is no longer needed once extracted; free disk space immediately.
     rmSync(zipPath, { force: true });
@@ -626,10 +651,10 @@ export async function downloadAndStageMacUpdate(opts: {
       throw new Error("Extracted .app bundle is missing Contents/Info.plist");
     }
 
-    stripQuarantineBestEffort(stagedAppPath);
+    await stripQuarantineBestEffort(stagedAppPath);
 
     if (opts.verifySignature !== false) {
-      verifyBundleIntegrity(stagedAppPath);
+      await verifyBundleIntegrity(stagedAppPath);
     }
 
     const staged: StagedMacUpdate = {
@@ -668,8 +693,8 @@ while kill -0 "$MCODE_PID" 2>/dev/null; do
   sleep 0.2
 done
 
-# Give macOS a brief moment to release open handles on the old bundle.
-sleep 0.5
+# Give macOS a brief moment so helper processes release handles on the old bundle.
+sleep 1
 
 if [ ! -d "$MCODE_STAGED_APP" ]; then
   echo "[mac-updater] ERROR: staged app missing"

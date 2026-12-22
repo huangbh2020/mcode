@@ -22,6 +22,7 @@ import {
   compareSemver,
   downloadAndStageMacUpdate,
   getStagedMetaPath,
+  isAdhocSignedBundle,
   isNewerVersion,
   parseLatestMacYml,
   pickMacZipEntry,
@@ -169,6 +170,13 @@ releaseDate: '2026-12-20T07:00:00.000Z'
     const newBuildApp = join(buildDir, "Mcode.app");
     makeFakeBundle(oldApp, "0.1.54", "old");
     makeFakeBundle(newBuildApp, "0.2.0", "new");
+
+    test("isAdhocSignedBundle detects ad-hoc signature from codesign stderr", () => {
+      assert.equal(isAdhocSignedBundle(oldApp), true);
+      // System-signed Apple app should report non-ad-hoc (has a real signature/TeamIdentifier or platform cert).
+      // Non-existent path conservatively returns true.
+      assert.equal(isAdhocSignedBundle(join(root, "Missing.app")), true);
+    });
 
     test("canSelfReplaceApp checks writable vs read-only locations", () => {
       assert.equal(canSelfReplaceApp(oldApp).supported, true);

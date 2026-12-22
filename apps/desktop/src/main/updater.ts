@@ -37,7 +37,6 @@
  */
 import { app, net } from "electron";
 import { createRequire } from "node:module";
-import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 // electron-updater ships as CommonJS and exposes `autoUpdater` as a
 // getter-defined named export on `module.exports`:
@@ -81,12 +80,18 @@ import {
   checkMacUpdate,
   clearMacUpdatesDir,
   downloadAndStageMacUpdate,
+  isAdhocSignedBundle,
   isNewerVersion,
   readStagedMacUpdate,
   resolveRunningAppBundle,
   spawnMacReplaceScript,
+  type FetchLike,
   type MacAvailableUpdate,
 } from "@main/macSelfUpdater.js";
+
+/** Electron's `net.fetch` honors system proxies and never attaches macOS
+ *  quarantine attributes to downloaded files. Wrapped to preserve `this`. */
+const electronFetch: FetchLike = (input, init) => net.fetch(input, init);
 
 /** Delay before the first automatic update check after boot (ms). */
 const FIRST_CHECK_DELAY_MS = 10_000;
@@ -146,24 +151,10 @@ function isMacAdhocSigned(): boolean {
     return false;
   }
   const bundlePath = resolveRunningAppBundle(process.execPath, app.getAppPath()) ?? app.getAppPath();
-  try {
-    // `codesign -dv` writes the signing info to STDERR (not stdout) and exits
-    // 0 on success. TeamIdentifier is "not set" for ad-hoc ("-") signatures.
-    const output = execFileSync("codesign", ["-dv", bundlePath], {
-      encoding: "utf8",
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    const isAdhoc = /TeamIdentifier\s*=\s*not set/.test(output);
-    macAdhocSignedCache = isAdhoc;
-    log.info(`updater: macOS signature check on ${bundlePath} (ad-hoc=${isAdhoc})`);
-    return isAdhoc;
-  } catch (err) {
-    // Conservatively treat an unreadable signature as ad-hoc so we never hand
-    // an unverified bundle to Squirrel.Mac.
-    log.warn(`updater: codesign check failed, assuming ad-hoc: ${err instanceof Error ? err.message : String(err)}`);
-    macAdhocSignedCache = true;
-    return true;
-  }
+  const isAdhoc = isAdhocSignedBundle(bundlePath);
+  macAdhocSignedCache = isAdhoc;
+  log.info(`updater: macOS signature check on ${bundlePath} (ad-hoc=${isAdhoc})`);
+  return isAdhoc;
 }
 
 /** Whether this process should use the custom macOS in-place updater instead
@@ -362,7 +353,7 @@ export async function checkForUpdates(source: "auto" | "manual" = "manual"): Pro
       const available = await checkMacUpdate({
         currentVersion: app.getVersion(),
         arch: process.arch,
-        fetchImpl: net.fetch,
+        fetchImpl: electronFetch,
       });
       if (!available) {
         pendingVersion = null;
@@ -436,7 +427,7 @@ export async function downloadUpdate(): Promise<void> {
       update = await checkMacUpdate({
         currentVersion: app.getVersion(),
         arch: process.arch,
-        fetchImpl: net.fetch,
+        fetchImpl: electronFetch,
       });
       if (!update) {
         throw new Error("Already up to date");
@@ -454,7 +445,7 @@ export async function downloadUpdate(): Promise<void> {
       targetAppPath: capability.targetAppPath,
       userDataDir: app.getPath("userData"),
       currentVersion: app.getVersion(),
-      fetchImpl: net.fetch,
+      fetchImpl: electronFetch,
       onProgress: (progress) => {
         log.info(
           `updater: macOS downloading ${progress.percent.toFixed(1)}% (${progress.transferred}/${progress.total})`,
