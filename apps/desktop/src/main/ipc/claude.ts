@@ -5,6 +5,7 @@ import {
   ListSideChatsSchema,
   InterruptSchema,
   StopTaskSchema,
+  ClearSettledTasksSchema,
   StopServiceSchema,
   SaveGlobalAllowedToolsSchema,
   SaveTrustedBrowserDomainsSchema,
@@ -93,6 +94,11 @@ export function registerClaudeHandlers(ipcMain: IpcMain): void {
     if (!stopped) {
       throw new Error("没有正在运行的回合可承载该停止请求(no live turn for this session)");
     }
+  });
+
+  ipcMain.handle(IPC.CLAUDE_CLEAR_SETTLED_TASKS, async (_evt, raw) => {
+    const input = ClearSettledTasksSchema.parse(raw);
+    runtimeManager.clearSettledTasks(input.sessionId, input.kind);
   });
 
   // ── Kill the process tree behind ONE discovered agent-started service

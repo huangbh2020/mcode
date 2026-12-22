@@ -53,6 +53,7 @@ import {
   IconPlus,
   IconServer,
   IconTerminal2,
+  IconTrash,
   IconX,
   PiRobot,
 } from "@renderer/lib/icons.js";
@@ -1669,6 +1670,10 @@ export interface ActivityConsoleProps {
   onPickSubagent?: (agent: SubagentSnapshot) => void;
   /** Stop ONE running agent command (SDK stop_task; desktop + mobile). */
   onStopBashTask?: (task: BashTaskSnapshot) => void;
+  /** Clear settled (non-running) command records. */
+  onClearSettledCommands?: () => void;
+  /** Clear settled (non-running) subagent records. */
+  onClearSettledSubagents?: () => void;
   /** Kill the process tree behind ONE discovered service (desktop + mobile). */
   onStopService?: (service: ServiceSnapshot) => void;
   /** Open a service's http://localhost:<port> in the in-app browser. */
@@ -1707,6 +1712,8 @@ export function ActivityConsole({
   onPickPlan,
   onPickSubagent,
   onStopBashTask,
+  onClearSettledCommands,
+  onClearSettledSubagents,
   onStopService,
   onOpenService,
   onPickBookmark,
@@ -1744,6 +1751,7 @@ export function ActivityConsole({
   let filters: { key: string; label: string; n?: number }[] = [];
   let footer = "";
   let rightAction: { label: string; run: () => void } | null = null;
+  let clearAction: { label: string; run: () => void } | null = null;
 
   if (node === "overview") {
     const inFlightSched = automations.filter(isInFlightAutomation);
@@ -1803,6 +1811,9 @@ export function ActivityConsole({
     const target = runningAgents[0] ?? subagents[0];
     if (onPickSubagent && target) {
       rightAction = { label: t("chatStream.activity.viewSubagent"), run: () => onPickSubagent(target) };
+    }
+    if (onClearSettledSubagents && settledAgents.length > 0) {
+      clearAction = { label: t("chatStream.activity.clearSettledTitle"), run: onClearSettledSubagents };
     }
   } else if (node === "sidechats") {
     subtitle = runningSideChats.length
@@ -1906,6 +1917,9 @@ export function ActivityConsole({
       { key: "failed", label: t("chatStream.activity.groupFailed"), n: failed },
     ];
     footer = t("chatStream.bashTask.footer");
+    if (onClearSettledCommands && commands.length > runningCommands.length) {
+      clearAction = { label: t("chatStream.activity.clearSettledTitle"), run: onClearSettledCommands };
+    }
   } else if (node === "services") {
     subtitle = t("chatStream.service.subRunning", { n: serviceList.length });
     stats = (
@@ -2101,6 +2115,16 @@ export function ActivityConsole({
           <span className="block truncate text-[10.5px] text-slate-500 dark:text-white/60">{subtitle}</span>
         </span>
         <span className="flex shrink-0 items-center gap-1.5">
+          {clearAction && (
+            <button
+              type="button"
+              onClick={clearAction.run}
+              title={clearAction.label}
+              className="grid h-6 w-6 place-items-center rounded-lg border border-slate-300 bg-white text-slate-700 shadow-sm transition-all hover:bg-slate-50 hover:text-danger active:scale-95 dark:border-white/[0.12] dark:bg-white/[0.08] dark:text-white/80 dark:hover:bg-white/[0.18] dark:hover:text-danger"
+            >
+              <IconTrash size={13} />
+            </button>
+          )}
           {rightAction && (
             <button
               type="button"

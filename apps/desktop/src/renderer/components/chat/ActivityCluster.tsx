@@ -18,7 +18,7 @@ import { STREAM_RATE_STALE_MS, type StreamRateSnapshot, type TodoItem } from "@r
 import type { SubagentSnapshot, BashTaskSnapshot, ServiceSnapshot } from "@contracts/runtime";
 import type { Session, SessionBookmark } from "@contracts/session";
 import { ActivitySheet } from "@renderer/components/mobile/ActivitySheet.js";
-import { IconCheck, IconChevronUp, IconClock, IconLayoutGrid, IconMessage, IconServer, IconTerminal2, PiRobot } from "@renderer/lib/icons.js";
+import { IconCheck, IconChevronUp, IconClock, IconLayoutGrid, IconMessage, IconServer, IconTerminal2, IconX, PiRobot } from "@renderer/lib/icons.js";
 import { ActivityPopoverCard } from "./ActivityPopoverCard.js";
 import {
   primaryKind,
@@ -201,6 +201,8 @@ export function ActivityCluster({
   onPickSubagent,
   onPickPlan,
   onStopBashTask,
+  onClearSettledCommands,
+  onClearSettledSubagents,
   onStopService,
   onOpenService,
   onOpenSchedPanel,
@@ -226,6 +228,8 @@ export function ActivityCluster({
   onPickSubagent?: (agent: SubagentSnapshot) => void;
   onPickPlan: (plan: string) => void;
   onStopBashTask?: (task: BashTaskSnapshot) => void;
+  onClearSettledCommands?: () => void;
+  onClearSettledSubagents?: () => void;
   onStopService?: (service: ServiceSnapshot) => void;
   onOpenService?: (service: ServiceSnapshot) => void;
   onOpenSchedPanel?: () => void;
@@ -408,6 +412,22 @@ export function ActivityCluster({
             bookmarks={bookmarks}
             bashTasks={commands}
             onStopBashTask={onStopBashTask}
+            onClearSettledCommands={
+              onClearSettledCommands
+                ? () => {
+                    onClearSettledCommands();
+                    if (runningCommands.length === 0) setSheetNode(null);
+                  }
+                : undefined
+            }
+            onClearSettledSubagents={
+              onClearSettledSubagents
+                ? () => {
+                    onClearSettledSubagents();
+                    if (running.length === 0) setSheetNode(null);
+                  }
+                : undefined
+            }
             services={serviceList}
             onStopService={onStopService}
             sideChats={sideChatList}
@@ -435,18 +455,65 @@ export function ActivityCluster({
       className="pointer-events-none absolute right-3 top-1/2 z-30 flex -translate-y-1/2 flex-col items-end gap-1.5"
     >
       {/* 1. 注意/阻塞态 */}
-      {attn && (
-        <DockCard
-          tone="warning"
-          active={openKind === attnTarget}
-          ariaExpanded={openKind === attnTarget}
-          onClick={() => openConsole(attnTarget)}
-          title={attnText}
-        >
-          <span className="apple-live-dot bg-warning" />
-          <span>{attnText}</span>
-        </DockCard>
-      )}
+      {attn && (() => {
+        const attnClear = waiting
+          ? undefined
+          : attnTarget === "commands"
+            ? onClearSettledCommands
+              ? () => {
+                  onClearSettledCommands();
+                  if (openKind === "commands" && runningCommands.length === 0) setOpenKind(null);
+                }
+              : undefined
+            : onClearSettledSubagents
+              ? () => {
+                  onClearSettledSubagents();
+                  if (openKind === "subagents" && running.length === 0) setOpenKind(null);
+                }
+              : undefined;
+        return attnClear ? (
+          <div
+            className={cn(
+              "pointer-events-auto inline-flex h-8 select-none items-center rounded-xl border text-[11.5px] font-medium shadow-[0_6px_20px_-6px_rgba(0,0,0,0.14)] backdrop-blur-md transition-all duration-150 hover:-translate-x-0.5",
+              openKind === attnTarget
+                ? "border-warning bg-warning/20 text-warning ring-2 ring-warning/25"
+                : "border-warning/45 bg-warning/10 text-warning hover:border-warning hover:bg-warning/15",
+            )}
+          >
+            <button
+              type="button"
+              onClick={() => openConsole(attnTarget)}
+              title={attnText}
+              aria-haspopup="dialog"
+              aria-expanded={openKind === attnTarget}
+              className="inline-flex h-full cursor-pointer items-center gap-1.5 whitespace-nowrap pl-2.5 pr-1.5 active:scale-[0.98]"
+            >
+              <span className="apple-live-dot bg-warning" />
+              <span>{attnText}</span>
+            </button>
+            <button
+              type="button"
+              onClick={attnClear}
+              title={t("chatStream.activity.clearSettledTitle")}
+              aria-label={t("chatStream.activity.clearSettledTitle")}
+              className="mr-1 grid h-5 w-5 shrink-0 cursor-pointer place-items-center rounded-md text-warning/75 transition-colors hover:bg-warning/20 hover:text-warning active:scale-95"
+            >
+              <IconX size={11} />
+            </button>
+          </div>
+        ) : (
+          <DockCard
+            tone="warning"
+            active={openKind === attnTarget}
+            ariaExpanded={openKind === attnTarget}
+            onClick={() => openConsole(attnTarget)}
+            title={attnText}
+          >
+            <span className="apple-live-dot bg-warning" />
+            <span>{attnText}</span>
+          </DockCard>
+        );
+      })()}
 
       {/* 2. 实时服务 */}
       {serviceList.length > 0 && (
@@ -631,6 +698,22 @@ export function ActivityCluster({
             onPickPlan={onPickPlan}
             onPickSubagent={onPickSubagent}
             onStopBashTask={onStopBashTask}
+            onClearSettledCommands={
+              onClearSettledCommands
+                ? () => {
+                    onClearSettledCommands();
+                    if (runningCommands.length === 0) setOpenKind(null);
+                  }
+                : undefined
+            }
+            onClearSettledSubagents={
+              onClearSettledSubagents
+                ? () => {
+                    onClearSettledSubagents();
+                    if (running.length === 0) setOpenKind(null);
+                  }
+                : undefined
+            }
             onStopService={onStopService}
             onOpenService={onOpenService}
             onPickBookmark={onPickBookmark}

@@ -194,6 +194,8 @@ export const en = {
 
   // ── Activity rail + console (chat right edge) ──
   "chatStream.activity.close": "Close",
+  "chatStream.activity.clearSettled": "Clear",
+  "chatStream.activity.clearSettledTitle": "Clear settled records",
   "chatStream.activity.now": "now",
   "chatStream.activity.emptyGroup": "Nothing in this filter",
   "chatStream.activity.tabAll": "All",

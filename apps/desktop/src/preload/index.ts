@@ -20,6 +20,11 @@ const api = {
       ipcRenderer.invoke(IPC.CLAUDE_INTERRUPT, input)) as RpcMap["claude.interrupt"],
     stopTask: ((input) =>
       ipcRenderer.invoke(IPC.CLAUDE_STOP_TASK, input)) as RpcMap["claude.stopTask"],
+    clearSettledTasks: ((input) =>
+      ipcRenderer.invoke(
+        IPC.CLAUDE_CLEAR_SETTLED_TASKS,
+        input,
+      )) as RpcMap["claude.clearSettledTasks"],
     stopService: ((input) =>
       ipcRenderer.invoke(IPC.CLAUDE_STOP_SERVICE, input)) as RpcMap["claude.stopService"],
     approve: ((input) =>

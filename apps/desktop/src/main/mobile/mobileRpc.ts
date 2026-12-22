@@ -26,6 +26,7 @@ import {
   StartSessionSchema,
   InterruptSchema,
   StopTaskSchema,
+  ClearSettledTasksSchema,
   StopServiceSchema,
   ReviseConversationSchema,
   ProjectSessionsSchema,
@@ -470,6 +471,12 @@ const HANDLERS: Record<string, RpcHandler> = {
     const input = StopTaskSchema.parse(raw);
     const stopped = await runtimeManager.stopTask(input.sessionId, input.taskId);
     if (!stopped) throw new Error("no live turn for this session");
+    return { ok: true };
+  },
+
+  "claude:clearSettledTasks": async (raw) => {
+    const input = ClearSettledTasksSchema.parse(raw);
+    runtimeManager.clearSettledTasks(input.sessionId, input.kind);
     return { ok: true };
   },
 

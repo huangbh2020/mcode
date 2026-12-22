@@ -28,6 +28,7 @@ import {
   IconPencil,
   IconPlayerStop,
   IconPlus,
+  IconTrash,
   IconX,
 } from "@renderer/lib/icons.js";
 import {
@@ -58,6 +59,8 @@ export interface ActivityPopoverCardProps {
   onPickPlan: (plan: string) => void;
   onPickSubagent?: (agent: SubagentSnapshot) => void;
   onStopBashTask?: (task: BashTaskSnapshot) => void;
+  onClearSettledCommands?: () => void;
+  onClearSettledSubagents?: () => void;
   onStopService?: (service: ServiceSnapshot) => void;
   onOpenService?: (service: ServiceSnapshot) => void;
   onPickBookmark?: (b: SessionBookmark) => void;
@@ -305,18 +308,21 @@ function CommandsCard({
   now,
   t,
   onStop,
+  onClearSettled,
   onClose,
 }: {
   tasks: BashTaskSnapshot[];
   now: number;
   t: Translate;
   onStop?: (task: BashTaskSnapshot) => void;
+  onClearSettled?: () => void;
   onClose: () => void;
 }) {
   const [filter, setFilter] = useState("all");
   const runningCount = tasks.filter((c) => c.status === "running").length;
   const failedCount = tasks.filter((c) => c.status === "failed" || c.status === "killed").length;
   const completedCount = tasks.length - runningCount - failedCount;
+  const settledCount = tasks.length - runningCount;
 
   const filtered = tasks.filter((c) => {
     if (filter === "running") return c.status === "running";
@@ -333,6 +339,19 @@ function CommandsCard({
           runningCount > 0
             ? t("chatStream.bashTask.subRunning", { running: runningCount, total: tasks.length })
             : t("chatStream.bashTask.subIdle", { n: tasks.length })
+        }
+        right={
+          settledCount > 0 && onClearSettled ? (
+            <button
+              type="button"
+              onClick={onClearSettled}
+              title={t("chatStream.activity.clearSettledTitle")}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-content-muted transition-colors hover:bg-surface-muted hover:text-danger"
+            >
+              <IconTrash size={12} />
+              <span>{t("chatStream.activity.clearSettled")}</span>
+            </button>
+          ) : undefined
         }
         onClose={onClose}
         t={t}
@@ -364,18 +383,21 @@ function SubagentsCard({
   now,
   t,
   onPick,
+  onClearSettled,
   onClose,
 }: {
   agents: SubagentSnapshot[];
   now: number;
   t: Translate;
   onPick?: (agent: SubagentSnapshot) => void;
+  onClearSettled?: () => void;
   onClose: () => void;
 }) {
   const [filter, setFilter] = useState("all");
   const runningCount = agents.filter((a) => a.status === "running").length;
   const failedCount = agents.filter((a) => a.status === "failed").length;
   const completedCount = agents.filter((a) => a.status === "completed").length;
+  const settledCount = agents.length - runningCount;
 
   const filtered = agents.filter((a) => filter === "all" || a.status === filter);
 
@@ -387,6 +409,19 @@ function SubagentsCard({
           runningCount > 0
             ? t("chatStream.activity.subagentsSubRunning", { running: runningCount, ended: agents.length - runningCount })
             : t("chatStream.activity.subagentsSubIdle", { n: agents.length })
+        }
+        right={
+          settledCount > 0 && onClearSettled ? (
+            <button
+              type="button"
+              onClick={onClearSettled}
+              title={t("chatStream.activity.clearSettledTitle")}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-content-muted transition-colors hover:bg-surface-muted hover:text-danger"
+            >
+              <IconTrash size={12} />
+              <span>{t("chatStream.activity.clearSettled")}</span>
+            </button>
+          ) : undefined
         }
         onClose={onClose}
         t={t}
@@ -838,6 +873,8 @@ export function ActivityPopoverCard({
   onPickPlan,
   onPickSubagent,
   onStopBashTask,
+  onClearSettledCommands,
+  onClearSettledSubagents,
   onStopService,
   onOpenService,
   onPickBookmark,
@@ -876,6 +913,7 @@ export function ActivityPopoverCard({
           now={now}
           t={t}
           onStop={onStopBashTask}
+          onClearSettled={onClearSettledCommands}
           onClose={onClose}
         />
       ) : node === "subagents" ? (
@@ -884,6 +922,7 @@ export function ActivityPopoverCard({
           now={now}
           t={t}
           onPick={onPickSubagent}
+          onClearSettled={onClearSettledSubagents}
           onClose={onClose}
         />
       ) : node === "tasks" ? (

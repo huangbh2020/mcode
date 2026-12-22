@@ -43,6 +43,8 @@ export function ActivitySheet({
   onPickBookmark,
   onRemoveBookmark,
   onStopBashTask,
+  onClearSettledCommands,
+  onClearSettledSubagents,
   services,
   onStopService,
   sideChats,
@@ -57,6 +59,8 @@ export function ActivitySheet({
   bookmarks?: SessionBookmark[];
   bashTasks?: BashTaskSnapshot[];
   onStopBashTask?: (task: BashTaskSnapshot) => void;
+  onClearSettledCommands?: () => void;
+  onClearSettledSubagents?: () => void;
   services?: ServiceSnapshot[];
   onStopService?: (service: ServiceSnapshot) => void;
   sideChats?: Session[];
@@ -111,6 +115,8 @@ export function ActivitySheet({
             bookmarks={bookmarks ?? []}
             bashTasks={bashTasks}
             onStopBashTask={onStopBashTask}
+            onClearSettledCommands={onClearSettledCommands}
+            onClearSettledSubagents={onClearSettledSubagents}
             services={services}
             onStopService={onStopService}
             sideChats={sideChats}

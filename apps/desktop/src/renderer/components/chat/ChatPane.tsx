@@ -2325,6 +2325,7 @@ function ChatPaneForSession({
     isActive ? (s.bashTasksBySession[sessionId] ?? EMPTY_BASH_TASKS) : frozenBashTasksRef.current,
   );
   const stopBashTask = useSessionStore((s) => s.stopBashTask);
+  const clearSettledTasks = useSessionStore((s) => s.clearSettledTasks);
   // Services the agent started this session, discovered by the main-process
   // port scan — the activity cluster's「服务」node, with open/stop controls.
   const services = useSessionStore((s) =>
@@ -5685,10 +5686,11 @@ function ChatPaneForSession({
   );
 
   const listFooter = useMemo(() => {
-    const showBg =
-      !isRunning &&
-      !orchBlocking &&
-      (bashTasks.length > 0 || subagents.length > 0 || services.length > 0);
+    const hasRunningBg =
+      bashTasks.some((t) => t.status === "running") ||
+      subagents.some((a) => a.status === "running") ||
+      services.length > 0;
+    const showBg = !isRunning && !orchBlocking && hasRunningBg;
     if (!showBg && !showQuickReplies) return null;
     return (
       <>
@@ -6004,6 +6006,8 @@ function ChatPaneForSession({
           bashTasks={bashTasks}
           services={services}
           onStopBashTask={(task) => void stopBashTask(sessionId, task.taskId)}
+          onClearSettledCommands={() => void clearSettledTasks(sessionId, "commands")}
+          onClearSettledSubagents={() => void clearSettledTasks(sessionId, "subagents")}
           onStopService={(service) => void stopService(sessionId, service)}
           onOpenService={(service) => openUrlInBrowser(`http://localhost:${service.port}`)}
           sideChats={sideChats}
