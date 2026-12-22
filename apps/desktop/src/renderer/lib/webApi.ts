@@ -845,6 +845,7 @@ const claude: Api["claude"] = {
   sendTurn: (input) => rpc("claude:sendTurn", input),
   interrupt: (input) => rpc("claude:interrupt", input),
   stopTask: (input) => rpc("claude:stopTask", input),
+  clearSettledTasks: (input) => rpc("claude:clearSettledTasks", input),
   stopService: (input) => rpc("claude:stopService", input),
   approve: (input) => rpc("claude:approve", input),
   // Global always-allow editor is desktop-only (settings panel); the phone

@@ -6,17 +6,14 @@
  * turn's logical end: model-started commands (Claude's backgrounded bash /
  * OpenCode's server-side shell jobs), background subagents — each with a
  * live duration ticker, the latest output line (shell jobs), and a stop
- * button. When everything settles the bar folds into a one-line summary
- * (expandable to the outputs) instead of vanishing, so the stream keeps the
- * record of what this turn left running.
+ * button. Settled/failed records live solely on the right-side floating
+ * ActivityCluster pill and its popover so the stream footer does not
+ * duplicate error banners.
  *
  * Provider-neutral: it reads ONLY the session rosters
  * (`bashTasksBySession` / `subagentsBySession`), which the Claude adapter,
  * the Pi tracker and the OpenCode turn adapter + background watcher all
  * feed through the same `bash-tasks.update` / `subagent.update` events.
- *
- * Row rendering is shared with the activity console (`BashTaskRow`), so the
- * two surfaces can never disagree about status wording or colours.
  */
 import { useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
@@ -28,12 +25,10 @@ import {
   IconLoader2,
   IconPlayerStop,
   IconServer,
-  IconX,
   PiRobot,
 } from "@renderer/lib/icons.js";
 import type { BashTaskSnapshot, ServiceSnapshot, SubagentSnapshot } from "@contracts/runtime";
-import { formatDuration, SUBAGENT_STATUS_META, type ActivityNodeKey } from "./activityShared.js";
-import { BashTaskRow } from "./ActivityConsole.js";
+import { formatDuration, type ActivityNodeKey } from "./activityShared.js";
 
 export interface BackgroundTasksBarProps {
   bashTasks: BashTaskSnapshot[];
@@ -71,126 +66,21 @@ export function BackgroundTasksBar({
 }: BackgroundTasksBarProps) {
   const { t } = useI18n();
   const now = useNow();
-  const [expanded, setExpanded] = useState(false);
   const [openOutputs, setOpenOutputs] = useState<Record<string, boolean>>({});
 
   const runningBash = bashTasks.filter((x) => x.status === "running");
   const runningSubs = subagents.filter((x) => x.status === "running");
   const runningCount = runningBash.length + runningSubs.length + services.length;
-  const settledBash = bashTasks.filter((x) => x.status !== "running");
-  const settledSubs = subagents.filter((x) => x.status !== "running");
-  const settledBadBash = settledBash.filter((x) => x.status === "failed" || x.status === "killed");
-  const settledBadSubs = settledSubs.filter((x) => x.status === "failed" || x.status === "killed");
-  const settledBadCount = settledBadBash.length + settledBadSubs.length;
 
-  // Nothing at all (no rosters, or rosters cleared) → render nothing.
-  if (bashTasks.length === 0 && subagents.length === 0 && services.length === 0) return null;
+  // Only show live running background tasks/services in the stream footer.
+  // Settled/failed records stay on the right-side floating ActivityCluster pill.
+  if (!turnEnded || runningCount === 0) return null;
 
   const hasAny = bashTasks.length + subagents.length + services.length;
 
   const toggleOutput = (taskId: string) => {
     setOpenOutputs((prev) => ({ ...prev, [taskId]: !prev[taskId] }));
   };
-
-  /* ── settled-only: fold into a one-line summary, expandable; highlight failures clearly ── */
-  if (runningCount === 0) {
-    if (!turnEnded) return null;
-    const totalSettled = settledBash.length + settledSubs.length;
-    const showSettled = totalSettled > 0;
-    const hasFailed = settledBadCount > 0;
-    const isExpanded = expanded;
-    return (
-      <div className="mt-1.5 px-[var(--chat-gutter)]" data-testid="background-tasks-bar">
-        <div className="mx-auto max-w-5xl">
-          <div
-            className={cn(
-              "flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px]",
-              hasFailed
-                ? "border-danger/35 bg-danger/[0.06] text-danger"
-                : "border-edge/60 bg-surface-card/60 text-content-subtle",
-              showSettled &&
-                (hasFailed
-                  ? "cursor-pointer select-none transition-colors hover:border-danger/55"
-                  : "cursor-pointer select-none transition-colors hover:border-accent/30"),
-            )}
-            onClick={showSettled ? () => setExpanded((v) => !v) : undefined}
-            title={t("chatStream.background.settledTitle")}
-          >
-            {hasFailed && <IconX size={12} className="shrink-0 text-danger" />}
-            <span className={cn(hasFailed ? "font-medium text-danger" : "text-content-subtle")}>
-              {hasFailed
-                ? t("chatStream.background.settledFailedSummary", { failed: settledBadCount })
-                : t("chatStream.background.settledSummary", {
-                    done: totalSettled - settledBadCount,
-                    failed: settledBadCount,
-                  })}
-            </span>
-            {hasFailed && totalSettled > settledBadCount && (
-              <span className="text-[10.5px] text-content-subtle">
-                ({t("chatStream.background.settledSummary", {
-                  done: totalSettled - settledBadCount,
-                  failed: settledBadCount,
-                })})
-              </span>
-            )}
-            {showSettled && (
-              <IconChevronDown
-                size={11}
-                className={cn(
-                  "ml-auto transition-transform",
-                  hasFailed ? "text-danger/80" : "text-content-subtle",
-                  isExpanded && "rotate-180",
-                )}
-              />
-            )}
-          </div>
-          {isExpanded && showSettled && (
-            <ul
-              className={cn(
-                "mt-1 overflow-hidden rounded-xl border",
-                hasFailed ? "border-danger/25" : "border-edge/60",
-              )}
-            >
-              {settledBash.map((task) => (
-                <BashTaskRow key={task.taskId} task={task} now={now} t={t} />
-              ))}
-              {settledSubs.map((agent) => {
-                const meta = SUBAGENT_STATUS_META[agent.status];
-                const dur =
-                  agent.startedAt !== undefined && agent.endedAt !== undefined
-                    ? formatDuration(agent.endedAt - agent.startedAt)
-                    : agent.durationMs !== undefined
-                      ? formatDuration(agent.durationMs)
-                      : "";
-                return (
-                  <li
-                    key={agent.taskId}
-                    className="border-b border-slate-200 py-2 pl-3.5 pr-3 last:border-b-0 dark:border-white/[0.08]"
-                  >
-                    <div className="flex items-center gap-1.5 text-[10.5px]">
-                      <span className={cn("flex items-center gap-1 font-semibold", meta.cls)}>
-                        <PiRobot size={11} />
-                        {t(meta.labelKey)}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-[11px] text-content">
-                        {agent.description}
-                      </span>
-                      {dur && <span className="shrink-0 text-[10px] tabular-nums text-content-subtle">{dur}</span>}
-                    </div>
-                    {agent.error && (
-                      <p className="mt-0.5 truncate text-[10px] text-danger" title={agent.error}>
-                        {agent.error}
-                      </p>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      </div>
-    );
-  }
 
   /* ── running: the live bar ── */
   return (

@@ -91,6 +91,11 @@ interface SessionRuntime {
    *  adapter's first event replaces it. Process-lifetime only — NOT
    *  persisted (the CLI dies with the app, taking its commands with it). */
   lastBashTasks: BashTaskSnapshot[];
+  /** Settled task ids explicitly cleared by the user. Filtered out on every
+   *  subsequent REPLACE flush so live adapters don't resurrect dismissed
+   *  records. A taskId re-entering as `running` is automatically un-dismissed. */
+  dismissedBashTaskIds: Set<string>;
+  dismissedSubagentIds: Set<string>;
   /** Subagent token growth observed since the last usage-history record
    *  settled (i.e. during the current turn). Copied into the record as
    *  `subagentTokens` and reset by settlePendingTurnEnd. */
@@ -383,10 +388,11 @@ class RuntimeManager {
       // show the turn's token count, and two independent Date.now() calls would
       // never be equal. Stamped here because this is the single exit every
       // provider event passes through — no per-adapter bookkeeping.
-      const e: RuntimeEvent =
+      const stamped: RuntimeEvent =
         rawEvent.type === "turn.done" && rawEvent.endedAt === undefined
           ? { ...rawEvent, endedAt: Date.now() }
           : rawEvent;
+      const e = this.filterDismissedRoster(session.id, stamped);
       this.deliverEventToConsumers(e);
       // Persist capsule state so the top-right status pill reloads on
       // session reopen. Each event type → one Repo call, fire-and-forget.
@@ -609,6 +615,8 @@ class RuntimeManager {
       // Bash tasks are process-lifetime only (nothing persisted on the row —
       // the CLI dies with the app), so a fresh bind always starts empty.
       lastBashTasks: [],
+      dismissedBashTaskIds: new Set(),
+      dismissedSubagentIds: new Set(),
       activeTurnEvents: [],
       activeTurnEventChars: 0,
       handleSettled: true,
@@ -1195,6 +1203,81 @@ class RuntimeManager {
    *  when there is nothing that can stop the task (no live turn, or the
    *  provider has no task-level control); throws the provider's error
    *  otherwise (e.g. unknown task id, turn just finished). */
+  /** Strip settled roster items that the user previously cleared so live
+   *  provider REPLACE flushes don't resurrect dismissed records. A taskId
+   *  that re-appears as `running` is automatically un-dismissed. */
+  private filterDismissedRoster(sessionId: string, e: RuntimeEvent): RuntimeEvent {
+    const rt = this.sessions.get(sessionId);
+    if (!rt) return e;
+    if (e.type === "bash-tasks.update" && rt.dismissedBashTaskIds.size > 0) {
+      let changed = false;
+      const tasks = e.tasks.filter((t) => {
+        if (t.status === "running") {
+          rt.dismissedBashTaskIds.delete(t.taskId);
+          return true;
+        }
+        if (rt.dismissedBashTaskIds.has(t.taskId)) {
+          changed = true;
+          return false;
+        }
+        return true;
+      });
+      return changed ? { ...e, tasks } : e;
+    }
+    if (e.type === "subagent.update" && rt.dismissedSubagentIds.size > 0) {
+      let changed = false;
+      const agents = e.agents.filter((a) => {
+        if (a.status === "running") {
+          rt.dismissedSubagentIds.delete(a.taskId);
+          return true;
+        }
+        if (rt.dismissedSubagentIds.has(a.taskId)) {
+          changed = true;
+          return false;
+        }
+        return true;
+      });
+      return changed ? { ...e, agents } : e;
+    }
+    return e;
+  }
+
+  /** Clear settled (non-running) bash-task or subagent records for a session.
+   *  Running entries are preserved. Also remembers dismissed ids in memory so
+   *  subsequent REPLACE events from a live provider don't resurrect them. */
+  clearSettledTasks(sessionId: string, kind: "commands" | "subagents"): void {
+    const rt = this.sessions.get(sessionId);
+    if (kind === "commands") {
+      if (!rt) return;
+      for (const t of rt.lastBashTasks) {
+        if (t.status !== "running") rt.dismissedBashTaskIds.add(t.taskId);
+      }
+      const remaining = rt.lastBashTasks.filter((t) => t.status === "running");
+      rt.lastBashTasks = remaining;
+      rt.ctx.emit({ type: "bash-tasks.update", sessionId, tasks: remaining });
+      return;
+    }
+    // kind === "subagents"
+    if (rt) {
+      for (const a of rt.lastSubagents) {
+        if (a.status !== "running") rt.dismissedSubagentIds.add(a.taskId);
+      }
+      const remaining = rt.lastSubagents.filter((a) => a.status === "running");
+      rt.lastSubagents = remaining;
+      rt.ctx.emit({ type: "subagent.update", sessionId, agents: remaining });
+      return;
+    }
+    const session = SessionRepo.get(sessionId);
+    if (!session) return;
+    const remaining = (session.subagents ?? []).filter((a) => a.status === "running");
+    try {
+      SessionRepo.updateSubagents(sessionId, remaining);
+    } catch (err) {
+      log.error(`failed to persist cleared subagents: ${(err as Error).message}`);
+    }
+    this.deliverEventToConsumers({ type: "subagent.update", sessionId, agents: remaining });
+  }
+
   async stopTask(sessionId: string, taskId: string): Promise<boolean> {
     const rt = this.sessions.get(sessionId);
     const stop = rt?.handle?.stopTask;

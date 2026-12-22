@@ -199,6 +199,8 @@ export const zh = {
 
   // ── Activity rail + console (聊天区右缘) ──
   "chatStream.activity.close": "关闭",
+  "chatStream.activity.clearSettled": "清除",
+  "chatStream.activity.clearSettledTitle": "清除已结束的记录",
   "chatStream.activity.now": "现在",
   "chatStream.activity.emptyGroup": "这项筛选下没有内容",
   "chatStream.activity.tabAll": "全部",

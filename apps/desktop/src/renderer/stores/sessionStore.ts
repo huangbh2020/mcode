@@ -2554,6 +2554,10 @@ export interface SessionState {
    *  arrives via the bash-tasks.update event stream; on failure surfaces a
    *  toast (e.g. the turn already finished, so nothing can stop the task). */
   stopBashTask: (sessionId: string, taskId: string) => Promise<void>;
+  /** Clear settled (non-running) command or subagent records for a session.
+   *  Running entries are preserved. Updates optimistically and notifies the
+   *  main process so live adapters don't resurrect cleared ids. */
+  clearSettledTasks: (sessionId: string, kind: "commands" | "subagents") => Promise<void>;
   /** Kill the process tree behind ONE discovered agent-started service —
    *  backed by the service scanner's `killProcessTree`. The roster update
    *  arrives via the scanner's immediate post-kill re-scan (services.update);
@@ -11682,6 +11686,28 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // the authoritative source. Keep the button armed until then.
     } catch (err) {
       pushToastLite("warning", translate(get().locale, "chatStream.bashTask.stopFailed"), err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  clearSettledTasks: async (sessionId, kind) => {
+    set((s) => {
+      if (kind === "commands") {
+        const cur = s.bashTasksBySession[sessionId];
+        if (!cur) return {};
+        const next = cur.filter((t) => t.status === "running");
+        if (next.length === cur.length) return {};
+        return { bashTasksBySession: { ...s.bashTasksBySession, [sessionId]: next } };
+      }
+      const cur = s.subagentsBySession[sessionId];
+      if (!cur) return {};
+      const next = cur.filter((a) => a.status === "running");
+      if (next.length === cur.length) return {};
+      return { subagentsBySession: { ...s.subagentsBySession, [sessionId]: next } };
+    });
+    try {
+      await api.claude.clearSettledTasks({ sessionId, kind });
+    } catch {
+      /* best-effort: local roster is already cleared */
     }
   },
 

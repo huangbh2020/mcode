@@ -1292,6 +1292,16 @@ export const StopTaskSchema = z.object({
 });
 export type StopTaskInput = z.infer<typeof StopTaskSchema>;
 
+/* Clear settled (non-running) bash-task or subagent records for a session.
+ * Running entries are always preserved. The host also remembers dismissed
+ * task ids so subsequent REPLACE flushes from a live adapter don't resurrect
+ * cleared entries. */
+export const ClearSettledTasksSchema = z.object({
+  sessionId: z.string(),
+  kind: z.enum(["commands", "subagents"]),
+});
+export type ClearSettledTasksInput = z.infer<typeof ClearSettledTasksSchema>;
+
 /* Stop ONE discovered agent-started service (a listening TCP socket under the
  * session's claude-CLI process subtree, tracked in the services roster) by
  * killing the owning process tree. The pid/port come from ServiceSnapshot.
@@ -5722,6 +5732,8 @@ export interface RpcMap {
    *  turn. Resolves once the stop_task control request was delivered; the
    *  roster update arrives via the bash-tasks.update event stream. */
   "claude.stopTask": (input: StopTaskInput) => Promise<void>;
+  /** Clear settled (non-running) command or subagent records for a session. */
+  "claude.clearSettledTasks": (input: ClearSettledTasksInput) => Promise<void>;
   /** Kill the process tree owning one discovered service (see
    *  ServiceSnapshot). The services roster refreshes on the scanner's next
    *  pass (it also runs an immediate post-kill re-scan). */
@@ -6631,6 +6643,7 @@ export const IPC = {
   CLAUDE_SEND_TURN: "claude:sendTurn",
   CLAUDE_INTERRUPT: "claude:interrupt",
   CLAUDE_STOP_TASK: "claude:stopTask",
+  CLAUDE_CLEAR_SETTLED_TASKS: "claude:clearSettledTasks",
   CLAUDE_STOP_SERVICE: "claude:stopService",
   CLAUDE_APPROVE: "claude:approve",
   CLAUDE_LIST_GLOBAL_ALLOWED_TOOLS: "claude:listGlobalAllowedTools",
