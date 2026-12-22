@@ -32,6 +32,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { CodexExecutable } from "@main/lib/codexExecutable.js";
 import { killProcessTree } from "@main/lib/procTree.js";
+import { trackAgentHostChild } from "@main/lib/agentHostRegistry.js";
 
 type JsonRpcId = number;
 
@@ -116,6 +117,7 @@ export class CodexAppServerClient {
       windowsHide: true,
       shell: exe.shell,
     });
+    trackAgentHostChild(child);
     this.proc = child;
 
     child.stdout?.setEncoding("utf-8");

@@ -6,6 +6,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
+import { trackAgentHostChild } from "../../lib/agentHostRegistry.js";
 import {
   ACP_AUTH_REQUIRED_CODE,
   AcpAbortedError,
@@ -77,6 +78,7 @@ export class AcpTransport {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
+    trackAgentHostChild(this.child);
 
     this.child.stderr?.setEncoding("utf8");
     this.child.stderr?.on("data", (chunk: string) => {

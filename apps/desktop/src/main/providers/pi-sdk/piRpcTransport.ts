@@ -13,6 +13,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
+import { trackAgentHostChild } from "../../lib/agentHostRegistry.js";
 import type {
   PiAgentSessionEvent,
   PiExtensionUiRequest,
@@ -99,6 +100,7 @@ export class PiRpcTransport {
       windowsHide: true,
       shell: opts.shell,
     });
+    trackAgentHostChild(this.child);
 
     this.child.stdin?.on("error", (err: NodeJS.ErrnoException) => {
       this.log?.warn(`pi cli: stdin write failed (child likely exited): ${err.code ?? err.message}`);
