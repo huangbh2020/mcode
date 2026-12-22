@@ -1923,6 +1923,7 @@ function ChatPaneForSession({
     rowRef: composerActionRowRef,
     cardRef: composerCardRef,
     tier: composerTier,
+    hideEffort: composerHideEffort,
   } = useComposerRowFit(chipsMode === "collapsed" || chipsMode === "mobile");
   const [voiceActive, setVoiceActive] = useState(false);
   useEffect(() => {
@@ -6605,14 +6606,14 @@ function ChatPaneForSession({
               ref={composerActionRowRef}
               className={cn(
                 "composer-action-row flex items-center justify-between",
-                chipsMode === "mobile" ? "flex-nowrap" : "flex-wrap",
+                chipsMode === "mobile" || composerTier === 1 ? "flex-nowrap" : "flex-wrap",
                 isElectron ? "gap-2 px-3.5 pb-2.5 pt-1" : "gap-1 px-2.5 pb-1.5 pt-0.5",
               )}
             >
               <div
                 className={cn(
                   "composer-chips flex min-w-0 max-w-full items-center gap-1",
-                  chipsMode === "mobile" ? "flex-1" : "shrink-0",
+                  chipsMode === "mobile" || composerTier === 1 ? "flex-1" : "shrink-0",
                 )}
               >
                 {chipsMode === "collapsed" ? (
@@ -6641,7 +6642,8 @@ function ChatPaneForSession({
                     sessionId={sessionId}
                     layout="pill"
                     compact={composerTier >= 1}
-                    keepModelLabel={chipsMode === "mobile"}
+                    keepModelLabel={chipsMode === "mobile" || composerTier === 1}
+                    hideModelEffort={chipsMode !== "mobile" && composerHideEffort}
                     attachDisabled={inputBlocked}
                     onPickFiles={openAttachPicker}
                     onPickImages={() => void handlePickImages()}

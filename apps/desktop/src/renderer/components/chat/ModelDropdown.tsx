@@ -427,14 +427,18 @@ function EffortSection({
 export function ModelDropdown({
   layout = "pill",
   keepLabel = false,
+  hideEffort = false,
   sessionId,
   controller,
 }: {
   /** Presentation: pill segment ("pill") vs settings row ("row"). */
   layout?: "pill" | "row";
-  /** Pill only: keep the model+effort label visible when compact collapses
-   *  other pill segments (used by the mobile composer). */
+  /** Pill only: keep the model label visible when compact collapses
+   *  other pill segments (tier 1 on desktop & mobile composer). */
   keepLabel?: boolean;
+  /** Pill only: fold the `· effort` suffix while keeping the model name
+   *  visible in tight widths. */
+  hideEffort?: boolean;
   /** Session id for per-session Antigravity account scoping. */
   sessionId?: string;
   /** Controlled override (定时任务编辑弹窗): bind the picker to a LOCAL draft
@@ -981,7 +985,7 @@ export function ModelDropdown({
           className={cn(
             stacked
               ? "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] outline-none select-none transition-colors duration-100 text-content-muted hover:bg-surface-muted hover:text-content"
-              : cn("composer-minipill-seg", keepLabel && "composer-minipill-keep-label"),
+              : cn("composer-minipill-seg composer-minipill-model-seg", keepLabel && "composer-minipill-keep-label"),
             // Nothing picked yet: nudge with the accent tone so the composer
             // visibly asks for a choice instead of reading as "auto". Inline
             // on the pill segment — its unlayered CSS color beats Tailwind.
@@ -1032,13 +1036,18 @@ export function ModelDropdown({
                 <IconCpu size={13} className="shrink-0 opacity-80" />
               )}
               <span className="composer-lblwrap">
-                <span className={cn("flex min-w-0 items-center gap-1", keepLabel ? "max-w-full" : "max-w-[160px]")}>
-                  <span className="truncate">{chipLabel}</span>
+                <span className={cn("flex min-w-0 items-center", keepLabel ? "max-w-full" : "max-w-[160px]")}>
+                  <span className="composer-model-name truncate">{chipLabel}</span>
                   {showEffort && (
-                    <>
-                      <span className="shrink-0 text-content-subtle">·</span>
-                      <span className="shrink-0 font-semibold">{effortLabel}</span>
-                    </>
+                    <span
+                      className="composer-effort-wrap"
+                      data-hide={hideEffort ? "1" : "0"}
+                    >
+                      <span className="inline-flex items-center gap-1 pl-1">
+                        <span className="shrink-0 text-content-subtle">·</span>
+                        <span className="shrink-0 font-semibold">{effortLabel}</span>
+                      </span>
+                    </span>
                   )}
                 </span>
               </span>

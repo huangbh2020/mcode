@@ -51,6 +51,7 @@ export function ComposerToolbar({
   layout = "pill",
   compact = false,
   keepModelLabel = false,
+  hideModelEffort = false,
   attachDisabled = false,
   onPickFiles,
   onPickImages,
@@ -63,11 +64,14 @@ export function ComposerToolbar({
   /** Presentation: inline mini pill ("pill") vs vertical settings list
    *  ("row"). */
   layout?: "pill" | "row";
-  /** Pill only: collapse segment labels to icons (tier 1). */
+  /** Pill only: collapse secondary segment labels to icons. */
   compact?: boolean;
-  /** Pill only: keep the model+effort label visible even when `compact`
-   *  collapses the other segments (used by the mobile composer). */
+  /** Pill only: keep the model label visible even when `compact` collapses
+   *  the other segments (tier 1 on desktop & mobile composer). */
   keepModelLabel?: boolean;
+  /** Pill only: when `keepModelLabel` is active and width is tight, fold the
+   *  effort suffix first so the model name stays readable. */
+  hideModelEffort?: boolean;
   /** Pill only: forwarded to the attach segment's disabled state (input is
    *  blocked while an approval / question prompt owns the composer). */
   attachDisabled?: boolean;
@@ -168,7 +172,12 @@ export function ComposerToolbar({
           <span className="composer-minipill-mid" aria-hidden />
         </>
       )}
-      <ModelDropdown layout="pill" sessionId={sessionId} keepLabel={keepModelLabel} />
+      <ModelDropdown
+        layout="pill"
+        sessionId={sessionId}
+        keepLabel={keepModelLabel}
+        hideEffort={hideModelEffort}
+      />
       {hasPerm && (
         <>
           <span className="composer-minipill-mid" aria-hidden />
