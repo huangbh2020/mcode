@@ -1225,6 +1225,12 @@ export interface SessionState {
    *  「失败」status label. Cleared when a new turn starts. */
   turnErrorBySession: Record<string, boolean>;
 
+  /** Sessions explicitly closed/dismissed by the user from tabs or the stream
+   *  sidebar. Suppresses background/running/input/failed/done status from
+   *  keeping a closed session pinned in the stream sidebar's active list until
+   *  the user reopens it or starts a new turn. */
+  streamDismissedBySession: Record<string, true>;
+
   /** Per-repo worktree inventory for the stream sidebar's inline branch /
    *  unmerged indicators, cached against `gitChangeVersionByRepo` as the
    *  invalidation key (bumped version = stale entry). */
@@ -2414,6 +2420,10 @@ export interface SessionState {
    *  previous); running turns are NOT cancelled — they keep streaming
    *  in the background and the user can re-open the tab to see them. */
   closeTab: (sessionId: string) => void;
+  /** Close/dismiss one or more sessions from the stream sidebar (drops from
+   *  openTabs and split groups, clears stale error/unread badges, and marks
+   *  them dismissed from the stream sidebar without cancelling background work). */
+  dismissStreamSessions: (sessionIds: string[]) => void;
   /** Reorder the tab strip by moving the tab at `from` to index `to`.
    *  Pure order shuffle: activeSessionId is untouched, config sync is
    *  unaffected (it keys off the session row, not tab order), and the
@@ -4787,6 +4797,8 @@ function dropSessionBuckets(s: SessionState, id: string) {
   delete runningTurnModelBySession[id];
   const turnErrorBySession = { ...s.turnErrorBySession };
   delete turnErrorBySession[id];
+  const streamDismissedBySession = { ...s.streamDismissedBySession };
+  delete streamDismissedBySession[id];
   const interruptedBySession = { ...s.interruptedBySession };
   delete interruptedBySession[id];
   const upstreamIssueBySession = { ...s.upstreamIssueBySession };
@@ -4874,6 +4886,7 @@ function dropSessionBuckets(s: SessionState, id: string) {
     runningTurnStartedAt,
     runningTurnModelBySession,
     turnErrorBySession,
+    streamDismissedBySession,
     interruptedBySession,
     upstreamIssueBySession,
     streamRateBySession,
@@ -7707,6 +7720,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   runningTurnStartedAt: {},
   runningTurnModelBySession: {},
   turnErrorBySession: {},
+  streamDismissedBySession: {},
   // Stream sidebar cache: empty + dirty so the first mount fetches.
   streamSessions: [],
   streamHasMore: false,
@@ -9787,19 +9801,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             : null;
       // Clear the unread badge - the user is now looking at this session.
       // Activating a session also pulls the unified center bar back to the
-      // chat view (tabs displayMode).
-      if (!s.unreadBySession[sessionId])
-        return {
-          activeSessionId: sessionId,
-          activeSplitRootId: nextSplitRoot,
-          centerTabFocus: "chat" as const,
-        };
-      const unreadBySession = { ...s.unreadBySession };
-      delete unreadBySession[sessionId];
+      // chat view (tabs displayMode) and lifts any stream dismissal.
+      const hadUnread = !!s.unreadBySession[sessionId];
+      const hadDismissed = !!s.streamDismissedBySession[sessionId];
+      const unreadBySession = hadUnread ? { ...s.unreadBySession } : s.unreadBySession;
+      if (hadUnread) delete unreadBySession[sessionId];
+      const streamDismissedBySession = hadDismissed
+        ? { ...s.streamDismissedBySession }
+        : s.streamDismissedBySession;
+      if (hadDismissed) delete streamDismissedBySession[sessionId];
       return {
         activeSessionId: sessionId,
         activeSplitRootId: nextSplitRoot,
-        unreadBySession,
+        ...(hadUnread ? { unreadBySession } : {}),
+        ...(hadDismissed ? { streamDismissedBySession } : {}),
         centerTabFocus: "chat" as const,
       };
     });
@@ -9843,6 +9858,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // Clear the unread badge - the user is now looking at this session.
       const unreadBySession = { ...s.unreadBySession };
       delete unreadBySession[sessionId];
+      const hadDismissed = !!s.streamDismissedBySession[sessionId];
+      const streamDismissedBySession = hadDismissed
+        ? { ...s.streamDismissedBySession }
+        : s.streamDismissedBySession;
+      if (hadDismissed) delete streamDismissedBySession[sessionId];
       return {
         activeSessionId: sessionId,
         activeSplitRootId: s.splitGroupsBySession[sessionId] ? sessionId : null,
@@ -9850,6 +9870,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         // that project has no open tabs yet).
         openTabs: insertTabGroupedByProject(s, sessionId),
         unreadBySession,
+        ...(hadDismissed ? { streamDismissedBySession } : {}),
         // Opening/activating a session tab shows its chat in the center.
         centerTabFocus: "chat" as const,
       };
@@ -9967,11 +9988,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const hadUnread = !!s.unreadBySession[sessionId];
     const unreadBySession = hadUnread ? { ...s.unreadBySession } : s.unreadBySession;
     if (hadUnread) delete unreadBySession[sessionId];
+    const shouldDismiss = !s.openTabs.includes(sessionId) && !s.streamDismissedBySession[sessionId];
+    const streamDismissedBySession = shouldDismiss
+      ? { ...s.streamDismissedBySession, [sessionId]: true as const }
+      : s.streamDismissedBySession;
     set({
       splitGroupsBySession: nextGroups,
       activeSplitRootId: nextSplitRoot,
       ...(hadTurnError ? { turnErrorBySession } : {}),
       ...(hadUnread ? { unreadBySession } : {}),
+      ...(shouldDismiss ? { streamDismissedBySession } : {}),
     });
     // Focus handoff. A dissolved group's surviving member is NOT a tab
     // (split members never join the strip) — selectSession alone would
@@ -10181,11 +10207,44 @@ export const useSessionStore = create<SessionState>((set, get) => ({
    *  tab from the strip; the underlying session row + runtime binding
    *  are untouched. */
   closeTab: (sessionId) => {
+    const cur = get();
+    if (
+      !cur.openTabs.includes(sessionId) &&
+      Object.values(cur.splitGroupsBySession).some((members) => members.includes(sessionId))
+    ) {
+      void cur.removeFromSplit(sessionId);
+      return;
+    }
     set((s) => {
       const idx = s.openTabs.indexOf(sessionId);
-      if (idx === -1) return {};
+      if (idx === -1) {
+        const clearActive = s.activeSessionId === sessionId;
+        const hadTurnError = !!s.turnErrorBySession[sessionId];
+        const hadUnread = !!s.unreadBySession[sessionId];
+        const needsDismiss = !s.streamDismissedBySession[sessionId];
+        if (!clearActive && !hadTurnError && !hadUnread && !needsDismiss) return {};
+        const turnErrorBySession = hadTurnError ? { ...s.turnErrorBySession } : s.turnErrorBySession;
+        if (hadTurnError) delete turnErrorBySession[sessionId];
+        const unreadBySession = hadUnread ? { ...s.unreadBySession } : s.unreadBySession;
+        if (hadUnread) delete unreadBySession[sessionId];
+        const streamDismissedBySession = needsDismiss
+          ? { ...s.streamDismissedBySession, [sessionId]: true as const }
+          : s.streamDismissedBySession;
+        return {
+          ...(clearActive ? { activeSessionId: null, activeSplitRootId: null } : {}),
+          ...(hadTurnError ? { turnErrorBySession } : {}),
+          ...(hadUnread ? { unreadBySession } : {}),
+          ...(needsDismiss ? { streamDismissedBySession } : {}),
+        };
+      }
       const nextTabs = s.openTabs.filter((id) => id !== sessionId);
-      const wasActive = s.activeSessionId === sessionId;
+      const dissolvedMembers = s.splitGroupsBySession[sessionId];
+      const wasActive =
+        s.activeSessionId === sessionId ||
+        (!!dissolvedMembers &&
+          s.activeSessionId != null &&
+          dissolvedMembers.includes(s.activeSessionId) &&
+          !nextTabs.includes(s.activeSessionId));
       let nextActive = s.activeSessionId;
       if (wasActive) {
         // Prefer the tab to the left (idx - 1), or fall back to the new
@@ -10237,14 +10296,59 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             pid && (s.ideActiveFileByProject[pid] ?? null) ? "editor" : "chat";
         }
       }
-      // Clear the closed tab's error and unread flags so it doesn't stay stuck
-      // in the stream sidebar's active list after its tab is closed.
-      const hadTurnError = !!s.turnErrorBySession[sessionId];
-      const turnErrorBySession = hadTurnError
-        ? { ...s.turnErrorBySession }
-        : s.turnErrorBySession;
-      if (hadTurnError) delete turnErrorBySession[sessionId];
-      const hadClosedUnread = !!s.unreadBySession[sessionId];
+      // Collect every session leaving the open workspace (the closed tab plus
+      // any split-only members dissolved with it that aren't open elsewhere).
+      const remainingSplitMembers = new Set<string>();
+      for (const members of Object.values(splitGroupsBySession)) {
+        for (const m of members) remainingSplitMembers.add(m);
+      }
+      const closedIds = [sessionId];
+      if (dissolvedMembers) {
+        for (const m of dissolvedMembers) {
+          if (m !== sessionId && !nextTabs.includes(m) && !remainingSplitMembers.has(m)) {
+            closedIds.push(m);
+          }
+        }
+      }
+      // Clear error/unread badges and mark dismissed from the stream sidebar
+      // so failed, done, working, input, and background-task tabs all close
+      // cleanly without getting stuck in the left stream view.
+      let hadTurnError = false;
+      let turnErrorBySession = s.turnErrorBySession;
+      let hadClosedUnread = false;
+      let closedUnread = s.unreadBySession;
+      let streamDismissedChanged = false;
+      let streamDismissedBySession = s.streamDismissedBySession;
+      for (const cid of closedIds) {
+        if (s.turnErrorBySession[cid]) {
+          if (!hadTurnError) {
+            turnErrorBySession = { ...s.turnErrorBySession };
+            hadTurnError = true;
+          }
+          delete turnErrorBySession[cid];
+        }
+        if (s.unreadBySession[cid]) {
+          if (!hadClosedUnread) {
+            closedUnread = { ...s.unreadBySession };
+            hadClosedUnread = true;
+          }
+          delete closedUnread[cid];
+        }
+        if (!s.streamDismissedBySession[cid]) {
+          if (!streamDismissedChanged) {
+            streamDismissedBySession = { ...s.streamDismissedBySession };
+            streamDismissedChanged = true;
+          }
+          streamDismissedBySession[cid] = true;
+        }
+      }
+      if (nextActive && streamDismissedBySession[nextActive]) {
+        if (!streamDismissedChanged) {
+          streamDismissedBySession = { ...s.streamDismissedBySession };
+          streamDismissedChanged = true;
+        }
+        delete streamDismissedBySession[nextActive];
+      }
       // If the new active tab changed, sync its config so the composer
       // chips reflect the right provider/model/effort/permission. Also clear
       // its unread badge - it's now the visible session.
@@ -10257,9 +10361,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           nextActive,
           s.orchWorkersById,
         );
-        const unreadBySession = { ...s.unreadBySession };
+        const unreadBySession = hadClosedUnread ? closedUnread : { ...s.unreadBySession };
         delete unreadBySession[nextActive];
-        delete unreadBySession[sessionId];
         const configPatch = sess ? buildSessionConfigPatch(s, sess) : {};
         const projectPatch =
           sess && sess.projectId !== s.activeProjectId
@@ -10277,18 +10380,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ...projectPatch,
           unreadBySession,
           ...(hadTurnError ? { turnErrorBySession } : {}),
+          ...(streamDismissedChanged ? { streamDismissedBySession } : {}),
           centerTabFocus,
           ...(hadGroup ? { splitGroupsBySession } : {}),
         };
       }
-      const unreadBySession = hadClosedUnread ? { ...s.unreadBySession } : s.unreadBySession;
-      if (hadClosedUnread) delete unreadBySession[sessionId];
       return {
         openTabs: nextTabs,
         activeSessionId: nextActive,
         activeSplitRootId: nextSplitRoot,
-        ...(hadClosedUnread ? { unreadBySession } : {}),
+        ...(hadClosedUnread ? { unreadBySession: closedUnread } : {}),
         ...(hadTurnError ? { turnErrorBySession } : {}),
+        ...(streamDismissedChanged ? { streamDismissedBySession } : {}),
         centerTabFocus,
         ...(hadGroup ? { splitGroupsBySession } : {}),
       };
@@ -10313,6 +10416,77 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (!landed) {
         void syncMissingSessionConfig(set, get, st.activeSessionId);
       }
+    }
+  },
+
+  dismissStreamSessions: (sessionIds) => {
+    const unique = Array.from(new Set(sessionIds));
+    if (unique.length === 0) return;
+    // Pass 1: close openTabs entries first so split-group roots dissolve cleanly
+    // before any split-only member is handled (avoids removeFromSplit reopening a root).
+    const initialOpen = new Set(get().openTabs);
+    const remaining: string[] = [];
+    for (const id of unique) {
+      if (initialOpen.has(id)) {
+        get().closeTab(id);
+      } else {
+        remaining.push(id);
+      }
+    }
+    // Pass 2: remove any remaining split-only members.
+    const leftover: string[] = [];
+    for (const id of remaining) {
+      const st = get();
+      if (Object.values(st.splitGroupsBySession).some((members) => members.includes(id))) {
+        void st.removeFromSplit(id);
+      } else {
+        leftover.push(id);
+      }
+    }
+    // Pass 3: atomically clear leftover active/error/unread state and mark
+    // dismissed from the stream sidebar (covers failed, done, background,
+    // working, and input cards that are no longer in openTabs).
+    if (leftover.length > 0) {
+      const leftoverSet = new Set(leftover);
+      set((s) => {
+        let turnErrorBySession = s.turnErrorBySession;
+        let unreadBySession = s.unreadBySession;
+        let streamDismissedBySession = s.streamDismissedBySession;
+        let hadError = false;
+        let hadUnread = false;
+        let hadDismissed = false;
+        for (const id of leftover) {
+          if (s.turnErrorBySession[id]) {
+            if (!hadError) {
+              turnErrorBySession = { ...s.turnErrorBySession };
+              hadError = true;
+            }
+            delete turnErrorBySession[id];
+          }
+          if (s.unreadBySession[id]) {
+            if (!hadUnread) {
+              unreadBySession = { ...s.unreadBySession };
+              hadUnread = true;
+            }
+            delete unreadBySession[id];
+          }
+          if (!s.openTabs.includes(id) && !s.streamDismissedBySession[id]) {
+            if (!hadDismissed) {
+              streamDismissedBySession = { ...s.streamDismissedBySession };
+              hadDismissed = true;
+            }
+            streamDismissedBySession[id] = true;
+          }
+        }
+        const clearActive = s.activeSessionId != null && leftoverSet.has(s.activeSessionId);
+        if (!hadError && !hadUnread && !hadDismissed && !clearActive) return {};
+        return {
+          ...(clearActive ? { activeSessionId: null, activeSplitRootId: null } : {}),
+          ...(hadError ? { turnErrorBySession } : {}),
+          ...(hadUnread ? { unreadBySession } : {}),
+          ...(hadDismissed ? { streamDismissedBySession } : {}),
+        };
+      });
     }
   },
 
@@ -11109,6 +11283,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // A new turn supersedes the previous one's error label + floats the
       // session to the top of the stream list.
       turnErrorBySession: { ...s.turnErrorBySession, [sessionId]: false },
+      ...(s.streamDismissedBySession[sessionId]
+        ? (() => {
+            const nextDismissed = { ...s.streamDismissedBySession };
+            delete nextDismissed[sessionId];
+            return { streamDismissedBySession: nextDismissed };
+          })()
+        : {}),
       streamDirty: true,
       // NOTE: subagent roster/transcripts are intentionally NOT cleared here
       // — they are session-scoped history now; main replays the accumulated
@@ -11386,6 +11567,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       },
       runningBySession: { ...s.runningBySession, [sessionId]: true },
       turnErrorBySession: { ...s.turnErrorBySession, [sessionId]: false },
+      ...(s.streamDismissedBySession[sessionId]
+        ? (() => {
+            const nextDismissed = { ...s.streamDismissedBySession };
+            delete nextDismissed[sessionId];
+            return { streamDismissedBySession: nextDismissed };
+          })()
+        : {}),
       streamDirty: true,
       // Same anchor rule as sendPrompt: reuse userMsg.createdAt so the
       // turn-done incremental persist can never filter out the user message.
@@ -11975,9 +12163,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         const nextRunningStartedAt = !s.runningTurnStartedAt[sid]
           ? { ...s.runningTurnStartedAt, [sid]: e.createdAt }
           : s.runningTurnStartedAt;
+        const hadDismissed = !!s.streamDismissedBySession[sid];
+        const streamDismissedBySession = hadDismissed
+          ? { ...s.streamDismissedBySession }
+          : s.streamDismissedBySession;
+        if (hadDismissed) delete streamDismissedBySession[sid];
         return {
           runningTurnModelBySession: nextRunningModel,
           runningTurnStartedAt: nextRunningStartedAt,
+          ...(hadDismissed ? { streamDismissedBySession } : {}),
           messagesBySession: { ...s.messagesBySession, [sid]: [...base, msg] },
         };
       });

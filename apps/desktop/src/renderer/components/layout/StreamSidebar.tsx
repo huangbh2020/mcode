@@ -205,9 +205,15 @@ function statusOf(s: Session, sig: StreamStatusSignals): StreamStatus {
   return { kind: "time" };
 }
 
-/** "进行中" = 当前被打开的会话（或仍在后台运行/待处理中的会话）；未打开的历史会话归入历史抽屉。 */
-function isInProgressSession(s: Session, st: StreamStatus, openSet: Set<string>): boolean {
+/** "进行中" = 当前被打开的会话（或未被手动关闭且仍在后台运行/待处理中的会话）；未打开的历史会话归入历史抽屉。 */
+function isInProgressSession(
+  s: Session,
+  st: StreamStatus,
+  openSet: Set<string>,
+  dismissed: Record<string, true>,
+): boolean {
   if (openSet.has(s.id)) return true;
+  if (dismissed[s.id]) return false;
   return (
     st.kind === "working" ||
     st.kind === "background" ||
@@ -267,6 +273,7 @@ function StreamSidebarBase() {
   const orchRunningAt = useMemo(() => orchRunningAnchors(orchRunsBySession), [orchRunsBySession]);
   const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
   const turnErrorBySession = useSessionStore((s) => s.turnErrorBySession);
+  const streamDismissedBySession = useSessionStore((s) => s.streamDismissedBySession);
   const unreadBySession = useSessionStore((s) => s.unreadBySession);
   const worktreeInfoByRepo = useSessionStore((s) => s.worktreeInfoByRepo);
   const worktreeNames = useSessionStore((s) => s.worktreeNames);
@@ -284,6 +291,7 @@ function StreamSidebarBase() {
   // plain openTab outside split view) — same entry semantics as the tree
   // view's rows.
   const openSession = useSessionStore((s) => s.openSessionFromSidebar);
+  const dismissStreamSessions = useSessionStore((s) => s.dismissStreamSessions);
   const startSession = useSessionStore((s) => s.startSession);
   const startTerminalSession = useSessionStore((s) => s.startTerminalSession);
   const archiveSession = useSessionStore((s) => s.archiveSession);
@@ -698,7 +706,7 @@ function StreamSidebarBase() {
         buckets.set(s.projectId, bucket);
       }
       const st = statusOf(s, statusSignals);
-      if (isInProgressSession(s, st, openSessionSet)) {
+      if (isInProgressSession(s, st, openSessionSet, streamDismissedBySession)) {
         bucket.inProgress.push(s);
       } else {
         bucket.completed.push(s);
@@ -736,7 +744,7 @@ function StreamSidebarBase() {
         if (a.maxUpdatedAt !== b.maxUpdatedAt) return b.maxUpdatedAt - a.maxUpdatedAt;
         return a.firstIdx - b.firstIdx;
       });
-  }, [scopedSessions, scopedProjectId, projectById, projectOrderById, statusSignals, openSessionSet, sortInProgress, sortCompleted]);
+  }, [scopedSessions, scopedProjectId, projectById, projectOrderById, statusSignals, openSessionSet, streamDismissedBySession, sortInProgress, sortCompleted]);
 
   // Scheme A: active focus cards (inProgress > 0) sit on top with a collapsed
   // footer history drawer; dormant projects (inProgress === 0) collapse into
@@ -878,133 +886,75 @@ function StreamSidebarBase() {
     locateActiveSession();
   }, [activeSessionId, sessionById, setStreamProjectCollapsed, locateActiveSession]);
 
-  // Open tabs and failed/done cards can be closed/dismissed from the stream
-  // view (failed/done cards may appear even when no longer in `openTabs`).
+  // Every card rendered in the active ("inProgress") stream list can be closed
+  // or dismissed — open tabs as well as failed, done, background, working, and
+  // input cards that may appear even when no longer in `openTabs`.
   const isClosable = useCallback(
     (s: Session) => {
       if (openSessionSet.has(s.id)) return true;
       const st = statusOf(s, statusSignals);
-      return st.kind === "failed" || st.kind === "done";
+      return isInProgressSession(s, st, openSessionSet, streamDismissedBySession);
     },
-    [openSessionSet, statusSignals],
+    [openSessionSet, statusSignals, streamDismissedBySession],
   );
 
   // Close a session from the stream view (drops from openTabs or its split
-  // grid and clears stale failed/unread badges without archiving/deleting it).
-  const closeSessionFromStream = useCallback((sessionId: string) => {
-    const st = useSessionStore.getState();
-    if (st.openTabs.includes(sessionId)) {
-      st.closeTab(sessionId);
-      return;
-    }
-    if (Object.values(st.splitGroupsBySession).some((members) => members.includes(sessionId))) {
-      void st.removeFromSplit(sessionId);
-      return;
-    }
-    useSessionStore.setState((s) => {
-      const hadError = !!s.turnErrorBySession[sessionId];
-      const hadUnread = !!s.unreadBySession[sessionId];
-      const clearActive = s.activeSessionId === sessionId;
-      if (!hadError && !hadUnread && !clearActive) return {};
-      const turnErrorBySession = hadError ? { ...s.turnErrorBySession } : s.turnErrorBySession;
-      if (hadError) delete turnErrorBySession[sessionId];
-      const unreadBySession = hadUnread ? { ...s.unreadBySession } : s.unreadBySession;
-      if (hadUnread) delete unreadBySession[sessionId];
-      return {
-        ...(clearActive ? { activeSessionId: null } : {}),
-        ...(hadError ? { turnErrorBySession } : {}),
-        ...(hadUnread ? { unreadBySession } : {}),
-      };
-    });
-  }, []);
+  // grid, clears stale failed/unread badges, and marks it dismissed so
+  // background/working/input/failed cards leave the active list cleanly).
+  const closeSessionFromStream = useCallback(
+    (sessionId: string) => {
+      dismissStreamSessions([sessionId]);
+    },
+    [dismissStreamSessions],
+  );
 
   const closeSessionTabsFromStream = useCallback(
     (sessionIds: string[]) => {
-      const unique = Array.from(new Set(sessionIds));
-      if (unique.length === 0) return;
-      // Pass 1: close openTabs entries first so split-group roots dissolve cleanly
-      // before any split-only member is handled (avoids removeFromSplit reopening a root).
-      const initialOpen = new Set(useSessionStore.getState().openTabs);
-      const remaining: string[] = [];
-      for (const id of unique) {
-        if (initialOpen.has(id)) {
-          useSessionStore.getState().closeTab(id);
-        } else {
-          remaining.push(id);
-        }
-      }
-      // Pass 2: remove any remaining split-only members.
-      const cleared: string[] = [];
-      for (const id of remaining) {
-        const st = useSessionStore.getState();
-        if (Object.values(st.splitGroupsBySession).some((members) => members.includes(id))) {
-          void st.removeFromSplit(id);
-        } else {
-          cleared.push(id);
-        }
-      }
-      // Pass 3: clear leftover active/error/unread state in one atomic update.
-      if (cleared.length > 0) {
-        const clearedSet = new Set(cleared);
-        useSessionStore.setState((s) => {
-          let turnErrorBySession = s.turnErrorBySession;
-          let unreadBySession = s.unreadBySession;
-          let hadError = false;
-          let hadUnread = false;
-          for (const id of cleared) {
-            if (s.turnErrorBySession[id]) {
-              if (!hadError) {
-                turnErrorBySession = { ...s.turnErrorBySession };
-                hadError = true;
-              }
-              delete turnErrorBySession[id];
-            }
-            if (s.unreadBySession[id]) {
-              if (!hadUnread) {
-                unreadBySession = { ...s.unreadBySession };
-                hadUnread = true;
-              }
-              delete unreadBySession[id];
-            }
-          }
-          const clearActive = s.activeSessionId != null && clearedSet.has(s.activeSessionId);
-          if (!hadError && !hadUnread && !clearActive) return {};
-          return {
-            ...(clearActive ? { activeSessionId: null } : {}),
-            ...(hadError ? { turnErrorBySession } : {}),
-            ...(hadUnread ? { unreadBySession } : {}),
-          };
-        });
-      }
+      dismissStreamSessions(sessionIds);
     },
-    [],
+    [dismissStreamSessions],
   );
 
-  // Close a project card in the stream view: close every tab, split member,
-  // and failed/unread indicator belonging to that project without archiving or
-  // deleting the project itself.
+  // Close a project card in the stream view: close/dismiss every tab, split
+  // member, and failed/unread/running/background/input session belonging to
+  // that project without archiving or deleting the project itself.
   const closeProjectFromStream = useCallback(
     (projectId: string, inProgress: Session[]) => {
       const st = useSessionStore.getState();
       const ids = new Set<string>();
       for (const s of inProgress) ids.add(s.id);
+      const addIfProject = (sid: string) => {
+        if (sessionById.get(sid)?.projectId === projectId) ids.add(sid);
+      };
       for (const id of st.openTabs) {
-        if (sessionById.get(id)?.projectId === projectId) ids.add(id);
+        addIfProject(id);
         const members = st.splitGroupsBySession[id];
         if (members) {
-          for (const m of members) {
-            if (sessionById.get(m)?.projectId === projectId) ids.add(m);
-          }
+          for (const m of members) addIfProject(m);
         }
       }
-      if (st.activeSessionId && sessionById.get(st.activeSessionId)?.projectId === projectId) {
-        ids.add(st.activeSessionId);
-      }
+      if (st.activeSessionId) addIfProject(st.activeSessionId);
       for (const [sid, hasErr] of Object.entries(st.turnErrorBySession)) {
-        if (hasErr && sessionById.get(sid)?.projectId === projectId) ids.add(sid);
+        if (hasErr) addIfProject(sid);
       }
       for (const [sid, count] of Object.entries(st.unreadBySession)) {
-        if (count > 0 && sessionById.get(sid)?.projectId === projectId) ids.add(sid);
+        if (count > 0) addIfProject(sid);
+      }
+      for (const [sid, running] of Object.entries(st.runningBySession)) {
+        if (running) addIfProject(sid);
+      }
+      for (const sid of Object.keys(st.pendingQuestionBySession)) {
+        addIfProject(sid);
+      }
+      for (const sid of Object.keys({
+        ...st.bashTasksBySession,
+        ...st.servicesBySession,
+        ...st.subagentsBySession,
+      })) {
+        if (backgroundActivityKey(st, sid) !== "00") addIfProject(sid);
+      }
+      for (const sid of Object.keys(orchRunningAnchors(st.orchRunsBySession))) {
+        addIfProject(sid);
       }
       closeSessionTabsFromStream(Array.from(ids));
     },
@@ -1071,12 +1021,19 @@ function StreamSidebarBase() {
         />
       );
     },
-    // statusSignals fields are read inside; they're all store slices this
-    // component subscribes to already, so the callback refreshes with them.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectById, projectColors, isClosable, nowTick, activeSessionId, runningBySession, runningTurnStartedAt,
-      orchRunningAt, pendingQuestionBySession, turnErrorBySession, unreadBySession, worktreeOf,
-      localBranchOf, openSession, closeSessionFromStream, registerNode],
+    [
+      projectById,
+      projectColors,
+      isClosable,
+      nowTick,
+      activeSessionId,
+      statusSignals,
+      worktreeOf,
+      localBranchOf,
+      openSession,
+      closeSessionFromStream,
+      registerNode,
+    ],
   );
 
   const { effective: effectiveTheme } = useTheme();
