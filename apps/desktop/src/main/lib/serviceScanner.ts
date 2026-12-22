@@ -47,6 +47,7 @@ import type { RuntimeEvent, ServiceSnapshot, ServicesEvent } from "@contracts/ru
 import { sendToRenderer } from "@main/window.js";
 import { mobileEventBus } from "@main/mobile/MobileEventBus.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
+import { getAgentHostPids, isAgentHostPid } from "@main/lib/agentHostRegistry.js";
 import { killProcessTree } from "@main/lib/procTree.js";
 import { log } from "@main/lib/logger.js";
 
@@ -238,7 +239,91 @@ export function parseResumeSessionId(commandLine: string): string | null {
   return m ? (m[1] ?? null) : null;
 }
 
+/** True when `proc` is Mcode itself (current main PID, its Electron child
+ *  helpers, or another instance of the packaged Mcode binary). In dev/smoke
+ *  runs `process.execPath` is `node`/`electron`, so the executable-path check
+ *  is skipped there to avoid excluding user `node.exe` servers. */
+export function isSelfExecutableProc(
+  proc: ProcInfo,
+  selfPid: number = process.pid,
+  execPath: string = process.execPath,
+): boolean {
+  if (proc.pid === selfPid) return true;
+  if (
+    proc.ppid === selfPid &&
+    /\s--type=(?:renderer|gpu-process|utility|zygote|crashpad-handler|broker)\b/i.test(
+      proc.commandLine,
+    )
+  ) {
+    return true;
+  }
+  const execBase = basename(execPath).toLowerCase();
+  if (
+    execBase &&
+    !execBase.startsWith("node") &&
+    execBase !== "electron" &&
+    execBase !== "electron.exe"
+  ) {
+    const procBase = basename(proc.name).toLowerCase();
+    if (procBase === execBase) {
+      const normalizedExec = execPath.toLowerCase().replaceAll("/", "\\");
+      const normalizedCmd = proc.commandLine.toLowerCase().replaceAll("/", "\\");
+      if (!normalizedCmd || normalizedCmd.includes(normalizedExec)) return true;
+    }
+  }
+  return false;
+}
+
+/** Defense-in-depth identification of agent host/CLI processes themselves
+ *  (in addition to the live PID registry in `agentHostRegistry.ts`). Handles
+ *  Windows `.cmd` shims where the registered parent PID is `cmd.exe` and the
+ *  listening host process is its child. */
+export function isKnownAgentHostProcess(proc: ProcInfo): boolean {
+  const cmd = proc.commandLine;
+  if (isClaudeCliCmdline(cmd)) return true;
+  const nameBase = basename(proc.name).toLowerCase();
+  if ((nameBase === "agy" || nameBase === "agy.exe") && /\bacp\b/i.test(cmd)) return true;
+  if ((nameBase === "codex" || nameBase === "codex.exe") && /\bapp-server\b/i.test(cmd)) return true;
+  if (
+    (nameBase === "opencode" || nameBase === "opencode.exe") &&
+    /\bserve\b.*--hostname\b/i.test(cmd)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** True when a process detached from its spawning shell (`Start-Process` on
+ *  Windows leaves a dead `ppid`; `nohup`/`setsid` on POSIX reparents to pid 1). */
+export function isOrphanedProc(proc: ProcInfo, procs: ReadonlyMap<number, ProcInfo>): boolean {
+  return proc.ppid <= 1 || !procs.has(proc.ppid);
+}
+
+/** Guard for bash-window diff claims: never adopt uninspectable processes,
+ *  Mcode itself, agent host processes, or unrelated apps spawned by a live
+ *  non-agent parent (e.g. `explorer.exe` launching `ZCode.exe` or
+ *  `SunloginClient.exe` while a shell tool happens to be running). */
+export function isAcceptableClaimCandidate(
+  proc: ProcInfo | undefined,
+  procs: ReadonlyMap<number, ProcInfo>,
+  agentHostPids: ReadonlySet<number>,
+  agentHostDescendants: ReadonlySet<number>,
+): boolean {
+  if (!proc) return false;
+  if (isSelfExecutableProc(proc)) return false;
+  if (agentHostPids.has(proc.pid)) return false;
+  if (isKnownAgentHostProcess(proc)) return false;
+  return agentHostDescendants.has(proc.pid) || isOrphanedProc(proc, procs);
+}
+
 /* ── scanner ────────────────────────────────────────────────────────── */
+
+interface BashWindow {
+  depth: number;
+  startedAt: number;
+  baseline?: Set<string>;
+  baselinePromise: Promise<Set<string> | undefined>;
+}
 
 interface TrackedService extends ServiceSnapshot {
   sessionId: string;
@@ -289,7 +374,7 @@ class ServiceScanner {
   private claimed = new Map<string, { sessionId: string; claimedAt: number }>();
   /** Open Bash-tool windows per session. Depth handles concurrent Bash calls
    *  in one turn; the baseline is the listener set captured at window open. */
-  private bashWindows = new Map<string, { depth: number; startedAt: number; baseline?: Set<string> }>();
+  private bashWindows = new Map<string, BashWindow>();
   /** Ring of recent scan results (timestamped listener key sets) — lets the
    *  claim path distinguish "bound during this command" from "already
    *  listening before it" even when the baseline snapshot raced the command
@@ -577,34 +662,65 @@ class ServiceScanner {
       }
     }
 
-    // 3. Descendant closure per binding → pid → session attribution.
+    // 3. Identify all live agent host PIDs (direct spawns from all providers +
+    //    detected Claude CLIs + known host children under cmd.exe shims) and
+    //    compute their descendant closures. Host PIDs themselves are NEVER
+    //    attributed as user services.
+    const agentHostPids = new Set<number>(getAgentHostPids());
+    for (const p of cliProcs) agentHostPids.add(p.pid);
+    for (const p of procs.values()) {
+      if (
+        isKnownAgentHostProcess(p) &&
+        (p.ppid === process.pid || agentHostPids.has(p.ppid))
+      ) {
+        agentHostPids.add(p.pid);
+      }
+    }
+
     const childrenOf = new Map<number, number[]>();
     for (const p of procs.values()) {
       const list = childrenOf.get(p.ppid);
       if (list) list.push(p.pid);
       else childrenOf.set(p.ppid, [p.pid]);
     }
-    const pidSession = new Map<number, string>();
-    for (const [cliPid, sid] of cliBindings) {
-      const queue = [cliPid];
-      const seen = new Set<number>([cliPid]);
+
+    const collectDescendants = (rootPid: number): Set<number> => {
+      const queue = [rootPid];
+      const seen = new Set<number>([rootPid]);
+      const out = new Set<number>();
       while (queue.length > 0) {
         const cur = queue.shift()!;
         for (const child of childrenOf.get(cur) ?? []) {
           if (seen.has(child)) continue;
           seen.add(child);
-          if (!pidSession.has(child)) pidSession.set(child, sid);
+          out.add(child);
           queue.push(child);
         }
+      }
+      return out;
+    };
+
+    const pidSession = new Map<number, string>();
+    for (const [cliPid, sid] of cliBindings) {
+      for (const child of collectDescendants(cliPid)) {
+        if (!pidSession.has(child)) pidSession.set(child, sid);
+      }
+    }
+
+    const agentHostDescendants = new Set<number>();
+    for (const hostPid of agentHostPids) {
+      for (const child of collectDescendants(hostPid)) {
+        agentHostDescendants.add(child);
       }
     }
 
     // 4. Refresh the sticky roster: keep existing entries whose socket still
     //    listens, adopt newly-attributed listeners — attribution is ancestry
-    //    (pid inside a bound CLI's subtree) OR a Bash-window claim (socket
-    //    appeared while the session's command ran). Both paths converge into
-    //    the same liveness-governed roster; adopted claims are consumed.
+    //    (pid inside a bound CLI's subtree) OR a validated Bash-window claim
+    //    (socket bound inside the window with an exact baseline, excluding
+    //    Mcode/agent host processes and unrelated live-parent apps).
     const next = new Map<string, TrackedService>();
+    const rejectedClaims = new Set<string>();
     for (const l of listening) {
       const key = socketKey(l.pid, l.port);
       const existing = this.tracked.get(key);
@@ -612,10 +728,35 @@ class ServiceScanner {
         next.set(key, existing);
         continue;
       }
-      const claim = this.claimed.get(key);
-      const sid = pidSession.get(l.pid) ?? claim?.sessionId;
-      if (!sid) continue;
       const proc = procs.get(l.pid);
+      const ancestrySid = pidSession.get(l.pid);
+      let sid: string | undefined;
+      let via: "ancestry" | "bash-window" | undefined;
+      if (ancestrySid) {
+        if (
+          proc &&
+          !isSelfExecutableProc(proc) &&
+          !agentHostPids.has(l.pid) &&
+          !isKnownAgentHostProcess(proc)
+        ) {
+          sid = ancestrySid;
+          via = "ancestry";
+        }
+      } else {
+        const claim = this.claimed.get(key);
+        if (claim) {
+          if (isAcceptableClaimCandidate(proc, procs, agentHostPids, agentHostDescendants)) {
+            sid = claim.sessionId;
+            via = "bash-window";
+          } else {
+            rejectedClaims.add(key);
+            log.info(
+              `service scanner: rejected claim ${key} (${proc?.name || "unknown"}, ppid=${proc?.ppid ?? "?"}) — not an agent-started service`,
+            );
+          }
+        }
+      }
+      if (!sid) continue;
       const entry: TrackedService = {
         key,
         port: l.port,
@@ -629,16 +770,17 @@ class ServiceScanner {
       };
       next.set(key, entry);
       log.info(
-        `service scanner: discovered ${key} (${entry.name}) for session ${sid} ` +
-          `via ${claim ? "bash-window" : "ancestry"}`,
+        `service scanner: discovered ${key} (${entry.name}) for session ${sid} via ${via}`,
       );
     }
     this.tracked = next;
     this.lastSeenListenKeys = listenKeys;
-    // Claims are consumed on adoption; any claim whose socket stopped
-    // listening (without ever being adopted) is dropped as stale.
+    // Claims are consumed on adoption, rejected if excluded/unrelated, or
+    // dropped as stale once the socket stops listening.
     for (const key of this.claimed.keys()) {
-      if (this.tracked.has(key) || !listenKeys.has(key)) this.claimed.delete(key);
+      if (this.tracked.has(key) || rejectedClaims.has(key) || !listenKeys.has(key)) {
+        this.claimed.delete(key);
+      }
     }
     // Ring for the claim path's pre-existing check (see scanHistory above).
     this.scanHistory.push({ at: now, keys: listenKeys });
@@ -653,6 +795,9 @@ class ServiceScanner {
    *  never aim the kill at an arbitrary pid. Refreshes the roster right
    *  after so the UI drops the row without waiting for the next tick. */
   async stopService(sessionId: string, pid: number, port: number): Promise<void> {
+    if (pid === process.pid || isAgentHostPid(pid)) {
+      throw new Error(`refusing to stop host process ${pid}:${port}`);
+    }
     const entry = this.tracked.get(`${pid}:${port}`);
     if (!entry || entry.sessionId !== sessionId) {
       throw new Error(`service ${pid}:${port} is not tracked for this session`);
@@ -661,37 +806,39 @@ class ServiceScanner {
     await this.scanOnce();
   }
 
-  /** Bash tool call opened (adapter hook, fired at the tool_use edge). The
-   *  baseline listener set is captured now — asynchronously, but the CLI's
-   *  own permission roundtrip + shell spawn + command startup give the
-   *  netstat roundtrip a comfortable head start. Depth handles concurrent
-   *  Bash calls; the baseline is taken once at the first open. */
+  /** Bash tool call opened (observer hook, fired at the tool_use edge). The
+   *  baseline listener set is captured now; `baselinePromise` is stored on
+   *  the window so a fast command closing before `netstat` returns awaits it
+   *  instead of diffing against an empty/stale history. Depth handles
+   *  concurrent shell calls; the baseline is taken once at the first open. */
   async noteBashToolStart(sessionId: string): Promise<void> {
     if (this.disposed) return;
     const open = this.bashWindows.get(sessionId);
     if (open) {
       open.depth += 1;
+      await open.baselinePromise;
       return;
     }
     const startedAt = Date.now();
-    this.bashWindows.set(sessionId, { depth: 1, startedAt });
-    try {
-      const baseline = new Set((await listListening()).map((l) => socketKey(l.pid, l.port)));
-      const cur = this.bashWindows.get(sessionId);
-      // Superseded (window closed while we snapshot) or disposed — discard.
-      if (!cur || cur.startedAt !== startedAt) return;
-      cur.baseline = baseline;
-    } catch {
-      // No baseline: the diff below then relies on scanHistory alone, which
-      // still separates "listened before the window" from "bound within it".
-    }
+    const baselinePromise = listListening()
+      .then((rows) => new Set(rows.map((l) => socketKey(l.pid, l.port))))
+      .catch(() => undefined);
+    this.bashWindows.set(sessionId, { depth: 1, startedAt, baselinePromise });
+    const baseline = await baselinePromise;
+    if (!baseline) return;
+    const cur = this.bashWindows.get(sessionId);
+    // Superseded (window closed while we snapshot) or disposed — discard.
+    if (!cur || cur.startedAt !== startedAt) return;
+    cur.baseline = baseline;
   }
 
-  /** Bash tool call closed (adapter hook, fired at the tool_result edge).
-   *  Any socket now listening that was neither in the baseline nor in any
-   *  scan that predates the window is claimed for the session: it bound
-   *  while the model's command ran, so it is the model's service — dead
-   *  intermediate shells and detached lineages notwithstanding. */
+  /** Bash tool call closed (observer hook, fired at the tool_result edge).
+   *  Fail-closed: without a captured baseline snapshot for this window, we
+   *  never claim anything (an empty or stale scanHistory would otherwise
+   *  sweep in every pre-existing OS service). Host PIDs (Mcode itself and
+   *  registered agent CLIs) are skipped immediately before even triggering a
+   *  process-table scan; remaining claims are further filtered by lineage in
+   *  `scanOnce()`. */
   async noteBashToolEnd(sessionId: string): Promise<void> {
     if (this.disposed) return;
     const win = this.bashWindows.get(sessionId);
@@ -699,6 +846,13 @@ class ServiceScanner {
     win.depth -= 1;
     if (win.depth > 0) return;
     this.bashWindows.delete(sessionId);
+    const baseline = win.baseline ?? (await win.baselinePromise);
+    if (!baseline) {
+      log.warn(
+        `service scanner: skipping bash-window diff for session ${sessionId} (no baseline snapshot)`,
+      );
+      return;
+    }
     let listening: ListeningSocket[];
     try {
       listening = await listListening();
@@ -706,10 +860,11 @@ class ServiceScanner {
       return;
     }
     const preExisting = (key: string): boolean =>
-      (win.baseline?.has(key) ?? false) ||
+      baseline.has(key) ||
       this.scanHistory.some((s) => s.at <= win.startedAt && s.keys.has(key));
     let claimedAny = false;
     for (const l of listening) {
+      if (l.pid === process.pid || isAgentHostPid(l.pid)) continue;
       const key = socketKey(l.pid, l.port);
       if (this.claimed.has(key) || this.tracked.has(key)) continue;
       if (preExisting(key)) continue;

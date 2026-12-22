@@ -30,6 +30,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
+import { trackAgentHostChild } from "../../lib/agentHostRegistry.js";
 import {
   CliAbortedError,
   CliClosedError,
@@ -156,6 +157,7 @@ export class CliTransport {
       windowsHide: true,
       shell: opts.shell,
     });
+    trackAgentHostChild(this.child);
 
     this.child.stdin?.on("error", (err: NodeJS.ErrnoException) => {
       // The usual cause is a write after the child exited (EPIPE) — e.g. the

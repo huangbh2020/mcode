@@ -21,7 +21,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServicesEvent, ServiceSnapshot } from "@contracts/runtime";
 import {
+  isAcceptableClaimCandidate,
   isClaudeCliCmdline,
+  isKnownAgentHostProcess,
+  isOrphanedProc,
+  isSelfExecutableProc,
   listListening,
   noteBashToolEnd,
   noteBashToolStart,
@@ -32,7 +36,12 @@ import {
   parseSsListening,
   parseWinProcJson,
   serviceScanner,
+  type ProcInfo,
 } from "@main/lib/serviceScanner.js";
+import {
+  registerAgentHostPid,
+  unregisterAgentHostPid,
+} from "@main/lib/agentHostRegistry.js";
 import { sent } from "./stub-window.js";
 import { events as mobileEvents } from "./stub-mobile-bus.js";
 import { runtimeManager, stubState } from "./stub-runtime-manager.js";
@@ -127,6 +136,108 @@ function check(name: string, cond: boolean): void {
   check("resume: absent → null", parseResumeSessionId(notCli) === null);
 }
 
+{
+  // Host / self / unrelated-app exclusion helpers
+  const mcodeMain: ProcInfo = {
+    pid: 7260,
+    ppid: 1000,
+    name: "Mcode.exe",
+    commandLine: '"D:\\soft\\Mcode\\Mcode.exe" --updated',
+  };
+  const mcodeHelper: ProcInfo = {
+    pid: 7261,
+    ppid: 7260,
+    name: "Mcode.exe",
+    commandLine: '"D:\\soft\\Mcode\\Mcode.exe" --type=utility',
+  };
+  const nodeUserServer: ProcInfo = {
+    pid: 9001,
+    ppid: 9000,
+    name: "node.exe",
+    commandLine: "node server.js",
+  };
+  const agyHost: ProcInfo = {
+    pid: 14292,
+    ppid: 7260,
+    name: "agy.exe",
+    commandLine: '"C:\\Users\\86134\\AppData\\Local\\agy\\bin\\agy.exe" acp',
+  };
+  const codexHost: ProcInfo = {
+    pid: 14293,
+    ppid: 7260,
+    name: "codex.exe",
+    commandLine: "codex.exe app-server",
+  };
+  const opencodeHost: ProcInfo = {
+    pid: 14294,
+    ppid: 7260,
+    name: "opencode.exe",
+    commandLine: "opencode.exe serve --hostname 127.0.0.1 --port 4096",
+  };
+  const explorer: ProcInfo = {
+    pid: 1000,
+    ppid: 900,
+    name: "explorer.exe",
+    commandLine: "C:\\Windows\\explorer.exe",
+  };
+  const zcodeApp: ProcInfo = {
+    pid: 5276,
+    ppid: 1000,
+    name: "ZCode.exe",
+    commandLine: '"D:\\soft\\zcode\\ZCode.exe"',
+  };
+  const sunloginApp: ProcInfo = {
+    pid: 33080,
+    ppid: 1000,
+    name: "SunloginClient.exe",
+    commandLine: "SunloginClient.exe",
+  };
+  const orphanedServer: ProcInfo = {
+    pid: 9500,
+    ppid: 9499, // dead intermediate powershell/shell
+    name: "python.exe",
+    commandLine: "python -m http.server 8000",
+  };
+  const agentChildServer: ProcInfo = {
+    pid: 9600,
+    ppid: 14292,
+    name: "node.exe",
+    commandLine: "node dev.js",
+  };
+  const procMap = new Map<number, ProcInfo>([
+    [explorer.pid, explorer],
+    [mcodeMain.pid, mcodeMain],
+    [mcodeHelper.pid, mcodeHelper],
+    [zcodeApp.pid, zcodeApp],
+    [sunloginApp.pid, sunloginApp],
+    [agyHost.pid, agyHost],
+    [codexHost.pid, codexHost],
+    [opencodeHost.pid, opencodeHost],
+    [orphanedServer.pid, orphanedServer],
+    [agentChildServer.pid, agentChildServer],
+    [nodeUserServer.pid, nodeUserServer],
+  ]);
+  const hosts = new Set<number>([agyHost.pid]);
+  const hostDescendants = new Set<number>([agentChildServer.pid]);
+
+  check("self: packaged Mcode main excluded", isSelfExecutableProc(mcodeMain, 7260, "D:\\soft\\Mcode\\Mcode.exe"));
+  check("self: packaged Mcode helper excluded", isSelfExecutableProc(mcodeHelper, 7260, "D:\\soft\\Mcode\\Mcode.exe"));
+  check("self: user node.exe not excluded when execPath is node", !isSelfExecutableProc(nodeUserServer, 1234, "C:\\Program Files\\nodejs\\node.exe"));
+  check("host: agy acp identified", isKnownAgentHostProcess(agyHost));
+  check("host: codex app-server identified", isKnownAgentHostProcess(codexHost));
+  check("host: opencode serve identified", isKnownAgentHostProcess(opencodeHost));
+  check("host: user node server not identified as agent host", !isKnownAgentHostProcess(nodeUserServer));
+  check("orphan: dead ppid detected", isOrphanedProc(orphanedServer, procMap));
+  check("orphan: live explorer child not orphaned", !isOrphanedProc(zcodeApp, procMap));
+  check("claim guard: rejects ZCode.exe under live explorer", !isAcceptableClaimCandidate(zcodeApp, procMap, hosts, hostDescendants));
+  check("claim guard: rejects SunloginClient.exe under live explorer", !isAcceptableClaimCandidate(sunloginApp, procMap, hosts, hostDescendants));
+  check("claim guard: rejects registered agy host", !isAcceptableClaimCandidate(agyHost, procMap, hosts, hostDescendants));
+  check("claim guard: rejects codex/opencode hosts", !isAcceptableClaimCandidate(codexHost, procMap, hosts, hostDescendants) && !isAcceptableClaimCandidate(opencodeHost, procMap, hosts, hostDescendants));
+  check("claim guard: rejects unknown proc", !isAcceptableClaimCandidate(undefined, procMap, hosts, hostDescendants));
+  check("claim guard: accepts detached orphan server", isAcceptableClaimCandidate(orphanedServer, procMap, hosts, hostDescendants));
+  check("claim guard: accepts agent host descendant", isAcceptableClaimCandidate(agentChildServer, procMap, hosts, hostDescendants));
+}
+
 /* ── 2. live discovery + stop ───────────────────────────────────────── */
 
 const FAKE_CLI_SID = "smoke-cli-sid-000";
@@ -192,11 +303,9 @@ async function spawnFakeCli(): Promise<{ pid: number; listenerPid: number; port:
   return { pid: child.pid!, listenerPid: hit.pid, port, cleanup };
 }
 
-/** Spawn a STANDALONE listener — a direct child of this smoke process, with
- *  NO fake CLI anywhere in its ancestry. This is the detached-service shape
- *  the claim path exists for (Windows `Start-Process` / POSIX nohup leave
- *  the real listener with a dead or reparented ppid, so ancestry can never
- *  attribute it). Returns its pid + port once the socket listens. */
+/** Spawn a STANDALONE listener directly under this smoke runner (alive
+ *  non-agent parent). Used both as a pre-existing listener and to verify that
+ *  unrelated live-parent processes are NOT claimed by the bash-window diff. */
 async function spawnStandaloneListener(): Promise<{ pid: number; port: number }> {
   const child = spawn(process.execPath, ["-e", LISTENER_SCRIPT], { stdio: ["ignore", "pipe", "ignore"] });
   const port = await new Promise<number>((resolve, reject) => {
@@ -217,6 +326,47 @@ async function spawnStandaloneListener(): Promise<{ pid: number; port: number }>
   const hit = socks.find((s) => s.port === port);
   if (!hit) throw new Error(`standalone listener not found on port ${port}`);
   return { pid: child.pid!, port };
+}
+
+/** Spawn a genuinely DETACHED listener via a short-lived intermediate launcher
+ *  that exits immediately after spawning it — leaving the listener with a dead
+ *  ppid (Windows `Start-Process`) or reparented to pid 1 (POSIX `nohup`). */
+async function spawnDetachedListener(): Promise<{ pid: number; port: number }> {
+  const launcher = `
+const { spawn } = require("child_process");
+const child = spawn(process.execPath, ["-e", ${JSON.stringify(LISTENER_SCRIPT)}], {
+  detached: true,
+  stdio: ["ignore", "pipe", "ignore"],
+});
+child.stdout.once("data", (d) => {
+  const port = String(d).trim();
+  process.stdout.write(JSON.stringify({ pid: child.pid, port: Number(port) }));
+  child.unref();
+  process.exit(0);
+});
+`;
+  const proc = spawn(process.execPath, ["-e", launcher], { stdio: ["ignore", "pipe", "inherit"] });
+  const info = await new Promise<{ pid: number; port: number }>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("detached listener never reported its port")), 15_000);
+    let buf = "";
+    proc.stdout!.on("data", (d: Buffer) => {
+      buf += d.toString();
+    });
+    proc.on("exit", (code) => {
+      clearTimeout(timer);
+      try {
+        resolve(JSON.parse(buf) as { pid: number; port: number });
+      } catch {
+        reject(new Error(`detached launcher failed (code=${code}, buf=${buf})`));
+      }
+    });
+  });
+  // Brief pause so OS marks the launcher dead before the scanner snapshots procs.
+  await new Promise((r) => setTimeout(r, 150));
+  const socks = await listListening();
+  const hit = socks.find((s) => s.port === info.port && s.pid === info.pid);
+  if (!hit) throw new Error(`detached listener not found on port ${info.port}`);
+  return info;
 }
 
 async function alive(pid: number): Promise<boolean> {
@@ -308,16 +458,53 @@ function lastServiceEvent(sessionId: string): ServicesEvent | undefined {
     !lastServiceEvent(sessionId2)?.services.some((s) => s.port === pre.port),
   );
 
-  // (b) A listener that binds INSIDE the window is claimed despite having
-  // no CLI ancestry (the Start-Process/nohup case).
+  // (b) A genuinely detached listener (dead ppid / pid 1) that binds INSIDE
+  // the window is claimed despite having no CLI ancestry (Start-Process/nohup).
   await noteBashToolStart(sessionId2);
-  const claimed = await spawnStandaloneListener();
+  const claimed = await spawnDetachedListener();
+  // An unrelated listener spawned by a live non-agent parent (direct child of
+  // this runner) during the SAME window must NOT be claimed.
+  const unrelated = await spawnStandaloneListener();
   await noteBashToolEnd(sessionId2);
   await serviceScanner.scanOnce();
   const evt2 = lastServiceEvent(sessionId2);
   const claimedSnap = evt2?.services.find((s) => s.port === claimed.port && s.pid === claimed.pid);
   check("claim: detached listener adopted via bash-window diff", !!claimedSnap);
   check("claim: adopted under the window's session", !!claimedSnap && evt2?.sessionId === sessionId2);
+  check(
+    "claim: unrelated live-parent listener NOT adopted",
+    !evt2?.services.some((s) => s.port === unrelated.port && s.pid === unrelated.pid),
+  );
+
+  // Registered agent host PIDs must never be claimed or stopped.
+  await noteBashToolStart(sessionId2);
+  const registeredHost = await spawnStandaloneListener();
+  registerAgentHostPid(registeredHost.pid);
+  await noteBashToolEnd(sessionId2);
+  await serviceScanner.scanOnce();
+  check(
+    "claim: registered agent host pid NOT adopted",
+    !lastServiceEvent(sessionId2)?.services.some((s) => s.pid === registeredHost.pid),
+  );
+  let hostStopRejected = false;
+  try {
+    await serviceScanner.stopService(sessionId2, registeredHost.pid, registeredHost.port);
+  } catch {
+    hostStopRejected = true;
+  }
+  check("guard: stopService refuses registered agent host pid", hostStopRejected);
+  unregisterAgentHostPid(registeredHost.pid);
+
+  // Fast-close race: noteBashToolEnd fired without awaiting noteBashToolStart
+  // must await baselinePromise and NOT claim pre-existing listeners.
+  const racePre = await spawnDetachedListener();
+  void noteBashToolStart(sessionId2);
+  await noteBashToolEnd(sessionId2);
+  await serviceScanner.scanOnce();
+  check(
+    "claim: fast-close race does not claim pre-existing detached listener",
+    !lastServiceEvent(sessionId2)?.services.some((s) => s.port === racePre.port),
+  );
 
   // The claimed service is stoppable through the guarded path.
   await serviceScanner.stopService(sessionId2, claimed.pid, claimed.port);
@@ -327,10 +514,10 @@ function lastServiceEvent(sessionId: string): ServicesEvent | undefined {
   // (c) Depth semantics: two overlapping Bash windows — no diff at the
   // first close; the diff at the LAST close claims the mid-window listener
   // but still spares the pre-window one.
-  const pre2 = await spawnStandaloneListener();
+  const pre2 = await spawnDetachedListener();
   await noteBashToolStart(sessionId2);
   await noteBashToolStart(sessionId2);
-  const mid = await spawnStandaloneListener();
+  const mid = await spawnDetachedListener();
   await noteBashToolEnd(sessionId2); // first close — window still open (depth 1)
   await serviceScanner.scanOnce();
   check(
@@ -345,7 +532,7 @@ function lastServiceEvent(sessionId: string): ServicesEvent | undefined {
 
   // Cleanup — never leave listeners behind.
   await serviceScanner.stopService(sessionId2, mid.pid, mid.port).catch(() => {});
-  for (const pid of [pre.pid, pre2.pid]) {
+  for (const pid of [pre.pid, pre2.pid, unrelated.pid, registeredHost.pid, racePre.pid]) {
     try {
       process.kill(pid, "SIGKILL");
     } catch {
@@ -370,7 +557,7 @@ function lastServiceEvent(sessionId: string): ServicesEvent | undefined {
     });
     // Wait for async baseline capture triggered by the observer
     await new Promise((r) => setTimeout(r, 800));
-    obsListener = await spawnStandaloneListener();
+    obsListener = await spawnDetachedListener();
     runtimeManager.emitObserved({
       type: "tool.result",
       sessionId: sessionId3,

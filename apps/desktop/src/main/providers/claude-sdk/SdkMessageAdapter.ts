@@ -37,7 +37,6 @@ import { FileSnapshot, FILE_MUTATING_TOOLS, getToolFilePath, normalizeToolFilePa
 import { snapshotVideoFiles, type MediaFileStamp } from "@main/lib/mediaDiff.js";
 import { log } from "@main/lib/logger.js";
 import { readTaskOutputTail } from "@main/lib/taskOutputFile.js";
-import { noteBashToolStart, noteBashToolEnd } from "@main/lib/serviceScanner.js";
 import type {
   ClaudeMessage,
   ClaudeSystemInitMessage,
@@ -927,15 +926,13 @@ export class SdkMessageAdapter {
    * to compute the +N -M tallies and carry the pre-turn `before` payload. */
   async flushFinal(finalReason?: TurnDoneEvent["reason"]): Promise<void> {
     this.stopLivePollers();
-    // Close any Bash attribution windows that never saw their tool_result
-    // (the stream died mid-command). The diff-at-close still claims sockets
-    // bound during the window; for aborted turns the CLI killed the tools,
-    // so the diff finds nothing new. Without this a stale window's baseline
-    // would leak into the next turn's first Bash call (fresh adapter, but
-    // the scanner's windows are per-session and outlive this instance).
+    // Clear any Bash tracking ids that never saw their tool_result (the
+    // stream died mid-command). ServiceScanner observes `tool.use` /
+    // `tool.result` / `turn.done` globally via RuntimeManager, so we must
+    // not double-call `noteBashToolEnd` here (doing so mismatched depth on
+    // abort when multiple Bash calls were open).
     if (this.state.openBashToolUseIds.size > 0) {
       this.state.openBashToolUseIds.clear();
-      void noteBashToolEnd(this.sessionId).catch(() => {});
     }
     // Drop unconsumed video-diff baselines: a window that never completed
     // (stream died mid-command) must not leak its snapshot into a later
@@ -1846,16 +1843,12 @@ export class SdkMessageAdapter {
         if (b.name === "EnterPlanMode" || b.name === "ExitPlanMode" || b.name === "AskUserQuestion") {
           this.state.interactionToolSeen = true;
         }
-        // Open the service scanner's attribution window for this Bash call.
-        // Any listening socket that appears before the tool_result is the
-        // model's service even when it detached from its shell (Start-Process
-        // / nohup leave the listener with a dead ppid — ancestry can't see
-        // it). The id is remembered so the matching tool_result closes the
-        // window; fire-and-forget, a slow/failed snapshot must never gate
-        // the stream.
+        // Track open Bash ids for the inline-media diff (`emitBashWindowVideos`).
+        // ServiceScanner observes `tool.use` / `tool.result` / `turn.done` via
+        // RuntimeManager for all providers, so calling noteBashToolStart here
+        // would double-count and risk leaking bash-window depth on abort.
         if (b.name === "Bash") {
           this.state.openBashToolUseIds.add(b.id);
-          void noteBashToolStart(this.sessionId).catch(() => {});
           // Video-inventory baseline for the inline-media diff — see
           // emitBashWindowVideos. The promise is stored (not awaited) so a
           // slow rg walk never delays the tool dispatch.
@@ -2131,10 +2124,9 @@ export class SdkMessageAdapter {
     for (const b of blocks) {
       if (b.type === "tool_result" && b.tool_use_id) {
         this.state.resultedToolUseIds.add(b.tool_use_id);
-        // Close the service scanner's attribution window if this result
-        // belongs to a Bash call — see the tool_use side for why.
+        // Run the inline-media diff if this result belongs to a Bash call.
+        // (ServiceScanner closes its bash window via RuntimeManager observer.)
         if (this.state.openBashToolUseIds.delete(b.tool_use_id)) {
-          void noteBashToolEnd(this.sessionId).catch(() => {});
           // Foreground commands are done writing at their tool_result — run
           // the inline-media diff now. Backgrounded commands got only a
           // placeholder result (the render is still running); their diff

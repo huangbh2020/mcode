@@ -51,6 +51,7 @@ import {
 import type { OpenCodeV2Event } from "./opencodeProtocolTypes.js";
 import { resolveOpenCodeCliPath, openCodePathNeedsShellWrap } from "./opencodeBinaryResolve.js";
 import { log } from "@main/lib/logger.js";
+import { trackAgentHostChild } from "@main/lib/agentHostRegistry.js";
 
 const HOSTNAME = "127.0.0.1";
 const START_TIMEOUT_MS = 20_000;
@@ -227,6 +228,7 @@ async function startServer(fingerprint: string): Promise<OpenCodeServerHandle> {
     shell: shellWrap ? true : false,
     stdio: ["ignore", "pipe", "pipe"],
   });
+  trackAgentHostChild(child);
 
   const baseUrl = await new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => {
