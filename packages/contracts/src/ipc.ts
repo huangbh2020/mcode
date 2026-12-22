@@ -2314,6 +2314,9 @@ export interface AntigravityAccountPublic {
 export interface AntigravityAccountListResult {
   accounts: AntigravityAccountPublic[];
   activeAccountId: string;
+  /** Pre-hydrated per-account cached model catalogs (from main memory + SQLite)
+   *  so switching accounts never flashes a loading state or waits on an extra IPC. */
+  cachedModelsByAccount?: Record<string, AntigravityModelOption[]>;
 }
 
 /** Read-only probe of the host's currently signed-in `agy` Google OAuth credential. */
@@ -5946,7 +5949,7 @@ export interface RpcMap {
   "antigravity.usage": (input?: { force?: boolean; accountId?: string }) => Promise<AntigravityUsageResult>;
   "antigravity.listAccounts": () => Promise<AntigravityAccountListResult>;
   "antigravity.selectAccount": (input: { accountId: string; sessionId?: string }) => Promise<{ ok: boolean; activeAccountId: string; sessionId?: string; error?: string }>;
-  "antigravity.saveAccount": (input: AntigravitySaveAccountInput) => Promise<{ ok: boolean; account?: AntigravityAccountPublic; error?: string }>;
+  "antigravity.saveAccount": (input: AntigravitySaveAccountInput) => Promise<{ ok: boolean; account?: AntigravityAccountPublic; authChanged?: boolean; error?: string }>;
   "antigravity.captureGoogleAccount": (input: { name: string }) => Promise<{ ok: boolean; account?: AntigravityAccountPublic; error?: string }>;
   "antigravity.probeGoogleLogin": () => Promise<AntigravityGoogleLoginProbeResult>;
   "antigravity.startGoogleLogin": (input?: AntigravityStartGoogleLoginInput) => Promise<{ ok: boolean; started?: boolean; error?: string }>;

@@ -389,44 +389,60 @@ export async function selectAntigravityAccount(
 /** Add or update an API-key or GCP/Vertex AI isolated account. */
 export function saveAntigravityAccount(
   input: AntigravitySaveAccountInput,
-): { ok: boolean; account?: AntigravityAccountPublic; error?: string } {
+): { ok: boolean; account?: AntigravityAccountPublic; authChanged?: boolean; error?: string } {
   const name = input.name.trim();
   if (!name) return { ok: false, error: "请输入账号名称" };
 
   const accounts = loadStoredAccounts();
   const existingIdx = input.id ? accounts.findIndex((a) => a.id === input.id) : -1;
-  const id = existingIdx >= 0 ? accounts[existingIdx]!.id : randomUUID();
+  const prev = existingIdx >= 0 ? accounts[existingIdx] : undefined;
+  const id = prev ? prev.id : randomUUID();
 
   if (input.method === "gemini-api-key") {
     const apiKey = input.apiKey?.trim();
-    if (!apiKey && existingIdx < 0) {
+    if (!apiKey && !prev) {
       return { ok: false, error: "请输入 Gemini API Key" };
     }
+    let apiKeyChanged = false;
     if (apiKey) {
       const secrets = loadSecretMap();
-      secrets[id] = encryptSecret(apiKey);
-      saveSecretMap(secrets);
+      const prevKey = prev && secrets[id] ? decryptSecret(secrets[id]!) : null;
+      apiKeyChanged = !prev || prevKey !== apiKey;
+      if (apiKeyChanged) {
+        secrets[id] = encryptSecret(apiKey);
+        saveSecretMap(secrets);
+      }
     }
     const baseUrl = input.baseUrl?.trim() || undefined;
+    const authChanged =
+      !prev ||
+      prev.method !== "gemini-api-key" ||
+      apiKeyChanged ||
+      prev.baseUrl !== baseUrl;
     const meta: StoredAccountMeta = {
       id,
       name,
       method: "gemini-api-key",
-      hint: apiKey ? maskApiKey(apiKey) : accounts[existingIdx]?.hint,
+      hint: apiKey ? maskApiKey(apiKey) : prev?.hint,
       ...(baseUrl ? { baseUrl } : {}),
-      createdAt: existingIdx >= 0 ? accounts[existingIdx]!.createdAt : Date.now(),
+      createdAt: prev ? prev.createdAt : Date.now(),
     };
     if (existingIdx >= 0) accounts[existingIdx] = meta;
     else accounts.push(meta);
     saveStoredAccounts(accounts);
-    bumpProfileRevision(id);
-    return { ok: true, account: meta };
+    if (authChanged) bumpProfileRevision(id);
+    return { ok: true, account: meta, authChanged };
   }
 
   // agent-platform (GCP / Vertex AI)
   const gcpProject = input.gcpProject?.trim();
   if (!gcpProject) return { ok: false, error: "请输入 Google Cloud Project ID" };
   const gcpLocation = input.gcpLocation?.trim() || "global";
+  const authChanged =
+    !prev ||
+    prev.method !== "agent-platform" ||
+    prev.gcpProject !== gcpProject ||
+    (prev.gcpLocation || "global") !== gcpLocation;
   const meta: StoredAccountMeta = {
     id,
     name,
@@ -434,13 +450,13 @@ export function saveAntigravityAccount(
     hint: `${gcpProject} (${gcpLocation})`,
     gcpProject,
     gcpLocation,
-    createdAt: existingIdx >= 0 ? accounts[existingIdx]!.createdAt : Date.now(),
+    createdAt: prev ? prev.createdAt : Date.now(),
   };
   if (existingIdx >= 0) accounts[existingIdx] = meta;
   else accounts.push(meta);
   saveStoredAccounts(accounts);
-  bumpProfileRevision(id);
-  return { ok: true, account: meta };
+  if (authChanged) bumpProfileRevision(id);
+  return { ok: true, account: meta, authChanged };
 }
 
 /** Rename any saved non-default Antigravity account. */

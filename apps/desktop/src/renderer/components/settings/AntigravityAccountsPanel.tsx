@@ -417,7 +417,7 @@ export function AntigravityAccountsPanel({
         return;
       }
       await reloadAccounts();
-      if (acc.id === activeAccountId) {
+      if (acc.id === activeAccountId && res.authChanged !== false) {
         void useSessionStore.getState().reloadAntigravityAvailableModels(true);
       }
       setEditingConfig(false);
