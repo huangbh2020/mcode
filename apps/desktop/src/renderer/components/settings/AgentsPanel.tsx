@@ -203,7 +203,7 @@ function PolicyCard({
 }
 
 /** 全局 Agent 自定义提示词配置块 */
-function CustomPromptSection() {
+export function CustomPromptSection() {
   const { t } = useI18n();
   const [initialText, setInitialText] = useState("");
   const [text, setText] = useState("");

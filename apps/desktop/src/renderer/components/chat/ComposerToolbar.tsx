@@ -8,6 +8,9 @@ import { PermissionChip } from "./EffortPermissionControl.js";
 import { ContextRing } from "./ContextRing.js";
 import { AttachMenuButton } from "./AttachMenuButton.js";
 
+/** Temporarily hidden in the composer UI; flip to true to restore. */
+const SHOW_ORCH_COMPOSER_TOGGLE: boolean = false;
+
 /**
  * In-composer session-config controls — the mini pill (prototypes/
  * composer-redesign.html 方案 B, single-pill revision). One implementation,
@@ -114,7 +117,7 @@ export function ComposerToolbar({
       <div className="flex w-72 flex-col items-stretch gap-0.5">
         <ModelDropdown layout="row" sessionId={sessionId} />
         <PermissionChip layout="row" />
-        {isElectron && (
+        {SHOW_ORCH_COMPOSER_TOGGLE && isElectron && (
           <button
             type="button"
             disabled={!supportsOrchPlanning}
@@ -184,7 +187,7 @@ export function ComposerToolbar({
           <PermissionChip layout="pill" />
         </>
       )}
-      {isElectron && (
+      {SHOW_ORCH_COMPOSER_TOGGLE && isElectron && (
         <>
           <span className="composer-minipill-mid" aria-hidden />
           <button

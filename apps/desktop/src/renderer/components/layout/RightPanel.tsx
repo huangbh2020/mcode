@@ -76,6 +76,9 @@ const PluginPanelHost = lazy(() =>
 const EMPTY_SESSION_TABS: SessionRightPanelTabId[] = [];
 const EMPTY_AGENT_BROWSING_IDS: string[] = [];
 
+/** Temporarily hidden in the right panel rail; flip to true to restore. */
+const SHOW_ORCH_RIGHT_TAB: boolean = false;
+
 const SESSION_TAB_META: ReadonlyArray<{
   id: SessionRightPanelTabId;
   labelKey: "layout.tabTurns" | "layout.tabSideChat" | "layout.schedTasks" | "layout.tabGithub";
@@ -137,7 +140,8 @@ export function RightPanel() {
   useSuppressBrowserView(addOpen, popupRef);
 
   // Effective tab: an active session-scoped tab shadows the global one.
-  const tab = sessionTabs?.active ?? globalTab;
+  const rawTab = sessionTabs?.active ?? globalTab;
+  const tab = !SHOW_ORCH_RIGHT_TAB && rawTab === "orch" ? "files" : rawTab;
 
   // Lazy-mount PluginPanelHost on first visit, then keep it alive via CSS
   // `hidden` so switching away from a plugin panel never destroys/reloads its
@@ -271,7 +275,7 @@ export function RightPanel() {
         </RailButton>
         {/* Orchestration DAG — runs scoped to the active (coordinator)
             session: task graph, node controls, gates, worker reports. */}
-        {isElectron && (
+        {SHOW_ORCH_RIGHT_TAB && isElectron && (
           <RailButton
             active={tab === "orch"}
             attention={orchAttention}
@@ -463,7 +467,7 @@ export function RightPanel() {
           )}
           {tab === "turns" && <TurnFlowPanel />}
           {tab === "sidechat" && <SideChatPanel />}
-          {tab === "orch" && isElectron && <OrchPanel />}
+          {SHOW_ORCH_RIGHT_TAB && tab === "orch" && isElectron && <OrchPanel />}
           {pluginsMounted && isElectron && (
             <div className={cn("h-full w-full", tab === "plugins" ? "" : "hidden")}>
               <PluginPanelHost />

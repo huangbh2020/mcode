@@ -130,8 +130,18 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
+/** Temporarily hidden in settings nav (CustomPromptSection moved to General); flip to true to restore. */
+const SHOW_ORCH_SETTINGS_TAB: boolean = false;
+
+const VISIBLE_NAV_GROUPS: NavGroup[] = SHOW_ORCH_SETTINGS_TAB
+  ? NAV_GROUPS
+  : NAV_GROUPS.map((g) => ({
+      ...g,
+      items: g.items.filter((item) => item.id !== "agents"),
+    }));
+
 /** Flat nav items (group order preserved) — used to validate deep-link ids. */
-const NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
+const NAV_ITEMS: NavItem[] = VISIBLE_NAV_GROUPS.flatMap((g) => g.items);
 
 export function SettingsPage() {
   const { t } = useI18n();
@@ -179,7 +189,7 @@ export function SettingsPage() {
           className="px-2 py-3"
           style={{ fontSize: "var(--right-panel-font-size)" }}
         >
-          {NAV_GROUPS.map((group, gi) => (
+          {VISIBLE_NAV_GROUPS.map((group, gi) => (
             <div key={group.labelKey} className={gi === 0 ? "pb-1" : "pb-1 pt-4"}>
               <div className="px-3 pb-1 text-[0.7143em] font-medium uppercase tracking-wider text-content-subtle">
                 {t(group.labelKey)}
@@ -243,7 +253,7 @@ export function SettingsPage() {
           {active === "general" && <GeneralPanel />}
           {active === "appearance" && <AppearancePanel />}
           {active === "custom-models" && <CustomModelsPanel />}
-          {active === "agents" && <AgentsPanel />}
+          {SHOW_ORCH_SETTINGS_TAB && active === "agents" && <AgentsPanel />}
           {active === "shortcuts" && <ShortcutsPanel />}
           {active === "gestures" && <GesturesPanel />}
           {active === "voice" && <VoicePanel />}

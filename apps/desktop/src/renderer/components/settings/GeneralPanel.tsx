@@ -21,6 +21,7 @@ import { SettingsSection } from "./SettingsSection.js";
 import { TitleGenPanel } from "./TitleGenPanel.js";
 import { OutputStylePanel } from "./OutputStylePanel.js";
 import { ToolApprovalPanel } from "./ToolApprovalPanel.js";
+import { CustomPromptSection } from "./AgentsPanel.js";
 
 /**
  * "常规" (General) settings panel.
@@ -33,6 +34,7 @@ import { ToolApprovalPanel } from "./ToolApprovalPanel.js";
  *  - 工具自动允许 (ToolApprovalPanel, renders its own SettingsSection)
  *  - 会话标题生成 (TitleGenPanel, renders its own SettingsSection)
  *  - 输出风格 (OutputStylePanel, renders its own SettingsSection)
+ *  - 自定义提示词 (CustomPromptSection, moved from the hidden orchestration tab)
  *
  * Card-grouped layout: a sticky PanelHeader toolbar on top, then one
  * SettingsSection per functional category. TitleGenPanel / OutputStylePanel
@@ -473,6 +475,9 @@ export function GeneralPanel() {
 
       {/* ── 输出风格 (self-contained section) ── */}
       <OutputStylePanel />
+
+      {/* ── 自定义提示词 (全局系统提示词, self-contained section) ── */}
+      <CustomPromptSection />
     </section>
   );
 }
