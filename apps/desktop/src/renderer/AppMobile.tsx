@@ -31,6 +31,7 @@ import { useMobileBackHandler } from "./hooks/useMobileBackStack.js";
 import { useSessionStore, selectActiveEnvPath } from "./stores/sessionStore.js";
 import { useTheme } from "./lib/theme.js";
 import { useChatAppearance, useRightPanelAppearance, useThemeStyle } from "./lib/appearance.js";
+import type { Session } from "@contracts/session";
 import { useI18n } from "./lib/i18n/index.js";
 import type { MessageId } from "./lib/i18n/core.js";
 import { worktreeDisplayName } from "./lib/worktree.js";
@@ -162,6 +163,7 @@ function MobileShell() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [view, setView] = useState<MobileView>("chat");
+  const [pickedSessionHint, setPickedSessionHint] = useState<Session | null>(null);
   const [conn, setConn] = useState<MobileConnectionSnapshot>(() => getMobileConnectionSnapshot());
   useEffect(() => onMobileConnectionState(setConn), []);
 
@@ -172,6 +174,7 @@ function MobileShell() {
   const running = activeSessionId ? !!runningBySession[activeSessionId] : false;
   const sessionsByProject = useSessionStore((s) => s.sessionsByProject);
   const pinnedSessions = useSessionStore((s) => s.pinnedSessions);
+  const streamSessions = useSessionStore((s) => s.streamSessions);
   const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
   const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
   const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
@@ -237,8 +240,13 @@ function MobileShell() {
     }
     const pinnedHit = pinnedSessions.find((x) => x.id === activeSessionId);
     if (pinnedHit) return pinnedHit.title;
+    const streamHit = streamSessions.find((x) => x.id === activeSessionId);
+    if (streamHit) return streamHit.title;
+    if (pickedSessionHint && pickedSessionHint.id === activeSessionId) {
+      return pickedSessionHint.title;
+    }
     return "Mcode";
-  }, [activeSessionId, sessionsByProject, pinnedSessions]);
+  }, [activeSessionId, sessionsByProject, pinnedSessions, streamSessions, pickedSessionHint]);
 
   // Left-edge swipe-right gesture to open the session drawer.
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -487,7 +495,10 @@ function MobileShell() {
         <MobileSessionDrawer
           open={drawerOpen}
           onClose={() => setDrawerOpen(false)}
-          onPickSession={() => setView("chat")}
+          onPickSession={(s) => {
+            if (s) setPickedSessionHint(s);
+            setView("chat");
+          }}
           view={view}
           onPickView={(v) => {
             setView(v);

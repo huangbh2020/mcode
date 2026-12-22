@@ -1,42 +1,31 @@
 /**
- * MobileSessionDrawer — the touch-first session list for the phone shell.
+ * MobileSessionDrawer — minimal "Recent + flat Projects" session switcher
+ * (redesign direction C from prototypes/mobile-session-redesign.html).
  *
- * Replaces the desktop LeftBar inside the mobile slide-over. The LeftBar is
- * built around pointer idioms that don't exist on a phone: hover-revealed
- * row actions, right-click context menus, drag-to-reorder, and hover-gated
- * header controls (add project / view-mode toggle). This drawer re-shapes
- * the same store data for fingers:
- *
- *  - Every row is ≥44px tall; the row body and its trailing "…" button are
- *    sibling hit areas (nested buttons are invalid HTML), so picking a
- *    session never fires an action by mistake. Feedback is `active:` state,
- *    not hover.
- *  - Row actions (pin / rename / archive / delete, archived restore/delete)
- *    open a bottom action sheet — the touch equivalent of the desktop context
- *    menus. Delete arms on the first tap and fires on the second, replacing
- *    the desktop inline-confirm icons. New-session-in-project lives on the
- *    project header's always-visible "+" instead (no hover on touch).
- *  - The header hosts the shell's view switcher (会话/文件/Git segmented
- *    control) — the bottom tab bar was removed for screen space, so this is
- *    the only way across views and doubles as the "where am I" cue.
- *  - A title search box rides on the same cross-project `session:search`
- *    RPC as the desktop Ctrl+K palette; picking a result switches project
- *    first, then opens the tab (mirrors CommandPalette).
- *  - Desktop-only surfaces are dropped: add-project (pickFolder is
- *    Electron-bound and absent from the web shim), grouped view + drag
- *    reorder, and the settings / locate / theme rail (settings already
- *    lives in the mobile top bar and MobileSettingsSheet).
+ * Replaces the nested desktop tree (Project → indent → Worktree → indent →
+ * Session) with two calm, zero-indentation tabs:
+ *  - `近期` (default): only pinned & most recent 6 sessions as clean flat
+ *    two-line cards, plus a single entry to browse all projects and a quiet
+ *    collapsed archived bin at the bottom.
+ *  - `项目 (N)`: flat rounded card per project (no tree lines, no chevrons)
+ *    with a direct "+ 新建" button and up to 3 compact rows (expandable to
+ *    all rows / loadMore on demand).
+ *  - Searching hides the segmented bar and shows a flat cross-project list
+ *    (matching title via `session:search`, plus loaded project/worktree hits).
+ *  - Row actions (pin / rename / archive / two-tap delete) live in a touch
+ *    bottom ActionSheet. Worktree stays an inline badge below the title.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { api } from "@renderer/lib/api.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
+import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { formatRelativeTime } from "@renderer/lib/time.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { normWorktreeKey, worktreeDisplayName } from "@renderer/lib/worktree.js";
+import { worktreeDisplayName } from "@renderer/lib/worktree.js";
 import { Input } from "@renderer/components/ui/index.js";
 import type { MobileConnectionState } from "@renderer/lib/webApi.js";
 import type { Project, Session } from "@contracts/session";
@@ -57,10 +46,20 @@ import {
   IconPencil,
   IconTrash,
   IconLoader2,
+  IconAlertCircle,
+  IconClock,
+  IconStack2,
 } from "@renderer/lib/icons.js";
 
 /** The phone shell's three destinations. */
 export type MobileView = "chat" | "files" | "git";
+
+type DrawerTab = "recent" | "projects";
+type SessionStatus = "waiting" | "failed" | "running" | "unread" | "idle";
+
+const RECENT_LIMIT = 6;
+const PROJECT_PREVIEW_LIMIT = 3;
+const FEED_PAGE_SIZE = 30;
 
 /** Which row's action sheet is open. Archived rows are discriminated from
  *  active ones so the sheet offers restore instead of archive. */
@@ -81,14 +80,16 @@ export function MobileSessionDrawer({
   open: boolean;
   onClose: () => void;
   /** Fired when a session was picked or created — the caller flips the
-   *  view back to "chat" so the user lands on the thread. */
-  onPickSession: () => void;
+   *  view back to "chat" so the user lands on the thread. Passes the picked
+   *  session when known so off-page feed picks render their title immediately. */
+  onPickSession: (session?: Session) => void;
   view?: MobileView;
   onPickView?: (view: MobileView) => void;
   connState?: MobileConnectionState;
   onOpenSettings?: () => void;
 }) {
   const projects = useSessionStore((s) => s.projects);
+  const projectColors = useSessionStore((s) => s.projectColors);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const sessionsByProject = useSessionStore((s) => s.sessionsByProject);
@@ -98,14 +99,14 @@ export function MobileSessionDrawer({
   const archivedHasMoreByProject = useSessionStore((s) => s.archivedHasMoreByProject);
   const loadingArchivedByProject = useSessionStore((s) => s.loadingArchivedByProject);
   const pinnedSessions = useSessionStore((s) => s.pinnedSessions);
-  const expandedProjects = useSessionStore((s) => s.expandedProjects);
-  const expandedWorktrees = useSessionStore((s) => s.expandedWorktrees);
   const worktreeNames = useSessionStore((s) => s.worktreeNames);
   const runningBySession = useSessionStore((s) => s.runningBySession);
   const unreadBySession = useSessionStore((s) => s.unreadBySession);
+  const turnErrorBySession = useSessionStore((s) => s.turnErrorBySession);
+  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
+  const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
+  const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
 
-  const toggleProjectExpanded = useSessionStore((s) => s.toggleProjectExpanded);
-  const toggleWorktreeExpanded = useSessionStore((s) => s.toggleWorktreeExpanded);
   const loadMoreSessions = useSessionStore((s) => s.loadMoreSessions);
   const loadMoreArchivedSessions = useSessionStore((s) => s.loadMoreArchivedSessions);
   const startSession = useSessionStore((s) => s.startSession);
@@ -117,66 +118,251 @@ export function MobileSessionDrawer({
   const deleteProject = useSessionStore((s) => s.deleteProject);
 
   const { mounted, entered } = useEnterExit(open, 200);
-
-  const [sheet, setSheet] = useState<SheetTarget | null>(null);
   const { t } = useI18n();
-  // Project id → name lookup for pinned chip tooltips.
-  const projectNameById = useMemo(
-    () => new Map(projects.map((p) => [p.id, p.name])),
-    [projects],
-  );
-  const [renaming, setRenaming] = useState<Session | null>(null);
-  // Two-tap delete arm inside the sheet; reset whenever the sheet changes.
-  const [armDelete, setArmDelete] = useState(false);
-  // Archived bin expand state (local — the phone renderer has its own store
-  // instance, so sharing the desktop's archivedViewOpen key buys nothing).
-  const [archiveOpen, setArchiveOpen] = useState(false);
 
-  // Search: a non-empty query swaps the project tree for a flat,
-  // cross-project result list.
+  const [tab, setTab] = useState<DrawerTab>("recent");
+  const [sheet, setSheet] = useState<SheetTarget | null>(null);
+  const [renaming, setRenaming] = useState<Session | null>(null);
+  const [armDelete, setArmDelete] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  // Tracks which project cards are showing more than `PROJECT_PREVIEW_LIMIT` rows.
+  const [expandedProjCards, setExpandedProjCards] = useState<Record<string, boolean>>({});
+
+  // Cross-project recent feed fetched via `session:listAll` (non-pinned rows).
+  const [feedSessions, setFeedSessions] = useState<Session[]>([]);
+  const [feedTotal, setFeedTotal] = useState<number | null>(null);
+  const [feedLoading, setFeedLoading] = useState(false);
+  const [removedIds, setRemovedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const fetchSeqRef = useRef(0);
+
+  // Search state: non-empty query hides tabs and swaps to flat results.
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<Session[] | null>(null);
+  const [searchResults, setSearchResults] = useState<Session[] | null>(null);
   const [searching, setSearching] = useState(false);
 
-  // Reset transient state when the drawer closes so it reopens fresh.
+  const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
+  const archivedProjects = useMemo(() => projects.filter((p) => p.archived), [projects]);
+
+  const projectById = useMemo(
+    () => new Map(projects.map((p) => [p.id, p])),
+    [projects],
+  );
+  const activeProjectIds = useMemo(
+    () => new Set(activeProjects.map((p) => p.id)),
+    [activeProjects],
+  );
+
+  // Reset transient overlays when the drawer closes (reopens calmly on "近期").
   useEffect(() => {
     if (open) return;
     setSheet(null);
     setRenaming(null);
     setArmDelete(false);
     setQuery("");
-    setResults(null);
+    setSearchResults(null);
+    setTab("recent");
+    setExpandedProjCards({});
   }, [open]);
 
-  // Debounced cross-project title search (same RPC as Ctrl+K). An error
-  // collapses to an empty result so the UI never gets stuck on "搜索中".
+  // Refresh the cross-project recent feed whenever the drawer opens.
+  useEffect(() => {
+    if (!open) return;
+    const seq = ++fetchSeqRef.current;
+    setFeedLoading(true);
+    setRemovedIds(new Set());
+    void api.session
+      .listAll({ offset: 0, limit: FEED_PAGE_SIZE })
+      .then((res) => {
+        if (seq !== fetchSeqRef.current) return;
+        setFeedSessions(res.sessions.filter((s) => s.kind !== "terminal"));
+        setFeedTotal(res.total);
+      })
+      .catch(() => {
+        // Fall back silently to merged store buckets.
+      })
+      .finally(() => {
+        if (seq === fetchSeqRef.current) setFeedLoading(false);
+      });
+  }, [open]);
+
+  // Debounced cross-project search (title RPC + local project/worktree match).
   useEffect(() => {
     const q = query.trim();
     if (!q) {
-      setResults(null);
+      setSearchResults(null);
       setSearching(false);
       return;
     }
+    const qLower = q.toLowerCase();
     setSearching(true);
-    const t = setTimeout(() => {
+    const timer = setTimeout(() => {
       void api.session
         .search({ query: q, limit: 30 })
-        // Terminal sessions are desktop-only surfaces (no PTY on the phone
-        // shell) — the shared search RPC now returns them, drop here.
-        .then((r) => setResults(r.sessions.filter((s) => s.kind !== "terminal")))
-        .catch(() => setResults([]))
+        .then((r) => {
+          const map = new Map<string, Session>();
+          for (const s of r.sessions) {
+            if (s.kind !== "terminal" && !removedIds.has(s.id) && activeProjectIds.has(s.projectId)) {
+              map.set(s.id, s);
+            }
+          }
+          const candidateSources: Session[][] = [
+            feedSessions,
+            pinnedSessions,
+            ...Object.values(sessionsByProject),
+          ];
+          for (const list of candidateSources) {
+            for (const s of list) {
+              if (s.kind === "terminal" || s.archived || removedIds.has(s.id)) continue;
+              if (!activeProjectIds.has(s.projectId) || map.has(s.id)) continue;
+              const pName = projectById.get(s.projectId)?.name.toLowerCase() ?? "";
+              const wtName = s.worktreePath
+                ? worktreeDisplayName(s.worktreePath, worktreeNames).toLowerCase()
+                : "";
+              if (
+                s.title.toLowerCase().includes(qLower) ||
+                pName.includes(qLower) ||
+                wtName.includes(qLower)
+              ) {
+                map.set(s.id, s);
+              }
+            }
+          }
+          const merged = Array.from(map.values()).sort(
+            (a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt,
+          );
+          setSearchResults(merged);
+        })
+        .catch(() => setSearchResults([]))
         .finally(() => setSearching(false));
     }, 250);
-    return () => clearTimeout(t);
-  }, [query]);
+    return () => clearTimeout(timer);
+  }, [
+    query,
+    feedSessions,
+    pinnedSessions,
+    sessionsByProject,
+    removedIds,
+    activeProjectIds,
+    projectById,
+    worktreeNames,
+  ]);
+
+  const waitingSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const p of pendingApprovals) ids.add(p.sessionId);
+    for (const sid of Object.keys(pendingQuestionBySession)) ids.add(sid);
+    for (const sid of Object.keys(pendingPlanApprovalBySession)) ids.add(sid);
+    return ids;
+  }, [pendingApprovals, pendingQuestionBySession, pendingPlanApprovalBySession]);
+
+  const archivedIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    for (const list of Object.values(archivedSessionsByProject)) {
+      for (const s of list) ids.add(s.id);
+    }
+    return ids;
+  }, [archivedSessionsByProject]);
+
+  // Merge `feedSessions` + live `sessionsByProject` + `pinnedSessions`.
+  // In the `近期` tab, pinned rows float to the top so users never lose them,
+  // followed by the most recently updated sessions (capped to `RECENT_LIMIT`).
+  const allMergedSessions = useMemo(() => {
+    const map = new Map<string, Session>();
+    const add = (s: Session, preferOverwrite: boolean) => {
+      if (s.kind === "terminal" || s.archived) return;
+      if (removedIds.has(s.id) || archivedIdSet.has(s.id)) return;
+      if (!activeProjectIds.has(s.projectId)) return;
+      const existing = map.get(s.id);
+      if (!existing || preferOverwrite || s.updatedAt >= existing.updatedAt) {
+        map.set(s.id, s);
+      }
+    };
+    for (const s of feedSessions) add(s, false);
+    for (const list of Object.values(sessionsByProject)) {
+      for (const s of list) add(s, true);
+    }
+    for (const s of pinnedSessions) add(s, true);
+
+    return Array.from(map.values()).sort((a, b) => {
+      const aPin = a.pinnedAt != null ? 1 : 0;
+      const bPin = b.pinnedAt != null ? 1 : 0;
+      if (aPin !== bPin) return bPin - aPin;
+      return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt;
+    });
+  }, [feedSessions, sessionsByProject, pinnedSessions, removedIds, archivedIdSet, activeProjectIds]);
+
+  const recentSessions = useMemo(
+    () => allMergedSessions.slice(0, RECENT_LIMIT),
+    [allMergedSessions],
+  );
+
+  const visiblePinnedCount = useMemo(
+    () =>
+      pinnedSessions.filter(
+        (s) => s.kind !== "terminal" && !s.archived && !removedIds.has(s.id) && activeProjectIds.has(s.projectId),
+      ).length,
+    [pinnedSessions, removedIds, activeProjectIds],
+  );
+
+  const totalSessionCount = useMemo(() => {
+    if (feedTotal != null) return Math.max(allMergedSessions.length, feedTotal + visiblePinnedCount);
+    return allMergedSessions.length;
+  }, [feedTotal, allMergedSessions.length, visiblePinnedCount]);
+
+  // Per-project grouped lists for the flat `项目` tab (zero tree lines).
+  const sessionsForProject = useCallback(
+    (projectId: string) => {
+      const map = new Map<string, Session>();
+      const add = (s: Session, preferOverwrite: boolean) => {
+        if (s.projectId !== projectId || s.kind === "terminal" || s.archived) return;
+        if (removedIds.has(s.id) || archivedIdSet.has(s.id)) return;
+        const existing = map.get(s.id);
+        if (!existing || preferOverwrite || s.updatedAt >= existing.updatedAt) {
+          map.set(s.id, s);
+        }
+      };
+      for (const s of feedSessions) add(s, false);
+      for (const s of sessionsByProject[projectId] ?? []) add(s, true);
+      for (const s of pinnedSessions) add(s, true);
+      return Array.from(map.values()).sort((a, b) => {
+        const aPin = a.pinnedAt != null ? 1 : 0;
+        const bPin = b.pinnedAt != null ? 1 : 0;
+        if (aPin !== bPin) return bPin - aPin;
+        return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt;
+      });
+    },
+    [feedSessions, sessionsByProject, pinnedSessions, removedIds, archivedIdSet],
+  );
+
+  const projectCountById = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of activeProjects) {
+      const cached = (sessionsByProject[p.id] ?? []).filter((s) => s.kind !== "terminal");
+      const localLoaded = cached.filter((s) => !s.worktreePath).length;
+      const storedTotal = sessionsTotalByProject[p.id];
+      const base = storedTotal != null ? storedTotal + (cached.length - localLoaded) : cached.length;
+      const mergedLen = sessionsForProject(p.id).length;
+      counts.set(p.id, Math.max(base, mergedLen));
+    }
+    return counts;
+  }, [activeProjects, sessionsByProject, sessionsTotalByProject, sessionsForProject]);
+
+  const getStatus = useCallback(
+    (s: Session): SessionStatus => {
+      if (waitingSessionIds.has(s.id)) return "waiting";
+      if (turnErrorBySession[s.id]) return "failed";
+      if (runningBySession[s.id]) return "running";
+      if ((unreadBySession[s.id] ?? 0) > 0) return "unread";
+      return "idle";
+    },
+    [waitingSessionIds, turnErrorBySession, runningBySession, unreadBySession],
+  );
 
   const openSheet = useCallback((next: SheetTarget) => {
     setArmDelete(false);
     setSheet(next);
   }, []);
 
-  // Pick a session: switch project first when jumping across projects
-  // (openTab assumes the owning project is active), then open the tab.
   const pickSession = useCallback(
     (s: Session) => {
       void (async () => {
@@ -186,330 +372,288 @@ export function MobileSessionDrawer({
         }
         await store.openTab(s.id);
       })();
-      onPickSession();
+      onPickSession(s);
     },
     [onPickSession],
   );
 
+  const newSessionProjectId = activeProjectId ?? activeProjects[0]?.id ?? null;
+
   const startNewSession = useCallback(
-    (projectId: string, worktreePath?: string) => {
-      void startSession(projectId, worktreePath ? { worktreePath } : undefined);
+    (projectId: string) => {
+      void startSession(projectId);
       onPickSession();
     },
     [startSession, onPickSession],
   );
 
-  const activeProjects = projects.filter((p) => !p.archived);
-  const archivedProjects = projects.filter((p) => p.archived);
-  // Archived sessions grouped under their (still-active) parent project,
-  // same shape as the desktop bin.
-  const archivedGroups = activeProjects
-    .map((p) => ({ project: p, sessions: archivedSessionsByProject[p.id] ?? [] }))
-    .filter((g) => g.sessions.length > 0);
+  const markRemoved = useCallback((id: string) => {
+    setRemovedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    setFeedSessions((prev) => prev.filter((s) => s.id !== id));
+    setSearchResults((prev) => (prev ? prev.filter((s) => s.id !== id) : null));
+  }, []);
+
+  const archivedGroups = useMemo(
+    () =>
+      activeProjects
+        .map((p) => ({
+          project: p,
+          sessions: (archivedSessionsByProject[p.id] ?? []).filter((s) => s.kind !== "terminal"),
+        }))
+        .filter((g) => g.sessions.length > 0),
+    [activeProjects, archivedSessionsByProject],
+  );
   const archivedCount =
     archivedProjects.length + archivedGroups.reduce((n, g) => n + g.sessions.length, 0);
 
-  // The header button targets the active project, falling back to the first
-  // (the phone can't add projects — pickFolder is Electron-bound).
-  const newSessionProjectId = activeProjectId ?? activeProjects[0]?.id ?? null;
-
   if (!mounted) return null;
 
-  const renderSessionRow = (s: Session, projectLabel?: string) => (
-    <SessionRow
-      key={s.id}
-      session={s}
-      active={s.id === activeSessionId}
-      isRunning={!!runningBySession[s.id]}
-      unreadCount={unreadBySession[s.id] ?? 0}
-      projectLabel={projectLabel}
-      onPick={() => pickSession(s)}
-      onMore={() => openSheet({ kind: "session", session: s })}
-    />
-  );
+  const renderCard = (s: Session, opts?: { showProject?: boolean; compact?: boolean }) => {
+    const showProject = opts?.showProject ?? true;
+    const proj = projectById.get(s.projectId);
+    const wtLabel = s.worktreePath ? worktreeDisplayName(s.worktreePath, worktreeNames) : null;
+    return (
+      <SessionCard
+        key={s.id}
+        session={s}
+        active={s.id === activeSessionId}
+        status={getStatus(s)}
+        unreadCount={unreadBySession[s.id] ?? 0}
+        projectName={showProject ? proj?.name : undefined}
+        projectColor={proj ? projectDisplayColor(proj, projectColors) : undefined}
+        worktreeLabel={wtLabel}
+        compact={opts?.compact}
+        onPick={() => pickSession(s)}
+        onMore={() => openSheet({ kind: "session", session: s })}
+      />
+    );
+  };
+
+  const newSessionProjectName = newSessionProjectId
+    ? projectById.get(newSessionProjectId)?.name ?? ""
+    : "";
 
   return createPortal(
     <div className="fixed inset-0 z-40">
       <button
         type="button"
-        aria-label="关闭会话列表"
+        aria-label={t("layout.mobile.closeDrawer")}
         onClick={onClose}
         className={cn(
-          "absolute inset-0 bg-black/40 transition-opacity duration-200",
+          "absolute inset-0 bg-black/45 transition-opacity duration-200",
           entered ? "opacity-100" : "opacity-0",
         )}
       />
       <aside
         className={cn(
-          "pt-safe absolute inset-y-0 left-0 flex w-[min(86vw,320px)] flex-col border-r border-edge bg-surface-muted shadow-2xl",
+          "pt-safe absolute inset-y-0 left-0 flex w-[min(88vw,342px)] flex-col border-r border-edge bg-surface-muted shadow-2xl",
           "transition-transform duration-200 ease-out",
           entered ? "translate-x-0" : "-translate-x-full",
         )}
       >
-        {/* Unified 40px drawer header: inline search + quick new session + close */}
-        <div className="flex h-10 shrink-0 items-center gap-1 border-b border-edge/80 px-2">
-          <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-edge bg-surface/80 px-2">
-            <IconSearch size={13} className="shrink-0 text-content-subtle" />
+        {/* Top bar: quick search + new session + close */}
+        <div className="flex shrink-0 items-center gap-1.5 px-2.5 pb-2 pt-2.5">
+          <div className="flex h-9 min-w-0 flex-1 items-center gap-1.5 rounded-[10px] border border-edge/90 bg-surface px-2.5 focus-within:border-accent/70">
+            <IconSearch size={14} className="shrink-0 text-content-subtle" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={t("layout.mobile.searchThreads")}
+              placeholder={t("layout.mobile.searchQuick")}
               className="min-w-0 flex-1 bg-transparent text-base text-content outline-none placeholder:text-content-subtle"
             />
             {searching ? (
-              <IconLoader2 size={12} className="shrink-0 animate-spin text-content-subtle" />
+              <IconLoader2 size={13} className="shrink-0 animate-spin text-content-subtle" />
             ) : query ? (
               <button
                 type="button"
                 aria-label={t("layout.mobile.clearSearch")}
                 onClick={() => setQuery("")}
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-content-subtle active:bg-surface-hover"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-content-subtle active:bg-surface-hover"
               >
-                <IconX size={12} />
+                <IconX size={13} />
               </button>
             ) : null}
           </div>
           {newSessionProjectId && (
             <button
               type="button"
-              aria-label={`${t("layout.newSession")} · ${projectNameById.get(newSessionProjectId) ?? ""}`}
-              title={`${t("layout.newSession")} · ${projectNameById.get(newSessionProjectId) ?? ""}`}
+              aria-label={`${t("layout.newSession")} · ${newSessionProjectName}`}
+              title={`${t("layout.newSession")} · ${newSessionProjectName}`}
               onClick={() => startNewSession(newSessionProjectId)}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent text-surface active:opacity-80"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-accent text-surface active:opacity-80"
             >
-              <IconPlus size={15} />
+              <IconPlus size={16} />
             </button>
           )}
           <button
             type="button"
             aria-label={t("layout.mobile.close")}
             onClick={onClose}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
           >
             <IconX size={16} />
           </button>
         </div>
 
-        {/* Horizontal pinned strip — saves vertical list height while keeping 1-tap access */}
-        {!results && pinnedSessions.length > 0 && (
-          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-edge/70 px-2 py-1.5 [scrollbar-width:none]">
-            {pinnedSessions.map((s) => {
-              const isCur = s.id === activeSessionId;
-              const isRun = !!runningBySession[s.id];
-              return (
-                <div
-                  key={s.id}
-                  className={cn(
-                    "flex h-7 max-w-[165px] shrink-0 items-center rounded-lg border text-[11px] font-medium",
-                    isCur
-                      ? "border-accent/50 bg-accent/12 text-accent"
-                      : "border-edge bg-surface/75 text-content",
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => pickSession(s)}
-                    title={`${projectNameById.get(s.projectId) ?? ""} · ${s.title}`}
-                    className="flex h-full min-w-0 flex-1 items-center gap-1 pl-2 pr-1 text-left active:opacity-75"
-                  >
-                    {isRun ? (
-                      <IconLoader2 size={11} className="shrink-0 animate-spin text-accent" />
-                    ) : (
-                      <IconPinnedFilled size={10} className="shrink-0 text-accent/80" />
-                    )}
-                    <span className="truncate">{s.title}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t("layout.mobile.moreActions")}
-                    onClick={() => openSheet({ kind: "session", session: s })}
-                    className="flex h-full w-5 shrink-0 items-center justify-center rounded-r-lg text-content-subtle active:bg-surface-hover"
-                  >
-                    <IconDotsVertical size={11} />
-                  </button>
-                </div>
-              );
-            })}
+        {/* Minimal 2-segment switcher: Recent vs flat Projects */}
+        {!searchResults && activeProjects.length > 0 && (
+          <div className="shrink-0 px-3 pb-2">
+            <div className="flex items-center gap-0.5 rounded-[10px] border border-edge/65 bg-surface-card-well p-0.5">
+              <button
+                type="button"
+                onClick={() => setTab("recent")}
+                className={cn(
+                  "flex h-7 flex-1 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors",
+                  tab === "recent"
+                    ? "bg-surface font-semibold text-content shadow-sm"
+                    : "text-content-muted active:text-content",
+                )}
+              >
+                <IconClock size={14} className="shrink-0" />
+                <span>{t("layout.mobile.tabRecent")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("projects")}
+                className={cn(
+                  "flex h-7 flex-1 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors",
+                  tab === "projects"
+                    ? "bg-surface font-semibold text-content shadow-sm"
+                    : "text-content-muted active:text-content",
+                )}
+              >
+                <IconStack2 size={14} className="shrink-0" />
+                <span>{t("layout.mobile.tabProjects", { n: activeProjects.length })}</span>
+              </button>
+            </div>
           </div>
         )}
 
         {/* Body */}
         <div
           className={cn(
-            "min-h-0 flex-1 select-none overflow-y-auto overscroll-contain pt-1",
+            "min-h-0 flex-1 select-none overflow-y-auto overscroll-contain pt-0.5",
             onPickView || onOpenSettings ? "pb-2" : "pb-safe-3",
           )}
         >
-          {results ? (
-            <ul className="px-1">
-              {results.length === 0 ? (
-                <li className="px-3 py-6 text-center text-xs text-content-subtle">
-                  {t("layout.mobile.noMatchingThreads")}
-                </li>
-              ) : (
-                results.map((s) => renderSessionRow(s))
-              )}
-            </ul>
+          {searchResults ? (
+            searchResults.length === 0 ? (
+              <div className="px-5 py-9 text-center text-xs text-content-subtle">
+                {t("layout.mobile.noMatchingThreads")}
+              </div>
+            ) : (
+              <>
+                <SectionHeader
+                  label={t("layout.mobile.searchResultsSection")}
+                  count={searchResults.length}
+                />
+                <div className="flex flex-col gap-0.5 px-2">
+                  {searchResults.map((s) => renderCard(s, { showProject: true }))}
+                </div>
+              </>
+            )
           ) : activeProjects.length === 0 ? (
-            <div className="px-5 py-8 text-center text-xs leading-relaxed text-content-subtle">
+            <div className="px-5 py-9 text-center text-xs leading-relaxed text-content-subtle">
               {t("layout.mobile.noProjectsHint")}
             </div>
-          ) : (
+          ) : tab === "recent" ? (
             <>
-              {activeProjects.map((p) => {
-                // Terminal sessions are desktop-only (no PTY on the phone
-                // shell) — filter them from the drawer's list + counts.
-                const sessions = (sessionsByProject[p.id] ?? []).filter((s) => s.kind !== "terminal");
-                // The cache is a two-section array (paginated LOCAL rows, then
-                // the full worktree section — see splitSessionSections). The
-                // stored total counts the LOCAL section only; the header/load-
-                // more counts add the loaded worktree rows back on.
-                const localLoaded = sessions.filter((s) => !s.worktreePath).length;
-                const total =
-                  (sessionsTotalByProject[p.id] ?? localLoaded) +
-                  (sessions.length - localLoaded);
-                const hasMore = !!sessionsHasMoreByProject[p.id];
-                const expanded = !!expandedProjects[p.id];
-                // Same bucketing as the desktop tree's ProjectNode: sessions
-                // bound to one isolated checkout group under a collapsible
-                // directory node (Map insertion order = newest-active group
-                // first); local threads stay in the flat list below.
-                const buckets = new Map<string, { path: string; sessions: Session[] }>();
-                for (const s of sessions) {
-                  if (!s.worktreePath) continue;
-                  const key = normWorktreeKey(s.worktreePath);
-                  const bucket = buckets.get(key);
-                  if (bucket) bucket.sessions.push(s);
-                  else buckets.set(key, { path: s.worktreePath, sessions: [s] });
+              <SectionHeader
+                label={t("layout.mobile.pinnedAndRecent")}
+                countLabel={
+                  totalSessionCount > 0
+                    ? `${recentSessions.length} / ${totalSessionCount}`
+                    : undefined
                 }
-                const worktreeGroups = Array.from(buckets.values());
-                return (
-                  <section key={p.id} className="mb-1">
-                    <ProjectHeader
-                      project={p}
-                      count={total}
-                      expanded={expanded}
-                      onToggle={() => toggleProjectExpanded(p.id)}
-                      onNewSession={() => startNewSession(p.id)}
-                    />
-                    {expanded && (
-                      <div className="ml-5 border-l border-edge/60 pl-1">
-                        {sessions.length === 0 ? (
-                          <div className="px-3 py-2.5 text-sm text-content-subtle">暂无线程</div>
-                        ) : (
-                          <ul>
-                            {/* Worktree groups FIRST (same shape as the
-                                desktop tree), then local threads. Groups start
-                                collapsed (absent expandedWorktrees key). */}
-                            {worktreeGroups.map((group) => {
-                              const key = normWorktreeKey(group.path);
-                              const groupExpanded = !!expandedWorktrees[key];
-                              return (
-                                <li key={key}>
-                                  <WorktreeGroupHeader
-                                    path={group.path}
-                                    displayName={worktreeDisplayName(group.path, worktreeNames)}
-                                    count={group.sessions.length}
-                                    expanded={groupExpanded}
-                                    onToggle={() => toggleWorktreeExpanded(group.path)}
-                                    onNewSession={() => startNewSession(p.id, group.path)}
-                                  />
-                                  {groupExpanded && (
-                                    <ul className="ml-3 border-l border-edge/60 pl-1">
-                                      {group.sessions.map((s) => renderSessionRow(s))}
-                                    </ul>
-                                  )}
-                                </li>
-                              );
-                            })}
-                            {sessions
-                              .filter((s) => !s.worktreePath)
-                              .map((s) => renderSessionRow(s))}
-                            {hasMore && (
-                              <li>
-                                <button
-                                  type="button"
-                                  onClick={() => void loadMoreSessions(p.id)}
-                                  className="flex min-h-[44px] w-full items-center rounded-lg px-3 text-left text-sm text-content-subtle active:bg-surface-hover"
-                                >
-                                  加载更多
-                                  {total > sessions.length ? `（还有 ${total - sessions.length} 条）` : ""}
-                                </button>
-                              </li>
-                            )}
-                          </ul>
-                        )}
-                      </div>
-                    )}
-                  </section>
-                );
-              })}
+              />
+              {recentSessions.length === 0 && feedLoading ? (
+                <div className="flex items-center justify-center px-5 py-10">
+                  <IconLoader2 size={15} className="animate-spin text-accent" />
+                </div>
+              ) : recentSessions.length === 0 ? (
+                <div className="px-5 py-8 text-center text-xs text-content-subtle">
+                  {t("layout.mobile.emptyProjectThreads")}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1 px-2">
+                  {recentSessions.map((s) => renderCard(s, { showProject: true }))}
+                </div>
+              )}
 
-              {/* Archived bin */}
+              {/* Direct entry to flat Projects tab */}
+              <div className="px-2.5 pt-2.5">
+                <button
+                  type="button"
+                  onClick={() => setTab("projects")}
+                  className="flex h-[38px] w-full items-center gap-2 rounded-[10px] border border-edge/85 bg-surface/65 px-2.5 text-left text-xs font-medium text-content-muted active:bg-surface-hover/70"
+                >
+                  <IconStack2 size={14} className="shrink-0 text-content-subtle" />
+                  <span className="flex-1 truncate">
+                    {t("layout.mobile.browseAllProjects", { n: activeProjects.length })}
+                  </span>
+                  <IconChevronRight size={13} className="shrink-0 text-content-subtle" />
+                </button>
+              </div>
+
+              {/* Quiet collapsed archived bin */}
               {archivedCount > 0 && (
-                <div className="mt-2 border-t border-edge pt-1">
+                <div className="px-2.5 pt-2">
                   <button
                     type="button"
                     onClick={() => setArchiveOpen((v) => !v)}
-                    className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left active:bg-surface-hover"
+                    className="flex h-[38px] w-full items-center gap-1.5 rounded-[10px] border border-dashed border-edge/85 bg-surface/45 px-2.5 text-left text-xs text-content-subtle active:bg-surface-hover/60"
                   >
                     <IconChevronRight
-                      size={14}
+                      size={13}
                       className={cn(
-                        "shrink-0 text-content-subtle transition-transform",
+                        "shrink-0 transition-transform",
                         archiveOpen && "rotate-90",
                       )}
                     />
-                    <IconArchive size={15} className="shrink-0 text-content-muted" />
-                    <span className="text-sm font-medium text-content">已归档</span>
-                    <span className="text-xs text-content-subtle">{archivedCount}</span>
+                    <IconArchive size={14} className="shrink-0" />
+                    <span className="flex-1 truncate">{t("layout.mobile.archivedSessions")}</span>
+                    <span className="tabular-nums">{archivedCount}</span>
                   </button>
+
                   {archiveOpen && (
-                    <div className="ml-5 border-l border-edge/60 pl-1">
+                    <div className="mt-1.5 flex flex-col gap-1">
                       {archivedProjects.map((p) => (
                         <ArchivedRow
                           key={p.id}
-                          icon={<IconFolder size={16} className="shrink-0 text-content-subtle" />}
+                          dotColor={projectDisplayColor(p, projectColors)}
                           title={p.name}
                           onMore={() => openSheet({ kind: "archived-project", project: p })}
                         />
                       ))}
                       {archivedGroups.map(({ project, sessions }) => (
-                        <div key={project.id}>
-                          <div className="flex min-h-[36px] items-center gap-2 px-3 text-xs text-content-subtle">
-                            <IconFolder size={13} className="shrink-0 opacity-60" />
-                            <span className="truncate">{project.name}</span>
-                          </div>
-                          <ul>
-                            {sessions.map((s) => (
-                              <ArchivedRow
-                                key={s.id}
-                                icon={<SessionRowIcon providerId={s.providerId} />}
-                                title={s.title}
-                                onMore={() =>
-                                  openSheet({ kind: "archived-session", session: s })
-                                }
-                              />
-                            ))}
-                            {/* The archived bin paginates over the network
-                                (unlike the desktop IPC full load) — surface
-                                the remaining pages on demand. */}
-                            {archivedHasMoreByProject[project.id] && (
-                              <li>
-                                <button
-                                  type="button"
-                                  disabled={loadingArchivedByProject[project.id]}
-                                  onClick={() => void loadMoreArchivedSessions(project.id)}
-                                  className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-content-subtle active:bg-surface-hover disabled:opacity-60"
-                                >
-                                  {loadingArchivedByProject[project.id] && (
-                                    <IconLoader2 size={13} className="animate-spin" />
-                                  )}
-                                  {t("layout.loadMore")}
-                                </button>
-                              </li>
-                            )}
-                          </ul>
+                        <div key={project.id} className="flex flex-col gap-1">
+                          {sessions.map((s) => (
+                            <ArchivedRow
+                              key={s.id}
+                              dotColor={projectDisplayColor(project, projectColors)}
+                              title={s.title}
+                              restoreLabel={t("layout.mobile.restoreShort")}
+                              onRestore={() => void archiveSession(s.id, false)}
+                              onMore={() => openSheet({ kind: "archived-session", session: s })}
+                            />
+                          ))}
+                          {archivedHasMoreByProject[project.id] && (
+                            <button
+                              type="button"
+                              disabled={loadingArchivedByProject[project.id]}
+                              onClick={() => void loadMoreArchivedSessions(project.id)}
+                              className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg text-xs text-content-subtle active:bg-surface-hover disabled:opacity-60"
+                            >
+                              {loadingArchivedByProject[project.id] && (
+                                <IconLoader2 size={12} className="animate-spin" />
+                              )}
+                              {t("layout.loadMore")}
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -517,13 +661,102 @@ export function MobileSessionDrawer({
                 </div>
               )}
             </>
+          ) : (
+            /* Flat Projects tab — rounded card per project, zero tree lines or chevrons */
+            <>
+              <SectionHeader label={t("layout.mobile.projectsFlatHeader")} />
+              <div className="flex flex-col gap-2 px-2">
+                {activeProjects.map((p) => {
+                  const items = sessionsForProject(p.id);
+                  const total = projectCountById.get(p.id) ?? items.length;
+                  const isExpanded = !!expandedProjCards[p.id];
+                  const visibleItems = isExpanded ? items : items.slice(0, PROJECT_PREVIEW_LIMIT);
+                  const hasHiddenLocal = items.length > PROJECT_PREVIEW_LIMIT;
+                  const hasServerMore = !!sessionsHasMoreByProject[p.id];
+                  const projColor = projectDisplayColor(p, projectColors);
+                  return (
+                    <section
+                      key={p.id}
+                      className="overflow-hidden rounded-[14px] border border-edge/65 bg-surface-card"
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b border-edge/45 py-2 pl-3 pr-2.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            aria-hidden
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: projColor }}
+                          />
+                          <span className="truncate text-[13px] font-semibold text-content">
+                            {p.name}
+                          </span>
+                          <span className="shrink-0 text-[11px] tabular-nums text-content-subtle">
+                            {total}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => startNewSession(p.id)}
+                          className="flex h-[26px] shrink-0 items-center gap-1 rounded-[7px] bg-accent/12 px-2 text-[11px] font-semibold text-accent-strong active:opacity-75"
+                        >
+                          <IconPlus size={12} />
+                          <span>{t("layout.mobile.newShort")}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-col gap-0.5 p-1">
+                        {visibleItems.length === 0 ? (
+                          <div className="px-2.5 py-3 text-center text-xs text-content-subtle">
+                            {t("layout.mobile.emptyProjectThreads")}
+                          </div>
+                        ) : (
+                          visibleItems.map((s) =>
+                            renderCard(s, { showProject: false, compact: true }),
+                          )
+                        )}
+
+                        {(hasHiddenLocal || (isExpanded && hasServerMore)) && (
+                          <div className="flex items-center gap-1 pt-0.5">
+                            {hasHiddenLocal && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedProjCards((prev) => ({
+                                    ...prev,
+                                    [p.id]: !isExpanded,
+                                  }))
+                                }
+                                className="flex h-8 flex-1 items-center justify-center rounded-lg text-[11.5px] font-medium text-content-subtle active:bg-surface-hover/60"
+                              >
+                                {isExpanded
+                                  ? t("layout.mobile.collapseShort")
+                                  : t("layout.mobile.showAllCount", { n: total })}
+                              </button>
+                            )}
+                            {isExpanded && hasServerMore && (
+                              <button
+                                type="button"
+                                onClick={() => void loadMoreSessions(p.id)}
+                                className="flex h-8 flex-1 items-center justify-center rounded-lg text-[11.5px] font-medium text-accent-strong active:bg-surface-hover/60"
+                              >
+                                {t("layout.loadMore")}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
+            </>
           )}
         </div>
 
+        {/* Bottom navigation dock */}
         {(onPickView || onOpenSettings) && (
-          <div className="pb-safe-2 flex shrink-0 items-center gap-2 border-t border-edge/80 bg-surface-muted px-2 pt-2">
+          <div className="pb-safe-2 flex shrink-0 items-center gap-2 border-t border-edge/80 bg-surface-muted px-2.5 pt-2">
             {onPickView && (
-              <div className="flex min-w-0 flex-1 items-center gap-0.5 rounded-xl border border-edge/80 bg-surface-card-well p-0.5">
+              <div className="flex min-w-0 flex-1 items-center gap-0.5 rounded-[11px] border border-edge/75 bg-surface-card-well p-0.5">
                 {(
                   [
                     { id: "chat", labelKey: "layout.nav.chat", Icon: IconMessage },
@@ -538,7 +771,7 @@ export function MobileSessionDrawer({
                       type="button"
                       onClick={() => onPickView(id)}
                       className={cn(
-                        "flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors active:opacity-80",
+                        "flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-[9px] px-2 text-xs font-medium transition-colors active:opacity-80",
                         active
                           ? "bg-surface font-semibold text-accent-strong shadow-sm"
                           : "text-content-muted",
@@ -556,7 +789,7 @@ export function MobileSessionDrawer({
                 type="button"
                 aria-label={t("layout.settings")}
                 onClick={onOpenSettings}
-                className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-edge/80 bg-surface/80 text-content-muted active:bg-surface-hover"
+                className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] border border-edge/80 bg-surface/85 text-content-muted active:bg-surface-hover"
               >
                 <IconSettings size={17} />
                 {connState && (
@@ -578,7 +811,7 @@ export function MobileSessionDrawer({
         )}
       </aside>
 
-      {/* Sheets render above the drawer panel (later sibling + inset-0). */}
+      {/* Bottom ActionSheet / RenameSheet render above the drawer panel. */}
       {sheet && (
         <ActionSheet
           target={sheet}
@@ -594,6 +827,7 @@ export function MobileSessionDrawer({
             setSheet(null);
           }}
           onArchive={(s) => {
+            markRemoved(s.id);
             void archiveSession(s.id, true);
             setSheet(null);
           }}
@@ -602,6 +836,7 @@ export function MobileSessionDrawer({
             setSheet(null);
           }}
           onDeleteSession={(s) => {
+            markRemoved(s.id);
             void deleteSession(s.id);
             setSheet(null);
           }}
@@ -620,7 +855,11 @@ export function MobileSessionDrawer({
           session={renaming}
           onClose={() => setRenaming(null)}
           onSubmit={(title) => {
-            void renameSession(renaming.id, title);
+            const targetId = renaming.id;
+            setFeedSessions((prev) =>
+              prev.map((s) => (s.id === targetId ? { ...s, title } : s)),
+            );
+            void renameSession(targetId, title);
             setRenaming(null);
           }}
         />
@@ -630,10 +869,234 @@ export function MobileSessionDrawer({
   );
 }
 
-/* ── Mount/enter animation helper ──
- * Keeps the node mounted during the exit transition. `entered` flips on two
- * rAFs after mount so the off-screen starting style paints first — a single
- * rAF can coalesce with the mount paint and skip the animation entirely. */
+/* ── Section header ── */
+
+function SectionHeader({
+  label,
+  count,
+  countLabel,
+}: {
+  label: string;
+  count?: number;
+  countLabel?: string;
+}) {
+  return (
+    <div className="flex items-center justify-between px-3.5 pb-1 pt-2 text-[11px] font-semibold tracking-[0.02em] text-content-subtle">
+      <span>{label}</span>
+      {countLabel ? (
+        <span className="tabular-nums">{countLabel}</span>
+      ) : count != null ? (
+        <span className="tabular-nums">{count}</span>
+      ) : null}
+    </div>
+  );
+}
+
+/* ── Flat two-line session card (sibling pick + "…" hit targets) ── */
+
+function SessionCard({
+  session,
+  active,
+  status,
+  unreadCount,
+  projectName,
+  projectColor,
+  worktreeLabel,
+  compact,
+  onPick,
+  onMore,
+}: {
+  session: Session;
+  active: boolean;
+  status: SessionStatus;
+  unreadCount: number;
+  projectName?: string;
+  projectColor?: string;
+  worktreeLabel?: string | null;
+  compact?: boolean;
+  onPick: () => void;
+  onMore: () => void;
+}) {
+  const { t } = useI18n();
+  const { Icon, color } = getProviderIcon(session.providerId);
+
+  const ringClass =
+    status === "waiting"
+      ? "bg-warning animate-pulse"
+      : status === "failed"
+        ? "bg-danger"
+        : status === "running"
+          ? "bg-accent"
+          : status === "unread"
+            ? "bg-success"
+            : "";
+
+  return (
+    <div
+      className={cn(
+        "flex items-stretch rounded-xl border transition-colors",
+        active
+          ? status === "waiting"
+            ? "border-warning/65 bg-surface shadow-sm"
+            : "border-accent/50 bg-surface shadow-sm"
+          : status === "waiting"
+            ? "border-warning/30 bg-warning/[0.07]"
+            : status === "failed"
+              ? "border-danger/25 bg-danger/[0.06]"
+              : "border-transparent bg-transparent",
+      )}
+    >
+      <button
+        type="button"
+        onClick={onPick}
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-2.5 rounded-l-xl pl-2.5 pr-1 text-left active:bg-surface-hover/55",
+          compact ? "min-h-[46px] py-1.5" : "min-h-[54px] py-2",
+        )}
+      >
+        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] border border-edge/65 bg-surface-card">
+          <Icon size={15} className={color} />
+          {ringClass && (
+            <span
+              aria-hidden
+              className={cn(
+                "absolute -bottom-0.5 -right-0.5 h-[9px] w-[9px] rounded-full ring-2",
+                active ? "ring-surface" : compact ? "ring-surface-card" : "ring-surface-muted",
+                ringClass,
+              )}
+            />
+          )}
+        </span>
+
+        <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
+          <span className="flex min-w-0 items-center gap-1.5">
+            {session.pinnedAt != null && (
+              <IconPinnedFilled size={10} className="shrink-0 text-accent" aria-label={t("layout.pinned")} />
+            )}
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate text-[13.5px] leading-snug",
+                active || status === "waiting"
+                  ? "font-semibold text-content"
+                  : status === "running"
+                    ? "font-medium text-content-muted"
+                    : "font-medium text-content",
+              )}
+            >
+              {session.title}
+            </span>
+            <span className="shrink-0 text-[10.5px] tabular-nums text-content-subtle">
+              {formatRelativeTime(session.updatedAt)}
+            </span>
+          </span>
+
+          <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-tight text-content-subtle">
+            {projectName && (
+              <span className="flex max-w-[100px] min-w-0 items-center gap-1">
+                {projectColor && (
+                  <span
+                    aria-hidden
+                    className="h-[6px] w-[6px] shrink-0 rounded-full"
+                    style={{ backgroundColor: projectColor }}
+                  />
+                )}
+                <span className="truncate">{projectName}</span>
+              </span>
+            )}
+            {worktreeLabel && (
+              <span className="flex max-w-[120px] min-w-0 items-center gap-0.5 rounded-[5px] bg-accent/10 px-1.5 py-[1px] text-[10px] font-medium text-accent-strong">
+                <IconGitFork size={10} className="shrink-0" />
+                <span className="truncate">{worktreeLabel}</span>
+              </span>
+            )}
+            {!projectName && !worktreeLabel && status === "idle" && (
+              <span>{t("layout.mobile.localBranch")}</span>
+            )}
+
+            {status === "waiting" && (
+              <span className="ml-auto flex shrink-0 items-center gap-1 rounded-full bg-warning/15 px-1.5 py-[1px] text-[10.5px] font-semibold text-warning">
+                <IconAlertCircle size={11} className="shrink-0" />
+                <span>{t("layout.mobile.statusWaiting")}</span>
+              </span>
+            )}
+            {status === "failed" && (
+              <span className="ml-auto shrink-0 rounded-full bg-danger/15 px-1.5 py-[1px] text-[10.5px] font-semibold text-danger">
+                {t("layout.mobile.statusFailed")}
+              </span>
+            )}
+            {status === "running" && (
+              <span className="ml-auto flex shrink-0 items-center gap-1 rounded-full bg-accent/12 px-1.5 py-[1px] text-[10.5px] font-semibold text-accent-strong">
+                <IconLoader2 size={10} className="shrink-0 animate-spin" />
+                <span>{t("layout.mobile.statusRunning")}</span>
+              </span>
+            )}
+            {status === "unread" && unreadCount > 0 && (
+              <span className="ml-auto shrink-0 rounded-full bg-success/14 px-1.5 py-[1px] text-[10.5px] font-semibold text-success tabular-nums">
+                {t("layout.mobile.statusUnread", { n: unreadCount > 9 ? "9+" : unreadCount })}
+              </span>
+            )}
+          </span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        aria-label={t("layout.mobile.moreActions")}
+        onClick={onMore}
+        className="flex w-[34px] shrink-0 items-center justify-center rounded-r-xl text-content-subtle active:bg-surface-hover active:text-content"
+      >
+        <IconDotsVertical size={16} />
+      </button>
+    </div>
+  );
+}
+
+/* ── Archived row — compact flat card with quick restore or "…" sheet ── */
+
+function ArchivedRow({
+  dotColor,
+  title,
+  restoreLabel,
+  onRestore,
+  onMore,
+}: {
+  dotColor: string;
+  title: string;
+  restoreLabel?: string;
+  onRestore?: () => void;
+  onMore: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="flex min-h-[40px] items-center rounded-[10px] border border-edge/45 bg-surface/50 pl-2.5 opacity-85">
+      <span
+        aria-hidden
+        className="mr-2 h-[7px] w-[7px] shrink-0 rounded-full"
+        style={{ backgroundColor: dotColor }}
+      />
+      <span className="min-w-0 flex-1 truncate text-[12.5px] text-content-muted">{title}</span>
+      {onRestore && restoreLabel && (
+        <button
+          type="button"
+          onClick={onRestore}
+          className="h-9 shrink-0 px-2 text-[11px] font-semibold text-accent-strong active:opacity-70"
+        >
+          {restoreLabel}
+        </button>
+      )}
+      <button
+        type="button"
+        aria-label={t("layout.mobile.archivedActions")}
+        onClick={onMore}
+        className="flex h-9 w-8 shrink-0 items-center justify-center rounded-r-[10px] text-content-subtle active:bg-surface-hover"
+      >
+        <IconDotsVertical size={14} />
+      </button>
+    </div>
+  );
+}
+
+/* ── Mount/enter animation helper ── */
 function useEnterExit(open: boolean, exitMs: number) {
   const [mounted, setMounted] = useState(open);
   const [entered, setEntered] = useState(false);
@@ -650,13 +1113,13 @@ function useEnterExit(open: boolean, exitMs: number) {
       };
     }
     setEntered(false);
-    const t = setTimeout(() => setMounted(false), exitMs);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setMounted(false), exitMs);
+    return () => clearTimeout(timer);
   }, [open, exitMs]);
   return { mounted, entered };
 }
 
-/* ── Bottom-sheet shell (matches ActivitySheet's idiom) ── */
+/* ── Bottom-sheet shell ── */
 
 function SheetShell({
   entered,
@@ -675,7 +1138,7 @@ function SheetShell({
         type="button"
         aria-label={closeLabel}
         onClick={onClose}
-        className="absolute inset-0 bg-black/40"
+        className="absolute inset-0 bg-black/45"
       />
       <div
         className={cn(
@@ -693,7 +1156,6 @@ function SheetShell({
   );
 }
 
-/** One full-width sheet row — 48px tall, icon + label, danger for red rows. */
 function SheetItem({
   icon,
   label,
@@ -720,9 +1182,7 @@ function SheetItem({
   );
 }
 
-/* ── Row action sheet — the touch equivalent of the desktop context menus.
- *  Deletes arm on the first tap ("再次点击确认删除") and fire on the second,
- *  so a stray tap can't destroy a thread. ── */
+/* ── Row action sheet (two-tap delete arm) ── */
 
 function ActionSheet({
   target,
@@ -743,9 +1203,7 @@ function ActionSheet({
   onClose: () => void;
   onTogglePin: (s: Session) => void;
   onRename: (s: Session) => void;
-  /** Active-row 归档 (archive=true). */
   onArchive: (s: Session) => void;
-  /** Archived-row 恢复到列表 (archive=false). */
   onRestoreSession: (s: Session) => void;
   onDeleteSession: (s: Session) => void;
   onRestoreProject: (projectId: string) => void;
@@ -754,11 +1212,13 @@ function ActionSheet({
   const { t } = useI18n();
   const { entered } = useEnterExit(true, 0);
 
+  let headerTitle = "";
   let body: ReactNode;
   switch (target.kind) {
     case "session": {
       const s = target.session;
       const pinned = s.pinnedAt != null;
+      headerTitle = s.title;
       body = (
         <>
           <SheetItem
@@ -788,6 +1248,7 @@ function ActionSheet({
     }
     case "archived-session": {
       const s = target.session;
+      headerTitle = s.title;
       body = (
         <>
           <SheetItem
@@ -807,6 +1268,7 @@ function ActionSheet({
     }
     case "archived-project": {
       const p = target.project;
+      headerTitle = p.name;
       body = (
         <>
           <SheetItem
@@ -828,12 +1290,17 @@ function ActionSheet({
 
   return (
     <SheetShell entered={entered} onClose={onClose} closeLabel={t("layout.mobile.close")}>
+      {headerTitle && (
+        <div className="truncate border-b border-edge/55 px-4 pb-2 pt-0.5 text-xs text-content-subtle">
+          {headerTitle}
+        </div>
+      )}
       {body}
     </SheetShell>
   );
 }
 
-/* ── Rename sheet — one input, Enter or 保存 submits. ── */
+/* ── Rename sheet ── */
 
 function RenameSheet({
   session,
@@ -889,209 +1356,5 @@ function RenameSheet({
         </div>
       </div>
     </SheetShell>
-  );
-}
-
-/* ── Session row — body button (pick) + "…" button (actions) as siblings. ── */
-
-function SessionRow({
-  session,
-  active,
-  isRunning,
-  unreadCount,
-  projectLabel,
-  onPick,
-  onMore,
-}: {
-  session: Session;
-  active: boolean;
-  isRunning: boolean;
-  unreadCount: number;
-  /** Owning project name — pinned-section rows only (rows inside a project's
-   *  own list don't need the redundant hint). */
-  projectLabel?: string;
-  onPick: () => void;
-  onMore: () => void;
-}) {
-  return (
-    <li className="flex items-stretch">
-      <button
-        type="button"
-        onClick={onPick}
-        className={cn(
-          "flex min-h-[38px] min-w-0 flex-1 items-center gap-2 rounded-lg py-1 pl-2.5 pr-1 text-left active:bg-surface-hover",
-          active && "bg-surface-hover",
-        )}
-      >
-        <SessionRowIcon providerId={session.providerId} />
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          {session.pinnedAt != null && (
-            <IconPinnedFilled size={10} className="shrink-0 text-accent/80" aria-label="已置顶" />
-          )}
-          <span className="min-w-0 flex-1 truncate text-[13px] text-content">
-            {session.title}
-          </span>
-        </span>
-        {projectLabel && (
-          <span className="max-w-[64px] shrink-0 truncate text-[10px] text-content-subtle/80">
-            {projectLabel}
-          </span>
-        )}
-        <span className="shrink-0 font-mono text-[10px] tabular-nums text-content-subtle">
-          {formatRelativeTime(session.updatedAt)}
-        </span>
-        {isRunning ? (
-          <IconLoader2 size={13} className="shrink-0 animate-spin text-accent" />
-        ) : unreadCount > 0 ? (
-          <span className="shrink-0 min-w-[16px] rounded-full bg-accent/85 px-1 text-center text-[9.5px] font-medium leading-[16px] text-surface">
-            {unreadCount > 9 ? "9+" : unreadCount}
-          </span>
-        ) : null}
-      </button>
-      <button
-        type="button"
-        aria-label="更多操作"
-        onClick={onMore}
-        className="flex w-9 shrink-0 items-center justify-center self-stretch rounded-lg text-content-subtle active:bg-surface-hover"
-      >
-        <IconDotsVertical size={16} />
-      </button>
-    </li>
-  );
-}
-
-/** Provider-branded leading icon for a session row. */
-function SessionRowIcon({ providerId }: { providerId: string }) {
-  const { Icon, color } = getProviderIcon(providerId);
-  return <Icon size={16} className={cn("shrink-0", color)} />;
-}
-
-/* ── Worktree group header — one collapsible directory node per isolated
-   checkout (same shape as the desktop tree's WorktreeGroupNode): tap toggles
-   expand, always-visible "+" starts a session bound to it (no hover on
-   touch). Members render nested underneath while expanded. ── */
-
-function WorktreeGroupHeader({
-  path,
-  displayName,
-  count,
-  expanded,
-  onToggle,
-  onNewSession,
-}: {
-  /** Raw worktree path — the title tooltip; the label is the (possibly
-   *  user-renamed) display name. */
-  path: string;
-  displayName: string;
-  count: number;
-  expanded: boolean;
-  onToggle: () => void;
-  onNewSession: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="flex items-stretch">
-      <button
-        type="button"
-        onClick={onToggle}
-        title={path}
-        className="flex min-h-[34px] min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left active:bg-surface-hover"
-      >
-        <IconChevronRight
-          size={12}
-          className={cn("shrink-0 text-content-subtle transition-transform", expanded && "rotate-90")}
-        />
-        <IconGitFork size={13} className="shrink-0 text-accent/80" />
-        <span className="min-w-0 flex-1 truncate text-[12.5px] text-content-muted">{displayName}</span>
-        {count > 0 && (
-          <span className="shrink-0 rounded bg-surface-muted px-1 text-[11px] text-content-subtle">
-            {count}
-          </span>
-        )}
-      </button>
-      <button
-        type="button"
-        aria-label={t("layout.newSessionInWorktree")}
-        onClick={onNewSession}
-        className="flex w-9 shrink-0 items-center justify-center self-stretch rounded-lg text-content-subtle active:bg-surface-hover"
-      >
-        <IconPlus size={15} />
-      </button>
-    </div>
-  );
-}
-
-/* ── Project header — tap toggles expand, "+" starts a session in it. ── */
-
-function ProjectHeader({
-  project,
-  count,
-  expanded,
-  onToggle,
-  onNewSession,
-}: {
-  project: Project;
-  count: number;
-  expanded: boolean;
-  onToggle: () => void;
-  onNewSession: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="flex items-stretch">
-      <button
-        type="button"
-        onClick={onToggle}
-        className="flex min-h-[36px] min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2.5 text-left active:bg-surface-hover"
-      >
-        <IconChevronRight
-          size={13}
-          className={cn("shrink-0 text-content-subtle transition-transform", expanded && "rotate-90")}
-        />
-        <IconFolder size={14} className="shrink-0 text-content-muted" />
-        <span className="truncate text-[13px] font-medium text-content">{project.name}</span>
-        {count > 0 && <span className="shrink-0 text-[11px] text-content-subtle">{count}</span>}
-      </button>
-      {/* Always visible (no hover on touch) — mirrors the desktop project
-          header's hover "+". It replaced the "…" sheet, whose only item was
-          this same action. */}
-      <button
-        type="button"
-        aria-label={t("layout.newSessionHere")}
-        onClick={onNewSession}
-        className="flex w-9 shrink-0 items-center justify-center self-stretch rounded-lg text-content-subtle active:bg-surface-hover"
-      >
-        <IconPlus size={16} />
-      </button>
-    </div>
-  );
-}
-
-/* ── Archived row — non-interactive body + "…" (restore / delete). ── */
-
-function ArchivedRow({
-  icon,
-  title,
-  onMore,
-}: {
-  icon: ReactNode;
-  title: string;
-  onMore: () => void;
-}) {
-  return (
-    <li className="flex items-stretch">
-      <div className="flex min-h-[36px] min-w-0 flex-1 items-center gap-2 py-1 pl-2.5 pr-1">
-        {icon}
-        <span className="truncate text-[13px] text-content-muted">{title}</span>
-      </div>
-      <button
-        type="button"
-        aria-label="归档项操作"
-        onClick={onMore}
-        className="flex w-9 shrink-0 items-center justify-center self-stretch rounded-lg text-content-subtle active:bg-surface-hover"
-      >
-        <IconDotsVertical size={16} />
-      </button>
-    </li>
   );
 }
