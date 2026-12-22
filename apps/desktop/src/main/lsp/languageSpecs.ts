@@ -139,8 +139,20 @@ export const LANGUAGE_SPECS: Record<LspLanguageId, LanguageServerSpec> = {
     startCommand: (p) => ({ cmd: p, args: [] }),
     languageId: "java",
     extensions: [".java"],
+    initOptions: {
+      settings: {
+        java: {
+          import: {
+            // Redirect Eclipse metadata (.project / .classpath / .factorypath /
+            // .settings/) into jdtls' -data directory instead of cluttering the
+            // user's project root.
+            generatesMetadataFilesAtProjectRoot: false,
+          },
+        },
+      },
+    },
     downloadUrl: "https://download.eclipse.org/jdtls/milestones/",
-    downloadHint: "下载 .tar.gz 压缩包,选择该文件安装(自动解压);需要本机有 JDK 17+",
+    downloadHint: "下载 .tar.gz 压缩包,选择该文件安装(自动解压);本机无 JDK 17+ 时点\"安装\"会自动下载私有 JRE 21",
   },
 };
 

@@ -4038,7 +4038,8 @@ export interface LspServerConfig {
   args?: string[];
   /** Java only: path to a JDK 17+ home (JAVA_HOME) used to RUN jdtls. This is
    *  independent of the project's JDK -- jdtls needs Java 17+ to run even when
-   *  the project itself targets Java 8. Empty/absent -> use system java. */
+   *  the project itself targets Java 8. Empty/absent -> use the app-managed
+   *  private JRE (if installed) or system java. */
   javaHome?: string;
 }
 

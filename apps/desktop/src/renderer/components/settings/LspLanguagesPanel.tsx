@@ -68,7 +68,7 @@ const LANG_META: Record<
   },
   java: {
     label: "Java",
-    hint: "jdtls · 自动匹配 JDK 版本",
+    hint: "jdtls · 缺 JDK 17+ 自动配私有 JRE",
     hintKey: "settings.lsp.hintJava",
     downloadUrl: "https://download.eclipse.org/jdtls/milestones/",
     downloadHintKey: "settings.lsp.dlHintJava",
