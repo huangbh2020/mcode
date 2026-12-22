@@ -17445,7 +17445,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const globalOrder: RightPanelGlobalTab[] = ["files", "git"];
     if (s.terminalPosition !== "bottom") globalOrder.push("terminal");
     globalOrder.push("browser");
-    if (isElectron) globalOrder.push("orch");
+    // "orch" right-panel tab is temporarily hidden; keep stepRightPanelTab in sync.
 
     const sessionTabOrder: readonly SessionRightPanelTabId[] = [
       "turns",
