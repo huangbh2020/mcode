@@ -37,10 +37,12 @@ import {
 /**
  * Determine which scoped shortcut context currently owns shared chords such as
  * `Alt+←/→`:
- *  - `"right-panel"`: focus/event sits inside the visible right sidebar (or the
- *    right panel is maximized over the workspace) → switch right-panel tabs.
- *  - `"editor"`: focus sits in an editor pane (Monaco / FileEditor / plan tab)
- *    or the center pane is displaying an editor → navigate editor history.
+ *  - `"editor"`: focus/event sits in an editor pane (including a FileEditor or
+ *    Monaco editor docked inside the visible right panel) or the center pane is
+ *    displaying an editor → navigate editor history.
+ *  - `"right-panel"`: focus/event sits inside the visible right sidebar outside
+ *    an editor (or the right panel is maximized over the workspace) → switch
+ *    right-panel tabs.
  *  - `"session"`: default fallback → switch center session tabs.
  */
 function getShortcutContext(
@@ -50,14 +52,26 @@ function getShortcutContext(
   const targetEl = e.target instanceof Element ? e.target : null;
   const activeEl = document.activeElement instanceof Element ? document.activeElement : null;
 
+  const inRightPanelDom = (el: Element | null) =>
+    !!el?.closest('[data-right-panel="true"]');
+  const inEditorDom = (el: Element | null) =>
+    !!el?.closest('.monaco-editor, [data-file-editor="true"]');
+
   const rightVisible =
     (state.rightOpen || state.rightPeekOpen) &&
     !state.settingsOpen &&
     !state.schedPageOpen &&
     !state.browserPanelOpen;
   if (rightVisible) {
-    const inRightPanelDom = (el: Element | null) =>
-      !!el?.closest('[data-right-panel="true"]');
+    // An editor docked inside the right panel (e.g. sidebar file preview,
+    // hidden file tree, or Git diff preview) owns editor chords like Alt+←/→
+    // ahead of the enclosing right-panel shell.
+    if (
+      (inRightPanelDom(targetEl) && inEditorDom(targetEl)) ||
+      (inRightPanelDom(activeEl) && inEditorDom(activeEl))
+    ) {
+      return "editor";
+    }
     if (inRightPanelDom(targetEl) || inRightPanelDom(activeEl)) {
       return "right-panel";
     }
@@ -66,8 +80,6 @@ function getShortcutContext(
     }
   }
 
-  const inEditorDom = (el: Element | null) =>
-    !!el?.closest('.monaco-editor, [data-file-editor="true"]');
   if (inEditorDom(targetEl) || inEditorDom(activeEl)) return "editor";
 
   if (
