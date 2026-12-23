@@ -55,6 +55,7 @@ import { useToastStore } from "@renderer/stores/toastStore.js";
 import { Button, ConfirmDialog, Dialog, Input } from "@renderer/components/ui/index.js";
 import { BrandLogo } from "./BrandLogo.js";
 import { MobileConnectButton } from "./MobileConnectDialog.js";
+import { RemoteHostsButton } from "./RemoteHostsDialog.js";
 import { ArchivedDialogButton } from "./ArchivedDialogButton.js";
 import { describeSchedule, taskNextLine } from "@renderer/components/automation/automationFormat.js";
 import { HoverIconButton, RenameDialog, SessionContextMenu, ArchivedRow } from "./SidebarShared.js";
@@ -1102,6 +1103,7 @@ function LeftBarBase() {
         {/* 连接手机 — LAN pairing (QR + code) / remote relay. Self-contained
             trigger + dialog; the compact icon metrics match the toggles left
             of it (count badge / accent tint signal from the button itself). */}
+        <RemoteHostsButton />
         <MobileConnectButton />
       </div>
       )}

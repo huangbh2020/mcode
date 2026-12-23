@@ -33,10 +33,15 @@ export const isWindows = platform === "windows";
  *  is order-independent. */
 export const isElectron = typeof window !== "undefined" && window.mcodeElectron === true;
 
+/** True inside an independent Electron window connected to a remote Mcode host
+ *  via HTTP/SSE (`window.mcodeRemote` injected by `preload/remoteWindow.ts`). */
+export const isRemoteWindow = typeof window !== "undefined" && !!window.mcodeRemote;
+
 /** True for phone/tablet browsers (drives touch-first layout tweaks inside the
  *  web shell). Non-Electron desktop browsers get the web shell too, but with
  *  `isMobileDevice` false. */
 export const isMobileDevice =
   !isElectron &&
+  !isRemoteWindow &&
   (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
     (navigator.maxTouchPoints > 1 && navigator.userAgent.includes("Macintosh")));

@@ -62,7 +62,7 @@ import type {
   BrowserDevicePreset,
   BrowserLoadFailedPayload,
 } from "@contracts/ipc";
-import { api } from "./lib/api.js";
+import { api, isRemoteWindow } from "./lib/api.js";
 import { useTheme } from "./lib/theme.js";
 import { useChatAppearance, useRightPanelAppearance, useThemeStyle } from "./lib/appearance.js";
 import { useI18n } from "./lib/i18n/index.js";
@@ -670,19 +670,19 @@ export function App() {
           browser stage, so while it has content the browser view is
           suppressed geometry-aware (CornerOverlayColumn below). */}
       <CornerOverlayColumn>
-        <UpdateNotification />
+        {!isRemoteWindow && <UpdateNotification />}
         {/* Non-blocking runtime-update reminder: surfaced once per launch by
             reloadRuntimes when an installed runtime lags this build's pin. */}
-        <RuntimeUpdatePrompt />
+        {!isRemoteWindow && <RuntimeUpdatePrompt />}
         <Toaster />
       </CornerOverlayColumn>
       {/* Global voice-dictation indicator - floats top-center while any
           composer is listening. Renders null when idle. */}
-      <VoiceListeningOverlay />
-      <DesktopControlBanner />
+      {!isRemoteWindow && <VoiceListeningOverlay />}
+      {!isRemoteWindow && <DesktopControlBanner />}
       {/* Quit confirmation when the close button lands while chat turns are
-          running. Hidden until main pushes app:quitRequest. */}
-      <QuitConfirmDialog />
+          running. Hidden until main pushes app:quitRequest (local window only). */}
+      {!isRemoteWindow && <QuitConfirmDialog />}
     </div>
   );
 }

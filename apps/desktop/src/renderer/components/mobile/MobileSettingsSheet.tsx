@@ -10,11 +10,17 @@ import { applyThemeClass } from "@renderer/lib/theme.js";
 import {
   buildShareUrl,
   clearAuth,
+  fetchGatewayHosts,
+  getCurrentHostInfo,
   getMobileConnectionSnapshot,
+  listSavedHosts,
+  navigateToHost,
   onMobileConnectionState,
   reconnectMobileSse,
   type MobileConnectionSnapshot,
+  type SavedWebHost,
 } from "@renderer/lib/webApi.js";
+import type { GatewayHostSummary } from "@contracts/mobile";
 import { copyText } from "@renderer/lib/clipboard.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
@@ -76,6 +82,9 @@ export function MobileSettingsSheet({ open, onClose }: { open: boolean; onClose:
   const [unpairConfirm, setUnpairConfirm] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const [conn, setConn] = useState<MobileConnectionSnapshot>(() => getMobileConnectionSnapshot());
+  const [gatewayHosts, setGatewayHosts] = useState<GatewayHostSummary[] | null>(null);
+  const [savedHosts, setSavedHosts] = useState<SavedWebHost[]>([]);
+  const currentHost = getCurrentHostInfo();
 
   // Enter/exit slide animation
   const [mounted, setMounted] = useState(open);
@@ -95,6 +104,8 @@ export function MobileSettingsSheet({ open, onClose }: { open: boolean; onClose:
   useEffect(() => {
     if (!open) return;
     void api.theme.get().then((s) => setTheme(s.theme)).catch(() => {});
+    setSavedHosts(listSavedHosts());
+    void fetchGatewayHosts().then(setGatewayHosts).catch(() => setGatewayHosts(null));
     return onMobileConnectionState(setConn);
   }, [open]);
 
@@ -295,6 +306,70 @@ export function MobileSettingsSheet({ open, onClose }: { open: boolean; onClose:
             })}
           </div>
         </div>
+
+        {/* Host switcher (shown when running behind the shared VPS gateway or
+            when multiple computers have been paired in this browser) */}
+        {(gatewayHosts && gatewayHosts.length > 0) || savedHosts.length > 1 ? (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-content-muted">
+                {t("layout.mobile.switchHost")}
+              </span>
+              {currentHost.isGateway && (
+                <a
+                  href="/"
+                  className="text-[11px] font-medium text-accent active:opacity-75"
+                >
+                  {t("layout.mobile.allHostsPage")}
+                </a>
+              )}
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {(gatewayHosts && gatewayHosts.length > 0
+                ? gatewayHosts
+                : savedHosts.map((h) => ({
+                    hostId: h.hostId,
+                    hostName: h.hostName,
+                    online: true,
+                    path: h.basePath || `/h/${h.hostId}`,
+                  }))
+              ).map((h) => {
+                const isCurrent = h.hostId === currentHost.hostId;
+                return (
+                  <button
+                    key={h.hostId}
+                    type="button"
+                    disabled={isCurrent || !h.online}
+                    onClick={() => navigateToHost(h.hostId)}
+                    className={cn(
+                      "flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs",
+                      isCurrent
+                        ? "border-accent bg-accent/10 text-content"
+                        : h.online
+                          ? "border-edge bg-surface/60 text-content active:bg-surface-hover"
+                          : "border-edge/60 bg-surface/30 text-content-subtle opacity-60",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "h-2 w-2 shrink-0 rounded-full",
+                        h.online ? "bg-success" : "bg-content-subtle",
+                      )}
+                    />
+                    <span className="min-w-0 flex-1 truncate font-medium">{h.hostName}</span>
+                    <span className="shrink-0 text-[10.5px] text-content-subtle">
+                      {isCurrent
+                        ? t("layout.mobile.currentHost")
+                        : h.online
+                          ? t("layout.mobile.hostOnline")
+                          : t("layout.mobile.hostOffline")}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
 
         {/* Connection diagnostics + share link + unpair */}
         <div className="flex flex-col gap-2">

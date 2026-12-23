@@ -15,14 +15,22 @@
 import type { Api } from "../../preload/index.js";
 import { createWebApi } from "./webApi.js";
 
-export const api: Api = window.api ?? createWebApi();
+const remoteBootstrap = typeof window !== "undefined" ? window.mcodeRemote : undefined;
 
-/** True when the renderer runs on the phone (HTTP shim) rather than the
- *  desktop preload bridge. Transport-sensitive code paths key off this —
- *  e.g. list RPCs return slimmed session rows over HTTP, so the store
- *  re-fetches full rows on demand (session:get), and message pages shrink
- *  to keep first-open fast on an off-LAN network. Evaluated at module load,
- *  same as `api` — the transport never changes mid-session. */
-export const isWebTransport: boolean = !window.api;
+export const api: Api = remoteBootstrap
+  ? createWebApi({
+      baseUrl: remoteBootstrap.endpoint,
+      token: remoteBootstrap.token,
+      hostId: remoteBootstrap.hostId,
+      hostName: remoteBootstrap.hostName,
+    })
+  : window.api ?? createWebApi();
+
+/** True when the renderer runs inside an independent remote-host desktop window. */
+export const isRemoteWindow: boolean = !!remoteBootstrap;
+
+/** True when the renderer talks over HTTP/SSE rather than the local desktop IPC
+ *  bridge (both phone browsers and independent remote-host windows). */
+export const isWebTransport: boolean = !!remoteBootstrap || !window.api;
 
 export type { StartSessionInput, SendTurnInput } from "@contracts/ipc";

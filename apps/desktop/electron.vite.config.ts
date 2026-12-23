@@ -178,6 +178,7 @@ export default defineConfig({
           index: "src/preload/index.ts",
           browserPicker: "src/preload/browserPicker.ts",
           pluginFrame: "src/preload/pluginFrame.ts",
+          remoteWindow: "src/preload/remoteWindow.ts",
         },
       },
       rollupOptions: { external: ["electron"] },

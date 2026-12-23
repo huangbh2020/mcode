@@ -804,7 +804,29 @@ const api = {
     revokeDevice: ((input) =>
       ipcRenderer.invoke(IPC.MOBILE_REVOKE_DEVICE, input)) as RpcMap["mobile.revokeDevice"],
     getStatus: (() => ipcRenderer.invoke(IPC.MOBILE_GET_STATUS)) as RpcMap["mobile.getStatus"],
+    setHostName: ((input) =>
+      ipcRenderer.invoke(IPC.MOBILE_SET_HOST_NAME, input)) as RpcMap["mobile.setHostName"],
     getActiveCount: (() => ipcRenderer.invoke(IPC.MOBILE_GET_ACTIVE_COUNT)) as RpcMap["mobile.getActiveCount"],
+  },
+
+  /** Remote Mcode computers — discover on shared VPS, pair, and open in
+   *  independent desktop windows isolated from this PC's local IPC. */
+  remoteHosts: {
+    list: (() => ipcRenderer.invoke(IPC.REMOTE_HOSTS_LIST)) as RpcMap["remoteHosts.list"],
+    discover: ((input) =>
+      ipcRenderer.invoke(IPC.REMOTE_HOSTS_DISCOVER, input)) as RpcMap["remoteHosts.discover"],
+    probe: ((input) =>
+      ipcRenderer.invoke(IPC.REMOTE_HOSTS_PROBE, input)) as RpcMap["remoteHosts.probe"],
+    pair: ((input) =>
+      ipcRenderer.invoke(IPC.REMOTE_HOSTS_PAIR, input)) as RpcMap["remoteHosts.pair"],
+    rename: ((input) =>
+      ipcRenderer.invoke(IPC.REMOTE_HOSTS_RENAME, input)) as RpcMap["remoteHosts.rename"],
+    remove: ((input) =>
+      ipcRenderer.invoke(IPC.REMOTE_HOSTS_REMOVE, input)) as RpcMap["remoteHosts.remove"],
+    openWindow: ((input) =>
+      ipcRenderer.invoke(IPC.REMOTE_HOSTS_OPEN_WINDOW, input)) as RpcMap["remoteHosts.openWindow"],
+    listOpen: (() =>
+      ipcRenderer.invoke(IPC.REMOTE_HOSTS_LIST_OPEN)) as RpcMap["remoteHosts.listOpen"],
   },
 
   /** Relay (SSH-based remote access via user's own VPS) — drives the PC-side

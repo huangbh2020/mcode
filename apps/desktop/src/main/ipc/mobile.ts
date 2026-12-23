@@ -8,7 +8,7 @@
  * other domain).
  */
 import type { IpcMain } from "electron";
-import { IPC, RevokeMobileDeviceSchema } from "@contracts/ipc";
+import { IPC, RevokeMobileDeviceSchema, SetMobileHostNameSchema } from "@contracts/ipc";
 import { pairingManager, detectLanIp, detectLanIps } from "@main/mobile/PairingManager.js";
 import { getMobileServer } from "@main/mobile/MobileHttpServer.js";
 import { MOBILE_ACTIVE_WINDOW_MS } from "@contracts/mobile";
@@ -60,13 +60,21 @@ export function registerMobileHandlers(ipcMain: IpcMain): void {
 
   ipcMain.handle(IPC.MOBILE_GET_STATUS, async () => {
     const server = getMobileServer();
+    const identity = pairingManager.getHostIdentity();
     return {
       running: server.running,
       port: server.port,
       endpoint: server.endpoint,
       lanIp: detectLanIp(),
       lanIps: detectLanIps(),
+      hostId: identity.hostId,
+      hostName: identity.hostName,
     };
+  });
+
+  ipcMain.handle(IPC.MOBILE_SET_HOST_NAME, async (_evt, raw) => {
+    const input = SetMobileHostNameSchema.parse(raw);
+    return pairingManager.setHostName(input.hostName);
   });
 
   ipcMain.handle(IPC.MOBILE_GET_ACTIVE_COUNT, async () => {

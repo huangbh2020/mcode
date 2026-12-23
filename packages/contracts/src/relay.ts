@@ -78,7 +78,7 @@ export interface RelayStatus {
   /** Human-readable error message (only when `state === "error"`). */
   error: string | null;
   /** How the forwarder was deployed (for UI display). */
-  forwarderType: "socat" | "python3" | null;
+  forwarderType: "gateway" | "socat" | "python3" | null;
 }
 
 /** ── zod schemas (for IPC input validation) ── */

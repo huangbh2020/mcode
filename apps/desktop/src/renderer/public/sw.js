@@ -24,8 +24,9 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  // Strictly cache only content-hashed immutable assets.
-  if (!url.pathname.startsWith("/assets/")) return;
+  // Strictly cache only content-hashed immutable assets (including when served
+  // behind a `/h/<hostId>` gateway prefix).
+  if (!url.pathname.includes("/assets/")) return;
 
   event.respondWith(
     caches.open(CACHE_NAME).then((cache) =>

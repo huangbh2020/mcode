@@ -89,6 +89,7 @@ export function GeneralPanel() {
   // hydration; this Select only mirrors it for editing.
   const [quitPolicy, setQuitPolicy] = useState<QuitPolicy>("ask");
   useEffect(() => {
+    if (!window.api) return;
     let cancelled = false;
     void window.api.setting
       .get({ key: QUIT_POLICY_SETTING_KEY })
@@ -104,6 +105,7 @@ export function GeneralPanel() {
   }, []);
   const changeQuitPolicy = (v: QuitPolicy) => {
     setQuitPolicy(v);
+    if (!window.api) return;
     void window.api.setting.set({ key: QUIT_POLICY_SETTING_KEY, value: v });
   };
 

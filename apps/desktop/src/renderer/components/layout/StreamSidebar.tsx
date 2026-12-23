@@ -67,6 +67,7 @@ import { useSessionStore, orchRunningAnchors, backgroundActivityKey } from "@ren
 import { WorktreeMergeBackDialog, WorktreeRemoveDialog } from "@renderer/components/chat/WorktreeMergeBack.js";
 import { ProjectManageMenuPopup, type ManageMenuState } from "./ProjectManageMenu.js";
 import { MobileConnectButton } from "./MobileConnectDialog.js";
+import { RemoteHostsButton } from "./RemoteHostsDialog.js";
 import { ArchivedDialogButton } from "./ArchivedDialogButton.js";
 import { ArchivedRow, HoverIconButton, RenameDialog, SessionContextMenu } from "./SidebarShared.js";
 import { ForkSessionDialog } from "@renderer/components/chat/ForkSessionDialog.js";
@@ -1574,6 +1575,7 @@ function StreamSidebarBase() {
         {/* 连接手机 — same footer slot as the tree view: rightmost compact
             icon trigger (self-contained dialog; count badge / accent tint
             signal from the button itself). */}
+        <RemoteHostsButton />
         <MobileConnectButton />
       </div>
       </div>

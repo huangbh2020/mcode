@@ -19,12 +19,16 @@
  * leave this process, so HMAC-over-time is not needed.)
  */
 import { networkInterfaces, hostname } from "node:os";
+import { randomUUID } from "node:crypto";
 import { SettingRepo } from "@main/store/repositories.js";
 import { awaitDb } from "@main/store/db.js";
 import { log } from "@main/lib/logger.js";
 import {
   PAIRING_TTL_MS,
   MOBILE_PAIRED_DEVICES_SETTING_KEY,
+  MOBILE_HOST_ID_SETTING_KEY,
+  MOBILE_HOST_NAME_SETTING_KEY,
+  type MobileHostInfo,
   type PairedDevice,
   type PairingStartResult,
   type PairingVerifyInput,
@@ -143,6 +147,57 @@ export function detectHostLabel(): string {
 export class PairingManager {
   private pending: PendingPairing | null = null;
   private revokeListeners = new Set<(deviceId: string) => void>();
+  private cachedHostId: string | null = null;
+
+  /** Return this desktop's stable host id (persisted in SQLite settings).
+   *  Safe to call before or after DB init — generates a UUID on first read and
+   *  persists once the DB is available. */
+  getHostId(): string {
+    if (this.cachedHostId) return this.cachedHostId;
+    try {
+      const existing = SettingRepo.get(MOBILE_HOST_ID_SETTING_KEY)?.trim();
+      if (existing && /^[a-zA-Z0-9_-]{4,64}$/.test(existing)) {
+        this.cachedHostId = existing;
+        return existing;
+      }
+      const generated = `pc-${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+      SettingRepo.set(MOBILE_HOST_ID_SETTING_KEY, generated);
+      this.cachedHostId = generated;
+      log.info(`mobile: assigned persistent hostId=${generated}`);
+      return generated;
+    } catch {
+      // DB not ready yet — fall through without caching so the next call
+      // reads/persists the real value.
+      return "pc-local";
+    }
+  }
+
+  /** Return this desktop's human-friendly display name (custom setting or OS hostname). */
+  getHostName(): string {
+    try {
+      const custom = SettingRepo.get(MOBILE_HOST_NAME_SETTING_KEY)?.trim();
+      if (custom) return custom;
+    } catch {
+      // DB not ready yet
+    }
+    return detectHostLabel();
+  }
+
+  /** Update the custom display name for this desktop (empty clears back to OS hostname). */
+  async setHostName(rawName: string): Promise<MobileHostInfo> {
+    await this.ready();
+    const cleaned = rawName.trim().slice(0, 48);
+    SettingRepo.set(MOBILE_HOST_NAME_SETTING_KEY, cleaned);
+    return this.getHostIdentity();
+  }
+
+  /** Combined `{ hostId, hostName }` identity for health/auth/pairing/gateway. */
+  getHostIdentity(): MobileHostInfo {
+    return {
+      hostId: this.getHostId(),
+      hostName: this.getHostName(),
+    };
+  }
 
   /** Subscribe to device-revocation notifications (used by MobileHttpServer to
    *  immediately terminate any open SSE streams owned by the revoked device). */
@@ -174,26 +229,38 @@ export class PairingManager {
    *  open on the old nonce stops matching (expected: the user asked for a new
    *  code) and must re-scan. */
   startPairing(endpoint: string, opts?: { force?: boolean }): PairingStartResult {
+    const cleanEndpoint = endpoint.replace(/\/+$/, "");
+    const identity = this.getHostIdentity();
     const now = Date.now();
     if (!opts?.force && this.pending && now <= this.pending.expiresAt) {
       log.info(
         `mobile: pairing reused (nonce ends ${this.pending.nonce.slice(-6)}, expires in ${Math.ceil((this.pending.expiresAt - now) / 1000)}s)`,
       );
       return {
-        qrUrl: `${endpoint}/?nonce=${this.pending.nonce}`,
-        endpoint,
+        qrUrl: `${cleanEndpoint}/?nonce=${this.pending.nonce}`,
+        endpoint: cleanEndpoint,
         nonce: this.pending.nonce,
         code: this.pending.code,
         expiresAt: this.pending.expiresAt,
+        hostId: identity.hostId,
+        hostName: identity.hostName,
       };
     }
     const nonce = generatePairingNonce();
     const code = generateVerificationCode();
     const expiresAt = now + PAIRING_TTL_MS;
     this.pending = { nonce, code, expiresAt };
-    const qrUrl = `${endpoint}/?nonce=${nonce}`;
+    const qrUrl = `${cleanEndpoint}/?nonce=${nonce}`;
     log.info(`mobile: pairing started (nonce ends ${nonce.slice(-6)}, expires in ${PAIRING_TTL_MS / 1000}s)`);
-    return { qrUrl, endpoint, nonce, code, expiresAt };
+    return {
+      qrUrl,
+      endpoint: cleanEndpoint,
+      nonce,
+      code,
+      expiresAt,
+      hostId: identity.hostId,
+      hostName: identity.hostName,
+    };
   }
 
   /** The currently-pending pairing (for the PC UI to display the remaining code
@@ -269,8 +336,18 @@ export class PairingManager {
     });
     SettingRepo.set(MOBILE_PAIRED_DEVICES_SETTING_KEY, JSON.stringify(devices));
     this.pending = null;
+    const identity = this.getHostIdentity();
     log.info(`mobile: device paired (${deviceId}, name=${input.deviceName})`);
-    return { ok: true, result: { deviceId, deviceToken, endpoint } };
+    return {
+      ok: true,
+      result: {
+        deviceId,
+        deviceToken,
+        endpoint: endpoint.replace(/\/+$/, ""),
+        hostId: identity.hostId,
+        hostName: identity.hostName,
+      },
+    };
   }
 
   /** Validate a bearer token. Returns the public device record on success. Also
