@@ -27,9 +27,76 @@
 
 const TOKEN_KEY = "mcode-web-token";
 const ENDPOINT_KEY = "mcode-web-endpoint";
+const HOSTS_KEY = "mcode-web-hosts";
+const HOST_PREFIX_RE = /^\/h\/([a-zA-Z0-9_-]{1,64})(?:\/|$)/;
 
 /** How long to wait for the token probe before giving up and entering anyway. */
 const AUTH_CHECK_TIMEOUT_MS = 5000;
+
+interface SavedHostEntry {
+  hostId: string;
+  hostName: string;
+  token: string;
+  endpoint: string;
+  basePath: string;
+  lastSeenAt: number;
+}
+
+function currentHostPrefix(): { basePath: string; hostId: string | null } {
+  try {
+    const pathname = window.location.pathname || "/";
+    const match = HOST_PREFIX_RE.exec(pathname);
+    return match ? { basePath: `/h/${match[1]}`, hostId: match[1] } : { basePath: "", hostId: null };
+  } catch {
+    return { basePath: "", hostId: null };
+  }
+}
+
+function appRootUrl(): string {
+  const { basePath } = currentHostPrefix();
+  return `${basePath}/`;
+}
+
+function readHostsMap(): Record<string, SavedHostEntry> {
+  try {
+    const raw = localStorage.getItem(HOSTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed as Record<string, SavedHostEntry>;
+  } catch {
+    return {};
+  }
+}
+
+function saveHostToken(
+  token: string,
+  endpoint: string,
+  meta?: { hostId?: string; hostName?: string },
+): void {
+  const { basePath, hostId: pathHostId } = currentHostPrefix();
+  const hostId = meta?.hostId || pathHostId;
+  try {
+    if (hostId) {
+      const map = readHostsMap();
+      map[hostId] = {
+        hostId,
+        hostName: meta?.hostName || hostId,
+        token,
+        endpoint,
+        basePath,
+        lastSeenAt: Date.now(),
+      };
+      localStorage.setItem(HOSTS_KEY, JSON.stringify(map));
+    }
+    if (!basePath) {
+      localStorage.setItem(TOKEN_KEY, token);
+      localStorage.setItem(ENDPOINT_KEY, endpoint);
+    }
+  } catch {
+    // private mode etc. — pairing still completed this session.
+  }
+}
 
 type Locale = "zh" | "en";
 
@@ -112,8 +179,9 @@ async function submitVerify(
   code: string,
   deviceName: string,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
+  const { basePath } = currentHostPrefix();
   try {
-    const res = await fetch("/api/pair/verify", {
+    const res = await fetch(`${basePath}/api/pair/verify`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ nonce, code, deviceName }),
@@ -122,27 +190,30 @@ async function submitVerify(
       const body = (await res.json().catch(() => null)) as { error?: string } | null;
       return { ok: false, message: body?.error ?? `HTTP ${res.status}` };
     }
-    const result = (await res.json()) as { deviceToken: string; endpoint: string };
-    try {
-      localStorage.setItem(TOKEN_KEY, result.deviceToken);
-      localStorage.setItem(ENDPOINT_KEY, result.endpoint);
-    } catch {
-      // private mode etc. — pairing still completed this session; the pairing
-      // gate just reappears on reload (same behavior as webApi.ts writeAuth).
-    }
+    const result = (await res.json()) as {
+      deviceToken: string;
+      endpoint: string;
+      hostId?: string;
+      hostName?: string;
+    };
+    saveHostToken(result.deviceToken, result.endpoint, {
+      hostId: result.hostId,
+      hostName: result.hostName,
+    });
     return { ok: true };
   } catch {
     return { ok: false, message: I18N[locale()].network };
   }
 }
 
-/** Show a brief success state, then load the full app at the bare origin root
- *  (no `?nonce=` — otherwise the server would serve this pairing page again). */
+/** Show a brief success state, then load the full app at the host root
+ *  (preserving `/h/<hostId>/` behind the shared VPS gateway, nonce stripped). */
 function finishPairing(): void {
   const t = I18N[locale()];
+  const target = appRootUrl();
   const card = el<HTMLElement>("card");
   if (!card) {
-    location.replace("/");
+    location.replace(target);
     return;
   }
   card.innerHTML = "";
@@ -155,12 +226,18 @@ function finishPairing(): void {
   done.appendChild(spinner);
   done.appendChild(label);
   card.appendChild(done);
-  window.setTimeout(() => location.replace("/"), 700);
+  window.setTimeout(() => location.replace(target), 700);
 }
 
-/** The device token from a previous pairing, or null. */
+/** The device token from a previous pairing FOR THE CURRENT HOST, or null.
+ *  When running under `/h/<hostId>/`, strictly reads that host's bucket so
+ *  scanning PC B never reuses PC A's token. */
 function readToken(): string | null {
   try {
+    const { hostId } = currentHostPrefix();
+    if (hostId) {
+      return readHostsMap()[hostId]?.token ?? null;
+    }
     return localStorage.getItem(TOKEN_KEY);
   } catch {
     return null;
@@ -169,26 +246,32 @@ function readToken(): string | null {
 
 function dropToken(): void {
   try {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(ENDPOINT_KEY);
+    const { basePath, hostId } = currentHostPrefix();
+    if (hostId) {
+      const map = readHostsMap();
+      if (map[hostId]) {
+        delete map[hostId];
+        localStorage.setItem(HOSTS_KEY, JSON.stringify(map));
+      }
+    }
+    if (!basePath) {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(ENDPOINT_KEY);
+    }
   } catch {
     // ignore
   }
 }
 
-/** Ask the PC whether the remembered token is still accepted.
- *
- *  Only an explicit 401 counts as invalid. A timeout / network error / 5xx is
- *  reported as "unreachable" and the caller enters the app regardless: being
- *  unable to reach the PC is not evidence that the pairing was revoked, and
- *  bouncing the user to a code form they cannot read is the worse failure. */
+/** Ask the PC whether the remembered token is still accepted. */
 async function checkStoredToken(
   token: string,
 ): Promise<"ok" | "invalid" | "unreachable"> {
+  const { basePath } = currentHostPrefix();
   const ac = new AbortController();
   const timer = window.setTimeout(() => ac.abort(), AUTH_CHECK_TIMEOUT_MS);
   try {
-    const res = await fetch("/api/auth/check", {
+    const res = await fetch(`${basePath}/api/auth/check`, {
       headers: { Authorization: `Bearer ${token}` },
       signal: ac.signal,
     });
@@ -241,8 +324,9 @@ function boot(): void {
   document.title = t.title;
 
   const nonce = new URLSearchParams(window.location.search).get("nonce");
+  const { basePath } = currentHostPrefix();
   setText("title", t.title);
-  setText("foot", `${t.foot}${window.location.origin || "unknown"}`);
+  setText("foot", `${t.foot}${window.location.origin || "unknown"}${basePath}`);
   const descEl = el<HTMLParagraphElement>("desc");
   if (descEl) descEl.textContent = nonce ? t.desc : t.missingNonce;
 
@@ -263,7 +347,7 @@ function boot(): void {
     showRestoring();
     void checkStoredToken(token).then((state) => {
       if (state !== "invalid") {
-        location.replace("/");
+        location.replace(appRootUrl());
         return;
       }
       dropToken();

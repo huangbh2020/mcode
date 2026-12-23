@@ -25,6 +25,47 @@ export const MOBILE_PORT_SETTING_KEY = "mobile.port";
  *  mobile HTTP server is not started at all (no LAN listener). Default "1". */
 export const MOBILE_ENABLED_SETTING_KEY = "mobile.enabled";
 
+/** Setting key holding this desktop's persistent unique host id (UUID). */
+export const MOBILE_HOST_ID_SETTING_KEY = "mobile.hostId";
+
+/** Setting key holding the user-configured display label for this desktop. */
+export const MOBILE_HOST_NAME_SETTING_KEY = "mobile.hostName";
+
+/** Setting key under which saved remote Mcode hosts are persisted on a desktop
+ *  client (JSON-encoded {@link StoredRemoteHost}[]). */
+export const REMOTE_HOSTS_SETTING_KEY = "remote.hosts";
+
+/** Public metadata identifying one Mcode desktop host. */
+export interface MobileHostInfo {
+  hostId: string;
+  hostName: string;
+}
+
+/** Public entry returned by the VPS shared gateway's `GET /hosts.json`. */
+export interface GatewayHostSummary {
+  hostId: string;
+  hostName: string;
+  online: boolean;
+  /** Relative route prefix on the gateway, e.g. `/h/<hostId>`. */
+  path: string;
+  updatedAt?: number;
+}
+
+/** A remote Mcode host saved on a desktop client (wire form — token stripped). */
+export interface RemoteHost {
+  hostId: string;
+  name: string;
+  /** Full base URL including optional `/h/<hostId>` prefix, no trailing slash. */
+  endpoint: string;
+  pairedAt: number;
+  lastConnectedAt: number;
+}
+
+/** Internal stored form for a remote Mcode host (includes its device token). */
+export interface StoredRemoteHost extends RemoteHost {
+  deviceToken: string;
+}
+
 /** Default port the mobile HTTP server binds to. Overridable via settings. */
 export const MOBILE_DEFAULT_PORT = 7331;
 
@@ -73,6 +114,10 @@ export interface PairingStartResult {
   /** Which endpoint mode this pairing uses. Defaults to "lan" for backward
    *  compatibility. */
   mode?: "lan" | "remote";
+  /** Persistent id of the desktop host issuing this pairing. */
+  hostId?: string;
+  /** Human-friendly display name of the desktop host. */
+  hostName?: string;
 }
 
 /** Input the mobile sends back to complete pairing. */
@@ -88,6 +133,8 @@ export interface PairingVerifyResult {
   deviceId: string;
   deviceToken: string;
   endpoint: string;
+  hostId?: string;
+  hostName?: string;
 }
 
 export const PairingVerifyInputSchema = z.object({
@@ -109,6 +156,17 @@ export interface MobileAuthCheckResult {
   name: string;
   /** LAN endpoint base — lets the caller refresh a stale stored endpoint. */
   endpoint: string;
+  hostId?: string;
+  hostName?: string;
+}
+
+/** Response of `GET /api/health` — unauthenticated connectivity + identity probe. */
+export interface MobileHealthResult {
+  ok: boolean;
+  endpoint: string;
+  dbReady: boolean;
+  hostId?: string;
+  hostName?: string;
 }
 
 /** A single RPC call from mobile → main. `method` names mirror the IPC channel

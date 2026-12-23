@@ -32,6 +32,7 @@ import type { Locale, PickedImage } from "@contracts/ipc";
 import type { RuntimeEvent } from "@contracts/runtime";
 import type { ThemeState } from "./theme.js";
 import type {
+  GatewayHostSummary,
   MobileAuthCheckResult,
   MobileRpcResponse,
   MobileUploadResult,
@@ -42,7 +43,144 @@ import { translate } from "@renderer/lib/i18n/core.js";
 
 const TOKEN_KEY = "mcode-web-token";
 const ENDPOINT_KEY = "mcode-web-endpoint";
+const HOSTS_KEY = "mcode-web-hosts";
 const THEME_KEY = "mcode-web-theme";
+
+const HOST_PREFIX_RE = /^\/h\/([a-zA-Z0-9_-]{1,64})(?:\/|$)/;
+
+/** Saved host entry stored in `localStorage` under `mcode-web-hosts` (keyed by hostId). */
+export interface SavedWebHost {
+  hostId: string;
+  hostName: string;
+  token: string;
+  endpoint: string;
+  basePath: string;
+  lastSeenAt: number;
+}
+
+/** Optional explicit remote-host target used by Electron independent remote windows. */
+export interface RemoteWebApiConfig {
+  baseUrl: string;
+  token: string;
+  hostId?: string;
+  hostName?: string;
+}
+
+let activeRemoteConfig: RemoteWebApiConfig | null = null;
+let lastKnownHostName: string | null = null;
+let lastKnownHostId: string | null = null;
+
+/** Extract `/h/<hostId>` prefix from the current pathname (or `""` on bare root). */
+export function detectBasePath(pathname?: string): string {
+  try {
+    const p = pathname ?? window.location.pathname;
+    const m = HOST_PREFIX_RE.exec(p);
+    return m ? `/h/${m[1]}` : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Extract `<hostId>` from `/h/<hostId>/...` pathname, or null when unprefixed. */
+export function extractHostIdFromPath(pathname?: string): string | null {
+  try {
+    const p = pathname ?? window.location.pathname;
+    const m = HOST_PREFIX_RE.exec(p);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve an API/route path against either the remote window's baseUrl or the
+ *  current gateway prefix (`/h/<hostId>`). */
+export function apiUrl(path: string): string {
+  if (activeRemoteConfig) {
+    return `${activeRemoteConfig.baseUrl.replace(/\/+$/, "")}${path}`;
+  }
+  return `${detectBasePath()}${path}`;
+}
+
+/** Current host identity known to the client (for UI labels & switchers). */
+export function getCurrentHostInfo(): {
+  hostId: string | null;
+  hostName: string | null;
+  basePath: string;
+  isGateway: boolean;
+  isRemoteWindow: boolean;
+} {
+  if (activeRemoteConfig) {
+    return {
+      hostId: activeRemoteConfig.hostId ?? lastKnownHostId,
+      hostName: activeRemoteConfig.hostName ?? lastKnownHostName,
+      basePath: "",
+      isGateway: false,
+      isRemoteWindow: true,
+    };
+  }
+  const basePath = detectBasePath();
+  const pathHostId = extractHostIdFromPath();
+  const hostId = pathHostId ?? lastKnownHostId;
+  const saved = hostId ? readHostsMap()[hostId] : undefined;
+  return {
+    hostId,
+    hostName: lastKnownHostName ?? saved?.hostName ?? hostId,
+    basePath,
+    isGateway: !!basePath,
+    isRemoteWindow: false,
+  };
+}
+
+function readHostsMap(): Record<string, SavedWebHost> {
+  try {
+    const raw = localStorage.getItem(HOSTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed as Record<string, SavedWebHost>;
+  } catch {
+    return {};
+  }
+}
+
+function writeHostsMap(map: Record<string, SavedWebHost>): void {
+  try {
+    localStorage.setItem(HOSTS_KEY, JSON.stringify(map));
+  } catch {
+    // private mode etc.
+  }
+}
+
+/** List all paired hosts remembered by this browser (sorted most-recent first). */
+export function listSavedHosts(): SavedWebHost[] {
+  return Object.values(readHostsMap()).sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+}
+
+/** Query the VPS shared gateway's `/hosts.json` (same-origin root).
+ *  Returns null when running against a direct single-host LAN server (404 / no hosts field). */
+export async function fetchGatewayHosts(timeoutMs = 5000): Promise<GatewayHostSummary[] | null> {
+  if (activeRemoteConfig) return null;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const res = await fetch("/hosts.json", { signal: ac.signal });
+    if (!res.ok) return null;
+    const body = (await res.json().catch(() => null)) as { ok?: boolean; hosts?: GatewayHostSummary[] } | null;
+    if (!body?.ok || !Array.isArray(body.hosts)) return null;
+    return body.hosts;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Navigate the mobile browser to another host behind the shared gateway. */
+export function navigateToHost(hostId: string): void {
+  const safe = hostId.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!safe) return;
+  window.location.href = `/h/${safe}/`;
+}
 
 /** Current UI language for error messages. This module must NOT import
  *  sessionStore: lib/api.ts constructs `createWebApi()` during module
@@ -70,21 +208,71 @@ const WEB_UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 
 /* ────────────────────────── auth / pairing ────────────────────────── */
 
-function readAuth(): { token: string | null; endpoint: string | null } {
+function readAuth(): { token: string | null; endpoint: string | null; hostId: string | null } {
+  if (activeRemoteConfig) {
+    return {
+      token: activeRemoteConfig.token,
+      endpoint: activeRemoteConfig.baseUrl,
+      hostId: activeRemoteConfig.hostId ?? null,
+    };
+  }
   try {
+    const pathHostId = extractHostIdFromPath();
+    if (pathHostId) {
+      const entry = readHostsMap()[pathHostId];
+      if (entry?.token) {
+        return { token: entry.token, endpoint: entry.endpoint, hostId: pathHostId };
+      }
+      return { token: null, endpoint: null, hostId: pathHostId };
+    }
     return {
       token: localStorage.getItem(TOKEN_KEY),
       endpoint: localStorage.getItem(ENDPOINT_KEY),
+      hostId: lastKnownHostId,
     };
   } catch {
-    return { token: null, endpoint: null };
+    return { token: null, endpoint: null, hostId: null };
   }
 }
 
-function writeAuth(token: string, endpoint: string): void {
+function writeAuth(
+  token: string,
+  endpoint: string,
+  meta?: { hostId?: string; hostName?: string },
+): void {
+  const basePath = detectBasePath();
+  const hostId = meta?.hostId ?? extractHostIdFromPath();
+  const hostName = meta?.hostName ?? lastKnownHostName ?? hostId ?? "Mcode";
+  if (meta?.hostId) lastKnownHostId = meta.hostId;
+  if (meta?.hostName) lastKnownHostName = meta.hostName;
+  if (activeRemoteConfig) {
+    activeRemoteConfig = {
+      ...activeRemoteConfig,
+      token,
+      baseUrl: endpoint || activeRemoteConfig.baseUrl,
+      hostId: hostId ?? activeRemoteConfig.hostId,
+      hostName: meta?.hostName ?? activeRemoteConfig.hostName,
+    };
+    return;
+  }
   try {
-    localStorage.setItem(TOKEN_KEY, token);
-    localStorage.setItem(ENDPOINT_KEY, endpoint);
+    if (hostId) {
+      const map = readHostsMap();
+      map[hostId] = {
+        hostId,
+        hostName,
+        token,
+        endpoint,
+        basePath,
+        lastSeenAt: Date.now(),
+      };
+      writeHostsMap(map);
+    }
+    // Keep legacy single-host keys synced on unprefixed origins for backward compat.
+    if (!basePath) {
+      localStorage.setItem(TOKEN_KEY, token);
+      localStorage.setItem(ENDPOINT_KEY, endpoint);
+    }
   } catch {
     // private mode etc. — the pairing gate will just re-appear on reload
   }
@@ -109,17 +297,34 @@ export function onAuthLost(cb: () => void): () => void {
   };
 }
 
-/** Drop the local device token — back to the pairing gate. Closes any active
- *  SSE stream first so re-pairing opens a fresh authenticated stream instead
- *  of keeping the stale EventSource singleton alive. Notifies `onAuthLost`
- *  subscribers so the shell can re-show the pairing screen. */
+/** Drop the local device token for the CURRENT host only — other paired
+ *  computers under `mcode-web-hosts` remain intact. Closes any active SSE
+ *  stream first so re-pairing opens a fresh authenticated stream. */
 export function clearAuth(): void {
   closeSse("idle");
-  try {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(ENDPOINT_KEY);
-  } catch {
-    // ignore
+  if (!activeRemoteConfig) {
+    try {
+      const pathHostId = extractHostIdFromPath();
+      if (pathHostId) {
+        const map = readHostsMap();
+        if (map[pathHostId]) {
+          delete map[pathHostId];
+          writeHostsMap(map);
+        }
+      } else {
+        localStorage.removeItem(TOKEN_KEY);
+        localStorage.removeItem(ENDPOINT_KEY);
+        if (lastKnownHostId) {
+          const map = readHostsMap();
+          if (map[lastKnownHostId]) {
+            delete map[lastKnownHostId];
+            writeHostsMap(map);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
   for (const fn of authLostSubs) {
     try {
@@ -130,26 +335,16 @@ export function clearAuth(): void {
   }
 }
 
-/** The LAN endpoint the server reported at pairing time (diagnostics only —
- *  all API calls are same-origin relative paths). */
+/** The LAN/remote endpoint the server reported at pairing time. */
 export function getPairEndpoint(): string | null {
   return readAuth().endpoint;
 }
 
-/** Build a same-origin, token-authenticated media stream URL for the phone's
- *  inline `<video>` elements (`/api/media?path=…&token=…`).
- *
- *  Relative on purpose: the page is served by the mobile server itself, so a
- *  relative URL follows whatever origin the phone is actually on (LAN IP or
- *  the relay domain) — a stored absolute endpoint would go stale when the
- *  IP changes. The token rides the query string because media elements
- *  cannot set an Authorization header; that's the same channel the SSE
- *  `EventSource` already uses. Returns null when unpaired — callers fall
- *  back to the unplayable-media tile. */
+/** Build a token-authenticated media stream URL for inline `<video>` elements. */
 export function authenticatedMediaUrl(filePath: string): string | null {
   const { token } = readAuth();
   if (!token) return null;
-  return `/api/media?path=${encodeURIComponent(filePath)}&token=${encodeURIComponent(token)}`;
+  return apiUrl(`/api/media?path=${encodeURIComponent(filePath)}&token=${encodeURIComponent(token)}`);
 }
 
 /* ────────────── share links (`#token=…`) ────────────── */
@@ -198,7 +393,7 @@ export async function adoptTokenFromUrl(timeoutMs = 8000): Promise<boolean> {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    const res = await fetch("/api/auth/check", {
+    const res = await fetch(apiUrl("/api/auth/check"), {
       headers: { Authorization: `Bearer ${token}` },
       signal: ac.signal,
     });
@@ -211,7 +406,7 @@ export async function adoptTokenFromUrl(timeoutMs = 8000): Promise<boolean> {
     if (!res.ok) return false; // transport failure — keep the fragment
     const body = (await res.json().catch(() => null)) as MobileAuthCheckResult | null;
     if (!body?.ok) return false;
-    writeAuth(token, body.endpoint);
+    writeAuth(token, body.endpoint, { hostId: body.hostId, hostName: body.hostName });
     stripShareTokenFromUrl();
     return true;
   } catch {
@@ -221,42 +416,40 @@ export async function adoptTokenFromUrl(timeoutMs = 8000): Promise<boolean> {
   }
 }
 
-/** Build the share link for the current pairing: app origin plus the device
- *  token in the fragment. Opening it on another device adopts the token (see
- *  {@link adoptTokenFromUrl}) and enters the app without the pairing code —
- *  the link is a credential, treat it like a password. Null when this
- *  browser has no stored token (i.e. not paired). */
+/** Build the share link for the current pairing: app origin (+ gateway prefix)
+ *  plus the device token in the fragment. Opening it on another device adopts
+ *  the token (see {@link adoptTokenFromUrl}) and enters the app without the
+ *  pairing code — the link is a credential, treat it like a password. */
 export function buildShareUrl(): string | null {
   const { token } = readAuth();
   if (!token) return null;
-  return `${window.location.origin}/#token=${encodeURIComponent(token)}`;
+  const origin = activeRemoteConfig
+    ? activeRemoteConfig.baseUrl.replace(/\/+$/, "")
+    : `${window.location.origin}${detectBasePath()}`;
+  return `${origin}/#token=${encodeURIComponent(token)}`;
 }
 
-/** Probe the stored device token against the PC.
- *
- *  This is the gate that decides whether the code form may be skipped:
- *  - `"ok"` — the PC accepted the token. Enter the app.
- *  - `"invalid"` — the PC actively rejected it (revoked device, wiped DB), the
- *    only case where re-pairing is genuinely required. Callers should clear the
- *    token and fall back to the pairing screen.
- *  - `"unreachable"` — network blip, timeout, or a 5xx. NOT an auth failure:
- *    callers must keep the token and carry on. A phone away from the desk is
- *    exactly when the user cannot read a new verification code off the PC, so a
- *    flaky link must never cost them their pairing. */
+/** Probe the stored device token against the PC. */
 export async function checkStoredAuth(timeoutMs = 5000): Promise<"ok" | "invalid" | "unreachable"> {
   const { token } = readAuth();
   if (!token) return "invalid";
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    const res = await fetch("/api/auth/check", {
+    const res = await fetch(apiUrl("/api/auth/check"), {
       headers: { Authorization: `Bearer ${token}` },
       signal: ac.signal,
     });
     if (res.status === 401) return "invalid";
     if (!res.ok) return "unreachable";
     const body = (await res.json().catch(() => null)) as MobileAuthCheckResult | null;
-    return body?.ok ? "ok" : "unreachable";
+    if (!body?.ok) return "unreachable";
+    if (body.hostId) lastKnownHostId = body.hostId;
+    if (body.hostName) lastKnownHostName = body.hostName;
+    if (!activeRemoteConfig && (body.hostId || body.hostName)) {
+      writeAuth(token, body.endpoint, { hostId: body.hostId, hostName: body.hostName });
+    }
+    return "ok";
   } catch {
     return "unreachable";
   } finally {
@@ -264,11 +457,9 @@ export async function checkStoredAuth(timeoutMs = 5000): Promise<"ok" | "invalid
   }
 }
 
-/** Complete pairing: exchange the nonce + 6-digit code for a device token.
- *  The nonce came from the QR URL (`?nonce=…`); the code is typed on the
- *  phone and displayed on the PC. */
+/** Complete pairing: exchange the nonce + 6-digit code for a device token. */
 export async function pairWithCode(input: PairingVerifyInput): Promise<PairingVerifyResult> {
-  const res = await fetch("/api/pair/verify", {
+  const res = await fetch(apiUrl("/api/pair/verify"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -280,9 +471,10 @@ export async function pairWithCode(input: PairingVerifyInput): Promise<PairingVe
     );
   }
   const result = (await res.json()) as PairingVerifyResult;
-  writeAuth(result.deviceToken, result.endpoint);
-  // The fresh token supersedes any share-link token still sitting in the
-  // address bar (link failed to adopt → user paired by code instead).
+  writeAuth(result.deviceToken, result.endpoint, {
+    hostId: result.hostId,
+    hostName: result.hostName,
+  });
   stripShareTokenFromUrl();
   return result;
 }
@@ -290,7 +482,7 @@ export async function pairWithCode(input: PairingVerifyInput): Promise<PairingVe
 /** Lightweight connectivity probe — no auth required. */
 export async function webHealth(): Promise<boolean> {
   try {
-    const res = await fetch("/api/health");
+    const res = await fetch(apiUrl("/api/health"));
     if (!res.ok) return false;
     const body = (await res.json().catch(() => null)) as { ok?: boolean } | null;
     return !!body?.ok;
@@ -331,7 +523,7 @@ async function rpc<T = unknown>(method: string, input?: unknown): Promise<T> {
     ac.abort();
   }, timeoutMs);
   try {
-    const res = await fetch("/api/rpc", {
+    const res = await fetch(apiUrl("/api/rpc"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -550,7 +742,7 @@ function ensureSse(): void {
   publishConnectionState({
     state: connectionSnap.reconnectAttempt > 0 ? "reconnecting" : "connecting",
   });
-  const es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
+  const es = new EventSource(apiUrl(`/api/events?token=${encodeURIComponent(token)}`));
   sse = es;
   armWatchdog();
 
@@ -732,7 +924,7 @@ export function uploadMobileFile(
   }
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `/api/upload?name=${encodeURIComponent(file.name || "upload.bin")}`);
+    xhr.open("POST", apiUrl(`/api/upload?name=${encodeURIComponent(file.name || "upload.bin")}`));
     xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
     xhr.timeout = WEB_UPLOAD_TIMEOUT_MS;
@@ -1144,7 +1336,15 @@ const on: Api["on"] = {
 /** Build the web `window.api` replacement. Desktop-only groups are absent
  *  from the base object; the proxy turns any access to them (or to anything
  *  else missing) into a clear error instead of an opaque undefined-call. */
-export function createWebApi(): Api {
+export function createWebApi(remoteConfig?: RemoteWebApiConfig): Api {
+  if (remoteConfig) {
+    activeRemoteConfig = {
+      ...remoteConfig,
+      baseUrl: remoteConfig.baseUrl.replace(/\/+$/, ""),
+    };
+    if (remoteConfig.hostId) lastKnownHostId = remoteConfig.hostId;
+    if (remoteConfig.hostName) lastKnownHostName = remoteConfig.hostName;
+  }
   const base = {
     project,
     session,

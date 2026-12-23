@@ -30,6 +30,7 @@ import { registerPluginAppsHandlers } from "./pluginApps.js";
 import { registerBrowserHandlers } from "./browser.js";
 import { registerNotificationHandlers } from "./notifications.js";
 import { registerMobileHandlers } from "./mobile.js";
+import { registerRemoteHostsHandlers } from "./remoteHosts.js";
 import { registerRelayHandlers } from "./relay.js";
 import { registerVoiceHandlers } from "./voice.js";
 import { registerOrchestratorHandlers } from "./orchestrator.js";
@@ -91,6 +92,7 @@ export function registerIpcHandlers(): void {
   registerBrowserHandlers(ipc);
   registerNotificationHandlers(ipc);
   registerMobileHandlers(ipc);
+  registerRemoteHostsHandlers(ipc);
   registerRelayHandlers(ipc);
   registerVoiceHandlers(ipc);
   registerOrchestratorHandlers(ipc);

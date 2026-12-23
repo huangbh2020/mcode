@@ -1,7 +1,7 @@
 import { StrictMode, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { initFoucGuard } from "./lib/theme.js";
-import { isElectron, isMobileDevice } from "./lib/platform.js";
+import { isElectron, isMobileDevice, isRemoteWindow } from "./lib/platform.js";
 import "./styles.css";
 // KaTeX typography (fonts + layout) for math rendered by rehype-katex in
 // Markdown.tsx. Without this, KaTeX emits correct HTML but no styling, so
@@ -38,13 +38,13 @@ if (isMobileDevice) document.documentElement.dataset.shell = "mobile";
 
 // Register lightweight PWA service worker for static asset caching on mobile
 // web (requires HTTPS or localhost; silently ignored over plain LAN HTTP).
-if (!isElectron && typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+if (!isElectron && !isRemoteWindow && typeof navigator !== "undefined" && "serviceWorker" in navigator) {
   window.addEventListener("load", () => {
     void navigator.serviceWorker.register("./sw.js").catch(() => {});
   });
 }
 
-const Root = isElectron ? App : AppMobile;
+const Root = isElectron || isRemoteWindow ? App : AppMobile;
 
 createRoot(document.getElementById("root")!, {
   // React 19's DEFAULT onUncaughtError logs only "An error occurred in the

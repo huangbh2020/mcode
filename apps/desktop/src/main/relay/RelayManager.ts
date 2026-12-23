@@ -36,11 +36,15 @@ import { sendToRenderer } from "@main/window.js";
 import { SettingRepo } from "@main/store/repositories.js";
 import { awaitDb } from "@main/store/db.js";
 import { isMobileServerRunning, getMobileServer } from "@main/mobile/MobileHttpServer.js";
-// The forwarder.py script content, inlined at build time via Vite's `?raw`
+import { pairingManager } from "@main/mobile/PairingManager.js";
+// The gateway.py script content, inlined at build time via Vite's `?raw`
 // suffix so it survives bundling. electron-vite emits a single main chunk and
 // does not copy sibling non-JS assets into out/main, so a runtime readFileSync
 // of a co-located file fails with ENOENT in dev/prod.
-import FORWARDER_PY from "./forwarder.py?raw";
+import GATEWAY_PY from "./gateway.py?raw";
+
+/** Expected version reported by `~/.mcode/gateway.py` at `/__gateway/version`. */
+const GATEWAY_MIN_VERSION = 1;
 
 /** The local port the mobile HTTP server listens on. */
 const MOBILE_LOCAL_PORT = 7331;
@@ -143,16 +147,26 @@ class RelayManagerImpl {
     return this.doConnect();
   }
 
-  /** Disconnect from the VPS. The forwarder keeps running on the VPS. */
+  /** Disconnect from the VPS. Unregisters this host from the shared gateway
+   *  so other connected computers keep working uninterrupted. */
   async disconnect(): Promise<void> {
     this.intentionalDisconnect = true;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.conn) {
-      this.conn.end();
-      this.conn = null;
+    const conn = this.conn;
+    this.conn = null;
+    if (conn) {
+      const hostId = pairingManager.getHostId().replace(/[^a-zA-Z0-9_-]/g, "");
+      if (hostId) {
+        try {
+          await execAsync(conn, `rm -f ~/.mcode/hosts/${hostId}.json`);
+        } catch {
+          // best-effort
+        }
+      }
+      conn.end();
     }
     this.tunnelPort = 0;
     this.setState({
@@ -249,10 +263,11 @@ class RelayManagerImpl {
         try {
           // Establish forwardIn with port 0 FIRST so the remote sshd allocates
           // a genuinely free loopback port on the VPS (avoiding collisions
-          // with local random port guesses), then point the forwarder at it.
+          // with local random port guesses), then register + ensure gateway.
           await this.setupForwardIn(conn);
-          await this.deployForwarder(conn, cfg);
-          const endpoint = buildPublicEndpoint(cfg);
+          const { endpointSuffix } = await this.deployForwarder(conn, cfg);
+          const baseEndpoint = buildPublicEndpoint(cfg);
+          const endpoint = endpointSuffix ? `${baseEndpoint}${endpointSuffix}` : baseEndpoint;
           this.reconnectAttempts = 0;
           this.setState({ state: "connected", endpoint, error: null });
           finish({ ok: true });
@@ -305,103 +320,186 @@ class RelayManagerImpl {
     });
   }
 
-  /** Deploy the forwarder on the VPS, honoring the user's forwarder choice:
-   *  "auto" tries socat first and falls back to python3; "socat"/"python3"
-   *  force the choice and fail with an explicit error (no silent fallback,
-   *  so the user always knows which program is actually running). */
-  private async deployForwarder(conn: Client, cfg: RelayVpsConfig): Promise<void> {
+  /** Deploy the shared multi-host gateway (or legacy socat when forced).
+   *
+   *  When `choice` is `"auto"` or `"python3"` and python3 is present on the VPS:
+   *   1. Atomically register `~/.mcode/hosts/<hostId>.json` with our tunnel port.
+   *   2. Probe `127.0.0.1:<publicPort>/__gateway/version`. If a compatible
+   *      shared gateway is already running, REUSE it without restarting —
+   *      other connected computers stay online uninterrupted!
+   *   3. Otherwise replace any stale single-host forwarder / outdated gateway
+   *      and start `gateway.py`. */
+  private async deployForwarder(conn: Client, cfg: RelayVpsConfig): Promise<{ endpointSuffix: string }> {
     this.setState({ state: "deploying" });
 
-    // Kill any forwarder left over from a previous session (disconnect leaves
-    // it running on purpose) and wait until the port is genuinely free —
-    // binding over a half-dead listener kills the new forwarder with
-    // EADDRINUSE (the 2026-08-28 "socat start failed" WARN).
-    await this.cleanupForwarder(conn, cfg.publicPort);
-
     const choice = cfg.forwarder ?? "auto";
+    const identity = pairingManager.getHostIdentity();
 
-    // socat one-liner (simplest — no file upload). Skipped entirely when the
-    // user explicitly forced python3.
-    if (choice !== "python3") {
-      const socatPath = await execAsync(conn, "which socat 2>/dev/null");
-      if (socatPath.trim()) {
-        log.info("relay: using socat forwarder");
-        await execAsync(conn, "mkdir -p ~/.mcode");
-        const cmd =
-          `nohup socat TCP-LISTEN:${cfg.publicPort},fork,reuseaddr ` +
-          `TCP:127.0.0.1:${this.tunnelPort} >~/.mcode/forwarder.log 2>&1 &`;
-        await execAsync(conn, cmd);
-        // Verify it is actually LISTENING. A pgrep name match can hit a
-        // stale forwarder, but a listener on a confirmed-free port can only
-        // be the process we just started.
-        if (await this.waitForPortState(conn, cfg.publicPort, 2000, true)) {
-          this.setState({ forwarderType: "socat" });
-          log.info(`relay: socat forwarder started on port ${cfg.publicPort}`);
-          return;
+    if (choice !== "socat") {
+      const pythonPath = await execAsync(conn, "which python3 2>/dev/null");
+      if (pythonPath.trim()) {
+        await this.registerHostRecord(conn, identity.hostId, identity.hostName, this.tunnelPort);
+
+        // Reuse an already-running compatible shared gateway (never kick other PCs!).
+        const runningVer = await this.probeRunningGateway(conn, cfg.publicPort);
+        if (runningVer !== null && runningVer >= GATEWAY_MIN_VERSION) {
+          this.setState({ forwarderType: "gateway" });
+          log.info(
+            `relay: reusing shared gateway v${runningVer} on port ${cfg.publicPort} for host ${identity.hostId}`,
+          );
+          return { endpointSuffix: `/h/${identity.hostId}` };
         }
-        const detail = await this.forwarderErrorDetail(conn);
-        if (choice === "socat") {
+
+        await this.cleanupForwarder(conn, cfg.publicPort);
+        log.info("relay: deploying shared python3 gateway");
+        await this.uploadScriptAtomic(conn, ".mcode/gateway.py", GATEWAY_PY);
+        const cmd =
+          `nohup python3 ~/.mcode/gateway.py ${cfg.publicPort} ~/.mcode/hosts ` +
+          `>~/.mcode/gateway.log 2>&1 &`;
+        await execAsync(conn, cmd);
+        if (!(await this.waitForGatewayReady(conn, cfg.publicPort, 3000))) {
+          const detail = await this.forwarderErrorDetail(conn, "~/.mcode/gateway.log");
           throw new Error(
-            `socat 转发器启动失败${detail ?? "，请登录 VPS 查看 ~/.mcode/forwarder.log"}`,
+            `共享网关启动失败${detail ?? "，请登录 VPS 查看 ~/.mcode/gateway.log"}`,
           );
         }
-        log.warn(`relay: socat start failed (${detail ?? "no stderr"}), falling back to python3`);
-      } else if (choice === "socat") {
-        throw new Error("VPS 上未安装 socat（转发服务已指定为 socat），请先安装：apt install socat");
+        this.setState({ forwarderType: "gateway" });
+        log.info(`relay: shared gateway started on port ${cfg.publicPort} for host ${identity.hostId}`);
+        return { endpointSuffix: `/h/${identity.hostId}` };
       }
+      if (choice === "python3") {
+        throw new Error("VPS 上未安装 python3（转发服务已指定为 python3），请先安装：apt install python3");
+      }
+      log.warn("relay: python3 not found on VPS, falling back to legacy single-host socat");
     }
 
-    // python3 forwarder script — user-forced, or auto fallback when socat is
-    // unavailable / failed to start.
-    const pythonPath = await execAsync(conn, "which python3 2>/dev/null");
-    if (!pythonPath.trim()) {
-      throw new Error(
-        choice === "python3"
-          ? "VPS 上未安装 python3（转发服务已指定为 python3），请先安装：apt install python3"
-          : "VPS 上没有 socat 或 python3，请安装其一：apt install socat 或 apt install python3",
-      );
-    }
-
-    log.info("relay: using python3 forwarder");
-    await this.uploadForwarderScript(conn);
-    const cmd = `nohup python3 ~/.mcode/forwarder.py ${cfg.publicPort} ${this.tunnelPort} >~/.mcode/forwarder.log 2>&1 &`;
-    await execAsync(conn, cmd);
-    if (!(await this.waitForPortState(conn, cfg.publicPort, 2500, true))) {
+    // Legacy single-host socat path (when user explicitly forced socat or python3 is unavailable).
+    await this.cleanupForwarder(conn, cfg.publicPort);
+    const socatPath = await execAsync(conn, "which socat 2>/dev/null");
+    if (socatPath.trim()) {
+      log.info("relay: using legacy single-host socat forwarder");
+      await execAsync(conn, "mkdir -p ~/.mcode");
+      const cmd =
+        `nohup socat TCP-LISTEN:${cfg.publicPort},fork,reuseaddr ` +
+        `TCP:127.0.0.1:${this.tunnelPort} >~/.mcode/forwarder.log 2>&1 &`;
+      await execAsync(conn, cmd);
+      if (await this.waitForPortState(conn, cfg.publicPort, 2000, true)) {
+        this.setState({ forwarderType: "socat" });
+        log.info(`relay: socat forwarder started on port ${cfg.publicPort}`);
+        return { endpointSuffix: "" };
+      }
       const detail = await this.forwarderErrorDetail(conn);
       throw new Error(
-        `python3 转发器启动失败${detail ?? "，请登录 VPS 查看 ~/.mcode/forwarder.log"}`,
+        `socat 转发器启动失败${detail ?? "，请登录 VPS 查看 ~/.mcode/forwarder.log"}`,
       );
     }
-    this.setState({ forwarderType: "python3" });
-    log.info(`relay: python3 forwarder started on port ${cfg.publicPort}`);
+
+    throw new Error(
+      choice === "socat"
+        ? "VPS 上未安装 socat（转发服务已指定为 socat），请先安装：apt install socat"
+        : "VPS 上没有 python3 或 socat，请安装其一：apt install python3 或 apt install socat",
+    );
   }
 
-  /** Kill forwarders from previous sessions and wait until the public port
-   *  is really released (SIGTERM, then SIGKILL, then a loud error).
-   *
-   *  The pgrep/pkill patterns deliberately use the "[T]CP-LISTEN" bracket
-   *  trick: the remote command runs as `bash -c '<cmd>'`, and a plain
-   *  pattern matches that wrapper's own command line. That made pgrep report
-   *  a phantom forwarder on every connect, and pkill SIGTERM the wrapper
-   *  mid-compound so the second pkill never ran — a stale python3 forwarder
-   *  survived every reconnect, held the port forever, and the relay silently
-   *  pointed the phone at a dead tunnel port while status showed
-   *  "connected" (2026-08-28 incident). */
+  /** Atomically write `~/.mcode/hosts/<hostId>.json` so the shared gateway
+   *  discovers this computer without ever restarting or touching other hosts. */
+  private async registerHostRecord(
+    conn: Client,
+    hostId: string,
+    hostName: string,
+    tunnelPort: number,
+  ): Promise<void> {
+    const safeId = hostId.replace(/[^a-zA-Z0-9_-]/g, "");
+    const payload = JSON.stringify({
+      hostId: safeId,
+      hostName,
+      tunnelPort,
+      updatedAt: Date.now(),
+    });
+    await new Promise<void>((resolveP, rejectP) => {
+      conn.sftp((err: Error | undefined, sftp: SFTPWrapper) => {
+        if (err) return rejectP(err);
+        sftp.mkdir(".mcode", () => {
+          sftp.mkdir(".mcode/hosts", () => {
+            const tmpPath = `.mcode/hosts/.${safeId}.${Date.now()}.tmp`;
+            const finalPath = `.mcode/hosts/${safeId}.json`;
+            const stream = sftp.createWriteStream(tmpPath, { mode: 0o600 });
+            stream.on("error", rejectP);
+            stream.on("close", () => {
+              sftp.rename(tmpPath, finalPath, (renErr) => {
+                if (renErr) {
+                  // Some SFTP servers refuse rename-over-existing; unlink + retry once.
+                  sftp.unlink(finalPath, () => {
+                    sftp.rename(tmpPath, finalPath, (renErr2) => {
+                      if (renErr2) rejectP(renErr2);
+                      else resolveP();
+                    });
+                  });
+                } else {
+                  resolveP();
+                }
+              });
+            });
+            stream.end(payload, "utf8");
+          });
+        });
+      });
+    });
+  }
+
+  /** Probe `http://127.0.0.1:<publicPort>/__gateway/version` via python3 on the VPS.
+   *  Returns the numeric gateway version if a shared gateway is responding, or null. */
+  private async probeRunningGateway(conn: Client, publicPort: number): Promise<number | null> {
+    const probeCmd =
+      `python3 -c 'import urllib.request,json;` +
+      `d=json.loads(urllib.request.urlopen("http://127.0.0.1:${publicPort}/__gateway/version",timeout=1.5).read().decode());` +
+      `print(d.get("version","") if d.get("mode")=="shared" else "")' 2>/dev/null`;
+    const out = (await execAsync(conn, probeCmd)).trim();
+    const ver = parseInt(out, 10);
+    return Number.isFinite(ver) && ver > 0 ? ver : null;
+  }
+
+  private async waitForGatewayReady(
+    conn: Client,
+    publicPort: number,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const ver = await this.probeRunningGateway(conn, publicPort);
+      if (ver !== null && ver >= GATEWAY_MIN_VERSION) return true;
+      if (Date.now() >= deadline) return false;
+      await sleep(PORT_POLL_INTERVAL_MS);
+    }
+  }
+
+  /** Kill legacy forwarders / outdated gateways holding `publicPort` and wait
+   *  until the port is free. Uses the `[X]` bracket trick so pgrep/pkill
+   *  never match their own `bash -c` wrapper. */
   private async cleanupForwarder(conn: Client, publicPort: number): Promise<void> {
     const socatPat = `[T]CP-LISTEN:${publicPort}`;
     const pyPat = `[f]orwarder\\.py.*${publicPort}`;
+    const gwPat = `[g]ateway\\.py.*${publicPort}`;
 
-    const found = await execAsync(conn, `pgrep -f "${socatPat}"; pgrep -f "${pyPat}"`);
+    const found = await execAsync(
+      conn,
+      `pgrep -f "${socatPat}"; pgrep -f "${pyPat}"; pgrep -f "${gwPat}"`,
+    );
     if (found.trim()) {
-      log.info("relay: killing stale forwarder");
-      await execAsync(conn, `pkill -f "${socatPat}"; pkill -f "${pyPat}"`);
+      log.info("relay: killing stale forwarder/gateway");
+      await execAsync(
+        conn,
+        `pkill -f "${socatPat}"; pkill -f "${pyPat}"; pkill -f "${gwPat}"`,
+      );
     }
 
     if (await this.waitForPortState(conn, publicPort, 3000, false)) return;
 
-    // Still held after SIGTERM — escalate to SIGKILL.
     log.warn("relay: forwarder did not exit after SIGTERM, sending SIGKILL");
-    await execAsync(conn, `pkill -9 -f "${socatPat}"; pkill -9 -f "${pyPat}"`);
+    await execAsync(
+      conn,
+      `pkill -9 -f "${socatPat}"; pkill -9 -f "${pyPat}"; pkill -9 -f "${gwPat}"`,
+    );
     if (await this.waitForPortState(conn, publicPort, 2500, false)) return;
 
     const holder = (
@@ -429,31 +527,45 @@ class RelayManagerImpl {
     }
   }
 
-  /** Best-effort tail of the forwarder's stderr log (null when nothing
-   *  useful) — surfaced in start-failure errors so bind failures become
-   *  diagnosable instead of vanishing into /dev/null. */
-  private async forwarderErrorDetail(conn: Client): Promise<string | null> {
-    const tail = await execAsync(conn, `tail -c 300 ~/.mcode/forwarder.log 2>/dev/null`);
+  /** Best-effort tail of the forwarder/gateway stderr log. */
+  private async forwarderErrorDetail(
+    conn: Client,
+    logPath = "~/.mcode/forwarder.log",
+  ): Promise<string | null> {
+    const tail = await execAsync(conn, `tail -c 300 ${logPath} 2>/dev/null`);
     const text = tail.trim().replace(/\s+/g, " ").slice(0, 160);
     return text || null;
   }
 
-  /** Upload forwarder.py to the VPS via SFTP. */
-  private async uploadForwarderScript(conn: Client): Promise<void> {
+  /** Atomically upload a script via SFTP (write temp then rename so concurrent
+   *  PCs connecting to the same VPS never see a half-written file). */
+  private async uploadScriptAtomic(
+    conn: Client,
+    remotePath: string,
+    contents: string,
+  ): Promise<void> {
     await new Promise<void>((resolveP, rejectP) => {
       conn.sftp((err: Error | undefined, sftp: SFTPWrapper) => {
         if (err) return rejectP(err);
-        // Ensure ~/.mcode/ exists.
-        sftp.mkdir(".mcode", (mkdirErr) => {
-          // EEXIST is fine.
-          if (mkdirErr && (mkdirErr as NodeJS.ErrnoException).code !== "FAILURE") {
-            // ignore — directory likely exists
-          }
-          const remotePath = ".mcode/forwarder.py";
-          const stream = sftp.createWriteStream(remotePath, { mode: 0o755 });
+        sftp.mkdir(".mcode", () => {
+          const tmpPath = `${remotePath}.${Date.now()}.tmp`;
+          const stream = sftp.createWriteStream(tmpPath, { mode: 0o755 });
           stream.on("error", rejectP);
-          stream.on("close", () => resolveP());
-          stream.end(FORWARDER_PY);
+          stream.on("close", () => {
+            sftp.rename(tmpPath, remotePath, (renErr) => {
+              if (renErr) {
+                sftp.unlink(remotePath, () => {
+                  sftp.rename(tmpPath, remotePath, (renErr2) => {
+                    if (renErr2) rejectP(renErr2);
+                    else resolveP();
+                  });
+                });
+              } else {
+                resolveP();
+              }
+            });
+          });
+          stream.end(contents);
         });
       });
     });

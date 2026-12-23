@@ -99,6 +99,10 @@ let probes: Array<{ url: string; init: unknown }> = [];
 interface CaseConfig {
   /** Remembered device token from an earlier pairing, if any. */
   token?: string;
+  /** Optional multi-host map stored under `mcode-web-hosts`. */
+  hosts?: Record<string, { hostId: string; hostName: string; token: string; endpoint: string; basePath: string; lastSeenAt: number }>;
+  /** Optional pathname (defaults to `/`; `/h/<hostId>/` tests gateway mode). */
+  pathname?: string;
   /** The `?nonce=` carried by the URL the phone landed on. */
   nonce?: string;
   /** Stands in for the server's answer to GET /api/auth/check. */
@@ -120,6 +124,7 @@ function resetGlobals(cfg: CaseConfig): void {
   probes = [];
   storage = new Map();
   if (cfg.token) storage.set(TOKEN_KEY, cfg.token);
+  if (cfg.hosts) storage.set("mcode-web-hosts", JSON.stringify(cfg.hosts));
 
   for (const m of PAIR_HTML.matchAll(/<(\w+)[^>]*\bid="([^"]+)"/g)) {
     const node = new El(m[1]);
@@ -130,7 +135,7 @@ function resetGlobals(cfg: CaseConfig): void {
   const location = {
     search: cfg.nonce ? `?nonce=${cfg.nonce}` : "",
     origin: "http://192.168.1.5:7331",
-    pathname: "/",
+    pathname: cfg.pathname ?? "/",
     hash: "",
     replace: (url: string) => redirects.push(url),
   };
@@ -249,6 +254,37 @@ async function main(): Promise<void> {
     await settle();
     check("5xx also enters", redirects.length === 1, redirects);
     check("5xx keeps the token", storage.get(TOKEN_KEY) === "tok-live");
+  }
+
+  process.stdout.write("6. multi-host gateway isolation (/h/pc-a vs /h/pc-b)\n");
+  {
+    const hosts = {
+      "pc-a": {
+        hostId: "pc-a",
+        hostName: "Home PC",
+        token: "tok-a",
+        endpoint: "http://192.168.1.5:7331/h/pc-a",
+        basePath: "/h/pc-a",
+        lastSeenAt: 1,
+      },
+    };
+    await boot({ hosts, pathname: "/h/pc-b/", nonce: "nonce-b", answer: "ok" }, 7);
+    await settle();
+    check("pc-b scan does not reuse pc-a token (form shown)", el("form")?.hidden === false);
+    check("pc-b scan does not probe with pc-a token", probes.length === 0, probes);
+    check("pc-b scan does not redirect", redirects.length === 0, redirects);
+
+    await boot({ hosts, pathname: "/h/pc-a/", nonce: "nonce-a", answer: "ok" }, 8);
+    await settle();
+    check("pc-a probes prefixed /h/pc-a/api/auth/check", probes[0]?.url === "/h/pc-a/api/auth/check", probes[0]?.url);
+    check("pc-a redirects to /h/pc-a/", redirects.length === 1 && redirects[0] === "/h/pc-a/", redirects);
+    const h = (probes[0]?.init as { headers?: Record<string, string> } | undefined)?.headers;
+    check("pc-a carries its own bearer token", h?.["Authorization"] === "Bearer tok-a", h);
+
+    await boot({ hosts, pathname: "/h/pc-a/", answer: "401" }, 9);
+    await settle();
+    const afterHosts = JSON.parse(storage.get("mcode-web-hosts") ?? "{}") as Record<string, unknown>;
+    check("revoking pc-a drops pc-a from mcode-web-hosts", afterHosts["pc-a"] === undefined, afterHosts);
   }
 
   process.stdout.write(failures === 0 ? `\nAll ${checks} checks passed.\n` : `\n${failures}/${checks} FAILED.\n`);

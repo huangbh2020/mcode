@@ -623,7 +623,14 @@ export async function startMobileServer(): Promise<MobileServerHandle> {
 
     // ── Unauthenticated routes ──────────────────────────────────────────
     if (path === "/api/health") {
-      sendJson(req, res, 200, { ok: true, endpoint: resolveCurrentEndpoint(port), dbReady: !!getDb() });
+      const identity = pairingManager.getHostIdentity();
+      sendJson(req, res, 200, {
+        ok: true,
+        endpoint: resolveCurrentEndpoint(port),
+        dbReady: !!getDb(),
+        hostId: identity.hostId,
+        hostName: identity.hostName,
+      });
       return;
     }
     if (path === "/api/pair/verify" && req.method === "POST") {
@@ -651,11 +658,14 @@ export async function startMobileServer(): Promise<MobileServerHandle> {
               sendJson(req, res, 401, { ok: false, error: "unauthorized" });
               return;
             }
+            const identity = pairingManager.getHostIdentity();
             const body: MobileAuthCheckResult = {
               ok: true,
               deviceId: device.deviceId,
               name: device.name,
               endpoint: resolveCurrentEndpoint(port),
+              hostId: identity.hostId,
+              hostName: identity.hostName,
             };
             sendJson(req, res, 200, body);
           })

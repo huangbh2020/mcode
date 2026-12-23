@@ -13,6 +13,7 @@ import { lspManager } from "@main/lsp/LspManager.js";
 import { BrowserManager } from "@main/browser/BrowserManager.js";
 import { startMobileServer, stopMobileServer } from "@main/mobile/MobileHttpServer.js";
 import { relayManager } from "@main/relay/RelayManager.js";
+import { closeAllRemoteWindows } from "@main/remote/remoteWindows.js";
 import { RELAY_AUTO_START_SETTING_KEY } from "@contracts/relay";
 import { QUIT_POLICY_SETTING_KEY } from "@contracts/ipc";
 import { SettingRepo, SessionRepo } from "@main/store/repositories.js";
@@ -419,6 +420,7 @@ app.on("before-quit", (event) => {
   disposePluginAppsRuntime();
   disposeServiceScanner();
   BrowserManager.disposeAll();
+  closeAllRemoteWindows();
   relayManager.disposeAll();
   stopMobileServer();
   closeDb();

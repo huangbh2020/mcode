@@ -199,6 +199,10 @@ export {
   RELAY_DEFAULT_PUBLIC_PORT,
 } from "./relay.js";
 
+// Re-export remote host types used by desktop remote-window IPC.
+import type { GatewayHostSummary, MobileHostInfo, RemoteHost, StoredRemoteHost } from "./mobile.js";
+export type { GatewayHostSummary, MobileHostInfo, RemoteHost, StoredRemoteHost };
+
 /**
  * Default provider id — used when no provider is explicitly specified for a
  * new session. Currently "claude-sdk" (Claude Agent SDK).
@@ -5716,6 +5720,28 @@ export type GithubOpResult = z.infer<typeof GithubOpResultSchema>;
 
 /** Revoke a paired mobile device. Input to `mobile.revokeDevice`. */
 export const RevokeMobileDeviceSchema = z.object({ deviceId: z.string().min(1) });
+export const SetMobileHostNameSchema = z.object({ hostName: z.string().max(48) });
+export const RemoteHostDiscoverSchema = z.object({
+  /** Optional VPS gateway base URL (defaults to current relay config endpoint). */
+  baseUrl: z.string().max(512).optional(),
+});
+export const RemoteHostPairSchema = z.object({
+  /** Base URL of the remote host (e.g. `https://vps.example.com/h/pc-xxx` or `http://192.168.1.5:7331`). */
+  endpoint: z.string().min(1).max(512),
+  /** One-time pairing nonce (optional when completing via code from a pasted pairing link). */
+  nonce: z.string().min(1).max(64),
+  /** 6-digit verification code displayed on the remote computer. */
+  code: z.string().regex(/^\d{4,8}$/),
+  /** Display name for this local computer sent to the remote host. */
+  deviceName: z.string().min(1).max(64).optional(),
+  /** Optional friendly alias overriding the remote host's self-reported name. */
+  alias: z.string().max(48).optional(),
+});
+export const RemoteHostIdSchema = z.object({ hostId: z.string().min(1).max(64) });
+export const RemoteHostRenameSchema = z.object({
+  hostId: z.string().min(1).max(64),
+  name: z.string().min(1).max(48),
+});
 
 /** A typed map of all renderer→main RPC invocations. The preload exposes a
  * typed `window.api` matching this shape; the renderer imports it for safety. */
@@ -6550,10 +6576,49 @@ export interface RpcMap {
     endpoint: string;
     lanIp: string | null;
     lanIps: string[];
+    hostId: string;
+    hostName: string;
   }>;
+  /** Set this desktop's friendly display name (empty reverts to OS hostname). */
+  "mobile.setHostName": (input: { hostName: string }) => Promise<{ hostId: string; hostName: string }>;
   /** Count of paired devices that are currently "active" (made a request
    *  within {@link MOBILE_ACTIVE_WINDOW_MS}). */
   "mobile.getActiveCount": () => Promise<{ count: number }>;
+  // ── Remote hosts (connect this desktop to another Mcode computer) ──
+  /** List saved remote hosts (tokens stripped) + which ones have an open window. */
+  "remoteHosts.list": () => Promise<{ hosts: Array<RemoteHost & { windowOpen: boolean }> }>;
+  /** Discover hosts registered on a VPS shared gateway (`GET /hosts.json`). */
+  "remoteHosts.discover": (input?: { baseUrl?: string }) => Promise<{
+    ok: boolean;
+    baseUrl?: string;
+    hosts: GatewayHostSummary[];
+    error?: string;
+  }>;
+  /** Probe a remote host endpoint (`/api/health`) to check reachability and identity. */
+  "remoteHosts.probe": (input: { endpoint: string }) => Promise<{
+    ok: boolean;
+    hostId?: string;
+    hostName?: string;
+    endpoint?: string;
+    error?: string;
+  }>;
+  /** Pair with a remote host using a pairing link nonce + 6-digit code and save it. */
+  "remoteHosts.pair": (input: {
+    endpoint: string;
+    nonce: string;
+    code: string;
+    deviceName?: string;
+    alias?: string;
+  }) => Promise<{ ok: boolean; host?: RemoteHost; error?: string }>;
+  /** Rename a saved remote host locally. */
+  "remoteHosts.rename": (input: { hostId: string; name: string }) => Promise<{ ok: true }>;
+  /** Forget a saved remote host (closes its window if open). */
+  "remoteHosts.remove": (input: { hostId: string }) => Promise<{ ok: true }>;
+  /** Open (or focus) an independent desktop window connected to a saved remote host. */
+  "remoteHosts.openWindow": (input: { hostId: string }) => Promise<{ ok: boolean; error?: string }>;
+  /** Fetch the remote host info for a pairing session initiated via `POST /api/pair/verify`
+   *  or saved host list — also used to check open remote windows. */
+  "remoteHosts.listOpen": () => Promise<{ hostIds: string[] }>;
   // ── Relay (SSH-based remote access) ──
   /** Save VPS connection config to settings (persisted across restarts). */
   "relay.saveConfig": (input: RelayVpsConfigInput) => Promise<{ ok: true }>;
@@ -7035,7 +7100,17 @@ export const IPC = {
   MOBILE_LIST_DEVICES: "mobile:listDevices",
   MOBILE_REVOKE_DEVICE: "mobile:revokeDevice",
   MOBILE_GET_STATUS: "mobile:getStatus",
+  MOBILE_SET_HOST_NAME: "mobile:setHostName",
   MOBILE_GET_ACTIVE_COUNT: "mobile:getActiveCount",
+  // Remote hosts (connect this desktop to another Mcode computer in a separate window).
+  REMOTE_HOSTS_LIST: "remoteHosts:list",
+  REMOTE_HOSTS_DISCOVER: "remoteHosts:discover",
+  REMOTE_HOSTS_PROBE: "remoteHosts:probe",
+  REMOTE_HOSTS_PAIR: "remoteHosts:pair",
+  REMOTE_HOSTS_RENAME: "remoteHosts:rename",
+  REMOTE_HOSTS_REMOVE: "remoteHosts:remove",
+  REMOTE_HOSTS_OPEN_WINDOW: "remoteHosts:openWindow",
+  REMOTE_HOSTS_LIST_OPEN: "remoteHosts:listOpen",
   // Relay (SSH-based remote access) — invoke/handle (RPC).
   RELAY_SAVE_CONFIG: "relay:saveConfig",
   RELAY_GET_CONFIG: "relay:getConfig",

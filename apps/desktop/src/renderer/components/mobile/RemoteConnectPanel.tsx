@@ -21,7 +21,7 @@ import {
   IconLoader2,
   IconAlertCircle,
   IconCheck,
-  IconWifi,
+  IconChevronDown,
   IconWorld,
 } from "@renderer/lib/icons.js";
 import { api } from "@renderer/lib/api.js";
@@ -67,6 +67,7 @@ export function RemoteConnectPanel() {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Subscribe to relay events.
@@ -101,6 +102,14 @@ export function RemoteConnectPanel() {
           publicUrl: c.config.publicUrl ?? "",
           forwarder: c.config.forwarder ?? "auto",
         });
+        if (
+          c.config.privateKeyPath?.trim() ||
+          c.config.publicUrl?.trim() ||
+          (c.config.publicPort && c.config.publicPort !== 7331) ||
+          (c.config.forwarder && c.config.forwarder !== "auto")
+        ) {
+          setAdvancedOpen(true);
+        }
       }
     } catch {
       // ignore
@@ -230,159 +239,189 @@ export function RemoteConnectPanel() {
     status?.state === "deploying" ||
     busy;
 
+  const inputCls =
+    "h-8 rounded-lg border border-input-edge bg-surface px-2.5 text-xs text-content outline-none focus:border-accent disabled:opacity-60";
+
   return (
-    <div className="flex flex-col gap-4">
-      {/* Info banner */}
-      <div className="flex items-start gap-2 rounded border border-edge bg-surface-muted/50 px-3 py-2 text-xs leading-relaxed text-content-muted">
-        <IconServer size={14} className="mt-0.5 shrink-0 text-accent" />
-        <span>
-          通过你自己的服务器（VPS）转发，手机可在任意网络访问。
-          服务器需有 SSH 访问权限，且安装了 <code className="font-mono text-content">socat</code> 或 <code className="font-mono text-content">python3</code>。
+    <div className="flex flex-col gap-3">
+      {/* Compact info banner + auto-connect switch in one clean row */}
+      <div className="flex items-center gap-3 rounded-lg border border-edge bg-surface-muted/40 px-3 py-2 text-[11px] leading-snug text-content-muted">
+        <IconServer size={14} className="shrink-0 text-accent" />
+        <span className="min-w-0 flex-1">
+          通过自有 VPS 转发，多台电脑可共用同一端口（推荐 <code className="font-mono text-content">python3</code> 共享网关）。
         </span>
+        <label className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap border-l border-edge pl-3">
+          <span className="text-[11px] text-content-muted">{t("layout.relayAutoStartShort")}</span>
+          <Switch checked={autoStart} onCheckedChange={handleAutoStartChange} label={t("layout.relayAutoStart")} />
+        </label>
       </div>
 
-      {/* Start on launch toggle */}
-      <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-edge bg-surface-muted/30 px-3 py-2.5">
-        <Switch checked={autoStart} onCheckedChange={handleAutoStartChange} label={t("layout.relayAutoStart")} />
-        <span className="min-w-0 flex-1 text-xs text-content">{t("layout.relayAutoStart")}</span>
-        <span className="shrink-0 text-[11px] text-content-subtle">
-          {autoStart ? t("layout.relayAutoStartOn") : t("layout.relayAutoStartOff")}
-        </span>
-      </label>
-
-      {/* VPS config form (shown when not connected) */}
+      {/* Compact 2-column VPS config form (collapsed advanced section) */}
       {!isConnected && (
-        <div className="flex flex-col gap-3 rounded-lg border border-edge bg-surface-muted/30 p-4">
-          <div className="grid grid-cols-2 gap-3">
-            <label className="col-span-2 flex flex-col gap-1">
-              <span className="text-xs font-medium text-content-muted">服务器 IP / 域名</span>
+        <div className="flex flex-col gap-2.5 rounded-xl border border-edge bg-surface-muted/25 p-3">
+          <div className="grid grid-cols-[1fr_92px] gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-content-muted">服务器 IP / 域名</span>
               <input
                 value={form.host}
                 onChange={(e) => setForm({ ...form, host: e.target.value })}
                 placeholder="1.2.3.4 或 vps.example.com"
-                className="rounded-lg border border-input-edge bg-surface px-3 py-2 text-sm text-content outline-none focus:border-accent"
+                className={inputCls}
                 disabled={isBusy}
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-content-muted">SSH 端口</span>
+              <span className="text-[11px] font-medium text-content-muted">SSH 端口</span>
               <input
                 value={form.sshPort}
                 onChange={(e) => setForm({ ...form, sshPort: e.target.value.replace(/\D/g, "") })}
-                className="rounded-lg border border-input-edge bg-surface px-3 py-2 text-sm text-content outline-none focus:border-accent"
+                className={cn(inputCls, "font-mono")}
+                disabled={isBusy}
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-content-muted">用户名</span>
+              <input
+                value={form.username}
+                onChange={(e) => setForm({ ...form, username: e.target.value })}
+                className={inputCls}
                 disabled={isBusy}
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-content-muted">用户名</span>
-              <input
-                value={form.username}
-                onChange={(e) => setForm({ ...form, username: e.target.value })}
-                className="rounded-lg border border-input-edge bg-surface px-3 py-2 text-sm text-content outline-none focus:border-accent"
-                disabled={isBusy}
-              />
-            </label>
-            <label className="col-span-2 flex flex-col gap-1">
-              <span className="text-xs font-medium text-content-muted">密码</span>
+              <span className="text-[11px] font-medium text-content-muted">密码</span>
               <input
                 type="password"
                 value={form.password}
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
                 placeholder="SSH 登录密码（或私钥口令）"
-                className="rounded-lg border border-input-edge bg-surface px-3 py-2 text-sm text-content outline-none focus:border-accent"
+                className={inputCls}
                 disabled={isBusy}
               />
             </label>
-            <label className="col-span-2 flex flex-col gap-1">
-              <span className="text-xs font-medium text-content-muted">{t("layout.mobile.relayKeyPath")}</span>
-              <input
-                value={form.privateKeyPath}
-                onChange={(e) => setForm({ ...form, privateKeyPath: e.target.value })}
-                placeholder={t("layout.mobile.relayKeyPathPlaceholder")}
-                className="rounded-lg border border-input-edge bg-surface px-3 py-2 font-mono text-sm text-content outline-none focus:border-accent"
-                disabled={isBusy}
+          </div>
+
+          {/* Collapsible advanced options */}
+          <div className="border-t border-edge/70 pt-2">
+            <button
+              type="button"
+              onClick={() => setAdvancedOpen((v) => !v)}
+              className="flex w-full items-center gap-1.5 text-left text-[11px] font-medium text-content-muted hover:text-content"
+            >
+              <IconChevronDown
+                size={13}
+                className={cn("shrink-0 transition-transform", advancedOpen && "rotate-180")}
               />
-            </label>
-            <label className="col-span-2 flex flex-col gap-1">
-              <span className="text-xs font-medium text-content-muted">公网端口（手机访问的端口）</span>
-              <input
-                value={form.publicPort}
-                onChange={(e) => setForm({ ...form, publicPort: e.target.value.replace(/\D/g, "") })}
-                className="rounded-lg border border-input-edge bg-surface px-3 py-2 text-sm text-content outline-none focus:border-accent"
-                disabled={isBusy}
-              />
-            </label>
-            <label className="col-span-2 flex flex-col gap-1">
-              <span className="text-xs font-medium text-content-muted">{t("layout.mobile.relayPublicUrl")}</span>
-              <input
-                value={form.publicUrl}
-                onChange={(e) => setForm({ ...form, publicUrl: e.target.value })}
-                placeholder={t("layout.mobile.relayPublicUrlPlaceholder")}
-                className="rounded-lg border border-input-edge bg-surface px-3 py-2 text-sm text-content outline-none focus:border-accent"
-                disabled={isBusy}
-              />
-              <span className="text-[11px] leading-relaxed text-content-subtle">
-                {t("layout.mobile.relayPublicUrlHint")}
-              </span>
-            </label>
-            <div className="col-span-2 flex flex-col gap-1">
-              <span className="text-xs font-medium text-content-muted">{t("layout.relayForwarder")}</span>
-              <Select.Root
-                value={form.forwarder}
-                onValueChange={(v) => setForm({ ...form, forwarder: v as RelayForwarderChoice })}
-                disabled={isBusy}
-              >
-                <Select.Trigger className="w-full justify-between px-3 py-2 text-sm">
-                  <Select.Value>
-                    {(val: string) =>
-                      t(FORWARDER_OPTIONS.find((o) => o.value === val)?.labelKey ?? "layout.relayForwarderAuto")
-                    }
-                  </Select.Value>
-                </Select.Trigger>
-                <Select.Portal>
-                  <Select.Positioner>
-                    <Select.Popup>
-                      <Select.List>
-                        {FORWARDER_OPTIONS.map((opt) => (
-                          <Select.Item key={opt.value} value={opt.value}>
-                            <Select.ItemText>{t(opt.labelKey)}</Select.ItemText>
-                          </Select.Item>
-                        ))}
-                      </Select.List>
-                    </Select.Popup>
-                  </Select.Positioner>
-                </Select.Portal>
-              </Select.Root>
-            </div>
+              <span>{t("layout.relayAdvanced")}</span>
+              {!advancedOpen && (
+                <span className="ml-auto truncate text-[10.5px] font-normal text-content-subtle">
+                  {t("layout.relayAdvancedHint")}
+                </span>
+              )}
+            </button>
+
+            {advancedOpen && (
+              <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+                <label className="col-span-2 flex flex-col gap-1">
+                  <span className="text-[11px] font-medium text-content-muted">
+                    {t("layout.mobile.relayKeyPath")}
+                  </span>
+                  <input
+                    value={form.privateKeyPath}
+                    onChange={(e) => setForm({ ...form, privateKeyPath: e.target.value })}
+                    placeholder={t("layout.mobile.relayKeyPathPlaceholder")}
+                    className={cn(inputCls, "font-mono")}
+                    disabled={isBusy}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] font-medium text-content-muted">公网端口</span>
+                  <input
+                    value={form.publicPort}
+                    onChange={(e) => setForm({ ...form, publicPort: e.target.value.replace(/\D/g, "") })}
+                    className={cn(inputCls, "font-mono")}
+                    disabled={isBusy}
+                  />
+                </label>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] font-medium text-content-muted">
+                    {t("layout.relayForwarder")}
+                  </span>
+                  <Select.Root
+                    value={form.forwarder}
+                    onValueChange={(v) => setForm({ ...form, forwarder: v as RelayForwarderChoice })}
+                    disabled={isBusy}
+                  >
+                    <Select.Trigger className="h-8 w-full justify-between px-2.5 text-xs">
+                      <Select.Value>
+                        {(val: string) =>
+                          t(FORWARDER_OPTIONS.find((o) => o.value === val)?.labelKey ?? "layout.relayForwarderAuto")
+                        }
+                      </Select.Value>
+                    </Select.Trigger>
+                    <Select.Portal>
+                      <Select.Positioner>
+                        <Select.Popup>
+                          <Select.List>
+                            {FORWARDER_OPTIONS.map((opt) => (
+                              <Select.Item key={opt.value} value={opt.value}>
+                                <Select.ItemText>{t(opt.labelKey)}</Select.ItemText>
+                              </Select.Item>
+                            ))}
+                          </Select.List>
+                        </Select.Popup>
+                      </Select.Positioner>
+                    </Select.Portal>
+                  </Select.Root>
+                </div>
+                <label className="col-span-2 flex flex-col gap-1">
+                  <span className="text-[11px] font-medium text-content-muted">
+                    {t("layout.mobile.relayPublicUrl")}
+                  </span>
+                  <input
+                    value={form.publicUrl}
+                    onChange={(e) => setForm({ ...form, publicUrl: e.target.value })}
+                    placeholder={t("layout.mobile.relayPublicUrlPlaceholder")}
+                    className={inputCls}
+                    disabled={isBusy}
+                  />
+                  <span className="text-[10.5px] leading-snug text-content-subtle">
+                    {t("layout.mobile.relayPublicUrlHint")}
+                  </span>
+                </label>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {/* Status + connect/disconnect */}
-      <div className="flex items-center gap-3 rounded-lg border border-edge bg-surface-muted/50 px-3 py-2.5">
-        <IconServer
-          size={20}
+      <div className="flex items-center gap-3 rounded-lg border border-edge bg-surface-muted/50 px-3 py-2">
+        <span
           className={cn(
-            "shrink-0",
-            isConnected ? "text-success" : isBusy ? "text-content-muted" : "text-content-subtle",
+            "h-2 w-2 shrink-0 rounded-full",
+            isConnected ? "bg-success" : isBusy ? "bg-warning" : status?.state === "error" ? "bg-danger" : "bg-content-subtle",
           )}
         />
         <div className="min-w-0 flex-1">
-          <div className="text-xs font-medium text-content">
-            {status ? STATE_LABELS[status.state] : "加载中…"}
+          <div className="flex items-center gap-2 text-xs font-medium text-content">
+            <span>{status ? STATE_LABELS[status.state] : "加载中…"}</span>
+            {status?.forwarderType && (
+              <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] font-normal text-content-subtle">
+                {status.forwarderType === "gateway" ? "共享多主机网关" : status.forwarderType}
+              </span>
+            )}
           </div>
           {status?.endpoint && (
             <div className="truncate font-mono text-[11px] text-content-subtle">{status.endpoint}</div>
           )}
           {status?.error && (
-            <div className="flex items-start gap-1 text-[11px] leading-relaxed text-danger">
+            <div className="mt-0.5 flex items-start gap-1 text-[11px] leading-snug text-danger">
               <IconAlertCircle size={11} className="mt-0.5 shrink-0" />
               <span>{status.error}</span>
-            </div>
-          )}
-          {status?.forwarderType && (
-            <div className="text-[11px] text-content-subtle">
-              转发服务：{status.forwarderType}
             </div>
           )}
         </div>
@@ -404,18 +443,18 @@ export function RemoteConnectPanel() {
 
       {/* Pairing section (only when connected) */}
       {isConnected && pairingUrl && (
-        <div className="flex gap-4 border-t border-edge pt-4">
-          <div className="flex flex-col items-center gap-2">
-            <div className="rounded-lg border border-edge bg-white p-2">
+        <div className="flex gap-5 rounded-xl border border-edge bg-surface-muted/20 p-3.5">
+          <div className="flex shrink-0 flex-col items-center gap-2">
+            <div className="rounded-lg border border-edge bg-white p-2 shadow-sm">
               {qrDataUrl ? (
-                <img src={qrDataUrl} alt="远程配对二维码" className="h-[150px] w-[150px]" />
+                <img src={qrDataUrl} alt="远程配对二维码" className="h-[144px] w-[144px]" />
               ) : (
-                <div className="flex h-[150px] w-[150px] items-center justify-center text-xs text-content-subtle">
+                <div className="flex h-[144px] w-[144px] items-center justify-center text-xs text-content-subtle">
                   生成中…
                 </div>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => void handleRefreshPairing()}
@@ -433,19 +472,16 @@ export function RemoteConnectPanel() {
               </button>
             </div>
           </div>
-          <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-w-0 flex-1 flex-col justify-center">
             <div className="text-xs text-content-muted">验证码</div>
-            <div className="mt-1 font-mono text-3xl font-bold tracking-[0.3em] text-content">
+            <div className="mt-1 font-mono text-3xl font-bold tracking-[0.28em] text-content">
               {pairingCode ?? "------"}
             </div>
-            <div className="mt-3 rounded border border-edge bg-surface-muted/30 px-3 py-2 text-[11px] leading-relaxed text-content-muted">
-              <p className="mb-1 font-medium text-content">远程配对步骤：</p>
-              <ol className="list-inside list-decimal space-y-0.5">
-                <li>将上面的链接发送到手机</li>
-                <li>在手机浏览器中打开</li>
-                <li>输入上面的验证码完成配对</li>
-              </ol>
-            </div>
+            <ol className="mt-3 list-inside list-decimal space-y-0.5 text-[11px] leading-relaxed text-content-muted">
+              <li>手机扫码或在浏览器打开配对链接</li>
+              <li>输入上方 6 位验证码完成配对</li>
+              <li>也可在另一台电脑「远程电脑」中直接发现并配对</li>
+            </ol>
           </div>
         </div>
       )}
