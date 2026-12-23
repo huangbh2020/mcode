@@ -49,7 +49,7 @@ export const en = {
 
   // ── Live streaming generation rate (running headers, estimated) ──
   "chatStream.streamRate": "{n} tok/s",
-  "chatStream.streamRateHint": "Estimated generation rate from streamed output (approximation, thinking included)",
+  "chatStream.streamRateHint": "Estimated generation rate from streamed output (approximation, includes thinking & tool inputs)",
 
   // ── RenderErrorBoundary: per-segment render-failure fallback ──
   "chatStream.renderError": "This item failed to render and was skipped (everything else is unaffected)",
@@ -205,7 +205,6 @@ export const en = {
   "chatStream.activity.cluster.commands": "{n} commands running",
   "chatStream.activity.cluster.services": "{n} services running",
   "chatStream.activity.cluster.failed": "{n} subagents failed",
-  "chatStream.activity.cluster.commandsFailed": "{n} commands failed",
   "chatStream.activity.cluster.waiting": "Waiting for your answer",
   "chatStream.activity.cluster.tasks": "Tasks {done}/{total}",
   "chatStream.activity.cluster.plans": "{n} plans",

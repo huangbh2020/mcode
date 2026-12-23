@@ -44,6 +44,12 @@ import {
   type CustomModelPublic,
 } from "@contracts/customModel";
 import type { PiThinkingLevelMap } from "@contracts/piModel";
+import {
+  StreamRateTracker,
+  STREAM_RATE_PUBLISH_INTERVAL_MS,
+  STREAM_RATE_STALE_MS,
+  type StreamRateSnapshot,
+} from "@contracts/streamRate";
 import { resolveEffortLevels, coerceEffortValue } from "@renderer/lib/thinkingLevels.js";
 import { mergeRememberedEntry } from "@renderer/lib/composerMemory.js";
 import { api, isWebTransport } from "@renderer/lib/api.js";
@@ -6659,78 +6665,82 @@ const deltaBuf = new Map<string, DeltaEntry>();
  *
  * The API never reports token counts while a message streams (Anthropic's
  * `message_delta` carries usage only at message END), so the live "12.5 tok/s"
- * readout is estimated in the renderer from the text/thinking deltas
- * themselves. Works identically for every provider — they all emit these two
- * events. Thinking counts: it is model output just like prose.
+ * readout is estimated from streamed text/thinking deltas plus lightweight
+ * `stream.activity` heartbeats for non-rendered output (tool-call JSON args).
  *
- * Per-session accumulator, segmented into "bursts" by delta gaps: a pause
- * longer than STREAM_GAP_RESET_MS (tool execution between two API calls, or a
- * mid-message stall) starts a fresh window, so the rate reflects what is being
- * generated RIGHT NOW instead of being diluted by tool time. The snapshot is
- * written to the store inside flushDeltas (riding the existing rAF batch —
- * no extra setState cadence) and hidden by consumers once the last delta is
- * more than STREAM_GAP_RESET_MS old (freshness check against the shared useNow
- * clock), so a frozen number never lingers beside a long-running tool. */
-export interface StreamRateSnapshot {
-  /** Estimated tokens/second over the current burst window. */
-  tokensPerSec: number;
-  /** Wall-clock ms of the last delta — drives the freshness check. */
-  lastDeltaAt: number;
-}
+ * Uses a sliding-window tracker (`@contracts/streamRate`):
+ *  - The burst's anchor (first delta) establishes the time origin without
+ *    entering the numerator, preventing buffered initial chunks from inflating
+ *    early readings.
+ *  - A 4s sliding window surfaces mid-turn slowdowns/speedups promptly instead
+ *    of freezing on a whole-burst cumulative average.
+ *  - Gaps > STREAM_GAP_RESET_MS reset the burst so tool-execution idle time
+ *    never dilutes active generation speed. */
+export { STREAM_RATE_STALE_MS, type StreamRateSnapshot };
 
-const STREAM_GAP_RESET_MS = 2000;
-const STREAM_RATE_MIN_WINDOW_MS = 800;
-const STREAM_RATE_MIN_TOKENS = 12;
-const STREAM_RATE_PUBLISH_INTERVAL_MS = 250;
-/** Exported for the rate chip's freshness check: a snapshot whose last delta
- *  is older than this is hidden (the stream paused — tool running / waiting),
- *  mirroring the accumulator's own burst-gap reset. */
-export const STREAM_RATE_STALE_MS = STREAM_GAP_RESET_MS;
+const streamRateTracker = new StreamRateTracker();
+/** Sessions currently replaying historical in-flight turn events via
+ *  `session.turnReplay` (mobile SSE reconnect). Deltas fed during synchronous
+ *  replay are historical content, not live tokens, and must never pollute the
+ *  rate window. */
+const replayingTurnSessions = new Set<string>();
 
-/** Rough token estimate for a delta chunk. Claude-family tokenizers average
- *  ~4 chars/token for Latin scripts; CJK ideographs land at ~1 token/char.
- *  A display-only approximation — the receipt's per-turn token count remains
- *  the authoritative figure. */
-function estimateStreamTokens(text: string): number {
-  let cjk = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if ((c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef)) cjk++;
-  }
-  return cjk + (text.length - cjk) / 4;
-}
-
-type StreamRateAcc = { tokens: number; firstDeltaAt: number; lastDeltaAt: number };
-const streamRateAcc = new Map<string, StreamRateAcc>();
-
-/** Feed one delta into the session's rate accumulator (called per event —
- *  pure math, no setState; the store read happens at flush time). */
+/** Feed one text/thinking delta into the session's rate tracker (pure math,
+ *  no setState; the store publish happens at flush time). */
 function noteStreamDelta(sessionId: string, text: string): void {
-  const now = Date.now();
-  const cur = streamRateAcc.get(sessionId);
-  if (!cur || now - cur.lastDeltaAt > STREAM_GAP_RESET_MS) {
-    streamRateAcc.set(sessionId, { tokens: estimateStreamTokens(text), firstDeltaAt: now, lastDeltaAt: now });
+  if (replayingTurnSessions.has(sessionId)) return;
+  streamRateTracker.noteText(sessionId, text);
+}
+
+/** Feed pre-estimated tokens from a `stream.activity` heartbeat (e.g.
+ *  tool-call `input_json_delta` / `toolcall_delta`). */
+function noteStreamTokens(sessionId: string, tokens: number): void {
+  if (replayingTurnSessions.has(sessionId)) return;
+  streamRateTracker.noteTokens(sessionId, tokens);
+}
+
+/** Compute the displayable sliding-window rate snapshot for a session, or null
+ *  while the window is too short / token count too small to be meaningful. */
+function streamRateSnapshot(sessionId: string): StreamRateSnapshot | null {
+  return streamRateTracker.snapshot(sessionId);
+}
+
+/** Drop a session's rate accumulator (turn end / error / interrupt / replay /
+ *  session start / session delete) — module-side companion to removing the
+ *  store bucket entry. */
+function clearStreamRate(sessionId: string): void {
+  streamRateTracker.clear(sessionId);
+}
+
+/** Remove `sid` from `streamRateBySession` without cloning when absent. */
+function omitStreamRate(
+  map: Record<string, StreamRateSnapshot>,
+  sid: string,
+): Record<string, StreamRateSnapshot> {
+  if (!map[sid]) return map;
+  const next = { ...map };
+  delete next[sid];
+  return next;
+}
+
+/** Throttled publish (~4 Hz) of a single session's latest rate snapshot, used
+ *  by `stream.activity` events which bypass `deltaBuf` / `flushDeltas`. */
+function publishStreamRateNow(sid: string): void {
+  const snap = streamRateSnapshot(sid);
+  const prevSnap = useSessionStore.getState().streamRateBySession[sid];
+  if (!snap) {
+    if (!prevSnap) return;
+    useSessionStore.setState((s) => {
+      const next = omitStreamRate(s.streamRateBySession, sid);
+      return next === s.streamRateBySession ? {} : { streamRateBySession: next };
+    });
     return;
   }
-  cur.tokens += estimateStreamTokens(text);
-  cur.lastDeltaAt = now;
-}
-
-/** Compute the displayable rate snapshot for a session, or null while the
- *  window is too short / token count too small to be meaningful (a one-line
- *  narration burst would otherwise jitter wildly). */
-function streamRateSnapshot(sessionId: string): StreamRateSnapshot | null {
-  const a = streamRateAcc.get(sessionId);
-  if (!a) return null;
-  const windowMs = a.lastDeltaAt - a.firstDeltaAt;
-  if (windowMs < STREAM_RATE_MIN_WINDOW_MS || a.tokens < STREAM_RATE_MIN_TOKENS) return null;
-  return { tokensPerSec: a.tokens / (windowMs / 1000), lastDeltaAt: a.lastDeltaAt };
-}
-
-/** Drop a session's rate accumulator (turn end / error / session delete) —
- *  the module-side companion to removing the store bucket entry. */
-function clearStreamRate(sessionId: string): void {
-  streamRateAcc.delete(sessionId);
+  if (!prevSnap || snap.lastDeltaAt - prevSnap.lastDeltaAt >= STREAM_RATE_PUBLISH_INTERVAL_MS) {
+    useSessionStore.setState((s) => ({
+      streamRateBySession: { ...s.streamRateBySession, [sid]: snap },
+    }));
+  }
 }
 
 let flushScheduled = false;
@@ -7396,6 +7406,7 @@ function noteTranscriptActivity(sessionId: string): void {
 const CONTENT_FROZEN_EVENTS = new Set<RuntimeEvent["type"]>([
   "text.delta",
   "thinking",
+  "stream.activity",
   "tool.use",
   "tool.use.update",
   "tool.result",
@@ -11181,12 +11192,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // 旁路标记 —— 消息照常进入模型回合)。
       ...(orchPlanning ? { orchTag: "auto" as const } : {}),
     };
+    clearStreamRate(sessionId);
     set((s) => ({
       messagesBySession: {
         ...s.messagesBySession,
         [sessionId]: [...(s.messagesBySession[sessionId] ?? []), userMsg],
       },
       runningBySession: { ...s.runningBySession, [sessionId]: true },
+      ...(s.streamRateBySession[sessionId]
+        ? { streamRateBySession: omitStreamRate(s.streamRateBySession, sessionId) }
+        : {}),
       // A new turn supersedes the previous one's error label + floats the
       // session to the top of the stream list.
       turnErrorBySession: { ...s.turnErrorBySession, [sessionId]: false },
@@ -11467,12 +11482,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     //    Also clear the per-turn file snapshot for this session: the old
     //    turn's "本轮修改" card belongs to the truncated-away history and
     //    must not survive the edit.
+    clearStreamRate(sessionId);
     set((s) => ({
       messagesBySession: {
         ...s.messagesBySession,
         [sessionId]: [...truncated, userMsg],
       },
       runningBySession: { ...s.runningBySession, [sessionId]: true },
+      ...(s.streamRateBySession[sessionId]
+        ? { streamRateBySession: omitStreamRate(s.streamRateBySession, sessionId) }
+        : {}),
       turnErrorBySession: { ...s.turnErrorBySession, [sessionId]: false },
       ...(s.streamDismissedBySession[sessionId]
         ? (() => {
@@ -11677,6 +11696,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // the ingestEvent content freeze (sentinel check below), the transcript
     // stays frozen exactly where the user stopped it.
     clearSessionDeltas(sessionId);
+    clearStreamRate(sessionId);
     // Clear only the interrupted thread's flag. The `turn.done` (with reason
     // "interrupted") event from main will also clear it; doing it here too
     // is a defensive in case the event races with the user click.
@@ -11748,6 +11768,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         : undefined;
       return {
         runningBySession: { ...s.runningBySession, [sessionId]: false },
+        ...(s.streamRateBySession[sessionId]
+          ? { streamRateBySession: omitStreamRate(s.streamRateBySession, sessionId) }
+          : {}),
         runningTurnStartedAt,
         interruptedBySession: { ...s.interruptedBySession, [sessionId]: true },
         subagentsBySession,
@@ -11979,7 +12002,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         const next: Record<string, boolean> = {};
         for (const id of Object.keys(s.runningBySession)) next[id] = running.has(id);
         for (const id of running) next[id] = true;
-        return { runningBySession: next };
+        let streamRateBySession = s.streamRateBySession;
+        for (const id of Object.keys(s.streamRateBySession)) {
+          if (!running.has(id)) {
+            clearStreamRate(id);
+            if (streamRateBySession === s.streamRateBySession) {
+              streamRateBySession = { ...s.streamRateBySession };
+            }
+            delete streamRateBySession[id];
+          }
+        }
+        return {
+          runningBySession: next,
+          ...(streamRateBySession !== s.streamRateBySession ? { streamRateBySession } : {}),
+        };
       });
       // This frame rides every SSE (re)connect — catch up threads whose turns
       // finished while we were disconnected (see refreshLoadedTailsOnReconnect).
@@ -11995,6 +12031,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // same ingest pipeline.
     if (e.type === "session.turnReplay") {
       clearSessionDeltas(sid);
+      clearStreamRate(sid);
       const replayUserEvent = e.events.find((ev) => ev.type === "user.message");
       const replayUserMsgId = replayUserEvent?.type === "user.message" ? replayUserEvent.messageId : null;
       const replayFirstMsgId = (() => {
@@ -12026,6 +12063,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         return {
           runningBySession: { ...s.runningBySession, [sid]: true },
           interruptedBySession: { ...s.interruptedBySession, [sid]: false },
+          ...(s.streamRateBySession[sid]
+            ? { streamRateBySession: omitStreamRate(s.streamRateBySession, sid) }
+            : {}),
           runningTurnStartedAt:
             e.turnStartedAt > 0
               ? { ...s.runningTurnStartedAt, [sid]: e.turnStartedAt }
@@ -12034,11 +12074,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             trimmed === list ? s.messagesBySession : { ...s.messagesBySession, [sid]: trimmed },
         };
       });
-      for (const ev of e.events) {
-        if (ev.type === "session.turnReplay") continue;
-        get().ingestEvent(ev);
+      // Suppress live tok/s tracking while synchronously replaying historical
+      // deltas so past output isn't counted as an instantaneous multi-thousand
+      // tok/s burst.
+      replayingTurnSessions.add(sid);
+      try {
+        for (const ev of e.events) {
+          if (ev.type === "session.turnReplay") continue;
+          get().ingestEvent(ev);
+        }
+        forceDeltaFlush(sid);
+      } finally {
+        replayingTurnSessions.delete(sid);
       }
-      forceDeltaFlush(sid);
       return;
     }
 
@@ -12941,6 +12989,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return;
     }
 
+    if (e.type === "stream.activity") {
+      // Lightweight rate-only heartbeat for non-rendered model output (e.g.
+      // tool-call JSON arguments while writing large files). Feeds the sliding
+      // window without touching messagesBySession.
+      if (!replayingTurnSessions.has(sid)) {
+        noteStreamTokens(sid, e.estimatedTokens);
+        publishStreamRateNow(sid);
+      }
+      return;
+    }
+
     // The endedAt THIS event stamped on open turnMeta messages (turn.done /
     // error) — captured out of the updater so the terminal persist below can
     // include the just-closed rows in its incremental tail. Without this, a
@@ -13154,8 +13213,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           next = [...next, { id: `err_${Date.now()}`, sessionId: sid, role: "assistant", blocks: [{ kind: "error", message: e.message }], createdAt: Date.now() }];
           bumpUnread();
           pushToast("error", translate(get().locale, "store.toast.errorOccurred"), e.message);
+          clearStreamRate(sid);
           set((s) => ({
             turnErrorBySession: { ...s.turnErrorBySession, [sid]: true },
+            ...(s.streamRateBySession[sid]
+              ? { streamRateBySession: omitStreamRate(s.streamRateBySession, sid) }
+              : {}),
           }));
           break;
         }
@@ -13307,12 +13370,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               // receipt's real token count takes over below). Clear both the
               // bucket and the accumulator so a quick follow-up turn starts a
               // fresh burst window instead of inheriting this one's tokens.
-              streamRateBySession: (() => {
-                if (!s.streamRateBySession[sid]) return s.streamRateBySession;
-                const m = { ...s.streamRateBySession };
-                delete m[sid];
-                return m;
-              })(),
+              streamRateBySession: omitStreamRate(s.streamRateBySession, sid),
               // Turn closed - drop the send-time anchor so the synthesized
               // pendingTurn row stops rendering (it keys off isRunning, but
               // clearing this is belt-and-suspenders and keeps the slice tidy

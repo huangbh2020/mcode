@@ -37,6 +37,7 @@ import {
 } from "./manifest.js";
 import {
   gitCloneShallow,
+  gitTreeSha,
   installPluginAppFromGit,
   installPluginAppFromLocal,
   makeStagingDir,
@@ -121,8 +122,48 @@ function currentInstalledVersion(rec: InstalledPluginAppRecord): string | undefi
   return val.ok && val.manifest ? val.manifest.version : undefined;
 }
 
+type SharedCloneResult = { ok: true; dir: string } | { ok: false; message: string };
+
+interface SharedClonePool {
+  get(url: string, ref: string | null): Promise<SharedCloneResult>;
+  dispose(): void;
+}
+
+/** Share one shallow clone per (url, ref) across a single update-check pass. */
+function createSharedClonePool(): SharedClonePool {
+  const inflight = new Map<string, Promise<SharedCloneResult>>();
+  const dirs: string[] = [];
+  return {
+    get(url, ref) {
+      const key = `${url}\0${ref ?? ""}`;
+      const existing = inflight.get(key);
+      if (existing) return existing;
+      const p = (async (): Promise<SharedCloneResult> => {
+        const staging = makeStagingDir();
+        dirs.push(staging);
+        const cloned = await gitCloneShallow(url, staging, ref ?? undefined);
+        if (!cloned.ok) return { ok: false, message: cloned.message };
+        return { ok: true, dir: staging };
+      })();
+      inflight.set(key, p);
+      return p;
+    },
+    dispose() {
+      for (const dir of dirs) {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
+      dirs.length = 0;
+    },
+  };
+}
+
 async function checkOne(
   rec: InstalledPluginAppRecord,
+  clones: SharedClonePool,
   appVersion?: string,
 ): Promise<PluginAppUpdateInfo> {
   const base: PluginAppUpdateInfo = {
@@ -151,34 +192,40 @@ async function checkOne(
     return { ...base, latestCommit, hasUpdate: false };
   }
 
-  // Different (or unrecorded) commit: shallow-clone to read the new manifest.
-  const staging = makeStagingDir();
-  try {
-    const cloned = await gitCloneShallow(source.url, staging, source.ref ?? undefined);
-    if (!cloned.ok) {
-      return { ...base, latestCommit, error: `git clone failed: ${cloned.message}` };
-    }
-    const sub = source.subpath ? resolveContainedSubdir(staging, source.subpath) : staging;
-    const root = sub ? findPluginAppRootDeep(sub) : null;
-    const val = root ? validatePluginAppDirectory(root, { appVersion, scanHostCalls: false }) : null;
-    const latestVersion = val?.ok && val.manifest ? val.manifest.version : undefined;
-    // Without a recorded commit (legacy record) only the manifest version can decide.
-    const hasUpdate = rec.installedCommit
-      ? true
-      : latestVersion !== undefined && latestVersion !== base.currentVersion;
-    return {
-      ...base,
-      latestCommit,
-      ...(latestVersion ? { latestVersion } : {}),
-      hasUpdate,
-    };
-  } finally {
-    try {
-      rmSync(staging, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
+  // Different (or unrecorded) commit: shallow-clone once per repo to inspect
+  // the plugin's own tree SHA and manifest version.
+  const cloned = await clones.get(source.url, source.ref);
+  if (!cloned.ok) {
+    return { ...base, latestCommit, error: `git clone failed: ${cloned.message}` };
   }
+  const sub = source.subpath ? resolveContainedSubdir(cloned.dir, source.subpath) : cloned.dir;
+  const root = sub ? findPluginAppRootDeep(sub) : null;
+  const val = root ? validatePluginAppDirectory(root, { appVersion, scanHostCalls: false }) : null;
+  const latestVersion = val?.ok && val.manifest ? val.manifest.version : undefined;
+  const latestTreeSha = await gitTreeSha(cloned.dir, source.subpath);
+
+  let hasUpdate: boolean;
+  if (rec.installedTreeSha && latestTreeSha) {
+    // Exact content comparison scoped to this plugin's directory: catches fixes
+    // without a version bump while ignoring sibling-plugin commits in monorepos.
+    hasUpdate = latestTreeSha !== rec.installedTreeSha.toLowerCase();
+  } else if (source.subpath != null) {
+    // Legacy monorepo record without installedTreeSha: we cannot tell if a
+    // repo HEAD change touched this subpath, so fall back to manifest version.
+    hasUpdate = latestVersion !== undefined && latestVersion !== base.currentVersion;
+  } else if (rec.installedCommit) {
+    hasUpdate = true;
+  } else {
+    // Without a recorded commit (legacy record) only the manifest version can decide.
+    hasUpdate = latestVersion !== undefined && latestVersion !== base.currentVersion;
+  }
+
+  return {
+    ...base,
+    latestCommit,
+    ...(latestVersion ? { latestVersion } : {}),
+    hasUpdate,
+  };
 }
 
 async function mapLimit<T, R>(
@@ -198,13 +245,19 @@ async function mapLimit<T, R>(
   return results;
 }
 
-let cachedCheck: { res: PluginAppUpdateCheckResult; signature: string } | null = null;
-let inFlightCheck: Promise<PluginAppUpdateCheckResult> | null = null;
+let cachedCheck: { res: PluginAppUpdateCheckResult; signature: string; runId: number } | null = null;
+let inFlightCheck: {
+  signature: string;
+  runId: number;
+  promise: Promise<PluginAppUpdateCheckResult>;
+} | null = null;
+let checkRunSeq = 0;
+let checkCacheGen = 0;
 
 /** Changes whenever any install record is (re)written — install, update, resync, remove. */
 function recordsSignature(): string {
   return readInstalledRecords()
-    .map((r) => `${r.key}@${r.installedAt}`)
+    .map((r) => `${r.key}@${r.installedAt}@${r.installedCommit ?? ""}@${r.installedTreeSha ?? ""}`)
     .join("|");
 }
 
@@ -213,12 +266,20 @@ async function performUpdateCheck(appVersion?: string): Promise<PluginAppUpdateC
   const checkable = readInstalledRecords().filter(
     (r) => r.sourceKind === "git" || r.sourceKind === "marketplace",
   );
-  const results = await mapLimit(checkable, CHECK_CONCURRENCY, (r) => checkOne(r, appVersion));
-  return { ok: results.every((r) => !r.error), results, checkedAt: Date.now() };
+  const clones = createSharedClonePool();
+  try {
+    const results = await mapLimit(checkable, CHECK_CONCURRENCY, (r) =>
+      checkOne(r, clones, appVersion),
+    );
+    return { ok: results.every((r) => !r.error), results, checkedAt: Date.now() };
+  } finally {
+    clones.dispose();
+  }
 }
 
 export function clearUpdateCheckCache(): void {
   cachedCheck = null;
+  checkCacheGen++;
 }
 
 export async function checkPluginAppUpdates(
@@ -231,16 +292,25 @@ export async function checkPluginAppUpdates(
     cached.signature === signature &&
     Date.now() - cached.res.checkedAt < UPDATE_CHECK_TTL_MS;
   if (!opts.force && cached && fresh) return cached.res;
-  if (inFlightCheck) return inFlightCheck;
-  inFlightCheck = performUpdateCheck(opts.appVersion)
-    .then((res) => {
-      cachedCheck = { res, signature };
-      return res;
-    })
-    .finally(() => {
-      inFlightCheck = null;
-    });
-  return inFlightCheck;
+  // Only coalesce with an in-flight check that targets the exact same record
+  // snapshot; a force check or post-update re-check must not receive stale results.
+  if (!opts.force && inFlightCheck && inFlightCheck.signature === signature) {
+    return inFlightCheck.promise;
+  }
+  const runId = ++checkRunSeq;
+  const gen = checkCacheGen;
+  const promise = performUpdateCheck(opts.appVersion).then((res) => {
+    if (checkCacheGen === gen && (cachedCheck === null || runId >= cachedCheck.runId)) {
+      cachedCheck = { res, signature, runId };
+    }
+    return res;
+  });
+  const entry = { signature, runId, promise };
+  inFlightCheck = entry;
+  void promise.finally(() => {
+    if (inFlightCheck === entry) inFlightCheck = null;
+  });
+  return promise;
 }
 
 /* ── Update ── */
@@ -259,8 +329,15 @@ export async function updateInstalledPluginApp(
   // Catalog installs refresh the shared clone first — otherwise the "update"
   // would re-copy whatever commit the last panel open happened to sync.
   if (source.subpath != null && source.url === DEFAULT_PLUGIN_APPS_REPO_URL) {
-    await syncDefaultPluginCatalog(true);
-    return await installPluginAppFromCatalog(source.subpath, opts);
+    const syncRes = await syncDefaultPluginCatalog(true);
+    if (!syncRes.ok) {
+      return { ok: false, error: syncRes.error ?? "Failed to sync plugin catalog" };
+    }
+    const res = await installPluginAppFromCatalog(source.subpath, opts);
+    if (res.ok) clearUpdateCheckCache();
+    return res;
   }
-  return await installPluginAppFromGit(source.url, source.ref ?? undefined, opts);
+  const res = await installPluginAppFromGit(source.url, source.ref ?? undefined, opts);
+  if (res.ok) clearUpdateCheckCache();
+  return res;
 }

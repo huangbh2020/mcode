@@ -11,6 +11,7 @@ import type {
   RuntimeEvent,
   TextDeltaEvent,
   ThinkingEvent,
+  StreamActivityEvent,
   ToolUseEvent,
   ToolResultEvent,
   ContextUsageEvent,
@@ -33,6 +34,7 @@ import type {
   UpstreamIssueEvent,
 } from "@contracts/runtime";
 import type { ProviderContext } from "@contracts/provider";
+import { estimateStreamTokens } from "@contracts/streamRate";
 import { FileSnapshot, FILE_MUTATING_TOOLS, getToolFilePath, normalizeToolFilePath } from "@main/lib/fileSnapshot.js";
 import { snapshotVideoFiles, type MediaFileStamp } from "@main/lib/mediaDiff.js";
 import { log } from "@main/lib/logger.js";
@@ -1626,7 +1628,9 @@ export class SdkMessageAdapter {
       const messageId = this.state.blockMessageIds.get(index);
       if (!messageId) return;
 
-      const delta = (ev as { delta?: { type?: string; text?: string; thinking?: string } }).delta;
+      const delta = (
+        ev as { delta?: { type?: string; text?: string; thinking?: string; partial_json?: string } }
+      ).delta;
       if (!delta) return;
 
       // Any streamed text/thinking delta means assistant content has started
@@ -1686,6 +1690,18 @@ export class SdkMessageAdapter {
           messageId,
           text: delta.thinking,
         } satisfies ThinkingEvent);
+      } else if (delta.type === "input_json_delta" && delta.partial_json) {
+        // Tool-call JSON argument streaming (e.g. Write/Edit on large files):
+        // emit a lightweight estimated-token heartbeat so the live tok/s badge
+        // stays visible without forwarding bulky JSON fragments over IPC.
+        const estimatedTokens = estimateStreamTokens(delta.partial_json);
+        if (estimatedTokens > 0) {
+          this.ctx.emit({
+            type: "stream.activity",
+            sessionId: this.sessionId,
+            estimatedTokens,
+          } satisfies StreamActivityEvent);
+        }
       }
     } else if (ev.type === "message_delta") {
       // Path A supplement: `message_delta` fires once per API call with that

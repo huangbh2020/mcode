@@ -28,7 +28,6 @@ export const en = {
   "layout.nav.chat": "Chat",
   "layout.nav.files": "Files",
   "layout.nav.git": "Git",
-  "layout.locateSession": "Locate current session",
   "layout.themeToLight": "Switch to light theme",
   "layout.themeToDark": "Switch to dark theme",
   "layout.expand": "Expand",
@@ -283,7 +282,9 @@ export const en = {
   "layout.palette.rgInstalling": "Downloading…",
   "layout.palette.rgInstallFailed": "Install failed: {error}",
 
-  /* ── connect phone ── */
+  /* ── connect phone & remote devices ── */
+  "layout.connectDevices": "Devices & remote",
+  "layout.connectDevicesDesc": "Pair a phone, configure VPS remote access, or connect to another remote computer.",
   "layout.connectPhone": "Connect phone",
   "layout.connectPhoneDesc": "Scan the QR with your phone and enter the code there to pair.",
   "layout.pairLan": "LAN pairing",
@@ -336,11 +337,11 @@ export const en = {
   "layout.remoteHosts.discoverTitle": "Discover on current VPS",
   "layout.remoteHosts.discoverBtn": "Refresh",
   "layout.remoteHosts.discoverEmpty": "No other online computers found on the VPS",
-  "layout.remoteHosts.discoverNeedVps": "Configure your VPS in Connect phone → Remote access first, or paste a pairing link below.",
+  "layout.remoteHosts.discoverNeedVps": "Configure and connect your VPS in the Remote access tab first, or paste a pairing link below.",
   "layout.remoteHosts.online": "Online",
   "layout.remoteHosts.offline": "Offline",
   "layout.remoteHosts.pairTitle": "Pair a remote computer",
-  "layout.remoteHosts.pairLinkLabel": "Pairing link (copied from target PC's Connect phone dialog)",
+  "layout.remoteHosts.pairLinkLabel": "Pairing link (copied from target PC's Devices & remote dialog)",
   "layout.remoteHosts.pairLinkPlaceholder": "http(s)://vps:7331/h/pc-xxx/?nonce=...",
   "layout.remoteHosts.pairCodeLabel": "6-digit code",
   "layout.remoteHosts.pairAliasLabel": "Display name (optional)",

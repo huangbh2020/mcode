@@ -95,6 +95,19 @@ export interface ThinkingEvent {
   text: string;
 }
 
+/** Lightweight streaming-output heartbeat carrying estimated token count for
+ *  non-rendered model output (e.g. tool-call `input_json_delta` /
+ *  `toolcall_delta` while writing large files). Feeds the renderer's live
+ *  tok/s rate badge without shipping bulky JSON fragments over IPC or
+ *  entering the transcript / turn-replay buffer. */
+export interface StreamActivityEvent {
+  type: "stream.activity";
+  sessionId: string;
+  /** Estimated output tokens produced in this chunk (coalesced across the
+   *  main-process 16ms delta window). */
+  estimatedTokens: number;
+}
+
 /** A tool was invoked by the agent. */
 export interface ToolUseEvent {
   type: "tool.use";
@@ -968,6 +981,7 @@ export type RuntimeEvent =
   | TextDeltaEvent
   | MessageCompleteEvent
   | ThinkingEvent
+  | StreamActivityEvent
   | ToolUseEvent
   | ToolUseUpdateEvent
   | ToolResultEvent

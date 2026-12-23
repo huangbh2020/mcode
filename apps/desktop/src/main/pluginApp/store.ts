@@ -76,6 +76,9 @@ export interface InstalledPluginAppRecord {
   /**
    * Update-check metadata (absent on records written before this field existed):
    *  - `installedCommit`  git commit the install was cut from (null for local/zip)
+   *  - `installedTreeSha` git tree SHA of the installed plugin directory (scopes
+   *                      change detection in monorepos so sibling commits do not
+   *                      trigger false updates)
    *  - `ref`              branch/tag pinned at install time (null = remote default)
    *  - `sourceUrl`        git URL update checks can hit (null when unknown, e.g.
    *                      marketplace relative-path entries whose repo URL isn't recorded)
@@ -83,6 +86,7 @@ export interface InstalledPluginAppRecord {
    *                      `<repo>#<subpath>`); null = repo root / auto-detected
    */
   installedCommit?: string | null;
+  installedTreeSha?: string | null;
   ref?: string | null;
   sourceUrl?: string | null;
   sourceSubpath?: string | null;

@@ -27,6 +27,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { RuntimeEvent, TurnDoneReason, ContextUsageEvent } from "@contracts/runtime";
+import { estimateStreamTokens } from "@contracts/streamRate";
 import type { ProviderContext } from "@contracts/provider";
 import type { PiAgentSessionEvent } from "./piRpcTypes.js";
 import type { FileSnapshot } from "@main/lib/fileSnapshot.js";
@@ -379,6 +380,18 @@ export class PiMessageAdapter {
       // that event after message_end, outside the messageId context. A tool
       // block never emits a delta of its own; it just records the target.
       this.pendingToolTargetId = this.lastMessageId;
+    } else if (sub.type === "toolcall_delta" && typeof sub.delta === "string" && sub.delta.length > 0) {
+      // Tool-call JSON argument streaming (e.g. writing large files): emit a
+      // lightweight token-count heartbeat so the live tok/s badge stays active
+      // without forwarding bulky JSON fragments to the renderer.
+      const estimatedTokens = estimateStreamTokens(sub.delta);
+      if (estimatedTokens > 0) {
+        this.emit({
+          type: "stream.activity",
+          sessionId: this.sessionId,
+          estimatedTokens,
+        });
+      }
     }
   }
 

@@ -93,6 +93,7 @@ export function PluginAppsPane({ className }: { className?: string }) {
   const [updatesByKey, setUpdatesByKey] = useState<Record<string, PluginAppUpdateInfo>>({});
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updatesError, setUpdatesError] = useState<string | null>(null);
+  const updateCheckSeqRef = useRef(0);
 
   const activeProjectPath = useMemo(
     () => projects.find((p) => p.id === activeProjectId)?.path ?? null,
@@ -127,29 +128,44 @@ export function PluginAppsPane({ className }: { className?: string }) {
     void reloadPluginApps();
   }, [reloadPluginApps]);
 
-  const loadUpdates = useCallback(async (force: boolean, silent: boolean) => {
-    setCheckingUpdates(true);
-    try {
-      const res = await api.pluginApps.checkUpdates({ force });
-      const map: Record<string, PluginAppUpdateInfo> = {};
-      for (const r of res.results) map[r.key] = r;
-      setUpdatesByKey(map);
-      setUpdatesError(res.ok ? null : (res.results.find((r) => r.error)?.error ?? null));
-      return res;
-    } catch (err) {
-      if (!silent) setUpdatesError((err as Error).message);
-      return null;
-    } finally {
-      setCheckingUpdates(false);
-    }
-  }, []);
+  const loadUpdates = useCallback(
+    async (
+      force: boolean,
+      silent: boolean,
+    ): Promise<{
+      res: Awaited<ReturnType<typeof api.pluginApps.checkUpdates>> | null;
+      error: string | null;
+      superseded?: boolean;
+    }> => {
+      const seq = ++updateCheckSeqRef.current;
+      setCheckingUpdates(true);
+      try {
+        const res = await api.pluginApps.checkUpdates({ force });
+        if (seq !== updateCheckSeqRef.current) return { res: null, error: null, superseded: true };
+        const map: Record<string, PluginAppUpdateInfo> = {};
+        for (const r of res.results) map[r.key] = r;
+        setUpdatesByKey(map);
+        const errMsg = res.ok ? null : (res.results.find((r) => r.error)?.error ?? null);
+        setUpdatesError(errMsg);
+        return { res, error: errMsg };
+      } catch (err) {
+        if (seq !== updateCheckSeqRef.current) return { res: null, error: null, superseded: true };
+        const errMsg = (err as Error).message;
+        if (!silent) setUpdatesError(errMsg);
+        return { res: null, error: errMsg };
+      } finally {
+        if (seq === updateCheckSeqRef.current) setCheckingUpdates(false);
+      }
+    },
+    [],
+  );
 
   // Auto-check once per panel open. Only a fresh (non-cached) result with
   // updates announces itself — a cached re-open just shows the inline buttons.
   useEffect(() => {
     let cancelled = false;
     const startedAt = Date.now();
-    void loadUpdates(false, true).then((res) => {
+    void loadUpdates(false, true).then(({ res }) => {
       if (cancelled || !res || res.checkedAt < startedAt) return;
       const n = res.results.filter((r) => r.hasUpdate).length;
       if (n > 0) {
@@ -165,12 +181,13 @@ export function PluginAppsPane({ className }: { className?: string }) {
   }, [loadUpdates, t]);
 
   const handleCheckUpdates = async () => {
-    const res = await loadUpdates(true, false);
+    const { res, error: errMsg, superseded } = await loadUpdates(true, false);
+    if (superseded) return;
     if (!res) {
       useToastStore.getState().push({
         kind: "error",
         title: t("settings.pluginApps.updateCheckFailedToast"),
-        body: updatesError ?? undefined,
+        body: errMsg ?? undefined,
       });
       return;
     }
@@ -276,12 +293,40 @@ export function PluginAppsPane({ className }: { className?: string }) {
   }, [catalogEntries, installedKeySet, filter, query, locale]);
 
   const afterInstall = useCallback(
-    async (res: { ok: boolean; error?: string; plugin?: PluginAppInfo }) => {
+    async (
+      res: { ok: boolean; error?: string; plugin?: PluginAppInfo },
+      opts?: { isUpdate?: boolean; updatedKey?: string },
+    ) => {
       if (!res.ok) {
         setError(res.error ?? "Install failed");
         return;
       }
       setError(null);
+      if (opts?.isUpdate && res.plugin) {
+        const updated = res.plugin;
+        const targetKey = opts.updatedKey ?? updated.key;
+        const cleared: PluginAppUpdateInfo = {
+          key: updated.key,
+          hasUpdate: false,
+          currentVersion: updated.version,
+          ...(updated.installedCommit ? { currentCommit: updated.installedCommit } : {}),
+          ...(updated.installedCommit ? { latestCommit: updated.installedCommit } : {}),
+        };
+        setUpdatesByKey((prev) => ({
+          ...prev,
+          [targetKey]: { ...cleared, key: targetKey },
+          [updated.key]: cleared,
+        }));
+        if (!updated.needsReapproval) {
+          useToastStore.getState().push({
+            kind: "info",
+            title: t("settings.pluginApps.updatedToast", {
+              name: resolveLocalized(updated.displayName, locale) || updated.key,
+              version: updated.version,
+            }),
+          });
+        }
+      }
       await reloadPluginApps();
       // Install records changed → main's update-check cache is stale; re-evaluate.
       void loadUpdates(false, true);
@@ -289,14 +334,18 @@ export function PluginAppsPane({ className }: { className?: string }) {
         setReviewPlugin(res.plugin);
       }
     },
-    [reloadPluginApps, loadUpdates],
+    [reloadPluginApps, loadUpdates, locale, t],
   );
 
-  const handleCatalogInstall = async (subpath: string) => {
+  const handleCatalogInstall = async (
+    subpath: string,
+    isUpdate = false,
+    updatedKey?: string,
+  ) => {
     setBusyKey(`catalog:${subpath}`);
     try {
       const res = await api.pluginApps.catalogInstall({ subpath });
-      await afterInstall(res);
+      await afterInstall(res, isUpdate ? { isUpdate: true, updatedKey } : undefined);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -314,11 +363,11 @@ export function PluginAppsPane({ className }: { className?: string }) {
         // path still works when it knows this plugin.
         const fallback = catalogByKey.get(plugin.key);
         if (fallback && !fallback.error) {
-          await handleCatalogInstall(fallback.subpath);
+          await handleCatalogInstall(fallback.subpath, true, plugin.key);
           return;
         }
       }
-      await afterInstall(res);
+      await afterInstall(res, { isUpdate: true, updatedKey: plugin.key });
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -795,28 +844,42 @@ export function PluginAppsPane({ className }: { className?: string }) {
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
-                      {showUpdate && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-7 gap-1 px-2 text-xs"
-                          disabled={busyKey != null}
-                          onClick={() => {
-                            if (gitUpdate || p.sourceKind === "git") void handleUpdate(p);
-                            else if (catalogUpdate) void handleCatalogInstall(catalogUpdate.subpath);
-                          }}
-                        >
-                          <IconDownload size={12} />
-                          {busyKey === `update:${p.key}` && <IconLoader2 size={12} className="animate-spin" />}
-                          {gitUpdate?.latestVersion
-                            ? t("settings.pluginApps.catalogUpdate", { version: gitUpdate.latestVersion })
-                            : gitUpdate
-                              ? t("settings.pluginApps.updateToLatest")
+                      {showUpdate && (() => {
+                        const isUpdating =
+                          busyKey === `update:${p.key}` ||
+                          (catalogUpdate != null && busyKey === `catalog:${catalogUpdate.subpath}`);
+                        const hasVersionBump =
+                          gitUpdate?.latestVersion != null &&
+                          gitUpdate.latestVersion !== p.version;
+                        return (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 gap-1 px-2 text-xs"
+                            disabled={busyKey != null}
+                            onClick={() => {
+                              if (gitUpdate || p.sourceKind === "git") void handleUpdate(p);
+                              else if (catalogUpdate)
+                                void handleCatalogInstall(catalogUpdate.subpath, true, p.key);
+                            }}
+                          >
+                            {isUpdating ? (
+                              <IconLoader2 size={12} className="animate-spin" />
+                            ) : (
+                              <IconDownload size={12} />
+                            )}
+                            {gitUpdate
+                              ? hasVersionBump
+                                ? t("settings.pluginApps.catalogUpdate", {
+                                    version: gitUpdate.latestVersion!,
+                                  })
+                                : t("settings.pluginApps.updateToLatest")
                               : t("settings.pluginApps.catalogUpdate", {
                                   version: catalogUpdate?.version ?? "",
                                 })}
-                        </Button>
-                      )}
+                          </Button>
+                        );
+                      })()}
                       {resyncable && (
                         <Button
                           size="sm"

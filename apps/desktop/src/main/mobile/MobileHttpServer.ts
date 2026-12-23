@@ -490,7 +490,7 @@ function handleEvents(req: IncomingMessage, res: ServerResponse, device: PairedD
     // frames are always delivered.
     if (
       res.writableLength > SSE_BACKPRESSURE_HIGH_WATER &&
-      (e.type === "text.delta" || e.type === "thinking")
+      (e.type === "text.delta" || e.type === "thinking" || e.type === "stream.activity")
     ) {
       return;
     }

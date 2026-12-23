@@ -300,9 +300,11 @@ async function main(): Promise<void> {
 
   /* ───────────────────────── [6] legacy records ───────────────────────── */
   console.log("\n[6] legacy records: no commit → version compare; <url>#<sub> derives source");
-  // Strip beta's commit to simulate a record written before this field existed.
+  // Strip beta's commit/treeSha to simulate a record written before these fields existed.
   const legacy = readInstalledRecords().map((r) =>
-    r.key === betaKey ? { ...r, installedCommit: undefined, sourceUrl: undefined } : r,
+    r.key === betaKey
+      ? { ...r, installedCommit: undefined, installedTreeSha: undefined, sourceUrl: undefined }
+      : r,
   );
   writeInstalledRecords(legacy);
   // SHA differs (betaHead2 vs installed betaHead1) but version is unchanged →
@@ -419,6 +421,109 @@ async function main(): Promise<void> {
     c6.results.every((r) => r.key !== gammaKey || r.error),
     "errors are isolated to the failing plugin",
   );
+
+  /* ───────────────────────── [8] monorepo tree SHA & inFlightCheck isolation ───────────────────────── */
+  console.log("\n[8] monorepo subpath tree SHA & legacy subpath fallback & signature-isolated inFlightCheck");
+  const repoMono = path.join(scratch, "repo-mono");
+  writePlugin(
+    path.join(repoMono, "plug-a"),
+    { id: "plug-a", version: "1.0.0", displayName: "Plug A", execution: "data" },
+    { "a.txt": "a1" },
+  );
+  writePlugin(
+    path.join(repoMono, "plug-b"),
+    { id: "plug-b", version: "1.0.0", displayName: "Plug B", execution: "data" },
+    { "b.txt": "b1" },
+  );
+  initRepo(repoMono);
+  const monoUrl = pathToFileURL(repoMono).href;
+  const monoHead0 = git(repoMono, "rev-parse", "HEAD").toLowerCase();
+  const monoTreeA0 = git(repoMono, "rev-parse", "HEAD:plug-a").toLowerCase();
+  const monoTreeB0 = git(repoMono, "rev-parse", "HEAD:plug-b").toLowerCase();
+
+  for (const [key, id, sub, tree] of [
+    ["mono.plug-a", "plug-a", "plug-a", monoTreeA0],
+    ["mono.plug-b", "plug-b", "plug-b", monoTreeB0],
+  ] as const) {
+    mkdirSync(path.join(getPluginAppsRoot(), key), { recursive: true });
+    writeFileSync(
+      path.join(getPluginAppsRoot(), key, "mcode-plugin.json"),
+      JSON.stringify({ id, version: "1.0.0", displayName: id, execution: "data" }),
+    );
+    writeInstalledRecords([
+      ...readInstalledRecords(),
+      {
+        key,
+        id,
+        publisher: "mono",
+        sourceKind: "git",
+        sourceIdentity: `${monoUrl}#${sub}`,
+        installedAt: Date.now(),
+        installedCommit: monoHead0,
+        installedTreeSha: tree,
+        sourceUrl: monoUrl,
+        sourceSubpath: sub,
+        approvedFingerprint: null,
+        approvedSnapshot: null,
+      },
+    ]);
+  }
+
+  // Commit changes ONLY plug-b (without version bump):
+  // plug-a MUST stay up to date; plug-b MUST report an update.
+  writeFileSync(path.join(repoMono, "plug-b", "b.txt"), "b2");
+  const monoHead1 = commitAll(repoMono, "update only plug-b");
+  const chkM1 = await checkPluginAppUpdates({ force: true, appVersion: APP_VERSION });
+  const monoA1 = chkM1.results.find((r) => r.key === "mono.plug-a");
+  const monoB1 = chkM1.results.find((r) => r.key === "mono.plug-b");
+  eq(monoA1?.hasUpdate, false, "monorepo sibling commit → unchanged plug-a hasUpdate false");
+  eq(monoA1?.latestCommit, monoHead1, "plug-a saw new repo HEAD");
+  eq(monoB1?.hasUpdate, true, "monorepo subpath commit (no version bump) → plug-b hasUpdate true");
+
+  // Legacy monorepo record (has installedCommit, NO installedTreeSha):
+  // same version → hasUpdate false (no false positive from sibling commits).
+  writeInstalledRecords(
+    readInstalledRecords().map((r) =>
+      r.key === "mono.plug-a" ? { ...r, installedTreeSha: undefined } : r,
+    ),
+  );
+  const chkM2 = await checkPluginAppUpdates({ force: true, appVersion: APP_VERSION });
+  eq(
+    chkM2.results.find((r) => r.key === "mono.plug-a")?.hasUpdate,
+    false,
+    "legacy monorepo record without treeSha: same version → hasUpdate false",
+  );
+
+  // Version bump in plug-a flips legacy monorepo record to hasUpdate true.
+  writePlugin(
+    path.join(repoMono, "plug-a"),
+    { id: "plug-a", version: "1.1.0", displayName: "Plug A", execution: "data" },
+    { "a.txt": "a2" },
+  );
+  commitAll(repoMono, "bump plug-a 1.1.0");
+  const chkM3 = await checkPluginAppUpdates({ force: true, appVersion: APP_VERSION });
+  eq(
+    chkM3.results.find((r) => r.key === "mono.plug-a")?.hasUpdate,
+    true,
+    "legacy monorepo record without treeSha: version bump → hasUpdate true",
+  );
+
+  // inFlightCheck isolation: mutate records while a check is in flight;
+  // the concurrent check with the new signature must NOT reuse the stale promise.
+  const monoHead2 = git(repoMono, "rev-parse", "HEAD").toLowerCase();
+  const monoTreeB2 = git(repoMono, "rev-parse", "HEAD:plug-b").toLowerCase();
+  const slowOld = checkPluginAppUpdates({ force: true, appVersion: APP_VERSION });
+  writeInstalledRecords(
+    readInstalledRecords().map((r) =>
+      r.key === "mono.plug-b"
+        ? { ...r, installedAt: Date.now() + 1000, installedCommit: monoHead2, installedTreeSha: monoTreeB2 }
+        : r,
+    ),
+  );
+  const freshNew = checkPluginAppUpdates({ force: false, appVersion: APP_VERSION });
+  const [resOld, resNew] = await Promise.all([slowOld, freshNew]);
+  eq(resOld.results.find((r) => r.key === "mono.plug-b")?.hasUpdate, true, "pre-update in-flight sees old state");
+  eq(resNew.results.find((r) => r.key === "mono.plug-b")?.hasUpdate, false, "post-update check did not reuse stale in-flight promise");
 
   rmSync(scratch, { recursive: true, force: true });
   console.log(`\n${pass} passed, ${fail} failed`);

@@ -31,7 +31,6 @@ export const zh = {
   "layout.nav.chat": "会话",
   "layout.nav.files": "文件",
   "layout.nav.git": "Git",
-  "layout.locateSession": "定位到当前会话",
   "layout.themeToLight": "切换到浅色主题",
   "layout.themeToDark": "切换到深色主题",
   "layout.expand": "展开",
@@ -285,7 +284,9 @@ export const zh = {
   "layout.palette.rgInstalling": "下载安装中…",
   "layout.palette.rgInstallFailed": "安装失败:{error}",
 
-  /* ── connect phone ── */
+  /* ── connect phone & remote devices ── */
+  "layout.connectDevices": "设备与远程",
+  "layout.connectDevicesDesc": "配对手机、配置 VPS 远程访问，或连接其他远程电脑。",
   "layout.connectPhone": "连接手机",
   "layout.connectPhoneDesc": "用手机扫码并在手机上输入验证码，完成配对。",
   "layout.pairLan": "局域网配对",
@@ -338,11 +339,11 @@ export const zh = {
   "layout.remoteHosts.discoverTitle": "从当前 VPS 发现电脑",
   "layout.remoteHosts.discoverBtn": "刷新列表",
   "layout.remoteHosts.discoverEmpty": "VPS 上暂无其他在线电脑",
-  "layout.remoteHosts.discoverNeedVps": "请先在「连接手机 → 远程访问」配置并连接 VPS，或手动填写地址。",
+  "layout.remoteHosts.discoverNeedVps": "请先在「远程访问」标签页配置并连接 VPS，或手动填写地址。",
   "layout.remoteHosts.online": "在线",
   "layout.remoteHosts.offline": "离线",
   "layout.remoteHosts.pairTitle": "配对远程电脑",
-  "layout.remoteHosts.pairLinkLabel": "配对链接（从目标电脑「连接手机」复制）",
+  "layout.remoteHosts.pairLinkLabel": "配对链接（从目标电脑「设备与远程」复制）",
   "layout.remoteHosts.pairLinkPlaceholder": "http(s)://vps:7331/h/pc-xxx/?nonce=...",
   "layout.remoteHosts.pairCodeLabel": "6 位验证码",
   "layout.remoteHosts.pairAliasLabel": "备注名称（可选）",

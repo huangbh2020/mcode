@@ -1,9 +1,11 @@
 /**
- * RemoteHostsDialog — desktop trigger + dialog for connecting to another Mcode
- * computer (via the shared VPS gateway or LAN) in an independent Electron window.
+ * RemoteHostsDialog — panel for connecting to another Mcode computer
+ * (via the shared VPS gateway or LAN) in an independent Electron window.
+ * Embedded as a tab inside the unified Devices & Remote dialog
+ * (`MobileConnectDialog.tsx`).
  */
 import { useCallback, useEffect, useState } from "react";
-import { Dialog, Button } from "@renderer/components/ui/index.js";
+import { Button } from "@renderer/components/ui/index.js";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconDeviceDesktop,
@@ -15,74 +17,11 @@ import {
   IconAlertCircle,
   IconCheck,
 } from "@renderer/lib/icons.js";
-import { api, isRemoteWindow } from "@renderer/lib/api.js";
+import { api } from "@renderer/lib/api.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import type { GatewayHostSummary, RemoteHost } from "@contracts/mobile";
 
 type SavedHostRow = RemoteHost & { windowOpen: boolean };
-
-/** Self-contained button + dialog placed next to MobileConnectButton in the
- *  sidebar footer. Hidden inside remote windows (remote windows only talk to
- *  their own target host). */
-export function RemoteHostsButton() {
-  const { t } = useI18n();
-  const [open, setOpen] = useState(false);
-  const [openCount, setOpenCount] = useState(0);
-
-  const refreshOpenCount = useCallback(async () => {
-    try {
-      const { hostIds } = await api.remoteHosts.listOpen();
-      setOpenCount(hostIds.length);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  useEffect(() => {
-    if (isRemoteWindow) return;
-    void refreshOpenCount();
-    const timer = setInterval(() => void refreshOpenCount(), 5000);
-    return () => clearInterval(timer);
-  }, [refreshOpenCount]);
-
-  if (isRemoteWindow) return null;
-
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className={cn(
-          "relative flex h-7 w-7 shrink-0 items-center justify-center rounded transition-colors [font-size:var(--right-panel-font-size)]",
-          "text-content-muted hover:bg-surface-hover hover:text-content",
-          open && "bg-surface-hover text-content",
-        )}
-        title={
-          openCount > 0
-            ? `${t("layout.remoteHosts.button")} · ${t("layout.remoteHosts.openCount", { n: openCount })}`
-            : t("layout.remoteHosts.button")
-        }
-      >
-        <IconDeviceDesktop size={14} className={cn("shrink-0", openCount > 0 && "text-accent")} />
-        {openCount > 0 && (
-          <span
-            className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-bold leading-none text-white"
-          >
-            {openCount}
-          </span>
-        )}
-      </button>
-      <Dialog.Root open={open} onOpenChange={setOpen}>
-        <Dialog.Portal>
-          <Dialog.Backdrop />
-          <Dialog.Popup className="w-[min(460px,94vw)] max-h-[85vh] overflow-y-auto p-5">
-            <RemoteHostsPanel open={open} onChanged={() => void refreshOpenCount()} />
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
-    </>
-  );
-}
 
 function parsePairingLink(raw: string): { endpoint: string; nonce: string } | null {
   try {
@@ -99,7 +38,15 @@ function parsePairingLink(raw: string): { endpoint: string; nonce: string } | nu
   }
 }
 
-function RemoteHostsPanel({ open, onChanged }: { open: boolean; onChanged: () => void }) {
+export function RemoteHostsPanel({
+  open,
+  onChanged,
+  onOpenRemoteAccess,
+}: {
+  open: boolean;
+  onChanged: () => void;
+  onOpenRemoteAccess?: () => void;
+}) {
   const { t } = useI18n();
   const [saved, setSaved] = useState<SavedHostRow[]>([]);
   const [discovered, setDiscovered] = useState<GatewayHostSummary[]>([]);
@@ -215,13 +162,13 @@ function RemoteHostsPanel({ open, onChanged }: { open: boolean; onChanged: () =>
   }, [pairLink, pairCode, pairAlias, loadSaved, t]);
 
   return (
-    <>
-      <Dialog.Title>{t("layout.remoteHosts.title")}</Dialog.Title>
-      <Dialog.Description>{t("layout.remoteHosts.desc")}</Dialog.Description>
-      <Dialog.Close />
+    <div className="flex flex-col gap-3.5">
+      <div className="text-[11px] leading-relaxed text-content-subtle">
+        {t("layout.remoteHosts.desc")}
+      </div>
 
       {/* Saved remote computers */}
-      <div className="mt-4">
+      <div>
         <div className="mb-2 text-xs font-medium text-content-muted">
           {t("layout.remoteHosts.saved", { n: saved.length })}
         </div>
@@ -265,7 +212,7 @@ function RemoteHostsPanel({ open, onChanged }: { open: boolean; onChanged: () =>
       </div>
 
       {/* VPS auto-discovery */}
-      <div className="mt-4 rounded-lg border border-edge bg-surface-muted/30 p-3">
+      <div className="rounded-lg border border-edge bg-surface-muted/30 p-3">
         <div className="mb-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-medium text-content-muted">
             <IconServer size={13} />
@@ -282,7 +229,18 @@ function RemoteHostsPanel({ open, onChanged }: { open: boolean; onChanged: () =>
           </button>
         </div>
         {discoverError ? (
-          <div className="text-[11px] leading-relaxed text-content-subtle">{discoverError}</div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] leading-relaxed text-content-subtle">
+            <span>{discoverError}</span>
+            {onOpenRemoteAccess && (
+              <button
+                type="button"
+                onClick={onOpenRemoteAccess}
+                className="font-medium text-accent hover:underline"
+              >
+                {t("layout.remoteAccess")}
+              </button>
+            )}
+          </div>
         ) : discovered.length === 0 ? (
           <div className="text-[11px] text-content-subtle">
             {discovering ? t("layout.generating") : t("layout.remoteHosts.discoverEmpty")}
@@ -343,7 +301,7 @@ function RemoteHostsPanel({ open, onChanged }: { open: boolean; onChanged: () =>
       </div>
 
       {/* Pair form */}
-      <div className="mt-4 flex flex-col gap-2.5 rounded-lg border border-edge bg-surface-muted/30 p-3">
+      <div className="flex flex-col gap-2.5 rounded-lg border border-edge bg-surface-muted/30 p-3">
         <div className="text-xs font-medium text-content-muted">
           {t("layout.remoteHosts.pairTitle")}
         </div>
@@ -406,6 +364,6 @@ function RemoteHostsPanel({ open, onChanged }: { open: boolean; onChanged: () =>
           </Button>
         </div>
       </div>
-    </>
+    </div>
   );
 }

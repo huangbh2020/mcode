@@ -148,6 +148,22 @@ export async function gitHeadSha(cwd: string): Promise<string | null> {
   return /^[0-9a-f]{7,40}$/i.test(sha) ? sha.toLowerCase() : null;
 }
 
+/**
+ * `git rev-parse` tree SHA for a checkout root or a repo-relative subpath.
+ * Used to scope update checks to a single plugin directory inside a monorepo.
+ */
+export async function gitTreeSha(cwd: string, subpath?: string | null): Promise<string | null> {
+  const normalized = (subpath ?? "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.\/+/, "")
+    .replace(/\/+$/, "");
+  const spec = !normalized || normalized === "." ? "HEAD^{tree}" : `HEAD:${normalized}`;
+  const res = await runProc("git", ["rev-parse", spec], { cwd, timeoutMs: 15_000 });
+  const sha = res.ok ? res.stdout.trim().split(/\s+/)[0] ?? "" : "";
+  return /^[0-9a-f]{7,40}$/i.test(sha) ? sha.toLowerCase() : null;
+}
+
 async function extractZip(zipPath: string, dest: string): Promise<SpawnRes> {
   mkdirSync(dest, { recursive: true });
   if (process.platform === "win32") {
@@ -199,6 +215,7 @@ export interface PluginAppInstallResult {
 export interface CommitSourceMeta {
   appVersion?: string;
   installedCommit?: string | null;
+  installedTreeSha?: string | null;
   ref?: string | null;
   sourceUrl?: string | null;
   sourceSubpath?: string | null;
@@ -290,6 +307,7 @@ export function commitStagedPluginApp(
     sourceIdentity,
     installedAt: Date.now(),
     installedCommit: opts.installedCommit ?? null,
+    installedTreeSha: opts.installedTreeSha ?? null,
     ref: opts.ref?.trim() || null,
     sourceUrl: opts.sourceUrl?.trim() || null,
     sourceSubpath: opts.sourceSubpath?.trim() || null,
@@ -364,9 +382,11 @@ export async function installPluginAppFromGit(
     // Capture the commit before staging is cleaned up so later update checks
     // can short-circuit on `ls-remote` SHA equality without cloning.
     const installedCommit = await gitHeadSha(staging);
+    const installedTreeSha = await gitTreeSha(staging, null);
     return commitStagedPluginApp(staging, "git", trimmed, {
       ...opts,
       installedCommit,
+      installedTreeSha,
       ref: ref ?? null,
       sourceUrl: trimmed,
       sourceSubpath: null,

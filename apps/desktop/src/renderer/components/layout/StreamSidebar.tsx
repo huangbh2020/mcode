@@ -40,7 +40,6 @@ import {
   IconDots,
   IconFolder,
   IconFolderPlus,
-  IconFocus,
   IconGitFork,
   IconLoader2,
   IconMoon,
@@ -67,7 +66,6 @@ import { useSessionStore, orchRunningAnchors, backgroundActivityKey } from "@ren
 import { WorktreeMergeBackDialog, WorktreeRemoveDialog } from "@renderer/components/chat/WorktreeMergeBack.js";
 import { ProjectManageMenuPopup, type ManageMenuState } from "./ProjectManageMenu.js";
 import { MobileConnectButton } from "./MobileConnectDialog.js";
-import { RemoteHostsButton } from "./RemoteHostsDialog.js";
 import { ArchivedDialogButton } from "./ArchivedDialogButton.js";
 import { ArchivedRow, HoverIconButton, RenameDialog, SessionContextMenu } from "./SidebarShared.js";
 import { ForkSessionDialog } from "@renderer/components/chat/ForkSessionDialog.js";
@@ -608,8 +606,9 @@ function StreamSidebarBase() {
     return map;
   }, [projects]);
 
-  // Open tabs act like vertical browser tabs: their position stays fixed
-  // (tab-strip order / creation time fallback) instead of jumping on updatedAt.
+  // Keep open session positions stable (never jump when `updatedAt` bumps on
+  // each turn), while ordering newest-created sessions first so newly created
+  // sessions appear at the top.
   const sortInProgress = useCallback(
     (list: Session[]): Session[] =>
       list.slice().sort((a, b) => {
@@ -619,10 +618,10 @@ function StreamSidebarBase() {
         if (aPinned && bPinned && a.pinnedAt !== b.pinnedAt) {
           return (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
         }
-        const aOrder = openOrderById.get(a.id) ?? Number.MAX_SAFE_INTEGER;
-        const bOrder = openOrderById.get(b.id) ?? Number.MAX_SAFE_INTEGER;
-        if (aOrder !== bOrder) return aOrder - bOrder;
-        if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+        if (a.createdAt !== b.createdAt) return b.createdAt - a.createdAt;
+        const aOrder = openOrderById.get(a.id) ?? -1;
+        const bOrder = openOrderById.get(b.id) ?? -1;
+        if (aOrder !== bOrder) return bOrder - aOrder;
         return a.id.localeCompare(b.id);
       }),
     [openOrderById],
@@ -1552,17 +1551,6 @@ function StreamSidebarBase() {
         </button>
         <ArchivedDialogButton />
         <button
-          onClick={() => locateActiveSession(true)}
-          disabled={!activeSessionId}
-          className={cn(
-            "flex h-7 w-7 shrink-0 items-center justify-center rounded text-content-muted transition-colors [font-size:var(--right-panel-font-size)]",
-            "hover:bg-surface-hover hover:text-content disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent",
-          )}
-          title={t("layout.locateSession")}
-        >
-          <IconFocus size={14} />
-        </button>
-        <button
           onClick={toggleTheme}
           className={cn(
             "flex h-7 w-7 shrink-0 items-center justify-center rounded text-content-muted transition-colors [font-size:var(--right-panel-font-size)]",
@@ -1572,10 +1560,8 @@ function StreamSidebarBase() {
         >
           {effectiveTheme === "dark" ? <IconSun size={14} /> : <IconMoon size={14} />}
         </button>
-        {/* 连接手机 — same footer slot as the tree view: rightmost compact
-            icon trigger (self-contained dialog; count badge / accent tint
-            signal from the button itself). */}
-        <RemoteHostsButton />
+        {/* 设备与远程 — unified dialog for phone LAN pairing, VPS remote access,
+            and remote desktop computers. */}
         <MobileConnectButton />
       </div>
       </div>

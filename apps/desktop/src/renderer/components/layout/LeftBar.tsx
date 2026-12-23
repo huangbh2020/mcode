@@ -44,7 +44,6 @@ import {
   IconPinnedFilled,
   IconSun,
   IconMoon,
-  IconFocus,
   IconTerminal,
   IconListCheck,
 } from "@renderer/lib/icons.js";
@@ -55,7 +54,6 @@ import { useToastStore } from "@renderer/stores/toastStore.js";
 import { Button, ConfirmDialog, Dialog, Input } from "@renderer/components/ui/index.js";
 import { BrandLogo } from "./BrandLogo.js";
 import { MobileConnectButton } from "./MobileConnectDialog.js";
-import { RemoteHostsButton } from "./RemoteHostsDialog.js";
 import { ArchivedDialogButton } from "./ArchivedDialogButton.js";
 import { describeSchedule, taskNextLine } from "@renderer/components/automation/automationFormat.js";
 import { HoverIconButton, RenameDialog, SessionContextMenu, ArchivedRow } from "./SidebarShared.js";
@@ -243,8 +241,7 @@ function LeftBarBase() {
   // the DOM yet, expands the owning group + project (whichever is
   // collapsed), then loads more pages until it mounts. Called by the effect
   // below (auto-locate on activeSessionId change, "nearest" so the list
-  // barely moves) and by the bottom-rail locate button ("center" for an
-  // explicit jump). Mirrors SessionTabs' tabNodes pattern + FileTree's
+  // barely moves). Mirrors SessionTabs' tabNodes pattern + FileTree's
   // "mount-may-be-delayed" handling.
   const rowNodes = useRef<Map<string, HTMLLIElement>>(new Map());
   const registerNode = useCallback((id: string, el: HTMLLIElement | null) => {
@@ -1059,12 +1056,10 @@ function LeftBarBase() {
       {/* Settings + locate + theme quick-toggle — entry moved here from the
           (removed) TopBar header. Docked to the bottom of the left rail so
           it's always reachable regardless of how far the project list
-          scrolls. The compact square buttons right of 设置: locate (scroll
-          the project tree to the active session, centering it), theme (sun
-          while dark → light, moon while light → dark), collapse-sidebar
-          (win only) and — rightmost — 连接手机 (moved up from the quick
-          actions when the sidebar slimmed to 新建会话/搜索). Hidden in
-          bulk mode — the action bar above takes the slot. */}
+          scrolls. The compact square buttons right of 设置: archived,
+          theme (sun while dark → light, moon while light → dark), and —
+          rightmost — 设备与远程 (unified mobile + remote computers dialog).
+          Hidden in bulk mode — the action bar above takes the slot. */}
       {!bulkMode && (
       <div className="mt-2 flex shrink-0 items-center gap-1 border-t border-edge pt-1.5">
         <button
@@ -1080,17 +1075,6 @@ function LeftBarBase() {
         </button>
         <ArchivedDialogButton />
         <button
-          onClick={() => locateActiveSession(true)}
-          disabled={!activeSessionId}
-          className={cn(
-            "flex h-7 w-7 shrink-0 items-center justify-center rounded text-content-muted transition-colors [font-size:var(--right-panel-font-size)]",
-            "hover:bg-surface-hover hover:text-content disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent",
-          )}
-          title={t("layout.locateSession")}
-        >
-          <IconFocus size={14} />
-        </button>
-        <button
           onClick={toggleTheme}
           className={cn(
             "flex h-7 w-7 shrink-0 items-center justify-center rounded text-content-muted transition-colors [font-size:var(--right-panel-font-size)]",
@@ -1100,10 +1084,8 @@ function LeftBarBase() {
         >
           {effectiveTheme === "dark" ? <IconSun size={14} /> : <IconMoon size={14} />}
         </button>
-        {/* 连接手机 — LAN pairing (QR + code) / remote relay. Self-contained
-            trigger + dialog; the compact icon metrics match the toggles left
-            of it (count badge / accent tint signal from the button itself). */}
-        <RemoteHostsButton />
+        {/* 设备与远程 — unified dialog for phone LAN pairing, VPS remote access,
+            and remote desktop computers. */}
         <MobileConnectButton />
       </div>
       )}

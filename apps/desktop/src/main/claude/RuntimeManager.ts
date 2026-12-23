@@ -179,7 +179,7 @@ const DELTA_COALESCE_MAX_CHARS = 32_768;
 const ACTIVE_TURN_REPLAY_MAX_EVENTS = 2_000;
 const ACTIVE_TURN_REPLAY_MAX_CHARS = 2 * 1024 * 1024;
 
-type StreamDeltaEvent = Extract<RuntimeEvent, { type: "text.delta" | "thinking" }>;
+type StreamDeltaEvent = Extract<RuntimeEvent, { type: "text.delta" | "thinking" | "stream.activity" }>;
 
 class RuntimeManager {
   private sessions = new Map<string, SessionRuntime>();
@@ -337,14 +337,25 @@ class RuntimeManager {
       this.pendingDeltas.set(e.sessionId, list);
     } else {
       const last = list[list.length - 1];
-      if (last && last.type === e.type && last.messageId === e.messageId) {
+      if (last && last.type === "stream.activity" && e.type === "stream.activity") {
+        list[list.length - 1] = {
+          ...last,
+          estimatedTokens: last.estimatedTokens + e.estimatedTokens,
+        };
+      } else if (
+        last &&
+        last.type !== "stream.activity" &&
+        e.type !== "stream.activity" &&
+        last.type === e.type &&
+        last.messageId === e.messageId
+      ) {
         list[list.length - 1] = { ...last, text: last.text + e.text };
       } else {
         list.push(e);
       }
     }
     const tail = list[list.length - 1];
-    if (tail && tail.text.length >= DELTA_COALESCE_MAX_CHARS) {
+    if (tail && tail.type !== "stream.activity" && tail.text.length >= DELTA_COALESCE_MAX_CHARS) {
       this.flushSessionDeltas(e.sessionId);
       return;
     }
@@ -374,6 +385,11 @@ class RuntimeManager {
     const emit = (rawEvent: RuntimeEvent) => {
       if (rawEvent.type === "text.delta" || rawEvent.type === "thinking") {
         if (!rawEvent.text) return;
+        this.enqueueDelta(rawEvent);
+        return;
+      }
+      if (rawEvent.type === "stream.activity") {
+        if (!Number.isFinite(rawEvent.estimatedTokens) || rawEvent.estimatedTokens <= 0) return;
         this.enqueueDelta(rawEvent);
         return;
       }

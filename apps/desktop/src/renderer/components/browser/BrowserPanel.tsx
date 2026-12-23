@@ -1445,10 +1445,16 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
             enqueueChatElement(el);
             setFlashPreview(el);
             setPickFlash((n) => n + 1);
+            void api.browser.setPickMode({ browserId: msg.browserId, enabled: false });
+            patchTabInStore(msg.browserId, { pickMode: false });
           } else {
             upsertBrowserPickedElement(el);
-            setFlashPreview(el);
-            setPickFlash((n) => n + 1);
+            if (el.action !== "remove") {
+              setFlashPreview(el);
+              setPickFlash((n) => n + 1);
+              void api.browser.setPickMode({ browserId: msg.browserId, enabled: false });
+              patchTabInStore(msg.browserId, { pickMode: false });
+            }
           }
         }
       } else if (msg.type === "findResult") {
@@ -1475,6 +1481,7 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
     refreshHistory,
     enqueueChatElement,
     dispatchShortcut,
+    patchTabInStore,
   ]);
 
   // Clear pick flash preview

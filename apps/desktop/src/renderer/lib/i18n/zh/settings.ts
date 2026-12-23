@@ -1368,6 +1368,7 @@ export const zh = {
   "settings.pluginApps.upToDateToast": "所有 Git 安装的扩展均为最新版本",
   "settings.pluginApps.updateCheckFailedToast": "检查更新失败",
   "settings.pluginApps.updateToLatest": "更新到最新提交",
+  "settings.pluginApps.updatedToast": "{name} 已更新至 v{version}",
   "settings.pluginApps.updateErrorTitle": "更新检查出错",
   "settings.pluginApps.resyncFromSource": "从源目录同步",
   "settings.pluginApps.sourcePath": "源目录",

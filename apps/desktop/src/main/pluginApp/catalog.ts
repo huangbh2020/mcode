@@ -25,6 +25,7 @@ import {
   copyTreeSkippingMeta,
   gitCloneShallow,
   gitHeadSha,
+  gitTreeSha,
   makeStagingDir,
   runGitWithProxyFallback,
   type CommitSourceMeta,
@@ -279,13 +280,16 @@ export async function installPluginAppFromCatalog(
       trimmed === "." ? DEFAULT_PLUGIN_APPS_REPO_URL : `${DEFAULT_PLUGIN_APPS_REPO_URL}#${trimmed}`;
     // Catalog installs are cut from the synced clone's HEAD; record it so
     // `checkUpdates` can compare against the remote without re-cloning.
+    const sourceSubpath = trimmed === "." ? null : trimmed;
     const installedCommit = await gitHeadSha(repoDir);
+    const installedTreeSha = await gitTreeSha(repoDir, sourceSubpath);
     return commitStagedPluginApp(staging, "git", sourceIdentity, {
       ...opts,
       installedCommit,
+      installedTreeSha,
       ref: null,
       sourceUrl: DEFAULT_PLUGIN_APPS_REPO_URL,
-      sourceSubpath: trimmed === "." ? null : trimmed,
+      sourceSubpath,
     });
   } finally {
     try {

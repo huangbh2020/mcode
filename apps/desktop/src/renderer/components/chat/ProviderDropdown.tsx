@@ -171,7 +171,7 @@ export function ProviderDropdown({
       <activeIcon.Icon size={13} className={cn("shrink-0", activeIcon.color)} />
       <span className="composer-lblwrap">
         <span className="flex min-w-0 items-center gap-1">
-          <span className="max-w-[140px] truncate">{active?.displayName ?? providerId}</span>
+          <span className="max-w-[140px] shrink-0 truncate">{active?.displayName ?? providerId}</span>
           <IconChevronDown size={11} className="shrink-0 opacity-60" />
         </span>
       </span>

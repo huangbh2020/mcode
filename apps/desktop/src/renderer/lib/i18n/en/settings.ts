@@ -1370,6 +1370,7 @@ export const en = {
   "settings.pluginApps.upToDateToast": "All Git-installed extensions are up to date",
   "settings.pluginApps.updateCheckFailedToast": "Update check failed",
   "settings.pluginApps.updateToLatest": "Update to latest commit",
+  "settings.pluginApps.updatedToast": "{name} updated to v{version}",
   "settings.pluginApps.updateErrorTitle": "Update check error",
   "settings.pluginApps.resyncFromSource": "Sync from source",
   "settings.pluginApps.sourcePath": "Source folder",

@@ -162,7 +162,9 @@ export function ComposerSpeedBadge({
   streamRate: StreamRateSnapshot | null;
 }) {
   const { t } = useI18n();
-  const now = useNow();
+  // Only subscribe to the shared 1s clock while a rate snapshot is present so
+  // idle sessions hold zero timer subscriptions and never re-render on ticks.
+  const now = useNow(streamRate !== null);
   const rateFresh = !!streamRate && now - streamRate.lastDeltaAt <= STREAM_RATE_STALE_MS;
   if (!rateFresh || !streamRate) return null;
   const rateText = t("chatStream.streamRate", {
@@ -293,41 +295,37 @@ export function ActivityCluster({
   const sideChatList = sideChats ?? [];
   const inFlightSched = automations.filter(isInFlightAutomation);
 
-  const hasAny =
-    subagents.length > 0 ||
-    todos.length > 0 ||
-    planBlocks.length > 0 ||
-    bookmarks.length > 0 ||
-    commands.length > 0 ||
-    serviceList.length > 0 ||
-    sideChatList.length > 0 ||
-    automations.length > 0;
-  if (!hasAny) return null;
-
   const running = subagents.filter((a) => a.status === "running");
   const failed = subagents.filter((a) => a.status === "failed");
   const runningCommands = commands.filter((c) => c.status === "running");
-  const failedCommands = commands.filter((c) => c.status === "failed" || c.status === "killed");
-  const backgroundedCommands = commands.filter((c) => c.isBackgrounded);
+  const completedBackgroundedCommands = commands.filter(
+    (c) => c.isBackgrounded && c.status === "completed",
+  );
   const runningSideChats = sideChatList.filter((s) => sideChatRunningIds?.has(s.id));
   const done = todos.filter((x) => x.status === "completed").length;
   const pct = todos.length > 0 ? Math.round((done / todos.length) * 100) : 0;
   const primary = primaryKind(subagents, todos, planBlocks, bookmarks, commands, serviceList);
 
-  const attn =
+  const hasAny =
+    subagents.length > 0 ||
+    todos.length > 0 ||
+    planBlocks.length > 0 ||
+    bookmarks.length > 0 ||
+    runningCommands.length > 0 ||
+    completedBackgroundedCommands.length > 0 ||
+    serviceList.length > 0 ||
+    sideChatList.length > 0 ||
+    automations.length > 0 ||
     !!waiting ||
-    (running.length === 0 && failed.length > 0) ||
-    (runningCommands.length === 0 && failedCommands.length > 0);
-  const attnTarget: ActivityNodeKey = waiting
-    ? primary
-    : runningCommands.length === 0 && failedCommands.length > 0
-      ? "commands"
-      : "subagents";
+    openKind !== null ||
+    sheetNode !== null;
+  if (!hasAny) return null;
+
+  const attn = !!waiting || (running.length === 0 && failed.length > 0);
+  const attnTarget: ActivityNodeKey = waiting ? primary : "subagents";
   const attnText = waiting
     ? t("chatStream.activity.cluster.waiting")
-    : runningCommands.length === 0 && failedCommands.length > 0
-      ? t("chatStream.activity.cluster.commandsFailed", { n: failedCommands.length })
-      : t("chatStream.activity.cluster.failed", { n: failed.length });
+    : t("chatStream.activity.cluster.failed", { n: failed.length });
 
   const assetsCount =
     planBlocks.length + bookmarks.length + sideChatList.length + automations.length;
@@ -458,19 +456,12 @@ export function ActivityCluster({
       {attn && (() => {
         const attnClear = waiting
           ? undefined
-          : attnTarget === "commands"
-            ? onClearSettledCommands
-              ? () => {
-                  onClearSettledCommands();
-                  if (openKind === "commands" && runningCommands.length === 0) setOpenKind(null);
-                }
-              : undefined
-            : onClearSettledSubagents
-              ? () => {
-                  onClearSettledSubagents();
-                  if (openKind === "subagents" && running.length === 0) setOpenKind(null);
-                }
-              : undefined;
+          : onClearSettledSubagents
+            ? () => {
+                onClearSettledSubagents();
+                if (running.length === 0) setOpenKind(null);
+              }
+            : undefined;
         return attnClear ? (
           <div
             className={cn(
@@ -530,7 +521,7 @@ export function ActivityCluster({
         </DockCard>
       )}
 
-      {/* 3. 运行中命令（有已结算后台命令时保留轻量入口以便查看日志） */}
+      {/* 3. 运行中命令（有已完成的后台命令时保留轻量入口以便查看日志；失败命令不悬浮提示） */}
       {runningCommands.length > 0 ? (
         <DockCard
           tone="accent"
@@ -546,17 +537,17 @@ export function ActivityCluster({
             {t("chatStream.activity.deck.shortCommands", { n: runningCommands.length })}
           </DockLabel>
         </DockCard>
-      ) : backgroundedCommands.length > 0 && attnTarget !== "commands" ? (
+      ) : completedBackgroundedCommands.length > 0 ? (
         <DockCard
           active={openKind === "commands"}
           ariaExpanded={openKind === "commands"}
           onClick={() => openConsole("commands")}
-          title={t("chatStream.activity.deck.shortCommands", { n: backgroundedCommands.length })}
+          title={t("chatStream.activity.deck.shortCommands", { n: completedBackgroundedCommands.length })}
         >
           <IconTerminal2 size={12} className="shrink-0" />
-          <span className="font-mono font-semibold tabular-nums">{backgroundedCommands.length}</span>
+          <span className="font-mono font-semibold tabular-nums">{completedBackgroundedCommands.length}</span>
           <DockLabel expanded={dockExpanded}>
-            {t("chatStream.activity.deck.shortCommands", { n: backgroundedCommands.length })}
+            {t("chatStream.activity.deck.shortCommands", { n: completedBackgroundedCommands.length })}
           </DockLabel>
         </DockCard>
       ) : null}

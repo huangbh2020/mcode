@@ -52,7 +52,7 @@ export const zh = {
 
   // ── 流式生成速率（运行中台头的实时读数，估算值）──
   "chatStream.streamRate": "{n} tok/s",
-  "chatStream.streamRateHint": "按流式输出估算的生成速度（近似值，含思考）",
+  "chatStream.streamRateHint": "按流式输出估算的生成速度（近似值，含思考与工具参数）",
 
   // ── RenderErrorBoundary: per-segment render-failure fallback ──
   "chatStream.renderError": "此内容渲染出错，已跳过（其余内容不受影响）",
@@ -210,7 +210,6 @@ export const zh = {
   "chatStream.activity.cluster.commands": "{n} 个命令运行中",
   "chatStream.activity.cluster.services": "{n} 个服务运行中",
   "chatStream.activity.cluster.failed": "{n} 个子代理失败",
-  "chatStream.activity.cluster.commandsFailed": "{n} 个命令失败",
   "chatStream.activity.cluster.waiting": "等待你的回答",
   "chatStream.activity.cluster.tasks": "任务 {done}/{total}",
   "chatStream.activity.cluster.plans": "{n} 计划",

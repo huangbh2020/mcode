@@ -35,10 +35,6 @@ const MIN_MODEL_WITH_EFFORT_PX = 72;
  *  or re-showing the effort suffix, preventing oscillation near boundaries. */
 const RESHOW_SLACK_PX = 16;
 
-/** Horizontal padding + gap delta between expanded and compact ProviderDropdown
- *  (px-2.5 + gap-1.5 = 26px vs px-1.5 + gap-0 = 12px). */
-const PROVIDER_EXPAND_DELTA_PX = 14;
-
 /** Measure the outer `.composer-lblwrap > span` shells inside `row` and compute
  *  exact baseline (all labels collapsed) and full-expanded widths, immune to
  *  mid-transition `0fr <-> 1fr` animations. */
@@ -56,6 +52,10 @@ function measureRowBudgets(row: HTMLElement): {
     (Number.parseFloat(rowStyle.paddingRight) || 0);
   const colGap = Number.parseFloat(rowStyle.columnGap) || 0;
   const available = row.clientWidth;
+
+  const rootFontSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const containerEl = row.closest<HTMLElement>("[data-chat-root]");
+  const isNarrowContainer = containerEl ? containerEl.clientWidth < 30 * rootFontSize : false;
 
   const visibleChildren = Array.from(row.children).filter(
     (el): el is HTMLElement => el instanceof HTMLElement && el.offsetWidth > 0,
@@ -92,17 +92,41 @@ function measureRowBudgets(row: HTMLElement): {
     const seg = span.closest<HTMLElement>(".composer-minipill-seg");
     if (seg) {
       gapCurrent = Number.parseFloat(getComputedStyle(seg).columnGap) || 0;
-      gapExpanded = 5; // 0.3125rem icon↔label gap
+      gapExpanded = 0.3125 * rootFontSize; // 0.3125rem icon↔label gap
     } else if (span.closest(".composer-minipill-ringseg")) {
       const btn = span.closest("button");
       gapCurrent = btn ? Number.parseFloat(getComputedStyle(btn).columnGap) || 0 : 0;
-      gapExpanded = 4; // gap-1
+      gapExpanded = 0.25 * rootFontSize; // gap-1
     } else {
       const providerChip = span.closest<HTMLElement>(".composer-provider-chip");
       if (providerChip) {
-        const isCompact = providerChip.dataset.compact === "1";
-        gapCurrent = isCompact ? 0 : PROVIDER_EXPAND_DELTA_PX;
-        gapExpanded = PROVIDER_EXPAND_DELTA_PX;
+        const chipStyle = getComputedStyle(providerChip);
+        const lblWrap = span.parentElement;
+        const children = Array.from(providerChip.children).filter(
+          (el): el is HTMLElement => el instanceof HTMLElement,
+        );
+        const gapCount = Math.max(0, children.length - 1);
+        const lastChild = children[children.length - 1];
+        const hasTrailingIcon = lastChild !== undefined && lastChild !== lblWrap;
+        const lastMarginCurrent = hasTrailingIcon
+          ? Number.parseFloat(getComputedStyle(lastChild).marginLeft) || 0
+          : 0;
+        const curPadX =
+          (Number.parseFloat(chipStyle.paddingLeft) || 0) +
+          (Number.parseFloat(chipStyle.paddingRight) || 0);
+        const curColGap = Number.parseFloat(chipStyle.columnGap) || 0;
+        const curExtra = curPadX + curColGap * gapCount + lastMarginCurrent;
+
+        // Compact baseline matches `.composer-provider-chip[data-compact="1"]`:
+        // 0.375rem × 2 padding, gap 0, and 0.25rem margin before trailing lock icon.
+        const compactExtra = 0.75 * rootFontSize + (hasTrailingIcon ? 0.25 * rootFontSize : 0);
+        // Expanded matches `px-2.5 gap-1.5`, with `@container (width < 30rem)`
+        // tightening `.composer-chip` horizontal padding to 0.375rem × 2.
+        const expandedPadX = (isNarrowContainer ? 0.75 : 1.25) * rootFontSize;
+        const expandedExtra = expandedPadX + 0.375 * rootFontSize * gapCount;
+
+        gapCurrent = curExtra - compactExtra;
+        gapExpanded = expandedExtra - compactExtra;
       }
     }
 
