@@ -16,8 +16,8 @@ import {
   statSync,
 } from "node:fs";
 import path from "node:path";
-import { PLUGIN_NAME_RE } from "@contracts/plugin";
 import {
+  PLUGIN_NAME_RE,
   PLUGIN_APP_LIMITS,
   PLUGIN_APP_MANIFEST_FILE,
   PluginAppManifestSchema,

@@ -36,12 +36,6 @@ import { log } from "@main/lib/logger.js";
 import { MCODE_CONFIG_DIR } from "@main/providers/claude-sdk/customEnv.js";
 import { resolveClaudeExecutable } from "@main/lib/claudeExecutable.js";
 import {
-  listPluginMcpPanelEntries,
-  getPluginMcpServerConfig,
-  getPluginMcpServers,
-  setPluginMcpDisabled,
-} from "@main/plugins/pluginManager.js";
-import {
   readUserClaudeJson,
   writeUserClaudeJson,
   mcpServersOf,
@@ -221,9 +215,6 @@ async function resolveRemoteServerConfig(
   // stash holding the configs of servers the user turned off.
   const fromUserFile = async () => asRemote(mcpServersOf(await readUserClaudeJson())[name]);
   const fromStash = async () => asRemote((await getMcpManagement()).userDisabled?.[name]);
-  // Plugin scope: `<plugin>__<server>`, including servers on the per-server
-  // disable list (the panel keeps showing their OAuth row).
-  const fromPlugin = async () => asRemote(await getPluginMcpServerConfig(name));
   // Project scope: the row's own project first, then any other known project.
   const fromProjects = async () => {
     const roots = projectPath ? [projectPath, ...ProjectRepo.list().map((p) => p.path)] : ProjectRepo.list().map((p) => p.path);
@@ -239,9 +230,8 @@ async function resolveRemoteServerConfig(
   // token, so try the row's own scope first.
   const loaders: Array<() => Promise<Remote | null>> = [];
   if (scope === "user") loaders.push(fromUserFile, fromStash);
-  if (scope === "plugin") loaders.push(fromPlugin);
   if (scope === "project") loaders.push(fromProjects);
-  loaders.push(fromUserFile, fromStash, fromPlugin, fromProjects);
+  loaders.push(fromUserFile, fromStash, fromProjects);
 
   const tried = new Set<() => Promise<Remote | null>>();
   for (const load of loaders) {
@@ -488,18 +478,6 @@ export function registerMcpHandlers(ipcMain: IpcMain): void {
       }
     }
 
-    // Plugin-contributed servers: entries of ENABLED plugins, namespaced
-    // "<plugin>__<server>". The per-server toggle flips the denylist in the
-    // plugins settings; the plugin's own enable switch is the master gate.
-    // One scan for every plugin server's config (the per-row lookup would
-    // re-walk the plugin tree once per row).
-    const pluginConfigs = new Map(await getPluginMcpServers());
-    for (const entry of await listPluginMcpPanelEntries()) {
-      servers.push(entry);
-      const config = pluginConfigs.get(entry.name);
-      if (config) rememberRemote("plugin", entry.name, config);
-    }
-
     // Built-in in-process browser server.
     servers.push({
       name: MCP_RESERVED_NAME,
@@ -584,10 +562,7 @@ export function registerMcpHandlers(ipcMain: IpcMain): void {
       }
 
       if (input.scope === "plugin") {
-        // Plugin-contributed server: flip its entry on the plugins.mcpDisabled
-        // denylist. The config itself lives in the plugin tree and is never
-        // rewritten here.
-        return setPluginMcpDisabled(input.name, !input.enabled);
+        return { ok: false, error: "Legacy plugins have been removed" };
       }
 
       if (input.scope === "project") {

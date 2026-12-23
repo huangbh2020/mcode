@@ -991,15 +991,12 @@ class RuntimeManager {
     if (input.userMessage) {
       if (!input.userMessage.editedMessageId) {
         try {
-          const content = input.orchestration
-            ? { blocks: input.userMessage.blocks, orchTag: "auto" as const }
-            : input.userMessage.blocks;
           MessageRepo.upsertMany([
             {
               id: input.userMessage.id,
               sessionId: session.id,
               role: "user",
-              content,
+              content: input.userMessage.blocks,
               createdAt: input.userMessage.createdAt,
             },
           ]);
@@ -1129,9 +1126,6 @@ class RuntimeManager {
       initialTodos: session.todos ?? undefined,
       // Tag the turn for per-turn artifacts (browser screenshot dirs).
       turnNumber: rt.turnCount,
-      // 会话内编排拆解(composer 自动编排开关)→ provider 注入规划者提示
-      // 与 orch_submit_plan 工具;不支持该能力的 provider 忽略。
-      orchestration: input.orchestration,
       historyCarryoverApplied: historyCarryoverApplied || undefined,
       activePluginToolKeys:
         rt.mentionedPluginKeys.size > 0 ? Array.from(rt.mentionedPluginKeys) : undefined,

@@ -84,8 +84,6 @@ import {
 } from "@renderer/lib/turnTokens.js";
 import type { TurnUsageRecord } from "@contracts/runtime";
 import { RenderErrorBoundary } from "./RenderErrorBoundary.js";
-import { MicButton } from "./MicButton.js";
-import { onVoiceActiveChange, voiceHandleFor } from "@renderer/lib/voiceController.js";
 import { ComposerToolbar } from "./ComposerToolbar.js";
 import { AttachMenuButton } from "./AttachMenuButton.js";
 import { WorktreeModeChip } from "./WorktreeModeChip.js";
@@ -95,7 +93,6 @@ import { AntigravityUsageBar } from "./AntigravityUsageBar.js";
 import { ProviderDropdown } from "./ProviderDropdown.js";
 import { QuestionPrompt } from "./QuestionPrompt.js";
 import { ApprovalPrompt } from "./ApprovalPrompt.js";
-import { OrchAttentionCard } from "./OrchAttentionCard.js";
 import { PlanApprovalPrompt } from "./PlanApprovalPrompt.js";
 import { ComposerEditor, type ComposerEditorHandle, type FilePillEntry } from "./ComposerEditor.js";
 import { ContentTagChip } from "./ContentTagChip.js";
@@ -1299,25 +1296,6 @@ function groupMessagesForRender(
       }
     }
 
-    // 编排流(自动拆解)回合的边界改锚:planner 的思考与 JSON 正文是过程数据,
-    // 编排画布/错误卡才是结果。编排回合没有任何工具调用,上面的「最后一个工具」
-    // 边界恒为 -1,planner 输出的整段任务 JSON 会被当成回复正文平铺在台账外。
-    // 检出编排流宿主消息(orch_host_ 前缀,store 的 startOrchestrationFlow 命名
-    // 且随消息持久化,重开后同样命中)时,把边界改锚在首个画布/错误块上——其
-    // 之前的全部块(含 JSON 文本)进面板折叠,之后的结果块保持可见。用户中途
-    // 停止的路径只有「已停止」文本卡,没有画布/错误块,不设边界(部分 JSON 与
-    // 停止卡保持可见,对齐中断语义)。
-    let orchSplitIdx = -1;
-    if (turnBlocks.some((tb) => tb.msg.id.startsWith("orch_host_"))) {
-      for (let j = 0; j < turnBlocks.length; j++) {
-        const kind = turnBlocks[j].block.kind;
-        if (kind === "orch-canvas" || kind === "error") {
-          orchSplitIdx = j;
-          break;
-        }
-      }
-    }
-
     let panelBlocks: Block[] = [];
     const textMsgs: ChatMessage[] = [];
 
@@ -1330,13 +1308,8 @@ function groupMessagesForRender(
       const { block, msg } = turnBlocks[j];
       // Process surface:
       // 1. Thinking blocks are internal cognitive steps that belong in the TurnPanel ledger;
-      // 2. Blocks at or before the last real tool call (tools and woven narration text);
-      // 3. Orchestration-flow pre-canvas blocks.
-      if (
-        block.kind === "thinking" ||
-        j <= lastToolIdx ||
-        (orchSplitIdx >= 0 && j < orchSplitIdx)
-      ) {
+      // 2. Blocks at or before the last real tool call (tools and woven narration text).
+      if (block.kind === "thinking" || j <= lastToolIdx) {
         panelBlocks.push(block);
       } else {
         // Reply surface: blocks after the last tool, regrouped by source
@@ -1925,10 +1898,6 @@ function ChatPaneForSession({
     tier: composerTier,
     hideEffort: composerHideEffort,
   } = useComposerRowFit(chipsMode === "collapsed" || chipsMode === "mobile");
-  const [voiceActive, setVoiceActive] = useState(false);
-  useEffect(() => {
-    return onVoiceActiveChange(setVoiceActive);
-  }, []);
 
   // Freeze high-frequency stream subscriptions while this pane is hidden
   // (CSS `display: none` background tab). Selectors keep returning the last
@@ -2044,15 +2013,8 @@ function ChatPaneForSession({
   useEffect(() => {
     sessionBusyRef.current = sessionBusy;
   }, [sessionBusy]);
-  // 编排阻塞:本会话有 running/paused 的 run(执行中或等决策门)→ 锁输入。
-  // planning(画布配置中)不锁;completed/failed/canceled 不锁。
-  const orchRunsHere = useSessionStore((s) => (sessionId ? s.orchRunsBySession[sessionId] : undefined));
-  const orchBlocking = useMemo(
-    () => (orchRunsHere ?? []).some((r) => r.status === "running" || r.status === "paused"),
-    [orchRunsHere],
-  );
-  // 会话"看起来在忙"的视觉口径 = 自身回合 ∪ 编排运行(sweep/spinner 生效)。
-  const visualBusy = sessionBusy || orchBlocking;
+  const orchBlocking = false;
+  const visualBusy = sessionBusy;
   // Live upstream-transport retry (the OpenAI bridge retrying a connect
   // timeout / reset — UpstreamIssueEvent). Only meaningful while a turn is
   // streaming: rendered beside the streaming spinner so a 10s+ stall reads
@@ -3695,25 +3657,6 @@ function ChatPaneForSession({
         openSideChatPanel();
         return;
       }
-      if (cmd.kind === "orch") {
-        setPickerKind(null);
-        clearTriggerToken();
-        triggerStartRef.current = null;
-        const g = useSessionStore.getState();
-        const pid = g.activeSessionId === sessionId ? g.providerId : (g.getSessionById(sessionId)?.providerId ?? g.providerId);
-        const provider = g.providers.find((p) => p.id === pid);
-        const canPlan = provider ? Boolean(provider.capabilities.supportsOrchestrationPlanning) : true;
-        if (canPlan) {
-          g.setOrchAuto(sessionId, true);
-          useToastStore.getState().push({ kind: "info", title: t("orch.canvas.reviseReady") });
-          editorRef.current?.focus();
-        } else {
-          useToastStore.getState().push({ kind: "info", title: t("orch.composer.autoUnsupported") });
-          g.setRightOpen(true);
-          g.setRightPanelTab("orch");
-        }
-        return;
-      }
       // `init` / `schedule` / `browser`: replace the `/query` trigger token
       // with an inline command pill (visually distinct from skill pills). Order
       // matters: read the trigger range + caret and insert the pill BEFORE
@@ -4742,11 +4685,6 @@ function ChatPaneForSession({
    *  sends when idle, enqueues when busy.
    *  Shift+Enter inserts a newline and never reaches here (handled by Tiptap). */
   const handleEnter = () => {
-    const vh = voiceHandleFor(sessionId);
-    if (vh?.isBusy()) {
-      void vh.stopListen();
-      return;
-    }
     if (sessionBusy) handleEnqueue();
     else handleSend();
   };
@@ -6181,12 +6119,6 @@ function ChatPaneForSession({
               onDismiss={dismissQuestion}
             />
           )}
-          {/* 编排待处理卡(决策门 / worker 提问 / worker 审批)。优先级最低:
-              本会话自己的审批/提问在场时让位;与普通审批卡同位呈现,可收起
-              为琥珀横幅。 */}
-          {activeQuestion == null && !headApproval && !pendingPlanApproval && (
-            <OrchAttentionCard sessionId={sessionId} />
-          )}
         </div>
       </div>
 
@@ -6227,8 +6159,8 @@ function ChatPaneForSession({
               "focus-within:border-accent/55 focus-within:shadow-[0_8px_28px_-10px_rgba(0,0,0,0.42)]",
               // Highlight the composer while a file-tree drag hovers over it.
               dragOver && "border-accent ring-4 ring-accent/20",
-              // Voice listening active glow + subtle pulse
-              voiceActive && "border-accent ring-2 ring-accent/30 shadow-[0_0_16px_rgb(var(--accent)/0.18)] animate-pulse",
+              // Voice listening active glow removed
+              false && "border-accent",
               // Hide the composer card entirely while a bottom prompt (approval /
               // plan approval / question) is visible in single-pane mode - the prompt takes its place
               // in the flow. In split-pane mode (composerPortalTarget != null), the prompt
@@ -6574,17 +6506,15 @@ function ChatPaneForSession({
                   initialContent={useSessionStore.getState().composerDraftBySession[sessionId]?.html || value}
                   editable={!textareaLocked && !orchBlocking}
                   placeholder={
-                    voiceActive
-                      ? t("chat.voice.placeholderListening")
-                      : textareaLocked
-                        ? t("chat.placeholderLocked")
-                        : orchBlocking
-                        ? t("orch.canvas.inputLocked")
-                        : schedHintVisible
-                          ? t("automation.composerSchedHint")
-                          : sessionBusy
-                            ? t("chat.placeholderQueued")
-                            : t("chat.placeholderIdle")
+                    textareaLocked
+                      ? t("chat.placeholderLocked")
+                      : orchBlocking
+                      ? t("orch.canvas.inputLocked")
+                      : schedHintVisible
+                        ? t("automation.composerSchedHint")
+                        : sessionBusy
+                          ? t("chat.placeholderQueued")
+                          : t("chat.placeholderIdle")
                   }
                   onChange={handleChange}
                   onEnter={handleEnter}
@@ -6657,23 +6587,6 @@ function ChatPaneForSession({
               {/* Right cluster: mic + provider picker + send, always visible
                   (the chip row/pill collapse in narrow mode; these don't). */}
               <div className="ml-auto flex shrink-0 items-center gap-1">
-                {/* Voice input: mic button with continuous / hold-to-talk modes
-                    (mode switchable via the caret menu). `sessionId` wires the
-                    voice.dictation keyboard shortcut to THIS pane's mic.
-                    Gated on `hasPendingPrompt`, NOT `inputBlocked`: dictation
-                    writes into the same textarea that stays editable while a
-                    turn runs (type-ahead + enqueue), so the mic keeps working
-                    mid-turn; it only locks when a bottom prompt (approval /
-                    plan / question) hides the composer. Hidden entirely until
-                    a voice model is selected + downloaded — before that there
-                    is nothing to dictate with (see voiceModelReady). */}
-                {voiceModelReady && (
-                  <MicButton
-                    sessionId={sessionId ?? ""}
-                    editorRef={editorRef}
-                    disabled={hasPendingPrompt}
-                  />
-                )}
                 {/* SDK picker pinned left of the send button — always visible
                     (unlike the chip row, which collapses in narrow mode); locked
                     to a read-only chip once the thread has messages. At
@@ -6683,14 +6596,9 @@ function ChatPaneForSession({
                 {(visualBusy && !hasComposerContent) ? (
                   <button
                     onClick={() => {
-                      if (sessionBusy) { void interrupt(sessionId); return; }
-                      // 编排运行/暂停中的停止 = 取消本会话所有未收尾的执行中或暂停中 run。
-                      const active = (orchRunsHere ?? []).filter(
-                        (r) => r.status === "running" || r.status === "paused",
-                      );
-                      for (const r of active) void useSessionStore.getState().orchRunControl(r.id, "cancel");
+                      if (sessionBusy) void interrupt(sessionId);
                     }}
-                    title={t(sessionBusy ? "chat.stopGenerating" : "orch.canvas.stop")}
+                    title={t("chat.stopGenerating")}
                     aria-label={t("chat.stopGenerating")}
                     className={cn(
                       "composer-stop inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-danger text-surface transition-all duration-150 ease-out",
@@ -6807,27 +6715,6 @@ function ChatPaneForSession({
             onPick={handleSessionRefPick}
             onClose={() => setSessionRefPickerOpen(false)}
           />
-          {/* Message context menu: orchestration dispatch entry points
-              (派发并跟踪 / 移交). See handleMessageContextMenu. */}
-          <Menu.Root open={!!msgCtx} onOpenChange={(o) => !o && setMsgCtx(null)}>
-            <Menu.Portal>
-              <Menu.Positioner anchor={msgCtxAnchor} side="bottom" align="start">
-                <Menu.Popup className="z-50 min-w-[190px] rounded-lg border border-edge bg-surface py-1 shadow-2xl">
-                  <Menu.Item
-                    onClick={() => {
-                      const text = msgCtx?.text;
-                      setMsgCtx(null);
-                      if (text) void useSessionStore.getState().orchHandoff(text);
-                    }}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs outline-none select-none text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content"
-                  >
-                    <IconExternalLink size={14} className="shrink-0" />
-                    {t("orch.menu.handoff")}
-                  </Menu.Item>
-                </Menu.Popup>
-              </Menu.Positioner>
-            </Menu.Portal>
-          </Menu.Root>
         </div>
       </div>
       </ComposerPortal>
@@ -7235,16 +7122,6 @@ const MessageRow = memo(function MessageRow({
             turn (the one carrying turnMeta), and not suppressed by a parent
             TurnPanel (hideTurnStat). Sits above the content. */}
         {!isUser && msg.turnMeta && !hideTurnStat && <TurnStatRow meta={msg.turnMeta} />}
-        {/* 编排入口徽标(自动编排开关 / @agents 派发)—— 标记这条想法
-            没有进入本会话的模型回合,而是走了画布编排流。 */}
-        {isUser && msg.orchTag && (
-          <div className="mb-1 flex justify-end">
-            <span className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[10.5px] text-accent">
-              <IconSparkles size={10} />
-              {t("orch.composer.auto")}
-            </span>
-          </div>
-        )}
         <div
           // User messages get a native tooltip showing the full send date-time
           // on hover (assistant messages have no createdAt tooltip - the

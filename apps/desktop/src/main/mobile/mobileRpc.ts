@@ -81,7 +81,6 @@ import { SessionRepo, ProjectRepo, MessageRepo, SettingRepo } from "@main/store/
 import { toSlimSession } from "@main/lib/sessionSync.js";
 import { providerRegistry } from "@main/providers/registry.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
-import { orchestrator } from "@main/orchestrator/OrchestratorService.js";
 import {
   SessionActionError,
   executeApprove,
@@ -91,7 +90,6 @@ import {
   executeSendTurn,
   executeUpdateSessionSettings,
 } from "@main/claude/sessionActions.js";
-import { serviceScanner } from "@main/lib/serviceScanner.js";
 import { log } from "@main/lib/logger.js";
 import { broadcastSessionChanged, broadcastSessionDeleted } from "@main/lib/sessionSync.js";
 import { createOrReuseSession } from "@main/lib/sessionStart.js";
@@ -489,14 +487,6 @@ const HANDLERS: Record<string, RpcHandler> = {
     return { ok: true };
   },
 
-  // Kill the process tree behind ONE discovered agent-started service —
-  // mirrors the desktop claude:stopService IPC handler.
-  "claude:stopService": async (raw) => {
-    const input = StopServiceSchema.parse(raw);
-    await serviceScanner.stopService(input.sessionId, input.pid, input.port);
-    return { ok: true };
-  },
-
   "claude:rewindTurn": async (raw) => {
     return executeRewindTurn(raw);
   },
@@ -592,7 +582,6 @@ const HANDLERS: Record<string, RpcHandler> = {
     const input = DeleteSessionSchema.parse(raw);
     // Release the runtime (interrupt + approval/bridge/snapshot cleanup)
     // BEFORE the row goes — mirrors the desktop SESSION_DELETE handler.
-    orchestrator.disposeByCoordinator(input.id);
     runtimeManager.dispose(input.id);
     SessionRepo.delete(input.id);
     broadcastSessionDeleted(input.id);
@@ -615,7 +604,6 @@ const HANDLERS: Record<string, RpcHandler> = {
     const input = DeleteProjectSchema.parse(raw);
     // Release every session runtime BEFORE the SQL cascade removes the rows —
     // mirrors the desktop PROJECT_DELETE handler.
-    orchestrator.disposeByProject(input.id);
     runtimeManager.disposeProject(input.id);
     ProjectRepo.delete(input.id);
     return { ok: true };

@@ -12,7 +12,9 @@
  *    panel↔worker RPC
  */
 import { z } from "zod";
-import { PLUGIN_NAME_RE } from "./plugin.js";
+
+/** Plugin name charset — guards identifiers and on-disk directory names. */
+export const PLUGIN_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /* ── Constants & settings keys ── */
 

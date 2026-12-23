@@ -21,12 +21,6 @@ import type {
   RevisionScope,
 } from "@contracts/runtime";
 import type { TurnFileEntry } from "@renderer/lib/turnFiles.js";
-import type {
-  OrchestrationRun,
-  OrchSettings,
-  TaskSpecInput,
-  OrchestratorEvent,
-} from "@contracts/orchestration";
 import type { ContentTag } from "@renderer/lib/contentTag.js";
 import {
   createMdAnnotation,
@@ -2256,10 +2250,7 @@ export interface SessionState {
 
   /* ── Agent orchestration (docs/orchestration-plan.md) ── */
   /** Orchestration prefs (trigger mode / defaults). null until loaded. */
-  orchSettings: OrchSettings | null;
-  /** Runs keyed by their COORDINATOR session id. Updated from `orch.event`
-   *  pushes (run.updated replaces by id) and initial `orch.listRuns` loads. */
-  orchRunsBySession: Record<string, OrchestrationRun[]>;
+  orchRunsBySession: Record<string, never[]>;
   /** Worker sub-session rows fetched on demand (the DAG panel's "open worker"
    *  action) — the final findSession fallback so worker tabs resolve titles
    *  and config-sync. Keyed by worker session id. */
@@ -3141,40 +3132,6 @@ export interface SessionState {
   /** Set the terminal dock position ("right" | "bottom"). Persists to settings. */
   setTerminalPosition: (position: TerminalPosition) => void;
 
-  /* ── Agent orchestration actions ── */
-  /** Load orchestration settings (trigger mode / defaults). */
-  loadOrchSettings: () => Promise<void>;
-  saveOrchSettings: (settings: OrchSettings) => Promise<void>;
-  /** (Re)fetch a coordinator session's runs into orchRunsBySession. */
-  loadOrchRuns: (sessionId: string) => Promise<void>;
-  /** Ingest an `orchestrator:event` push (run snapshots / gate lifecycle /
-   *  worker_done toasts). */
-  ingestOrchEvent: (event: OrchestratorEvent) => void;
-  /** Run-level control (pause/resume/cancel/delete). */
-  orchRunControl: (runId: string, action: "start" | "pause" | "resume" | "cancel" | "delete" | "restart") => Promise<void>;
-  /** Update planning run settings (worktreePolicy / goal / title). */
-  orchUpdateRun: (
-    runId: string,
-    patch: { worktreePolicy?: OrchestrationRun["worktreePolicy"]; goal?: string; title?: string },
-  ) => Promise<string | null>;
-  /** Manually create an empty planning run with one starter task and attach
-   *  its canvas block into the session stream. */
-  orchCreateManualRun: (sessionId: string) => Promise<OrchestrationRun | null>;
-  /** Node-level control (pause/resume/retry/cancel/rerun/markCompleted). */
-  orchTaskControl: (
-    runId: string,
-    taskId: string,
-    action: "pause" | "resume" | "retry" | "cancel" | "rerun" | "markCompleted",
-  ) => Promise<string | null>;
-  /** Resolve an open decision gate. */
-  orchResolveGate: (runId: string, gateId: string, resolution: string) => Promise<void>;
-  /** Merge a completed worktree node back into the main checkout. */
-  orchMergeTask: (runId: string, taskId: string) => Promise<string | null>;
-  /** Full handoff: create a plain new session, open it with the briefing
-   *  prefilled in its composer — the user reviews/edits, then sends. */
-  orchHandoff: (briefing: string, title?: string) => Promise<Session | null>;
-  /** Fetch a worker session row + open it as a center tab. */
-  openOrchWorker: (workerSessionId: string) => Promise<void>;
   /** 自动化(定时任务)页与任务动作。列表/运行历史都在 automation.event
    *  推送驱动下整页刷新;openAutomationRun 把运行会话塞进 orchWorkersById
    *  (「无列表会话」的 findSession 最终兜底,命名沿用历史)后 openTab。 */
@@ -3207,19 +3164,7 @@ export interface SessionState {
   hideSchedPromptHint: (sessionId: string) => void;
   createScheduledTask: (input: AutomationSaveInput) => Promise<Automation | null>;
   getSessionById: (sessionId: string) => Session | undefined;
-  /** 自动编排开关 per session(开启后发送的想法在本会话内以规划者模式执行)。 */
-  setOrchAuto: (sessionId: string, on: boolean) => void;
-  /** 选中画布节点/运行:taskId 非空 = 节点详情,taskId=null = 该 run 的
-   *  运行总览(点画布空白进入)。右栏 orch 页签随之聚焦。选中节点会清掉
-   *  连线选中(两者互斥)。 */
-  selectOrchNode: (runId: string, taskId: string | null) => void;
-  /** 选中画布依赖连线(点连线):右栏 orch 页签进入连线详情(可删除)。 */
-  selectOrchEdge: (runId: string, upstream: string, downstream: string) => void;
-  /** 退出节点详情/运行总览,回到会话级 runs 列表。 */
-  closeOrchSelection: () => void;
-  /** 画布水合:run 不在内存(会话重开/被挤出 per-session 列表)时按 id 拉取
-   *  并 upsert 进 orchRunsBySession;已存在则 no-op。web 壳静默失败。 */
-  ensureOrchRun: (runId: string) => Promise<void>;
+
   /* ── Side chat (right-panel ask tab) actions ── */
   /** Reveal the right panel and focus the sidechat tab (the ask-tab entry
    *  point behind the rail button / global shortcut). Does NOT create a
@@ -4337,25 +4282,8 @@ async function refreshLoadedTailsOnReconnect(
  * 编排运行展示成与普通回合运行同款的 loading 指示 —— 纯读函数,消费方
  * 以 orchRunsBySession 为依赖做 memo,run.updated 推送自然驱动刷新。
  * 返回空对象 = 没有任何编排运行在执行。 */
-export function orchRunningAnchors(runsBySession: Record<string, OrchestrationRun[]>): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const [sid, runs] of Object.entries(runsBySession)) {
-    let earliest: number | null = null;
-    for (const r of runs) {
-      if (r.status !== "running") continue;
-      let found: number | null = null;
-      for (const t of r.tasks) {
-        for (const d of t.dispatches) {
-          if (d.endedAt) continue;
-          found = found === null ? d.injectedAt : Math.min(found, d.injectedAt);
-        }
-      }
-      if (found === null) found = r.updatedAt;
-      earliest = earliest === null ? found : Math.min(earliest, found);
-    }
-    if (earliest !== null) out[sid] = earliest;
-  }
-  return out;
+export function orchRunningAnchors(_runsBySession: Record<string, unknown[]>): Record<string, number> {
+  return {};
 }
 
 function findAnySessionById(
@@ -8519,20 +8447,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // settings panel on mobile), so skip it to avoid a spurious load error.
     if (isElectron) {
       void get().reloadLspLanguages();
-      // Agent runtime availability (claude/codex/pi) — the composer's provider
-      // dropdown greys out providers whose runtime isn't usable, so it needs
-      // this at startup, not only when the settings panel mounts.
-      void get().reloadRuntimes();
-      // Orchestration: settings + role profiles (wizard/composer pickers read
-      // them) and the app-lifetime `orchestrator:event` subscription (run
-      // snapshots / gate lifecycle / worker_done toasts). Guarded against
-      // double-subscription (init can be re-entered in dev StrictMode).
-      void get().loadOrchSettings();
       if (!get()._orchSubscribed) {
         set({ _orchSubscribed: true });
-        api.on.orchEvent((msg) => {
-          get().ingestOrchEvent(msg.event);
-        });
         // 自动化生命周期推送:任务行变化(运行开始/结束/状态翻转/清理)。
         // 订阅本身极轻;未打开自动化页时 ingest 只多两次廉价 IPC(表小)。
         api.on.automationEvent((msg) => {
@@ -9795,7 +9711,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // slim rows carry too — it stays before the activeSessionId flip per the
     // chip-flash prevention documented above, with no detail fetch in front.
     const configSynced = syncConfigFromSession(set, get, sessionId);
-    void get().loadOrchRuns(sessionId);
     set((s) => {
       const nextSplitRoot =
         opts && "splitRootId" in opts
@@ -9857,7 +9772,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // Same split as selectSession: light-field config sync before the flip
     // (chip-flash prevention), full-row fetch + payload hydrates after it.
     const configSynced = syncConfigFromSession(set, get, sessionId);
-    void get().loadOrchRuns(sessionId);
     set((s) => {
       // Clear the unread badge - the user is now looking at this session.
       const unreadBySession = { ...s.unreadBySession };
@@ -11207,18 +11121,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return false;
     }
 
-    // ── Orchestration planning gate ──
-    // 仅由用户在 Composer 显式开启「自动编排」触发，且当前 Provider 声明支持
-    // 编排规划（supportsOrchestrationPlanning）。拆解/修订完成后自动复位开关。
-    let orchPlanning = false;
-    if (prompt.trim() && isElectron && get().orchAutoBySession[sessionId]) {
-      const targetProviderId = nonActiveRow ? nonActiveRow.providerId : get().providerId;
-      const providerInfo = get().providers.find((p) => p.id === targetProviderId);
-      if (providerInfo?.capabilities.supportsOrchestrationPlanning) {
-        orchPlanning = true;
-      }
-    }
-    // ── end orchestration planning gate ──
+    const orchPlanning = false;
 
     // 1. immediately show the user's message. Attachments (pasted content
     //    promoted to cards in the composer) render as attachment blocks
@@ -11899,14 +11802,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
   },
 
-  stopService: async (sessionId, service) => {
-    try {
-      await api.claude.stopService({ sessionId, pid: service.pid, port: service.port });
-      // No optimistic roster update: the scanner re-scans right after the
-      // kill and its services.update REPLACE is the authoritative source.
-    } catch (err) {
-      pushToastLite("warning", translate(get().locale, "chatStream.service.stopFailed"), err instanceof Error ? err.message : String(err));
-    }
+  stopService: async () => {
+    // serviceScanner removed
   },
 
   ingestEvent: (e) => {
@@ -14830,17 +14727,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   refreshVoiceModelStatus: async () => {
-    try {
-      const res = await api.voice.modelList();
-      // Ready = a model is selected AND its files are actually on disk
-      // (modelList rescans the root). A selection pointing at a removed
-      // download keeps the mic hidden instead of failing on click.
-      set({ voiceModelReady: !!res.selected && res.downloaded.includes(res.selected) });
-    } catch (err) {
-      // Desktop voice engine not ready — keep the previous flag (boot default
-      // false hides the mic, which is the safe side).
-      console.error("voice.modelList failed:", err);
-    }
+    // offline voice input removed
+    set({ voiceModelReady: false });
   },
 
   setUserMessageColor: async (rgb) => {
@@ -16383,26 +16271,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   reloadRuntimes: async () => {
-    if (!isElectron) return;
-    try {
-      const { runtimes } = await api.runtimes.list();
-      set({ runtimes });
-      // Software-update-style reminder: after the APP itself updated, the
-      // managed runtime typically lags its pin. One prompt per launch (see
-      // `runtimeUpdatePromptShown` at module level); while the settings page
-      // is open the runtimes panel already shows the update affordance, so
-      // don't stack a modal on top of it.
-      if (
-        !runtimeUpdatePromptShown &&
-        !get().settingsOpen &&
-        runtimes.some((rt) => rt.updateAvailable && !rt.installing)
-      ) {
-        runtimeUpdatePromptShown = true;
-        set({ runtimeUpdatePromptOpen: true });
-      }
-    } catch (err) {
-      console.error("reloadRuntimes failed:", err);
-    }
+    // managed runtimes installer removed
   },
 
   setRuntimeUpdatePromptOpen: (open) => set({ runtimeUpdatePromptOpen: open }),
@@ -17522,400 +17391,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     } else {
       set({ bottomTerminalOpen: false, rightOpen: true });
       get().setRightPanelTab("terminal");
-    }
-  },
-
-  /* ── Agent orchestration actions ── */
-
-  loadOrchSettings: async () => {
-    if (!isElectron) return;
-    try {
-      const { settings } = await api.orch.getSettings();
-      set({ orchSettings: settings });
-    } catch (err) {
-      console.error("orch.getSettings failed:", err);
-    }
-  },
-
-  saveOrchSettings: async (settings) => {
-    const { settings: saved } = await api.orch.saveSettings({ settings });
-    set({ orchSettings: saved });
-  },
-
-  loadOrchRuns: async (sessionId) => {
-    if (!isElectron) return;
-    try {
-      const { runs } = await api.orch.listRuns({ sessionId });
-      set((s) => ({ orchRunsBySession: { ...s.orchRunsBySession, [sessionId]: runs } }));
-    } catch (err) {
-      console.error("orch.listRuns failed:", err);
-    }
-  },
-
-  ingestOrchEvent: (event) => {
-    switch (event.kind) {
-      case "run.updated": {
-        const run = event.run;
-        const prev = get().orchRunsBySession[run.parentSessionId]?.find((r) => r.id === run.id);
-        set((s) => {
-          const list = s.orchRunsBySession[run.parentSessionId] ?? [];
-          const idx = list.findIndex((r) => r.id === run.id);
-          const next = idx >= 0 ? list.map((r) => (r.id === run.id ? run : r)) : [run, ...list];
-          return { orchRunsBySession: { ...s.orchRunsBySession, [run.parentSessionId]: next } };
-        });
-        // 画布流第⑤步:run 转入 completed(首次或 restart 后再完成)→
-        // 聊天流追加「结果整理」卡。转场判定(prev 不是 completed)保证
-        // 完成后的 touch 不重复出卡;restart 会重置 synthesizedAt,再次
-        // 完成时 updatedAt 已变 → 新卡新 id。
-        if (run.status === "completed" && prev?.status !== "completed") {
-          pushToastLite(
-            "info",
-            translate(get().locale, "orch.toast.runDone", {
-              n: run.tasks.filter((x) => x.status === "completed").length,
-              total: run.tasks.length,
-            }),
-          );
-          const synthMsg: ChatMessage = {
-            id: `orch_synth_${run.id}_${run.updatedAt}`,
-            sessionId: run.parentSessionId,
-            role: "assistant",
-            blocks: [{ kind: "orch-synth", synthId: `synth-${run.id}-${run.updatedAt}`, runId: run.id, goal: run.goal || run.title }],
-            createdAt: Date.now(),
-          };
-          set((s) => ({
-            messagesBySession: {
-              ...s.messagesBySession,
-              [run.parentSessionId]: [...(s.messagesBySession[run.parentSessionId] ?? []), synthMsg],
-            },
-          }));
-          void api.session.upsertMessages({
-            sessionId: run.parentSessionId,
-            messages: toRecords(run.parentSessionId, [synthMsg]),
-          });
-        }
-        return;
-      }
-      case "run.deleted": {
-        set((s) => {
-          const list = s.orchRunsBySession[event.parentSessionId] ?? [];
-          const next = list.filter((r) => r.id !== event.runId);
-          return {
-            orchRunsBySession: { ...s.orchRunsBySession, [event.parentSessionId]: next },
-            ...(s.orchNodeSelection?.runId === event.runId ? { orchNodeSelection: null } : {}),
-          };
-        });
-        return;
-      }
-      case "worker_done": {
-        const failed = event.payload.status === "failed";
-        pushToastLite(
-          failed ? "error" : "info",
-          failed ? translate(get().locale, "orch.toast.workerFailed", { id: event.payload.taskId })
-                 : translate(get().locale, "orch.toast.workerDone", { id: event.payload.taskId }),
-        );
-        return;
-      }
-      case "gate.created": {
-        pushToastLite("info", translate(get().locale, "orch.toast.gate"));
-        return;
-      }
-      case "plan.proposed": {
-        // 会话内拆解/就地修订回合的产物：
-        //  - 始终 upsert 最新 run 进 orchRunsBySession；
-        //  - 首次创建且流中尚无该 run 的画布块时，把画布块挂到当前回合的
-        //    assistant 消息上；就地修订（revised=true）画布自动响应式重绘；
-        //  - 提交完成后自动复位该会话的「自动编排」开关，防止后续对话粘手被拦截。
-        const run = event.run;
-        const sid = run.parentSessionId;
-        set((s) => {
-          const runs = s.orchRunsBySession[sid] ?? [];
-          const hasRun = runs.some((r) => r.id === run.id);
-          const runList = hasRun ? runs.map((r) => (r.id === run.id ? run : r)) : [run, ...runs];
-          const orchAutoBySession = { ...s.orchAutoBySession, [sid]: false };
-
-          const list = s.messagesBySession[sid] ?? [];
-          const alreadyHasCanvas = list.some((m) =>
-            m.blocks.some((b) => b.kind === "orch-canvas" && b.runId === run.id),
-          );
-          if (alreadyHasCanvas) {
-            return {
-              orchRunsBySession: { ...s.orchRunsBySession, [sid]: runList },
-              orchAutoBySession,
-            };
-          }
-
-          const next = [...list];
-          let handled = false;
-          for (let i = next.length - 1; i >= 0; i--) {
-            const m = next[i];
-            if (m.role !== "assistant") continue;
-            next[i] = {
-              ...m,
-              blocks: [
-                ...m.blocks,
-                { kind: "orch-canvas", canvasId: `orch-${run.id}`, runId: run.id, goal: run.goal || run.title },
-              ],
-            };
-            handled = true;
-            void api.session.upsertMessages({ sessionId: sid, messages: toRecords(sid, [next[i]]) });
-            break;
-          }
-          if (!handled) {
-            const synth: ChatMessage = {
-              id: `orch_canvas_${run.id}`,
-              sessionId: sid,
-              role: "assistant",
-              blocks: [{ kind: "orch-canvas", canvasId: `orch-${run.id}`, runId: run.id, goal: run.goal || run.title }],
-              createdAt: Date.now(),
-            };
-            next.push(synth);
-            void api.session.upsertMessages({ sessionId: sid, messages: toRecords(sid, [synth]) });
-          }
-          return {
-            messagesBySession: { ...s.messagesBySession, [sid]: next },
-            orchRunsBySession: { ...s.orchRunsBySession, [sid]: runList },
-            orchAutoBySession,
-          };
-        });
-        pushToastLite(
-          "info",
-          translate(
-            get().locale,
-            event.revised ? "orch.canvas.revised" : "orch.canvas.decomposed",
-            { n: run.tasks.length },
-          ),
-        );
-        get().selectOrchNode(run.id, null);
-        return;
-      }
-      case "gate.resolved":
-      case "suggest":
-        return;
-    }
-  },
-
-  orchRunControl: async (runId, action) => {
-    try {
-      const { run } = await api.orch.runControl({ runId, action });
-      if (action === "delete") {
-        set((s) => {
-          const nextMap: Record<string, OrchestrationRun[]> = {};
-          for (const [sid, list] of Object.entries(s.orchRunsBySession)) {
-            nextMap[sid] = list.filter((r) => r.id !== runId);
-          }
-          return {
-            orchRunsBySession: nextMap,
-            ...(s.orchNodeSelection?.runId === runId ? { orchNodeSelection: null } : {}),
-          };
-        });
-        return;
-      }
-      if (run) {
-        set((s) => {
-          const list = s.orchRunsBySession[run.parentSessionId] ?? [];
-          const next = list.map((r) => (r.id === runId ? run : r));
-          return { orchRunsBySession: { ...s.orchRunsBySession, [run.parentSessionId]: next } };
-        });
-      }
-    } catch (err) {
-      console.error("orch.runControl failed:", err);
-      pushToastLite("error", (err as Error).message);
-    }
-  },
-
-  orchUpdateRun: async (runId, patch) => {
-    try {
-      const { run } = await api.orch.updateRun({ runId, ...patch });
-      set((s) => {
-        const list = s.orchRunsBySession[run.parentSessionId] ?? [];
-        const next = list.map((r) => (r.id === run.id ? run : r));
-        return { orchRunsBySession: { ...s.orchRunsBySession, [run.parentSessionId]: next } };
-      });
-      return null;
-    } catch (err) {
-      console.error("orch.updateRun failed:", err);
-      const msg = err instanceof Error ? err.message : String(err);
-      pushToastLite("error", msg);
-      return msg;
-    }
-  },
-
-  orchCreateManualRun: async (sessionId) => {
-    if (!isElectron || !sessionId) return null;
-    const g = get();
-    const starterTitle = translate(g.locale, "orch.manual.starterSpec");
-    const runTitle = translate(g.locale, "orch.manual.defaultTitle");
-    try {
-      const { run } = await api.orch.createRun({
-        sessionId,
-        title: runTitle,
-        goal: runTitle,
-        autoStart: false,
-        tasks: [
-          {
-            id: "t1",
-            spec: starterTitle,
-            deps: [],
-            profileId: null,
-            customModelId: g.customModelId ?? null,
-            providerId: g.providerId || null,
-            model: g.model && g.model !== "default" ? g.model : null,
-            effort: g.effort && g.effort !== "default" ? g.effort : null,
-            permissionMode: null,
-            reviewOf: null,
-            variantGroup: null,
-            tags: [],
-            runner: "agent",
-          },
-        ],
-      });
-      const canvasMsg: ChatMessage = {
-        id: `orch_canvas_${run.id}`,
-        sessionId,
-        role: "assistant",
-        blocks: [{ kind: "orch-canvas", canvasId: `orch-${run.id}`, runId: run.id, goal: run.goal || run.title }],
-        createdAt: Date.now(),
-      };
-      set((s) => {
-        const runs = s.orchRunsBySession[sessionId] ?? [];
-        const runList = runs.some((r) => r.id === run.id) ? runs : [run, ...runs];
-        const msgs = s.messagesBySession[sessionId] ?? [];
-        return {
-          orchRunsBySession: { ...s.orchRunsBySession, [sessionId]: runList },
-          messagesBySession: { ...s.messagesBySession, [sessionId]: [...msgs, canvasMsg] },
-        };
-      });
-      void api.session.upsertMessages({ sessionId, messages: toRecords(sessionId, [canvasMsg]) });
-      get().selectOrchNode(run.id, "t1");
-      return run;
-    } catch (err) {
-      console.error("orchCreateManualRun failed:", err);
-      pushToastLite("error", (err as Error).message);
-      return null;
-    }
-  },
-
-  orchTaskControl: async (runId, taskId, action) => {
-    try {
-      const { run } = await api.orch.taskControl({ runId, taskId, action });
-      if (run) {
-        set((s) => {
-          const list = s.orchRunsBySession[run.parentSessionId] ?? [];
-          const next = list.map((r) => (r.id === run.id ? run : r));
-          return { orchRunsBySession: { ...s.orchRunsBySession, [run.parentSessionId]: next } };
-        });
-      }
-      return null;
-    } catch (err) {
-      console.error("orch.taskControl failed:", err);
-      return err instanceof Error ? err.message : String(err);
-    }
-  },
-
-  orchResolveGate: async (runId, gateId, resolution) => {
-    try {
-      const { run } = await api.orch.resolveGate({ runId, gateId, resolution });
-      if (run) {
-        set((s) => {
-          const list = s.orchRunsBySession[run.parentSessionId] ?? [];
-          const next = list.map((r) => (r.id === run.id ? run : r));
-          return { orchRunsBySession: { ...s.orchRunsBySession, [run.parentSessionId]: next } };
-        });
-      }
-    } catch (err) {
-      console.error("orch.resolveGate failed:", err);
-    }
-  },
-
-  orchMergeTask: async (runId, taskId) => {
-    try {
-      const res = await api.orch.mergeTask({ runId, taskId });
-      return res.ok ? null : (res.error ?? "merge failed");
-    } catch (err) {
-      return (err as Error).message;
-    }
-  },
-
-  orchHandoff: async (briefing, title) => {
-    const s = get();
-    const projectId = s.activeProjectId;
-    if (!projectId) return null;
-    try {
-      const { session } = await api.orch.handoff({
-        projectId,
-        briefing,
-        fromSessionId: s.activeSessionId ?? undefined,
-        title,
-      });
-      // Prefill BEFORE openTab: the composer's draft-restore effect runs on
-      // the sessionId change, so the briefing lands in the editor the moment
-      // the new tab mounts. The turn itself only starts when the user sends —
-      // through the normal path (visible user bubble + persistence + echo).
-      get().saveComposerDraft(session.id, { text: briefing, html: "", tags: [] });
-      await get().openTab(session.id);
-      pushToastLite("info", translate(get().locale, "orch.toast.handoff"));
-      return session;
-    } catch (err) {
-      console.error("orch.handoff failed:", err);
-      pushToastLite("error", (err as Error).message);
-      return null;
-    }
-  },
-
-  openOrchWorker: async (workerSessionId) => {
-    try {
-      const { session } = await api.orch.workerSession({ sessionId: workerSessionId });
-      if (session) {
-        set((s) => ({ orchWorkersById: { ...s.orchWorkersById, [session.id]: session } }));
-      }
-      await get().openTab(workerSessionId);
-    } catch (err) {
-      console.error("orch.workerSession failed:", err);
-    }
-  },
-
-  setOrchAuto: (sessionId, on) => {
-    set((s) => ({ orchAutoBySession: { ...s.orchAutoBySession, [sessionId]: on } }));
-  },
-
-  selectOrchNode: (runId, taskId) => {
-    // taskId=null 保留 runId —— 那是「该 run 的运行总览」(点画布空白),
-    // 不是清空;完全退出用 closeOrchSelection。
-    // 选中节点即打开右栏(面板收起时点节点要能立刻看到详情)。
-    // 节点与连线选中互斥:选节点清掉 edge 字段。
-    set((s) => ({
-      orchNodeSelection: { runId, taskId },
-      ...(taskId ? { rightOpen: true } : {}),
-    }));
-    get().setRightPanelTab("orch");
-  },
-
-  selectOrchEdge: (runId, upstream, downstream) => {
-    // 点连线:右栏进入连线详情(与节点详情同级,taskId 恒空 + edge 字段)。
-    set({
-      orchNodeSelection: { runId, taskId: null, edge: { upstream, downstream } },
-      rightOpen: true,
-    });
-    get().setRightPanelTab("orch");
-  },
-
-  closeOrchSelection: () => {
-    set({ orchNodeSelection: null });
-  },
-
-  ensureOrchRun: async (runId) => {
-    const exists = Object.values(get().orchRunsBySession).some((list) => list.some((r) => r.id === runId));
-    if (exists) return;
-    try {
-      const { run } = await api.orch.getRun({ runId });
-      if (!run) return;
-      set((s) => {
-        const list = s.orchRunsBySession[run.parentSessionId] ?? [];
-        if (list.some((r) => r.id === runId)) return {};
-        return { orchRunsBySession: { ...s.orchRunsBySession, [run.parentSessionId]: [run, ...list] } };
-      });
-    } catch (err) {
-      console.error("orch.getRun failed:", err);
     }
   },
 

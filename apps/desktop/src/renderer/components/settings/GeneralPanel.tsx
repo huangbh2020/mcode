@@ -7,20 +7,16 @@ import { Select, Input, Switch, Button } from "@renderer/components/ui/index.js"
 import { IconList, IconListDetails, IconGripHorizontal, IconX } from "@renderer/lib/icons.js";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
 import {
-  QUIT_POLICY_SETTING_KEY,
-  QuitPolicySchema,
   type ChatDensity,
   type AutoArchiveConfig,
   type Locale,
-  type QuitPolicy,
 } from "@contracts/ipc";
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { SettingRow } from "./SettingRow.js";
 import { PanelHeader } from "./PanelHeader.js";
 import { SettingsSection } from "./SettingsSection.js";
 import { TitleGenPanel } from "./TitleGenPanel.js";
 import { OutputStylePanel } from "./OutputStylePanel.js";
-import { ToolApprovalPanel } from "./ToolApprovalPanel.js";
 import { CustomPromptSection } from "./AgentsPanel.js";
 
 /**
@@ -70,44 +66,6 @@ export function GeneralPanel() {
   // ── Paste-to-card threshold ──
   const pasteTagThresholdChars = useSessionStore((s) => s.pasteTagThresholdChars);
   const setPasteTagThresholdChars = useSessionStore((s) => s.setPasteTagThresholdChars);
-
-  // ── Paste as plain text (issue #23) ──
-  const pastePlainText = useSessionStore((s) => s.pastePlainText);
-  const setPastePlainText = useSessionStore((s) => s.setPastePlainText);
-
-  // ── Inline @-mention markers (issue #22) ──
-  const inlineFileMention = useSessionStore((s) => s.inlineFileMention);
-  const setInlineFileMention = useSessionStore((s) => s.setInlineFileMention);
-
-  // ── Stream-tail quick replies ──
-  const quickRepliesConfig = useSessionStore((s) => s.quickRepliesConfig);
-  const setQuickRepliesConfig = useSessionStore((s) => s.setQuickRepliesConfig);
-
-  // ── Quit policy (close button while sessions run) ──
-  // Local get/set like the other single-consumer settings — the preference is
-  // read by the MAIN process at close time, so it needs no sessionStore
-  // hydration; this Select only mirrors it for editing.
-  const [quitPolicy, setQuitPolicy] = useState<QuitPolicy>("ask");
-  useEffect(() => {
-    if (!window.api) return;
-    let cancelled = false;
-    void window.api.setting
-      .get({ key: QUIT_POLICY_SETTING_KEY })
-      .then(({ value }) => {
-        if (cancelled) return;
-        const parsed = QuitPolicySchema.safeParse(value).success ? (value as QuitPolicy) : "ask";
-        setQuitPolicy(parsed);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  const changeQuitPolicy = (v: QuitPolicy) => {
-    setQuitPolicy(v);
-    if (!window.api) return;
-    void window.api.setting.set({ key: QUIT_POLICY_SETTING_KEY, value: v });
-  };
 
   // ── Session auto-archive rules ──
   const autoArchiveConfig = useSessionStore((s) => s.autoArchiveConfig);
@@ -256,97 +214,6 @@ export function GeneralPanel() {
             className="w-full"
           />
         </SettingRow>
-
-        {/* ── Paste as plain text (issue #23) ── */}
-        <SettingRow
-          title={t("settings.general.pastePlainText")}
-          desc={t("settings.general.pastePlainTextDesc")}
-        >
-          <Switch
-            id="setting-paste-plain-text"
-            checked={pastePlainText}
-            onCheckedChange={(v) => setPastePlainText(v)}
-            label={pastePlainText ? t("settings.general.pastePlainTextOn") : t("settings.general.pastePlainTextOff")}
-          />
-        </SettingRow>
-
-        {/* ── Inline @-mention markers (issue #22) ── */}
-        <SettingRow
-          title={t("settings.general.inlineFileMention")}
-          desc={t("settings.general.inlineFileMentionDesc")}
-        >
-          <Switch
-            id="setting-inline-file-mention"
-            checked={inlineFileMention}
-            onCheckedChange={(v) => setInlineFileMention(v)}
-            label={inlineFileMention ? t("settings.general.inlineFileMentionOn") : t("settings.general.inlineFileMentionOff")}
-          />
-        </SettingRow>
-
-        {/* ── Stream-tail quick replies ── */}
-        <SettingRow
-          title={t("settings.general.quickReplies")}
-          desc={t("settings.general.quickRepliesDesc")}
-        >
-          <div className="flex items-center gap-2">
-            <Switch
-              id="setting-quick-replies"
-              checked={quickRepliesConfig.enabled}
-              onCheckedChange={(v) =>
-                setQuickRepliesConfig({ ...quickRepliesConfig, enabled: v })
-              }
-              label={
-                quickRepliesConfig.enabled
-                  ? t("settings.general.quickRepliesOn")
-                  : t("settings.general.quickRepliesOff")
-              }
-            />
-            {quickRepliesConfig.items !== null && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  setQuickRepliesConfig({ ...quickRepliesConfig, items: null })
-                }
-              >
-                {t("settings.general.quickRepliesReset")}
-              </Button>
-            )}
-          </div>
-        </SettingRow>
-
-        {/* ── Quit policy: close-button behavior while sessions run ── */}
-        <SettingRow
-          title={t("settings.general.quitPolicy")}
-          desc={t("settings.general.quitPolicyDesc")}
-          htmlFor="setting-quit-policy"
-        >
-          <Select.Root value={quitPolicy} onValueChange={(v) => changeQuitPolicy(v as QuitPolicy)}>
-            <Select.Trigger id="setting-quit-policy" className="w-full">
-              <Select.Value>
-                {(val: QuitPolicy) =>
-                  val === "force"
-                    ? t("settings.general.quitPolicyForce")
-                    : t("settings.general.quitPolicyAsk")
-                }
-              </Select.Value>
-            </Select.Trigger>
-            <Select.Portal>
-              <Select.Positioner>
-                <Select.Popup>
-                  <Select.List>
-                    <Select.Item value="ask">
-                      <Select.ItemText>{t("settings.general.quitPolicyAsk")}</Select.ItemText>
-                    </Select.Item>
-                    <Select.Item value="force">
-                      <Select.ItemText>{t("settings.general.quitPolicyForce")}</Select.ItemText>
-                    </Select.Item>
-                  </Select.List>
-                </Select.Popup>
-              </Select.Positioner>
-            </Select.Portal>
-          </Select.Root>
-        </SettingRow>
       </SettingsSection>
 
       {/* ── 会话自动归档 ── */}
@@ -468,9 +335,6 @@ export function GeneralPanel() {
           </SettingRow>
         )}
       </SettingsSection>
-
-      {/* ── 工具自动允许(全局 always-allow 名单,self-contained section) ── */}
-      <ToolApprovalPanel />
 
       {/* ── 会话标题生成 (self-contained section) ── */}
       <TitleGenPanel />

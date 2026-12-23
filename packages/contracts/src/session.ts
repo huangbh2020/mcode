@@ -178,11 +178,6 @@ export interface Session {
    *  reopen; cleared when a new turn starts (mirrors the roster cycle).
    *  Null for sessions that never ran subagents. JSON-serialized in the DB. */
   subagentTranscripts: Record<string, SubagentTranscriptBlock[]> | null;
-  /** Orchestration dispatch context (kind="orch-worker" only): the structured
-   *  completion-authority credential { runId, taskId, dispatchId,
-   *  coordinatorSessionId }. Structured (not prose) so stale/ghost reports
-   *  can be validated at the protocol layer. JSON-serialized in the DB. */
-  orchMeta?: import("./orchestration.js").DispatchContext | null;
   createdAt: number;
   updatedAt: number;
 }

@@ -59,17 +59,3 @@ export function isBrowserNavigateTool(toolName: string): boolean {
     toolName === `${LEGACY_AGY_BROWSER_MCP_PREFIX}browser_navigate`
   );
 }
-
-export const ORCH_PLAN_MCP_SERVER_NAME = "mcode-orchestrator";
-export const ORCH_PLAN_TOOL_BARE_NAME = "orch_submit_plan";
-export const ORCH_PLAN_TOOL_FULL_NAME = `mcp__${ORCH_PLAN_MCP_SERVER_NAME}__${ORCH_PLAN_TOOL_BARE_NAME}`;
-
-export function isOrchPlanToolName(toolName: string): boolean {
-  return (
-    toolName === ORCH_PLAN_TOOL_FULL_NAME ||
-    toolName === ORCH_PLAN_TOOL_BARE_NAME ||
-    toolName.endsWith(`__${ORCH_PLAN_TOOL_BARE_NAME}`) ||
-    toolName.endsWith(`:${ORCH_PLAN_TOOL_BARE_NAME}`) ||
-    toolName.endsWith(`/${ORCH_PLAN_TOOL_BARE_NAME}`)
-  );
-}

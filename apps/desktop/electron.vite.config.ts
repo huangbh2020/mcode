@@ -238,7 +238,7 @@ export default defineConfig({
     // `?worker` import in renderer/lib/pdfjs.ts); its main build is a single
     // ESM file, so excluding costs nothing.
     optimizeDeps: {
-      exclude: ["monaco-editor", "pdfjs-dist", "@tabler/icons-react"],
+      exclude: ["monaco-editor", "@tabler/icons-react"],
     },
     plugins: [
       tablerPerIconDev(),

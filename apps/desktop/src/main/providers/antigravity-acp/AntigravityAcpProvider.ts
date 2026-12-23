@@ -33,12 +33,6 @@ import { getMcpManagement } from "@main/lib/mcpConfig.js";
 import { killProcessTree } from "@main/lib/procTree.js";
 import { joinPromptSections } from "@main/lib/systemPrompt.js";
 import {
-  ORCH_PLAN_MCP_SERVER,
-  ORCH_PLAN_TOOL_NAME,
-  buildOrchPlanHostServer,
-  buildOrchPlanNudge,
-} from "@main/orchestrator/planTool.js";
-import {
   BROWSER_MCP_SERVER,
   buildBrowserMcpTools,
 } from "@main/providers/browserMcpTools.js";
@@ -217,7 +211,6 @@ export class AntigravityAcpProvider implements AgentProvider {
     builtinModels: [],
     supportsCustomEndpoint: false,
     supportsConversationRevision: false,
-    supportsOrchestrationPlanning: true,
   };
 
   private readonly hostPool = new AcpHostPool<LiveAcpHost>({
@@ -269,15 +262,13 @@ export class AntigravityAcpProvider implements AgentProvider {
     const customPrompt = customPromptRaw?.trim() || "";
     const browserMcpEnabled = !mcpState.browserDisabled;
     const desktopMcpEnabled = Boolean(mcpState.desktopEnabled);
-    const orchEnabled = Boolean(req.orchestration);
-    const orchNudge = orchEnabled ? await buildOrchPlanNudge(req.sessionId, ORCH_PLAN_TOOL_NAME) : "";
-    const combinedPrompt = joinPromptSections(customPrompt, orchNudge);
+    const combinedPrompt = customPrompt;
     const ac = new AbortController();
     const activePluginToolKeys = req.activePluginToolKeys ?? [];
     await prebootPluginToolWorkers(activePluginToolKeys, { signal: ac.signal });
     const activePluginToolNames = getActivePluginToolNames(activePluginToolKeys);
     const profileRev = getAntigravityProfileRevision(launchCtx.accountId);
-    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${orchEnabled ? "1" : "0"}\0${activePluginToolNames.join(",")}\0${launchCtx.accountId}:${profileRev}\0${combinedPrompt}`;
+    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${activePluginToolNames.join(",")}\0${launchCtx.accountId}:${profileRev}\0${combinedPrompt}`;
 
     let finished = false;
     let host = this.hostPool.get(req.sessionId);
@@ -309,7 +300,6 @@ export class AntigravityAcpProvider implements AgentProvider {
               bypass,
               combinedPrompt,
               browserMcpEnabled,
-              orchEnabled,
               lockedCtx,
               fingerprint,
               ac.signal,
@@ -496,7 +486,6 @@ export class AntigravityAcpProvider implements AgentProvider {
     bypass: boolean,
     customPrompt: string,
     browserMcpEnabled: boolean,
-    orchEnabled: boolean,
     launchCtx: AntigravityLaunchContext,
     fingerprint: string,
     signal: AbortSignal,
@@ -510,12 +499,6 @@ export class AntigravityAcpProvider implements AgentProvider {
       hostMcpSpecs.push({
         name: BROWSER_MCP_SERVER,
         spec: buildBrowserMcpTools(req.cwd, req.sessionId, () => turnNumberBox.n),
-      });
-    }
-    if (orchEnabled) {
-      hostMcpSpecs.push({
-        name: ORCH_PLAN_MCP_SERVER,
-        spec: buildOrchPlanHostServer(req.sessionId),
       });
     }
 

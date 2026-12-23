@@ -68,8 +68,6 @@ const PluginCustomEditorPane = lazy(() =>
     default: m.PluginCustomEditorPane,
   })),
 );
-// PDF preview — lazy so the pdf.js main library only loads when a PDF opens.
-const PdfPreviewPane = lazy(() => import("./PdfPreviewPane.js"));
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import type { MessageId } from "@renderer/lib/i18n/core.js";
 import { setLastCursor, type NavEntry } from "@renderer/lib/editorNav.js";
@@ -123,14 +121,13 @@ export function FileEditor({
   const markdown = isMarkdown(filePath);
   const image = isImage(filePath);
   const video = isVideo(filePath);
-  const pdf = isPdf(filePath);
   const unsupported = isUnsupported(filePath);
   const html = isHtml(filePath);
   const isExternal = !isUnderKnownProject(filePath);
   const pluginApps = useSessionStore((s) => s.pluginApps);
   const matchedCustomEditor = (() => {
-    // Built-in viewers (.md/.pdf/image/video) always take priority over plugin customEditors (§7).
-    if (markdown || image || video || pdf) return null;
+    // Built-in viewers (.md/image/video) always take priority over plugin customEditors (§7).
+    if (markdown || image || video) return null;
     const ext = extname(filePath).toLowerCase();
     if (!ext) return null;
     for (const app of pluginApps) {
@@ -145,7 +142,7 @@ export function FileEditor({
   })();
   const defaultViewMode: FileViewMode = markdown
     ? "wysiwyg"
-    : image || video || pdf || unsupported || matchedCustomEditor != null
+    : image || video || unsupported || matchedCustomEditor != null
       ? "preview"
       : "edit";
   const viewMode = useSessionStore((s) =>
@@ -258,7 +255,6 @@ export function FileEditor({
         isMarkdown={markdown}
         isImage={image}
         isVideo={video}
-        isPdf={pdf}
         isUnsupported={unsupported}
         isHtml={html}
         isExternal={isExternal}
@@ -290,17 +286,6 @@ export function FileEditor({
             <ImagePreviewPane filePath={filePath} projectPath={projectPath} />
           ) : video ? (
             <VideoPreviewPane filePath={filePath} />
-          ) : pdf ? (
-            <Suspense
-              fallback={
-                <div className="flex h-full items-center justify-center gap-1.5 text-[11px] text-content-subtle">
-                  <IconLoader2 size={12} className="animate-spin" />
-                  {t("ide.editor.readingPdf")}
-                </div>
-              }
-            >
-              <PdfPreviewPane filePath={filePath} />
-            </Suspense>
           ) : matchedCustomEditor ? (
             <Suspense
               fallback={
@@ -344,7 +329,6 @@ function EditorToolbar({
   isMarkdown,
   isImage,
   isVideo,
-  isPdf,
   isUnsupported,
   isHtml,
   isExternal,
@@ -364,7 +348,6 @@ function EditorToolbar({
   isMarkdown: boolean;
   isImage: boolean;
   isVideo: boolean;
-  isPdf: boolean;
   isUnsupported: boolean;
   isHtml: boolean;
   isExternal: boolean;
@@ -445,7 +428,7 @@ function EditorToolbar({
   // Files that default to a read-only preview pane (image/video/pdf/unsupported)
   // get a two-state Preview/Edit toggle. Markdown files get a dedicated
   // 2-segment mode pill (Doc / Source) with annotations integrated in Doc mode.
-  const hasPreviewToggle = isImage || isVideo || isPdf || isUnsupported;
+  const hasPreviewToggle = isImage || isVideo || isUnsupported;
   const [copyingToProject, setCopyingToProject] = useState(false);
 
   const handleOpenInBrowser = useCallback(() => {
@@ -2850,13 +2833,6 @@ function isVideo(filePath: string): boolean {
     default:
       return false;
   }
-}
-
-/** True for PDF files the editor renders with pdf.js (PdfPreviewPane, lazy
- *  chunk). Mirrors `isPdfPath` in sessionStore.ts (first-open preview
- *  default) — keep the lists in sync. */
-function isPdf(filePath: string): boolean {
-  return extname(filePath) === ".pdf";
 }
 
 /** True for HTML files that can be previewed in the embedded browser. */

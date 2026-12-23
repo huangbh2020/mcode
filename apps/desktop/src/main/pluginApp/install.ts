@@ -11,9 +11,6 @@ import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import type { PluginAppInfo, PluginAppSourceKind } from "@contracts/pluginApp";
-import { PluginMarketplaceManifestSchema } from "@contracts/plugin";
-import { PLUGINS_ROOT } from "@main/plugins/pluginManager.js";
-import { findMarketplaceManifestFile } from "@main/plugins/pluginManifest.js";
 import {
   derivePublisher,
   findPluginAppRootDeep,
@@ -384,98 +381,13 @@ export async function installPluginAppFromGit(
 }
 
 /**
- * Install a v2 plugin app entry from a v1 marketplace catalog (§4.1: same
- * marketplace repo can host both v1 `.claude-plugin` and v2 `mcode-plugin.json`
- * entries; routed strictly by manifest kind).
+ * Marketplace catalog installation was removed along with v1 plugins.
+ * Kept as a stub so existing IPC contracts remain intact.
  */
 export async function installPluginAppFromMarketplace(
-  marketplaceName: string,
-  entryName: string,
-  opts: CommitSourceMeta = {},
+  _marketplaceName: string,
+  _entryName: string,
+  _opts: CommitSourceMeta = {},
 ): Promise<PluginAppInstallResult> {
-  const marketDir = path.join(PLUGINS_ROOT, "marketplaces", marketplaceName);
-  if (!existsSync(marketDir)) {
-    return { ok: false, error: `Marketplace "${marketplaceName}" is not cloned yet` };
-  }
-  const manifestFile = findMarketplaceManifestFile(marketDir);
-  if (!manifestFile) {
-    return { ok: false, error: `Marketplace "${marketplaceName}" has no marketplace.json` };
-  }
-
-  let rawManifest: unknown;
-  try {
-    rawManifest = JSON.parse(readFileSync(manifestFile, "utf8"));
-  } catch (err) {
-    return { ok: false, error: `Invalid marketplace.json: ${(err as Error).message}` };
-  }
-
-  const parsed = PluginMarketplaceManifestSchema.safeParse(rawManifest);
-  if (!parsed.success) {
-    return { ok: false, error: `Malformed marketplace manifest in "${marketplaceName}"` };
-  }
-
-  const entry = parsed.data.plugins.find((e) => e.name === entryName);
-  if (!entry) return { ok: false, error: `Entry "${entryName}" not found in "${marketplaceName}"` };
-
-  const ownerSegment = parsed.data.owner || parsed.data.name || marketplaceName;
-  const sourceIdentity = `${ownerSegment}/${entry.name}`;
-  const src = entry.source;
-  const staging = makeStagingDir();
-
-  try {
-    if (typeof src === "string") {
-      // Relative path inside cloned marketplace directory
-      const candidate = path.resolve(marketDir, src);
-      if (!existsSync(candidate)) {
-        return { ok: false, error: `Marketplace entry path missing: ${src}` };
-      }
-      copyTreeSkippingMeta(candidate, staging);
-      return commitStagedPluginApp(staging, "marketplace", sourceIdentity, opts);
-    }
-    if (src.source === "github") {
-      const cloneUrl = `https://github.com/${src.repo}.git`;
-      const res = await gitCloneShallow(cloneUrl, staging);
-      if (!res.ok) return { ok: false, error: `git clone failed: ${res.message}` };
-      const installedCommit = await gitHeadSha(staging);
-      return commitStagedPluginApp(
-        staging,
-        "marketplace",
-        `${src.repo.split("/")[0] ?? ownerSegment}/${entry.name}`,
-        { ...opts, installedCommit, ref: null, sourceUrl: cloneUrl, sourceSubpath: null },
-      );
-    }
-    if (src.source === "git") {
-      const res = await gitCloneShallow(src.url, staging, src.ref);
-      if (!res.ok) return { ok: false, error: `git clone failed: ${res.message}` };
-      const installedCommit = await gitHeadSha(staging);
-      return commitStagedPluginApp(staging, "marketplace", sourceIdentity, {
-        ...opts,
-        installedCommit,
-        ref: src.ref ?? null,
-        sourceUrl: src.url,
-        sourceSubpath: null,
-      });
-    }
-    if (src.source === "git-subdir") {
-      const res = await gitCloneShallow(src.url, staging, src.ref);
-      if (!res.ok) return { ok: false, error: `git clone failed: ${res.message}` };
-      const sub = path.resolve(staging, src.path);
-      if (!existsSync(sub)) return { ok: false, error: `Subdir not found: ${src.path}` };
-      const installedCommit = await gitHeadSha(staging);
-      return commitStagedPluginApp(sub, "marketplace", sourceIdentity, {
-        ...opts,
-        installedCommit,
-        ref: src.ref ?? null,
-        sourceUrl: src.url,
-        sourceSubpath: src.path,
-      });
-    }
-    return { ok: false, error: "Unsupported marketplace source kind for plugin app" };
-  } finally {
-    try {
-      rmSync(staging, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
-  }
+  return { ok: false, error: "Legacy marketplace plugin installation has been removed" };
 }

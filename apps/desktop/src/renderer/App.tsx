@@ -22,10 +22,8 @@ import { ChatPane } from "./components/chat/ChatPane.js";
 import { RenderErrorBoundary } from "./components/chat/RenderErrorBoundary.js";
 import { RightPanel } from "./components/layout/RightPanel.js";
 import { ModelConfigPrompt } from "./components/chat/ModelConfigPrompt.js";
-import { RuntimeUpdatePrompt } from "./components/settings/RuntimeUpdatePrompt.js";
 import { Toaster } from "./components/layout/Toaster.js";
 import { UpdateNotification } from "./components/layout/UpdateNotification.js";
-import { VoiceListeningOverlay } from "./components/layout/VoiceListeningOverlay.js";
 import { DesktopControlBanner } from "./components/layout/DesktopControlBanner.js";
 import { QuitConfirmDialog } from "./components/layout/QuitConfirmDialog.js";
 
@@ -671,14 +669,8 @@ export function App() {
           suppressed geometry-aware (CornerOverlayColumn below). */}
       <CornerOverlayColumn>
         {!isRemoteWindow && <UpdateNotification />}
-        {/* Non-blocking runtime-update reminder: surfaced once per launch by
-            reloadRuntimes when an installed runtime lags this build's pin. */}
-        {!isRemoteWindow && <RuntimeUpdatePrompt />}
         <Toaster />
       </CornerOverlayColumn>
-      {/* Global voice-dictation indicator - floats top-center while any
-          composer is listening. Renders null when idle. */}
-      {!isRemoteWindow && <VoiceListeningOverlay />}
       {!isRemoteWindow && <DesktopControlBanner />}
       {/* Quit confirmation when the close button lands while chat turns are
           running. Hidden until main pushes app:quitRequest (local window only). */}

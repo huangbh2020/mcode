@@ -51,7 +51,6 @@ export const DEFAULT_SHORTCUTS: ShortcutBindings = {
   "tab.close": { key: "w", cmd: true, shift: false, alt: false },
   "chat.focus-input": { key: "n", cmd: true, shift: true, alt: false },
   // Voice dictation — press to start, press again to stop. ⌘⇧V / Ctrl+Shift+V.
-  "voice.dictation": { key: "v", cmd: true, shift: true, alt: false },
   "editor.nav-back": { key: "arrowleft", cmd: false, shift: false, alt: true },
   "editor.nav-forward": { key: "arrowright", cmd: false, shift: false, alt: true },
   "view.right-panel.prev-tab": { key: "arrowleft", cmd: false, shift: false, alt: true },

@@ -40,7 +40,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
 import { app } from "electron";
 import type { DesktopDriverSource, DesktopEvent } from "@contracts/ipc";
-import { compareVersions } from "@main/runtimes/managedRuntimeRoots.js";
+import { compareVersions } from "@main/lib/claudeExecutable.js";
 import { log } from "@main/lib/logger.js";
 import { probeCuaDriverExecutable, probeDriverVersion } from "./cuaDriverClient.js";
 

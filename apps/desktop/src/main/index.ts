@@ -20,9 +20,7 @@ import { SettingRepo, SessionRepo } from "@main/store/repositories.js";
 import { initUpdater, isQuittingForUpdate } from "@main/updater.js";
 import { initAutoArchiver } from "@main/session/AutoArchiver.js";
 import { notificationManager } from "@main/notifications/NotificationManager.js";
-import { orchestrator } from "@main/orchestrator/OrchestratorService.js";
 import { initAutomationScheduler, disposeAutomationScheduler } from "@main/automation/AutomationScheduler.js";
-import { initServiceScanner, disposeServiceScanner } from "@main/lib/serviceScanner.js";
 import { initPiSessionImport } from "@main/lib/piSessionImport.js";
 import { initChromeRelayFromSettings } from "@main/browser/chromeRelay.js";
 import { registerAppResourceScheme, initAppResourceProtocol } from "@main/lib/appResourceProtocol.js";
@@ -34,14 +32,8 @@ import { initShellPath, onShellPathChanged } from "@main/lib/shellPath.js";
 import { invalidateAllCliCaches } from "@main/lib/terminalCliCatalog.js";
 import { logStartup } from "@main/lib/startupTimer.js";
 import { log } from "@main/lib/logger.js";
-import {
-  removeOrphanedClaudeRuntime,
-  removeOrphanedCodexRuntime,
-  removeOrphanedPiRuntime,
-  setManagedRuntimeRoot,
-} from "@main/runtimes/managedRuntimeRoots.js";
 import { killDescendants } from "@main/lib/procTree.js";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 // App identity for OS-level surfaces (desktop notifications, taskbar grouping,
 // Windows AUMID). setName("Mcode") makes the system notification card title
@@ -68,22 +60,6 @@ const targetUserData = customUserData
     : prevUserData;
 app.setName(is.dev ? "Mcode (Dev)" : "Mcode");
 app.setPath("userData", targetUserData);
-// Managed agent runtimes (codex/pi download-on-demand) live under
-// userData/runtimes. Register the root early so the binary/library resolvers
-// can find installed runtimes from the very first turn.
-setManagedRuntimeRoot(join(app.getPath("userData"), "runtimes"));
-// Claude left the managed set: drop the runtime earlier versions downloaded
-// for it (200MB+ per kept version, read by nothing now). Off the startup
-// path — it only ever runs once per machine.
-void removeOrphanedClaudeRuntime().then((removed) => {
-  if (removed) log.info("removed the orphaned managed claude runtime — Claude sessions run the user's own CLI");
-});
-void removeOrphanedPiRuntime().then((removed) => {
-  if (removed) log.info("removed the orphaned managed pi runtime — Pi sessions run the user's own CLI");
-});
-void removeOrphanedCodexRuntime().then((removed) => {
-  if (removed) log.info("removed the orphaned managed codex runtime — Codex sessions run the user's own CLI");
-});
 // Windows: AppUserModelId drives taskbar grouping + the AUMID the toast center
 // uses to attribute notifications. Harmless on macOS/Linux (ignored).
 if (process.platform === "win32") {
@@ -289,23 +265,9 @@ app.whenReady().then(async () => {
     }
   })();
 
-  // Start the orchestrator (load persisted runs, reconcile interrupted
-  // workers, attach the runtime event observer). Fire-and-forget — same
-  // DB-gated pattern as the NotificationManager above.
-  void orchestrator.start().catch((err) => {
-    log.error(`orchestrator failed to start: ${(err as Error).message}`);
-  });
-
   // Start the automation scheduler (reconcile missed/stale rows, attach the
-  // runtime event observer, begin the 30s due-scan tick). Fire-and-forget —
-  // same DB-gated pattern as the orchestrator above.
+  // runtime event observer, begin the 30s due-scan tick).
   initAutomationScheduler();
-
-  // Start the agent-service scanner (ground-truth port scan for services the
-  // model started — dev servers etc.). Its 5s tick self-gates: it only runs
-  // platform snapshots while a claude CLI process is alive, a turn is running
-  // or a tracked service still listens, so idle cost is zero.
-  initServiceScanner();
 
   // Import terminal Pi sessions (~/.pi/agent/sessions) as regular chat
   // sessions so a task started with Pi in the terminal is continuable here.
@@ -415,10 +377,8 @@ app.on("before-quit", (event) => {
   BridgeRegistry.disposeAll();
   TerminalManager.disposeAll();
   lspManager.disposeAll();
-  orchestrator.disposeAll();
   disposeAutomationScheduler();
   disposePluginAppsRuntime();
-  disposeServiceScanner();
   BrowserManager.disposeAll();
   closeAllRemoteWindows();
   relayManager.disposeAll();

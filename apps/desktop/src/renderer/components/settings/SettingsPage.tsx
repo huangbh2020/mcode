@@ -26,7 +26,6 @@ import {
   type TablerIconProps,
 } from "@renderer/lib/icons.js";
 import { CustomModelsPanel } from "./CustomModelsPanel.js";
-import { AgentsPanel } from "./AgentsPanel.js";
 import { RuntimesPanel } from "./RuntimesPanel.js";
 import { SkillsPanel } from "./SkillsPanel.js";
 import { McpPanel } from "./McpPanel.js";
@@ -42,7 +41,6 @@ import { BrowserPanel } from "./BrowserPanel.js";
 import { ComputerUsePanel } from "./DesktopControlSection.js";
 import { LspLanguagesPanel } from "./LspLanguagesPanel.js";
 import { NotificationsPanel } from "./NotificationsPanel.js";
-import { VoicePanel } from "./VoicePanel.js";
 import { UsagePanel } from "./UsagePanel.js";
 import { AboutPanel } from "./AboutPanel.js";
 
@@ -62,7 +60,7 @@ import { AboutPanel } from "./AboutPanel.js";
  * Note: the legacy “Claude CLI 路径” panel was removed - the Agent SDK bundles
  * its own claude binary, so an externally-configured path is no longer used.
  */
-type SectionId = "general" | "runtimes" | "custom-models" | "agents" | "skills" | "mcp" | "plugins" | "appearance" | "shortcuts" | "gestures" | "voice" | "notifications" | "git" | "github" | "terminal" | "browser" | "computer-use" | "lsp-languages" | "usage" | "about";
+type SectionId = "general" | "runtimes" | "custom-models" | "skills" | "mcp" | "plugins" | "appearance" | "shortcuts" | "gestures" | "notifications" | "git" | "github" | "terminal" | "browser" | "computer-use" | "lsp-languages" | "usage" | "about";
 
 interface NavItem {
   id: SectionId;
@@ -94,7 +92,6 @@ const NAV_GROUPS: NavGroup[] = [
     labelKey: "settings.navGroup.ai",
     items: [
       { id: "custom-models", labelKey: "settings.nav.customModels", icon: IconRobot },
-      { id: "agents", labelKey: "orch.settings.panelTitle", icon: IconSparkles },
       { id: "runtimes", labelKey: "settings.nav.runtimes", icon: IconPackage },
       { id: "plugins", labelKey: "settings.nav.plugins", icon: IconPuzzle },
       { id: "skills", labelKey: "settings.nav.skills", icon: IconSparkles },
@@ -104,7 +101,6 @@ const NAV_GROUPS: NavGroup[] = [
   {
     labelKey: "settings.navGroup.input",
     items: [
-      { id: "voice", labelKey: "settings.nav.voice", icon: IconMicrophone },
       { id: "shortcuts", labelKey: "settings.nav.shortcuts", icon: IconKeyboard },
       { id: "gestures", labelKey: "settings.nav.gestures", icon: IconHandMove },
       { id: "notifications", labelKey: "settings.nav.notifications", icon: IconBell },
@@ -130,18 +126,8 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-/** Temporarily hidden in settings nav (CustomPromptSection moved to General); flip to true to restore. */
-const SHOW_ORCH_SETTINGS_TAB: boolean = false;
-
-const VISIBLE_NAV_GROUPS: NavGroup[] = SHOW_ORCH_SETTINGS_TAB
-  ? NAV_GROUPS
-  : NAV_GROUPS.map((g) => ({
-      ...g,
-      items: g.items.filter((item) => item.id !== "agents"),
-    }));
-
 /** Flat nav items (group order preserved) — used to validate deep-link ids. */
-const NAV_ITEMS: NavItem[] = VISIBLE_NAV_GROUPS.flatMap((g) => g.items);
+const NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
 export function SettingsPage() {
   const { t } = useI18n();
@@ -189,7 +175,7 @@ export function SettingsPage() {
           className="px-2 py-3"
           style={{ fontSize: "var(--right-panel-font-size)" }}
         >
-          {VISIBLE_NAV_GROUPS.map((group, gi) => (
+          {NAV_GROUPS.map((group, gi) => (
             <div key={group.labelKey} className={gi === 0 ? "pb-1" : "pb-1 pt-4"}>
               <div className="px-3 pb-1 text-[0.7143em] font-medium uppercase tracking-wider text-content-subtle">
                 {t(group.labelKey)}
@@ -253,10 +239,8 @@ export function SettingsPage() {
           {active === "general" && <GeneralPanel />}
           {active === "appearance" && <AppearancePanel />}
           {active === "custom-models" && <CustomModelsPanel />}
-          {SHOW_ORCH_SETTINGS_TAB && active === "agents" && <AgentsPanel />}
           {active === "shortcuts" && <ShortcutsPanel />}
           {active === "gestures" && <GesturesPanel />}
-          {active === "voice" && <VoicePanel />}
           {active === "skills" && <SkillsPanel />}
           {active === "runtimes" && <RuntimesPanel />}
           {active === "mcp" && <McpPanel />}

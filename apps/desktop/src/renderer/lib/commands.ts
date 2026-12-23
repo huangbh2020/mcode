@@ -34,7 +34,6 @@ import type { TablerIconProps } from "@renderer/lib/icons.js";
 import { api } from "@renderer/lib/api.js";
 import { isMac } from "@renderer/lib/platform.js";
 import { DEFAULT_SHORTCUTS } from "@renderer/lib/shortcuts.js";
-import { voiceHandleFor } from "@renderer/lib/voiceController.js";
 import { translate, type MessageId } from "@renderer/lib/i18n/core.js";
 import {
   IconPlus,
@@ -281,24 +280,6 @@ const STATIC_COMMANDS: StaticCommandDef[] = [
     },
     available: (s) =>
       s.activeSessionId !== null || editorCenterTarget(s) !== null,
-  },
-  {
-    id: "voice.dictation",
-    labelKey: "lib.commands.voiceDictation",
-    group: "会话",
-    keywords: ["voice", "dictation", "mic", "speech", "asr", "语音", "听写", "说话", "麦克风"],
-    icon: IconMicrophone,
-    defaultAccelerator: DEFAULT_SHORTCUTS["voice.dictation"],
-    available: (s) => s.activeSessionId !== null,
-    // Press to start, press again to stop — mirrors the mic button's click.
-    perform: (s) => {
-      const sid = s.activeSessionId;
-      if (!sid) return;
-      const h = voiceHandleFor(sid);
-      if (!h) return;
-      if (h.isBusy()) void h.stopListen();
-      else void h.startListen();
-    },
   },
 
   // ── 视图 ──
