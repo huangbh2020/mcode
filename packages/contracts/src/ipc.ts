@@ -23,11 +23,6 @@ import type { CodexProviderPublic } from "./codexModel.js";
 import type { ThemeName, EffectiveTheme, ThemeChangedMessage } from "./theme.js";
 import type { PairingStartResult, PairedDevice } from "./mobile.js";
 import type { RelayStatus, RelayVpsConfig, RelayVpsConfigInput } from "./relay.js";
-import {
-  TaskSpecInputSchema,
-  WorktreePolicySchema,
-  OrchSettingsSchema,
-} from "./orchestration.js";
 import { AutomationScheduleSchema } from "./automation.js";
 import type { Automation, AutomationSchedule } from "./automation.js";
 import type {
@@ -75,23 +70,6 @@ export {
   GITHUB_TOKEN_SETTING_KEY,
 } from "./github.js";
 import type {
-  OrchestrationRun,
-  OrchSettings,
-  OrchestratorEvent,
-} from "./orchestration.js";
-import type {
-  PluginState,
-  PluginMarketplaceState,
-  PluginsInstallLocalInput,
-  PluginsInstallGitInput,
-  PluginsInstallMarketplaceInput,
-  PluginsSetEnabledInput,
-  PluginsRemoveInput,
-  PluginsMarketplaceAddInput,
-  PluginsMarketplaceRemoveInput,
-  PluginsMarketplaceRefreshInput,
-} from "./plugin.js";
-import type {
   PluginAppInfo,
   PluginAppDataContributions,
   PluginAppPushEvent,
@@ -131,59 +109,6 @@ import type {
 import { PluginMentionRefSchema } from "./pluginApp.js";
 
 export * from "./pluginApp.js";
-
-// Re-export the plugin contracts so consumers can import from "@contracts/ipc"
-// (mirrors the relay.ts pattern).
-export {
-  BUILTIN_MARKETPLACES,
-  PLUGINS_ENABLED_SETTING_KEY,
-  PLUGINS_MARKETPLACES_SETTING_KEY,
-  PLUGINS_MCP_DISABLED_SETTING_KEY,
-  PLUGIN_MANIFEST_DIRS,
-  PLUGIN_NAME_RE,
-  PluginManifestSchema,
-  PluginMarketEntrySourceSchema,
-  PluginMarketEntrySchema,
-  PluginMarketplaceManifestSchema,
-  PluginsListSchema,
-  PluginsInstallLocalSchema,
-  PluginsInstallGitSchema,
-  PluginsInstallMarketplaceSchema,
-  PluginsSetEnabledSchema,
-  PluginsRemoveSchema,
-  PluginsMarketplaceListSchema,
-  PluginsMarketplaceAddSchema,
-  PluginsMarketplaceRemoveSchema,
-  PluginsMarketplaceRefreshSchema,
-} from "./plugin.js";
-export type {
-  PluginManifest,
-  PluginMarketEntrySource,
-  PluginMarketplaceManifest,
-  PluginSkillSummary,
-  PluginCommandSummary,
-  PluginAgentSummary,
-  PluginHookSummary,
-  PluginMcpKind,
-  PluginMcpServerSummary,
-  PluginComponents,
-  PluginSourceKind,
-  PluginSourceInfo,
-  PluginState,
-  PluginMarketplaceRecord,
-  PluginMarketEntry,
-  PluginMarketplaceState,
-  PluginsListInput,
-  PluginsInstallLocalInput,
-  PluginsInstallGitInput,
-  PluginsInstallMarketplaceInput,
-  PluginsSetEnabledInput,
-  PluginsRemoveInput,
-  PluginsMarketplaceListInput,
-  PluginsMarketplaceAddInput,
-  PluginsMarketplaceRemoveInput,
-  PluginsMarketplaceRefreshInput,
-} from "./plugin.js";
 
 // Re-export relay types so consumers can import from "@contracts/ipc".
 export type {
@@ -4683,114 +4608,6 @@ export interface VoiceDownloadProgressMessage {
   error?: string;
 }
 
-/* ── Agent orchestration (docs/orchestration-plan.md) ──
- *  Supervised fan-out/pipeline runs over worker sub-sessions + handoff. */
-export const OrchCreateRunSchema = z.object({
-  sessionId: z.string(),
-  title: z.string().optional(),
-  /** 总体目标,可空 —— 手写任务/模板路径下 goal 冗余;下游兜底:标题回退
-   *  「编排运行」、worker 简报回退「(未填写)」。模型驱动的 proposePlan
-   *  仍要求非空(那一步没有 goal 无从拆解)。 */
-  goal: z.string().default(""),
-  tasks: z.array(TaskSpecInputSchema).min(1),
-  budgetUsd: z.number().positive().nullable().optional(),
-  concurrency: z.number().int().positive().optional(),
-  worktreePolicy: WorktreePolicySchema.optional(),
-  /** false = create in "planning" and wait for a follow-up start (wizard
-   *  confirm step already happened renderer-side; default true = start now). */
-  autoStart: z.boolean().optional(),
-});
-export type OrchCreateRunInput = z.infer<typeof OrchCreateRunSchema>;
-
-export const OrchListRunsSchema = z.object({ sessionId: z.string() });
-export type OrchListRunsInput = z.infer<typeof OrchListRunsSchema>;
-
-/** 画布块按 runId 拉单个 run(聊天流重开水合;跨会话键)。 */
-export const OrchGetRunSchema = z.object({ runId: z.string() });
-export type OrchGetRunInput = z.infer<typeof OrchGetRunSchema>;
-
-export const OrchRunControlSchema = z.object({
-  runId: z.string(),
-  /** start = planning→running；restart = completed/canceled→全部任务重置后重跑。 */
-  action: z.enum(["start", "pause", "resume", "cancel", "delete", "restart"]),
-});
-export type OrchRunControlInput = z.infer<typeof OrchRunControlSchema>;
-
-/** 规划态 run 级配置编辑（工作区隔离策略 / 目标 / 标题）。 */
-export const OrchUpdateRunSchema = z.object({
-  runId: z.string(),
-  worktreePolicy: WorktreePolicySchema.optional(),
-  goal: z.string().optional(),
-  title: z.string().optional(),
-});
-export type OrchUpdateRunInput = z.infer<typeof OrchUpdateRunSchema>;
-
-export const OrchTaskControlSchema = z.object({
-  runId: z.string(),
-  taskId: z.string(),
-  action: z.enum(["pause", "resume", "retry", "cancel", "rerun", "markCompleted"]),
-});
-export type OrchTaskControlInput = z.infer<typeof OrchTaskControlSchema>;
-
-/** 画布节点配置编辑（仅 pending/blocked/canceled 任务可改）。 */
-export const OrchUpdateTaskSchema = z.object({
-  runId: z.string(),
-  taskId: z.string(),
-  spec: z.string().min(1).optional(),
-  deps: z.array(z.string()).optional(),
-  customModelId: z.string().nullable().optional(),
-  providerId: z.string().nullable().optional(),
-  model: z.string().nullable().optional(),
-  effort: z.string().nullable().optional(),
-  permissionMode: z.string().nullable().optional(),
-});
-export type OrchUpdateTaskInput = z.infer<typeof OrchUpdateTaskSchema>;
-
-/** 画布「＋ 任务」：向既有 run 追加骨架任务。 */
-export const OrchAddTasksSchema = z.object({
-  runId: z.string(),
-  tasks: z.array(TaskSpecInputSchema).min(1),
-});
-export type OrchAddTasksInput = z.infer<typeof OrchAddTasksSchema>;
-
-/** 画布/面板删除任务（仅 pending；引用它的 deps 一并剥离）。 */
-export const OrchRemoveTaskSchema = z.object({ runId: z.string(), taskId: z.string() });
-export type OrchRemoveTaskInput = z.infer<typeof OrchRemoveTaskSchema>;
-
-export const OrchResolveGateSchema = z.object({
-  runId: z.string(),
-  gateId: z.string(),
-  resolution: z.string().min(1),
-});
-export type OrchResolveGateInput = z.infer<typeof OrchResolveGateSchema>;
-
-export const OrchMergeTaskSchema = z.object({ runId: z.string(), taskId: z.string() });
-export type OrchMergeTaskInput = z.infer<typeof OrchMergeTaskSchema>;
-
-export const OrchHandoffSchema = z.object({
-  projectId: z.string(),
-  briefing: z.string().min(1),
-  /** Session the handoff was triggered from (traceability, logging). */
-  fromSessionId: z.string().optional(),
-  title: z.string().optional(),
-});
-export type OrchHandoffInput = z.infer<typeof OrchHandoffSchema>;
-
-export const OrchWorkerSessionSchema = z.object({ sessionId: z.string() });
-export type OrchWorkerSessionInput = z.infer<typeof OrchWorkerSessionSchema>;
-
-/** Auto-decompose a goal into a task DAG proposal (model-driven wizard step).
- *  Runs in a side session so the coordinator chat stays clean; returns a
- *  best-effort proposal the user edits/confirms renderer-side. */
-export const OrchSettingsSaveSchema = z.object({ settings: OrchSettingsSchema });
-export type OrchSettingsSaveInput = z.infer<typeof OrchSettingsSaveSchema>;
-
-/** Push payload for orchestration lifecycle updates (orchestrator:event). */
-export interface OrchestratorEventMessage {
-  channel: "orchestrator:event";
-  event: OrchestratorEvent;
-}
-
 /* ── Automations (scheduled tasks) ──
  * A task = prompt + execution config + a schedule rule. The main-process
  * scheduler fires it: create a kind="automation" session, send the prompt,
@@ -4890,10 +4707,6 @@ export type MainToRendererMessage =
   | WindowFocusChangedMessage
   | NotificationFocusSessionMessage
   | RelayEventMessage
-  | VoiceResultMessage
-  | VoiceDownloadProgressMessage
-  | RuntimeEventMessage
-  | OrchestratorEventMessage
   | AutomationEventMessage
   | AntigravityLoginEventMessage
   | AppQuitRequestMessage
@@ -5767,7 +5580,6 @@ export interface RpcMap {
   /** Kill the process tree owning one discovered service (see
    *  ServiceSnapshot). The services roster refreshes on the scanner's next
    *  pass (it also runs an immediate post-kill re-scan). */
-  "claude.stopService": (input: StopServiceInput) => Promise<void>;
   "claude.approve": (input: ApproveInput) => Promise<void>;
   /** Read the persisted global always-allow tool list (sorted). */
   "claude.listGlobalAllowedTools": () => Promise<{ tools: string[] }>;
@@ -5859,34 +5671,6 @@ export interface RpcMap {
   "setting.get": (input: GetSettingInput) => Promise<{ value: string | null }>;
   "setting.set": (input: SetSettingInput) => Promise<void>;
   "setting.getMany": (input: GetManySettingsInput) => Promise<GetManySettingsResult>;
-  // Voice input
-  "voice.start": (input: VoiceStartInput) => Promise<void>;
-  "voice.feed": (input: VoiceFeedInput) => Promise<void>;
-  "voice.stop": (input: VoiceStopInput) => Promise<VoiceStopResult>;
-  "voice.cancel": (input: VoiceCancelInput) => Promise<void>;
-  /** List the model catalog + downloaded models + active selection. */
-  "voice.modelList": () => Promise<VoiceModelListResult>;
-  /** Preload the selected model into the ASR engine (non-blocking load).
-   *  Called when the user opens Settings → 语音输入 — an explicit signal that
-   *  dictation is about to be used. No-op when nothing is selected or the
-   *  engine already holds the selected model. */
-  "voice.warmup": () => Promise<void>;
-  /** Begin downloading a catalog model. Returns immediately; progress arrives
-   *  on the `voice:downloadProgress` push. */
-  "voice.downloadModel": (input: VoiceDownloadModelInput) => Promise<void>;
-  /** Cancel an in-flight model download (no-op if none). */
-  "voice.cancelModelDownload": (input: VoiceDownloadModelInput) => Promise<void>;
-  /** Persist the active voice model selection for the composer mic button. */
-  "voice.selectModel": (input: VoiceDownloadModelInput) => Promise<void>;
-  /** Delete a downloaded model's local files (the active selection is
-   *  re-pointed at another downloaded model, or cleared). */
-  "voice.removeModel": (input: VoiceDownloadModelInput) => Promise<void>;
-  /** Read the current effective voice model root (custom or default). */
-  "voice.getModelDir": (input: GetVoiceModelDirInput) => Promise<GetVoiceModelDirResult>;
-  /** Change the voice model root directory. Empty string = default. The new
-   *  path is scanned; already-present catalog models appear as "downloaded"
-   *  in the returned list, no re-download required. */
-  "voice.setModelDir": (input: SetVoiceModelDirInput) => Promise<SetVoiceModelDirResult>;
   // Notifications
   /** Get the user's notification preferences (typed wrapper over settings). */
   "notification.getPrefs": () => Promise<{ prefs: NotificationPrefs }>;
@@ -6032,7 +5816,6 @@ export interface RpcMap {
   /** Read a binary file as a base64 data URL (image preview). Same path guard. */
   "file.readBinary": (input: FileReadBinaryInput) => Promise<{ dataUrl: string }>;
   /** Read a bundled pdf.js asset (CJK CMap / standard font / wasm) as base64. */
-  "file.readPdfjsAsset": (input: FileReadPdfjsAssetInput) => Promise<{ data: string }>;
   /** Pure containment check (no disk access): is the path inside a known
    *  project root or session worktree — i.e. would the read guards admit it? */
   "file.isViewable": (input: FileIsViewableInput) => Promise<{ viewable: boolean }>;
@@ -6386,39 +6169,6 @@ export interface RpcMap {
   /** Forward an arbitrary LSP request (definition/references/hover/...) to the
    *  server and await its response. */
   "lsp.request": (input: LspRequestInput) => Promise<LspRequestResult>;
-  // Agent runtimes (download-on-demand, settings panel)
-  /** List the claude/codex/pi runtimes: expected vs installed vs latest
-   *  version, install state and disk footprint. `latestVersion` is fetched
-   *  from the registry on each call (best-effort, null when offline). */
-  "runtimes.list": () => Promise<{ runtimes: RuntimeAgentState[] }>;
-  /** Download + install (or update/reinstall) a runtime into
-   *  userData/runtimes. Resolves when the install fully finished. With
-   *  `version` installs that upstream version; `force` skips the compat
-   *  gates (never integrity checks). `gateBlocked` marks a compat-gate
-   *  rejection the UI may offer to force past. */
-  "runtimes.install": (
-    input: RuntimesInstallInput,
-  ) => Promise<{ ok: boolean; error?: string; version?: string; gateBlocked?: boolean }>;
-  /** Install a runtime from a user-picked local path (install directory,
-   *  binary, or .tgz). The version is taken from the package.json when
-   *  available, else the expected version. */
-  "runtimes.installLocal": (
-    input: RuntimesInstallLocalInput,
-  ) => Promise<{ ok: boolean; error?: string; version?: string }>;
-  /** Delete an installed runtime from disk. Rejected while any turn is
-   *  running. With `version` removes only that version dir. */
-  "runtimes.remove": (input: RuntimesRemoveInput) => Promise<{ ok: boolean; error?: string }>;
-  /** Manual "check for updates": compare each agent's active version against
-   *  the registry latest + Mcode's compat list. User-clicked only — never
-   *  scheduled; bypasses the list TTL cache. */
-  "runtimes.checkUpdates": (
-    input: RuntimesCheckInput,
-  ) => Promise<{ results: RuntimeCheckResult[] }>;
-  /** Roll back a runtime to its previous managed version by deleting the
-   *  newest one. Rejected while any turn is running. */
-  "runtimes.rollback": (
-    input: RuntimesRollbackInput,
-  ) => Promise<{ ok: boolean; rolledBackTo?: string; error?: string }>;
   /** Status of the user's Claude CLI (see {@link ClaudeCliStatus}). The
    *  provider picker gates the claude-sdk item on `usable`. */
   "runtimes.claudeCli": (input: RuntimesClaudeCliInput) => Promise<ClaudeCliStatus>;
@@ -6426,42 +6176,6 @@ export interface RpcMap {
   "runtimes.piCli": (input: RuntimesPiCliInput) => Promise<PiCliStatus>;
   /** Status of the user's Codex CLI (see {@link CodexCliStatus}). */
   "runtimes.codexCli": (input: RuntimesCodexCliInput) => Promise<CodexCliStatus>;
-  // ── Plugins (settings panel; docs/plugin-feasibility.md v1) ──
-  /** List installed plugins (manifest + component summaries + enable state).
-   *  Enabled plugins are delivered to providers at the next turn start. */
-  "plugins.list": () => Promise<{ plugins: PluginState[] }>;
-  /** Install from a local plugin directory or .zip. Lands DISABLED; the
-   *  renderer shows the component-review dialog and calls setEnabled. */
-  "plugins.installLocal": (
-    input: PluginsInstallLocalInput,
-  ) => Promise<{ ok: boolean; error?: string; plugin?: PluginState }>;
-  /** Install by shallow-cloning a git repository. Same review flow. */
-  "plugins.installGit": (
-    input: PluginsInstallGitInput,
-  ) => Promise<{ ok: boolean; error?: string; plugin?: PluginState }>;
-  /** Install one entry of a user-added marketplace. Same review flow. */
-  "plugins.installMarketplace": (
-    input: PluginsInstallMarketplaceInput,
-  ) => Promise<{ ok: boolean; error?: string; plugin?: PluginState }>;
-  /** Enable/disable a plugin for subsequent turns. */
-  "plugins.setEnabled": (input: PluginsSetEnabledInput) => Promise<{ ok: boolean; error?: string }>;
-  /** Uninstall every installed version of a plugin. Rejected while any turn
-   *  is running. */
-  "plugins.remove": (input: PluginsRemoveInput) => Promise<{ ok: boolean; error?: string }>;
-  /** List user-added marketplaces with their parsed entries. */
-  "plugins.marketplaceList": () => Promise<{ marketplaces: PluginMarketplaceState[] }>;
-  /** Add a marketplace (git URL or local directory). */
-  "plugins.marketplaceAdd": (
-    input: PluginsMarketplaceAddInput,
-  ) => Promise<{ ok: boolean; error?: string }>;
-  /** Remove a marketplace (cloned tree deleted; installed plugins stay). */
-  "plugins.marketplaceRemove": (
-    input: PluginsMarketplaceRemoveInput,
-  ) => Promise<{ ok: boolean; error?: string }>;
-  /** Re-fetch a marketplace's tree. */
-  "plugins.marketplaceRefresh": (
-    input: PluginsMarketplaceRefreshInput,
-  ) => Promise<{ ok: boolean; error?: string }>;
   // ── Plugin Apps v2 (docs/plugin-platform-v2-plan.md) ──
   "pluginApps.list": () => Promise<{ plugins: PluginAppInfo[]; devFolders: string[] }>;
   "pluginApps.getDataContributions": () => Promise<PluginAppDataContributions>;
@@ -6632,37 +6346,6 @@ export interface RpcMap {
   "relay.status": () => Promise<RelayStatus>;
   // ── Agent orchestration ──
   /** List agent role profiles (builtin + user). */
-  /** Create/update an agent profile (upsert by id). */
-  /** Delete a user profile (builtin originals cannot be deleted). */
-  /** Orchestration settings (trigger mode / defaults). */
-  "orch.getSettings": () => Promise<{ settings: OrchSettings }>;
-  "orch.saveSettings": (input: OrchSettingsSaveInput) => Promise<{ settings: OrchSettings }>;
-  /** Create (and by default start) a supervised orchestration run. */
-  "orch.createRun": (input: OrchCreateRunInput) => Promise<{ run: OrchestrationRun }>;
-  /** Runs scoped to a coordinator session. */
-  "orch.listRuns": (input: OrchListRunsInput) => Promise<{ runs: OrchestrationRun[] }>;
-  /** Fetch one run by id (orch-canvas hydration; null = archived/unknown). */
-  "orch.getRun": (input: OrchGetRunInput) => Promise<{ run: OrchestrationRun | null }>;
-  /** Run-level pause/resume/cancel/delete. */
-  "orch.runControl": (input: OrchRunControlInput) => Promise<{ run: OrchestrationRun | null }>;
-  /** Update planning run settings (worktreePolicy / goal / title). */
-  "orch.updateRun": (input: OrchUpdateRunInput) => Promise<{ run: OrchestrationRun }>;
-  /** Node-level pause/resume/retry/cancel/rerun(换模型)/markCompleted. */
-  "orch.taskControl": (input: OrchTaskControlInput) => Promise<{ run: OrchestrationRun }>;
-  /** Canvas node config edit (pending/blocked/canceled tasks only). */
-  "orch.updateTask": (input: OrchUpdateTaskInput) => Promise<{ run: OrchestrationRun }>;
-  /** Canvas 「＋ 任务」: append skeleton tasks to an existing run. */
-  "orch.addTasks": (input: OrchAddTasksInput) => Promise<{ run: OrchestrationRun }>;
-  /** Canvas/panel task removal (pending only; deps referencing it are cleaned). */
-  "orch.removeTask": (input: OrchRemoveTaskInput) => Promise<{ run: OrchestrationRun }>;
-  /** Resolve an open decision gate. */
-  "orch.resolveGate": (input: OrchResolveGateInput) => Promise<{ run: OrchestrationRun }>;
-  /** Merge a completed worktree node back into the main checkout. */
-  "orch.mergeTask": (input: OrchMergeTaskInput) => Promise<{ ok: boolean; error?: string }>;
-  /** Full handoff: create a plain new session with the briefing, no tracking. */
-  "orch.handoff": (input: OrchHandoffInput) => Promise<{ session: Session }>;
-  /** Fetch a worker sub-session row (for opening its transcript in a tab). */
-  "orch.workerSession": (input: OrchWorkerSessionInput) => Promise<{ session: Session | null }>;
   // Automations (scheduled tasks)
   "automation.list": () => Promise<{ automations: Automation[] }>;
   "automation.save": (input: AutomationSaveInput) => Promise<{ automation: Automation }>;
@@ -6713,7 +6396,6 @@ export const IPC = {
   CLAUDE_INTERRUPT: "claude:interrupt",
   CLAUDE_STOP_TASK: "claude:stopTask",
   CLAUDE_CLEAR_SETTLED_TASKS: "claude:clearSettledTasks",
-  CLAUDE_STOP_SERVICE: "claude:stopService",
   CLAUDE_APPROVE: "claude:approve",
   CLAUDE_LIST_GLOBAL_ALLOWED_TOOLS: "claude:listGlobalAllowedTools",
   CLAUDE_SAVE_GLOBAL_ALLOWED_TOOLS: "claude:saveGlobalAllowedTools",
@@ -6841,7 +6523,6 @@ export const IPC = {
   // File read as base64 data URL (image preview)
   FILE_READ_BINARY: "file:readBinary",
   // Bundled pdf.js auxiliary asset (CJK CMap / standard font / wasm) → base64
-  FILE_READ_PDFJS_ASSET: "file:readPdfjsAsset",
   // Path containment check (project/worktree membership, no disk access)
   FILE_IS_VIEWABLE: "file:isViewable",
   // External generated-file resolution (session artifacts / managed dirs)
@@ -7035,30 +6716,10 @@ export const IPC = {
   LSP_DID_CHANGE: "lsp:didChange",
   LSP_DID_SAVE: "lsp:didSave",
   LSP_REQUEST: "lsp:request",
-  // Agent runtimes (download-on-demand): list/install/remove + progress push
-  RUNTIMES_LIST: "runtimes:list",
-  RUNTIMES_INSTALL: "runtimes:install",
-  RUNTIMES_INSTALL_LOCAL: "runtimes:installLocal",
-  RUNTIMES_REMOVE: "runtimes:remove",
-  RUNTIMES_CHECK_UPDATES: "runtimes:checkUpdates",
-  RUNTIMES_ROLLBACK: "runtimes:rollback",
+  // Agent runtimes: local CLI probes for the provider picker
   RUNTIMES_CLAUDE_CLI: "runtimes:claudeCli",
   RUNTIMES_PI_CLI: "runtimes:piCli",
   RUNTIMES_CODEX_CLI: "runtimes:codexCli",
-  RUNTIMES_EVENT: "runtimes:event",
-  // Plugins (settings panel): list/install (local/git/marketplace)/enable/
-  // remove + marketplace management. No push channel — every RPC resolves
-  // when done and the panel re-lists.
-  PLUGINS_LIST: "plugins:list",
-  PLUGINS_INSTALL_LOCAL: "plugins:installLocal",
-  PLUGINS_INSTALL_GIT: "plugins:installGit",
-  PLUGINS_INSTALL_MARKETPLACE: "plugins:installMarketplace",
-  PLUGINS_SET_ENABLED: "plugins:setEnabled",
-  PLUGINS_REMOVE: "plugins:remove",
-  PLUGINS_MARKETPLACE_LIST: "plugins:marketplaceList",
-  PLUGINS_MARKETPLACE_ADD: "plugins:marketplaceAdd",
-  PLUGINS_MARKETPLACE_REMOVE: "plugins:marketplaceRemove",
-  PLUGINS_MARKETPLACE_REFRESH: "plugins:marketplaceRefresh",
   // Plugin Apps v2 (app extensions: themes/syntaxes/panels/customEditors/trusted-worker)
   PLUGIN_APPS_LIST: "pluginApps:list",
   PLUGIN_APPS_GET_DATA_CONTRIBUTIONS: "pluginApps:getDataContributions",
@@ -7119,22 +6780,6 @@ export const IPC = {
   RELAY_STATUS: "relay:status",
   // Relay push events (main → renderer).
   RELAY_EVENT: "relay:event",
-  // Agent orchestration (supervised runs + handoff) — invoke/handle (RPC).
-  ORCH_GET_SETTINGS: "orch:getSettings",
-  ORCH_SAVE_SETTINGS: "orch:saveSettings",
-  ORCH_CREATE_RUN: "orch:createRun",
-  ORCH_LIST_RUNS: "orch:listRuns",
-  ORCH_GET_RUN: "orch:getRun",
-  ORCH_RUN_CONTROL: "orch:runControl",
-  ORCH_UPDATE_RUN: "orch:updateRun",
-  ORCH_TASK_CONTROL: "orch:taskControl",
-  ORCH_UPDATE_TASK: "orch:updateTask",
-  ORCH_ADD_TASKS: "orch:addTasks",
-  ORCH_REMOVE_TASK: "orch:removeTask",
-  ORCH_RESOLVE_GATE: "orch:resolveGate",
-  ORCH_MERGE_TASK: "orch:mergeTask",
-  ORCH_HANDOFF: "orch:handoff",
-  ORCH_WORKER_SESSION: "orch:workerSession",
   // Automations (scheduled tasks) — invoke/handle (RPC).
   AUTOMATION_LIST: "automation:list",
   AUTOMATION_SAVE: "automation:save",
@@ -7143,8 +6788,6 @@ export const IPC = {
   AUTOMATION_SET_ENABLED: "automation:setEnabled",
   AUTOMATION_RUN_NOW: "automation:runNow",
   AUTOMATION_PARSE_INTENT: "automation:parseIntent",
-  // Orchestration push events (main → renderer).
-  ORCH_EVENT: "orchestrator:event",
   // Automation push events (main → renderer): a task row changed.
   AUTOMATION_EVENT: "automation:event",
   // Desktop computer-use (mcode-desktop / cua-driver)

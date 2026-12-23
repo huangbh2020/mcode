@@ -1038,7 +1038,6 @@ const claude: Api["claude"] = {
   interrupt: (input) => rpc("claude:interrupt", input),
   stopTask: (input) => rpc("claude:stopTask", input),
   clearSettledTasks: (input) => rpc("claude:clearSettledTasks", input),
-  stopService: (input) => rpc("claude:stopService", input),
   approve: (input) => rpc("claude:approve", input),
   // Global always-allow editor is desktop-only (settings panel); the phone
   // still participates in GLOBAL grants through approve's alwaysScope above.
@@ -1168,9 +1167,6 @@ const skills: Api["skills"] = {
 const file: Api["file"] = {
   readFile: (input) => rpc("file:readFile", input),
   readBinary: (input) => rpc("file:readBinary", input),
-  // The PDF preview pane is desktop-only (no phone-shell editor), and the
-  // asset reader resolves the local pdfjs-dist install — meaningless over HTTP.
-  readPdfjsAsset: () => webUnsupported("file.readPdfjsAsset"),
   // Attachment-card view gating delegates to main's containment check so
   // project files and uploaded temp attachments can be opened on mobile too.
   isViewable: (input) => rpc("file:isViewable", input),
@@ -1226,35 +1222,12 @@ const setting: Api["setting"] = {
   getMany: (input) => rpc("setting:getMany", input),
 };
 
-/** Voice input requires the desktop main-process ASR engine; the mobile/web
- *  shell has no microphone capture bridge, so every call is unsupported. */
-const voice: Api["voice"] = {
-  start: () => webUnsupported("voice.start"),
-  feed: () => webUnsupported("voice.feed"),
-  stop: () => webUnsupported("voice.stop"),
-  cancel: () => webUnsupported("voice.cancel"),
-  modelList: () => webUnsupported("voice.modelList"),
-  warmup: () => webUnsupported("voice.warmup"),
-  downloadModel: () => webUnsupported("voice.downloadModel"),
-  cancelModelDownload: () => webUnsupported("voice.cancelModelDownload"),
-  selectModel: () => webUnsupported("voice.selectModel"),
-  removeModel: () => webUnsupported("voice.removeModel"),
-  getModelDir: () => webUnsupported("voice.getModelDir"),
-  setModelDir: () => webUnsupported("voice.setModelDir"),
-};
-
 const theme: Api["theme"] = {
   get: () => themeGet(),
   set: (input) => themeSet(input),
 };
 
 const runtimes: Api["runtimes"] = {
-  list: () => webUnsupported("runtimes.list"),
-  checkUpdates: () => webUnsupported("runtimes.checkUpdates"),
-  install: () => webUnsupported("runtimes.install"),
-  installLocal: () => webUnsupported("runtimes.installLocal"),
-  remove: () => webUnsupported("runtimes.remove"),
-  rollback: () => webUnsupported("runtimes.rollback"),
   claudeCli: (input) => rpc("runtimes:claudeCli", input),
   piCli: (input) => rpc("runtimes:piCli", input),
   codexCli: (input) => rpc("runtimes:codexCli", input),
@@ -1303,8 +1276,6 @@ const on: Api["on"] = {
   terminalData: () => () => {},
   terminalExit: () => () => {},
   lspEvent: () => () => {},
-  // Runtimes progress is desktop-only (the phone never installs runtimes).
-  runtimesEvent: () => () => {},
   browserEvent: () => () => {},
   themeChanged: () => () => {},
   updateAvailable: () => () => {},
@@ -1314,13 +1285,8 @@ const on: Api["on"] = {
   notificationFocusSession: () => () => {},
   // Relay events are desktop-only (the phone doesn't manage SSH).
   relayEvent: () => () => {},
-  // Orchestration events are desktop-only (the phone has no DAG panel).
-  orchEvent: () => () => {},
   // Automation events are desktop-only (the phone has no automation page).
   automationEvent: () => () => {},
-  // Voice ASR is desktop-only; the web shell never emits results.
-  voiceResult: () => () => {},
-  voiceDownloadProgress: () => () => {},
   // Quit interception is desktop-only (a browser tab just closes itself).
   appQuitRequest: () => () => {},
   // Desktop computer-use is desktop-only.
@@ -1360,7 +1326,6 @@ export function createWebApi(remoteConfig?: RemoteWebApiConfig): Api {
     git,
     claude,
     setting,
-    voice,
     theme,
     runtimes,
     shell,

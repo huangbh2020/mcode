@@ -9,7 +9,6 @@ import { ContextRing } from "./ContextRing.js";
 import { AttachMenuButton } from "./AttachMenuButton.js";
 
 /** Temporarily hidden in the composer UI; flip to true to restore. */
-const SHOW_ORCH_COMPOSER_TOGGLE: boolean = false;
 
 /**
  * In-composer session-config controls — the mini pill (prototypes/
@@ -107,38 +106,12 @@ export function ComposerToolbar({
   const providers = useSessionStore((s) => s.providers);
   const caps = providers.find((p) => p.id === providerId)?.capabilities;
   const hasPerm = (caps?.permissionModes?.length ?? 0) > 0;
-  const orchAuto = useSessionStore((s) => !!s.orchAutoBySession[sessionId]);
-  const setOrchAuto = useSessionStore((s) => s.setOrchAuto);
-  const supportsOrchPlanning = caps ? Boolean(caps.supportsOrchestrationPlanning) : true;
-  const orchActive = orchAuto && supportsOrchPlanning;
 
   if (layout === "row") {
     return (
       <div className="flex w-72 flex-col items-stretch gap-0.5">
         <ModelDropdown layout="row" sessionId={sessionId} />
         <PermissionChip layout="row" />
-        {SHOW_ORCH_COMPOSER_TOGGLE && isElectron && (
-          <button
-            type="button"
-            disabled={!supportsOrchPlanning}
-            onClick={() => setOrchAuto(sessionId, !orchAuto)}
-            title={supportsOrchPlanning ? t("orch.composer.autoOn") : t("orch.composer.autoUnsupported")}
-            className={cn(
-              "flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors",
-              !supportsOrchPlanning
-                ? "cursor-not-allowed text-content-subtle opacity-50"
-                : orchActive
-                  ? "bg-accent/12 text-accent"
-                  : "text-content-muted hover:bg-surface-hover hover:text-content",
-            )}
-          >
-            <span className="flex items-center gap-2">
-              <IconSparkles size={14} className="shrink-0 opacity-80" />
-              {t("orch.composer.auto")}
-            </span>
-            <span className="text-[11px]">{orchActive ? "ON" : "OFF"}</span>
-          </button>
-        )}
         {contextSnapshot && (
           <div className="mt-1 flex items-center justify-between gap-2 border-t border-edge/60 px-2.5 pt-2">
             <span className="flex items-center gap-2 text-[13px] font-medium text-content-muted">
@@ -185,25 +158,6 @@ export function ComposerToolbar({
         <>
           <span className="composer-minipill-mid" aria-hidden />
           <PermissionChip layout="pill" />
-        </>
-      )}
-      {SHOW_ORCH_COMPOSER_TOGGLE && isElectron && (
-        <>
-          <span className="composer-minipill-mid" aria-hidden />
-          <button
-            type="button"
-            className="composer-minipill-seg"
-            data-active={orchActive ? "1" : undefined}
-            aria-pressed={orchActive}
-            disabled={!supportsOrchPlanning}
-            onClick={() => setOrchAuto(sessionId, !orchAuto)}
-            title={supportsOrchPlanning ? t("orch.composer.autoOn") : t("orch.composer.autoUnsupported")}
-          >
-            <IconSparkles size={13} className="shrink-0" />
-            <span className="composer-lblwrap">
-              <span>{t("orch.composer.auto")}</span>
-            </span>
-          </button>
         </>
       )}
       {contextSnapshot && (

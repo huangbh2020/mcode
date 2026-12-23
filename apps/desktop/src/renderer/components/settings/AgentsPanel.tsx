@@ -1,29 +1,19 @@
 /**
- * Agent 设置面板(设置 → AI 能力 → Agent)。
- *
- * 包含两部分核心配置:
- * 1. 任务编排调度(Orchestration): 控制意图识别后的子任务分解与执行模式(关闭/询问/自动)。
- * 2. 全局 Agent 系统提示词(Custom Prompt): 注入到所有 Provider (Claude / Pi / Codex)
- *    系统提示词末尾的全局常驻指令。
+ * 全局 Agent 自定义提示词配置块 (CustomPromptSection)。
+ * 原 AgentsPanel 中的任务编排调度设置已随编排器一并移除。
  */
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { api } from "@renderer/lib/api.js";
 import { cn } from "@renderer/lib/cn.js";
 import { AGENT_CUSTOM_PROMPT_SETTING_KEY } from "@contracts/ipc";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
-import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { Button } from "@renderer/components/ui/index.js";
 import {
-  IconArrowsSplit,
   IconPrompt,
-  IconGitFork,
-  IconFolder,
-  IconBolt,
   IconCheck,
-  IconSparkles,
   IconPlus,
+  IconSparkles,
 } from "@renderer/lib/icons.js";
-import { PanelHeader } from "./PanelHeader.js";
 import { SettingsSection } from "./SettingsSection.js";
 import { SettingRow } from "./SettingRow.js";
 
@@ -63,144 +53,6 @@ const PRESET_RULES: PresetRule[] = [
     content: "恪守 KISS 极简设计原则，避免过度设计与冗余封装。",
   },
 ];
-
-export function AgentsPanel() {
-  const { t } = useI18n();
-  const orchSettings = useSessionStore((s) => s.orchSettings);
-  const saveOrchSettings = useSessionStore((s) => s.saveOrchSettings);
-
-  const currentPolicy = orchSettings?.defaultWorktreePolicy ?? "auto";
-
-  const setWorktreePolicy = (policy: "auto" | "always_new" | "active_only") => {
-    void saveOrchSettings({
-      defaultWorktreePolicy: policy,
-      triggerMode: "off",
-      concurrency: orchSettings?.concurrency ?? 4,
-      budgetUsd: orchSettings?.budgetUsd ?? 0,
-    });
-  };
-
-  return (
-    <div className="mx-auto flex h-full w-full max-w-3xl min-h-0 flex-col">
-      <PanelHeader
-        className="mb-3"
-        title={t("orch.settings.panelTitle")}
-      />
-
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto pb-8">
-        {/* ── 模块 1: 任务编排默认工作区隔离 ── */}
-        <SettingsSection
-          title={t("settings.agents.orchSectionTitle")}
-          desc={t("settings.agents.orchSectionDesc")}
-          icon={IconArrowsSplit}
-        >
-          <div className="p-4 space-y-3">
-            <div className="text-[0.8571em] font-medium text-content">
-              {t("orch.worktree.settingTitle")}
-            </div>
-            <p className="text-[0.7857em] text-content-subtle">
-              {t("orch.worktree.settingDesc")}
-            </p>
-
-            {/* 三档工作区隔离策略选择器 */}
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 pt-1">
-              <PolicyCard
-                active={currentPolicy === "auto"}
-                onClick={() => setWorktreePolicy("auto")}
-                icon={IconBolt}
-                title={t("orch.worktree.auto")}
-                desc={t("orch.worktree.autoDesc")}
-                isRecommended
-              />
-
-              <PolicyCard
-                active={currentPolicy === "always_new"}
-                onClick={() => setWorktreePolicy("always_new")}
-                icon={IconGitFork}
-                title={t("orch.worktree.alwaysNew")}
-                desc={t("orch.worktree.alwaysNewDesc")}
-              />
-
-              <PolicyCard
-                active={currentPolicy === "active_only"}
-                onClick={() => setWorktreePolicy("active_only")}
-                icon={IconFolder}
-                title={t("orch.worktree.activeOnly")}
-                desc={t("orch.worktree.activeOnlyDesc")}
-              />
-            </div>
-          </div>
-        </SettingsSection>
-
-        {/* ── 模块 2: 全局系统提示词 ── */}
-        <CustomPromptSection />
-      </div>
-    </div>
-  );
-}
-
-/** 工作区隔离策略选择单选卡片 */
-function PolicyCard({
-  active,
-  onClick,
-  icon: Icon,
-  title,
-  desc,
-  isRecommended,
-}: {
-  active: boolean;
-  onClick: () => void;
-  icon: typeof IconBolt;
-  title: string;
-  desc: string;
-  isRecommended?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        "relative flex flex-col justify-start rounded-lg border p-3.5 text-left transition-all outline-none",
-        active
-          ? "border-accent bg-accent/5 ring-1 ring-accent"
-          : "border-edge bg-surface hover:border-edge-strong hover:bg-surface-hover/60",
-      )}
-    >
-      <div className="flex w-full items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Icon
-            size={16}
-            className={cn(
-              "shrink-0",
-              active ? "text-accent" : "text-content-muted",
-            )}
-          />
-          <span
-            className={cn(
-              "text-xs font-semibold",
-              active ? "text-accent" : "text-content",
-            )}
-          >
-            {title}
-          </span>
-        </div>
-        {active ? (
-          <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-accent text-accent-content">
-            <IconCheck size={11} strokeWidth={3} />
-          </span>
-        ) : isRecommended ? (
-          <span className="rounded bg-accent/10 px-1 py-0.5 text-[0.6429em] font-medium text-accent">
-            REC
-          </span>
-        ) : null}
-      </div>
-
-      <p className="mt-2 text-[0.7857em] leading-relaxed text-content-subtle">
-        {desc}
-      </p>
-    </button>
-  );
-}
 
 /** 全局 Agent 自定义提示词配置块 */
 export function CustomPromptSection() {

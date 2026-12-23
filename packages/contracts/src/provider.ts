@@ -56,11 +56,6 @@ export interface ProviderCapabilities {
    *  only offers the legacy tail-only edit (GUI truncation without provider
    *  context rewind) on the LAST user message, and hides retract entirely. */
   supportsConversationRevision?: boolean;
-  /** Whether this provider supports in-session orchestration planning
-   *  (injecting the planner system prompt + `orch_submit_plan` tool when the
-   *  user turns on 自动编排). Providers with false/absent still work as
-   *  orchestration workers and can be scheduled on manually created runs. */
-  supportsOrchestrationPlanning?: boolean;
 }
 
 /** A selectable option for a provider's thinking-level / effort picker. */
@@ -145,12 +140,6 @@ export interface StartTurnRequest {
    *  ImageContent.mimeType. Empty/absent = text-only turn (the prompt string
    *  may still be empty for an image-only send). */
   images?: { data: string; mimeType: string }[];
-  /** Orchestration coordinator flag: when true, providers that support
-   *  in-process custom tools (Claude via createSdkMcpServer) inject the
-   *  orchestration toolset (task/dispatch/gate/wait) so the MAIN session's
-   *  agent acts as a run coordinator. Providers without the capability
-   *  ignore the flag (orchestration stays usable through the wizard UI). */
-  orchestration?: boolean;
   /** True when RuntimeManager already prepended `<restored_conversation_context>`
    *  into `prompt` (for a fresh backend session that already has persisted SQLite
    *  history). Prevents providers with their own resume-miss fallback (e.g.

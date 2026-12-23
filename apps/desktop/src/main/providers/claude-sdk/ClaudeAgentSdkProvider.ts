@@ -85,15 +85,8 @@ import {
 import { findClaudeProjectDir } from "@main/lib/claudeCli.js";
 import type { ProviderReviseInput } from "@contracts/provider";
 import { getCustomPromptSetting } from "@main/lib/customPrompt.js";
-import { getEnabledPlugins, getPluginMcpServers } from "@main/plugins/pluginManager.js";
 import { resolveSubagentModelValue } from "@main/lib/subagentModel.js";
 import { normalizeBashCommand } from "@main/lib/msysPath.js";
-import {
-  ORCH_PLAN_MCP_SERVER,
-  buildOrchPlanHostServer,
-  buildOrchPlanNudge,
-  isOrchPlanTool,
-} from "@main/orchestrator/planTool.js";
 import {
   BROWSER_MCP_SERVER,
   buildBrowserMcpTools,
@@ -291,7 +284,6 @@ function transportFingerprint(
     effort: options.effort ?? null,
     permissionMode: options.permissionMode ?? null,
     skills: options.skills ?? null,
-    orchestration: req.orchestration === true,
     binary: options.executable?.command ?? null,
     env: options.env ?? null,
     mcp: [
@@ -331,10 +323,6 @@ const FILE_EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
  *                                  in canUseTool, before this gate runs)
  *  - default / plan / auto       → prompt the user (return false) */
 function shouldAutoApprove(mode: PermissionMode | undefined, toolName: string): boolean {
-  // 编排规划工具是纯数据提交(结构化输出契约,handler 只钳制建卡不执行),
-  // 任何模式免审批 —— 必须排在 `if (!mode)` 之前:default 档传来的 mode 是
-  // undefined。真正有风险的动作发生在 worker 会话,各自带权限模式与审批桥。
-  if (isOrchPlanTool(toolName)) return true;
   // mcode-desktop handles its own read/write classification, App allowlist gate,
   // self-target guard and emergency stop inside DesktopMcpHost — let it through
   // here so the user is never double-prompted.
@@ -466,7 +454,6 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     // the model's context in sync with the GUI view. Pi/codex don't declare
     // this (yet) — their UI falls back to the legacy tail-only edit.
     supportsConversationRevision: true,
-    supportsOrchestrationPlanning: true,
   };
 
   /**
@@ -1143,14 +1130,6 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     if (this.scheduleSessions.has(req.sessionId)) {
       appends.push(SCHEDULED_TASK_PROPOSAL_NUDGE);
     }
-    if (req.orchestration) {
-      try {
-        const planNudge = await buildOrchPlanNudge(req.sessionId);
-        if (planNudge) appends.push(planNudge);
-      } catch (err) {
-        ctx.log.warn(`orchestration planner nudge unavailable: ${(err as Error).message}`);
-      }
-    }
     if (appends.length > 0) {
       options.systemPrompt = {
         type: "preset",
@@ -1182,15 +1161,12 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     // outputStyle → plugin hooks). One scan feeds both plugin consumers: the
     // plugins option below and the plugin-MCP merge (which accepts a
     // precomputed set to avoid a second directory scan).
-    const enabledPluginsPromise = getEnabledPlugins();
-    const [mcpState, projectMcpRecord, outputStyle, customPrompt, enabledPlugins, pluginMcp] =
+    const [mcpState, projectMcpRecord, outputStyle, customPrompt] =
       await Promise.all([
         getMcpManagement(),
         readProjectMcpServers(req.cwd),
         getOutputStyleSetting(),
         getCustomPromptSetting(),
-        enabledPluginsPromise,
-        enabledPluginsPromise.then((plugins) => getPluginMcpServers(plugins)),
       ]);
 
     if (!mcpState.browserDisabled) {
@@ -1210,15 +1186,6 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       options.mcpServers = {
         ...(options.mcpServers ?? {}),
         [DESKTOP_MCP_SERVER]: { type: "http", url: desktopMcp.url },
-      };
-    }
-    // 会话内编排拆解:挂 orch_submit_plan 工具(宿主 MCP,纯数据提交)。
-    // 模型提交后 main 侧钳制建卡,渲染端经 plan.proposed 事件挂画布 ——
-    // 见 orchestrator/planTool.ts。普通回合不挂,零上下文开销。
-    if (req.orchestration) {
-      options.hostMcpServers = {
-        ...options.hostMcpServers,
-        [ORCH_PLAN_MCP_SERVER]: buildOrchPlanHostServer(req.sessionId),
       };
     }
     const pluginToolsMcp = await preparePluginToolsMcpForSession(
@@ -1303,29 +1270,13 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       path: p.dir,
       skipMcpDiscovery: true,
     }));
-    if (enabledPlugins.length > 0 || agentPlugins.length > 0) {
-      options.plugins = [
-        ...enabledPlugins.map((p) => ({
-          type: "local" as const,
-          path: p.rootDir,
-          skipMcpDiscovery: true,
-        })),
-        ...agentPlugins,
-      ];
-      if (enabledPlugins.some((p) => p.hasHooks) || agentSkills?.hasHooks) {
+    if (agentPlugins.length > 0) {
+      options.plugins = agentPlugins;
+      if (agentSkills?.hasHooks) {
         options.settings = {
           ...(typeof options.settings === "object" ? options.settings : {}),
           disableAllHooks: true,
         };
-      }
-      if (pluginMcp.length > 0) {
-        const servers = { ...(options.mcpServers ?? {}) };
-        for (const [name, config] of pluginMcp) {
-          // The contracts' McpServerConfig is already the CLI's --mcp-config
-          // entry shape (stdio / http / sse); passthrough extras ride along.
-          servers[name] = config as unknown as Record<string, unknown>;
-        }
-        options.mcpServers = servers;
       }
     }
 

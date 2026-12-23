@@ -39,7 +39,6 @@ import {
   getTrustedBrowserDomains,
   setTrustedBrowserDomains,
 } from "@main/browser/domainGate.js";
-import { serviceScanner } from "@main/lib/serviceScanner.js";
 import { providerRegistry } from "@main/providers/registry.js";
 import { updateTitleBarOverlay } from "@main/window.js";
 import { createOrReuseSession } from "@main/lib/sessionStart.js";
@@ -99,16 +98,6 @@ export function registerClaudeHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.CLAUDE_CLEAR_SETTLED_TASKS, async (_evt, raw) => {
     const input = ClearSettledTasksSchema.parse(raw);
     runtimeManager.clearSettledTasks(input.sessionId, input.kind);
-  });
-
-  // ── Kill the process tree behind ONE discovered agent-started service
-  //    (listening socket under the session's CLI subtree — see the service
-  //    scanner). No live turn required: the scanner tracks the socket, and
-  //    orphans can outlive the CLI anyway. The roster refresh rides the
-  //    scanner's immediate post-kill re-scan. ──
-  ipcMain.handle(IPC.CLAUDE_STOP_SERVICE, async (_evt, raw) => {
-    const input = StopServiceSchema.parse(raw);
-    await serviceScanner.stopService(input.sessionId, input.pid, input.port);
   });
 
   ipcMain.handle(IPC.CLAUDE_APPROVE, async (_evt, raw) => {

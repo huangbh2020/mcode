@@ -25,15 +25,12 @@ import { registerOutputStyleHandlers } from "./outputStyle.js";
 import { registerUsageHandlers } from "./usage.js";
 import { registerLspHandlers } from "./lsp.js";
 import { registerRuntimesHandlers } from "./runtimes.js";
-import { registerPluginsHandlers } from "./plugins.js";
 import { registerPluginAppsHandlers } from "./pluginApps.js";
 import { registerBrowserHandlers } from "./browser.js";
 import { registerNotificationHandlers } from "./notifications.js";
 import { registerMobileHandlers } from "./mobile.js";
 import { registerRemoteHostsHandlers } from "./remoteHosts.js";
 import { registerRelayHandlers } from "./relay.js";
-import { registerVoiceHandlers } from "./voice.js";
-import { registerOrchestratorHandlers } from "./orchestrator.js";
 import { registerAutomationHandlers } from "./automation.js";
 import { registerDesktopHandlers } from "./desktop.js";
 
@@ -87,15 +84,12 @@ export function registerIpcHandlers(): void {
   registerUsageHandlers(ipc);
   registerLspHandlers(ipc);
   registerRuntimesHandlers(ipc);
-  registerPluginsHandlers(ipc);
   registerPluginAppsHandlers(ipc);
   registerBrowserHandlers(ipc);
   registerNotificationHandlers(ipc);
   registerMobileHandlers(ipc);
   registerRemoteHostsHandlers(ipc);
   registerRelayHandlers(ipc);
-  registerVoiceHandlers(ipc);
-  registerOrchestratorHandlers(ipc);
   registerAutomationHandlers(ipc);
   registerDesktopHandlers(ipc);
 }

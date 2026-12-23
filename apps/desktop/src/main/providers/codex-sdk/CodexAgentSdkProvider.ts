@@ -236,7 +236,6 @@ export class CodexAgentSdkProvider implements AgentProvider {
     // Conversation-level revision via the app-server protocol's native
     // thread/revert — see reviseConversation below.
     supportsConversationRevision: true,
-    supportsOrchestrationPlanning: false,
   };
 
   /**
@@ -540,9 +539,8 @@ export class CodexAgentSdkProvider implements AgentProvider {
         // skills ($name), plus the skills directories of ENABLED plugins
         // (settings → Plugins). Best-effort: failure only means no skills.
         try {
-          const { getEnabledPluginSkillRoots } = await import("@main/plugins/pluginManager.js");
           await client.request("skills/extraRoots/set", {
-            extraRoots: [...skillRootsFor(req.cwd), ...(await getEnabledPluginSkillRoots())],
+            extraRoots: [...skillRootsFor(req.cwd)],
           });
         } catch (err) {
           ctx.log.warn(`codex: skills/extraRoots/set failed: ${(err as Error).message}`);

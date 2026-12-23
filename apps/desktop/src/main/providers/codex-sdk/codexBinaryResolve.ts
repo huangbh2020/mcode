@@ -23,7 +23,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename as pathBasename, join } from "node:path";
-import { getManagedRuntimeRoot, listManagedVersions } from "@main/runtimes/managedRuntimeRoots.js";
 
 /** The platform-package suffix, e.g. "darwin-arm64" / "win32-x64". */
 function platformSuffix(): string {
@@ -89,16 +88,6 @@ export function codexVendorTriple(): string | null {
  * error that points at the runtime download panel).
  */
 export function resolveCodexBinaryPath(): string | null {
-  // 0) Managed runtime (download-on-demand). Scanned newest-version first;
-  //    the installer prunes older versions, so this is normally the only one.
-  const managedRoot = getManagedRuntimeRoot();
-  if (managedRoot) {
-    for (const version of listManagedVersions("codex")) {
-      const dir = join(managedRoot, "codex", version);
-      const found = findBinaryInPackage(dir);
-      if (found) return found;
-    }
-  }
   return resolveBundledCodexBinaryPath();
 }
 

@@ -56,8 +56,6 @@ import { Markdown } from "./Markdown.js";
 import { DiffView } from "./DiffView.js";
 import { PlanStreamBlock } from "./PlanStreamBlock.js";
 import { TurnFilesCard } from "./TurnFilesCard.js";
-import { OrchCanvasBlock } from "./OrchCanvasBlock.js";
-import { OrchSynthBlock } from "./OrchSynthBlock.js";
 import { useFoldHold } from "./streamAnchorPause.js";
 import { CurrentOpTicker } from "./CurrentOpTicker.js";
 import { RenderErrorBoundary } from "./RenderErrorBoundary.js";
@@ -2394,18 +2392,6 @@ const BlockView = memo(function BlockView({
         />
       );
 
-    case "orch-canvas":
-      // 编排画布(自动编排流):聊天流内的任务 DAG 卡片。块只锚定
-      // runId/goal,节点与运行状态由组件实时读 orchRunsBySession
-      // (run.updated 推送驱动);会话重开后从持久化消息原样恢复,run
-      // 超出本地保留上限时组件降级为归档卡。
-      return <OrchCanvasBlock canvasId={block.canvasId} runId={block.runId} goal={block.goal} />;
-
-    case "orch-synth":
-      // 结果整理卡(画布流第⑤步):run 完成时由 store 转场追加,汇总各
-      // 任务产出/产物/统计;main 侧的模型汇总回合紧随其后。
-      return <OrchSynthBlock synthId={block.synthId} runId={block.runId} goal={block.goal} />;
-
     case "compact-summary": {
       // Inline card shown after a context compaction (manual /compact or
       // auto). Tells the user the history was summarized and how many tokens
@@ -3037,29 +3023,9 @@ function ToolCard({
       );
     }
   }
-  if (isOrchPlanToolBlock(block.toolName)) {
-    return <OrchPlanToolCard block={block} defaultOpen={defaultOpen} live={liveTurn} />;
-  }
   return <GenericToolCard block={block} defaultOpen={defaultOpen} live={liveTurn} projectPath={projectPath} />;
 }
 
-/** 会话内编排拆解的提交工具名匹配：兼容 Claude HTTP MCP 全名与 Pi/Antigravity 裸名。 */
-const ORCH_PLAN_TOOL_BARE = "orch_submit_plan";
-const ORCH_PLAN_TOOL_FULL = `mcp__mcode-orchestrator__${ORCH_PLAN_TOOL_BARE}`;
-function isOrchPlanToolBlock(toolName: string): boolean {
-  return (
-    toolName === ORCH_PLAN_TOOL_FULL ||
-    toolName === ORCH_PLAN_TOOL_BARE ||
-    toolName.endsWith(`__${ORCH_PLAN_TOOL_BARE}`) ||
-    toolName.endsWith(`:${ORCH_PLAN_TOOL_BARE}`) ||
-    toolName.endsWith(`/${ORCH_PLAN_TOOL_BARE}`)
-  );
-}
-
-/** 编排规划工具卡:模型调 orch_submit_plan 提交任务图(会话内拆解回合)。
- *  折叠态 = 一行「提交编排任务图 · 目标摘要 · N 个任务」,展开态 = 目标 +
- *  逐任务简报列表。原始入参 JSON 不再整段平铺 —— 任务图是结构化数据,
- *  画布才是它的可读形态,卡片只留过程痕迹。 */
 const TOOL_CARD_SHELL_CLASS = "[font-size:var(--chat-fs-sm)]";
 const TOOL_CARD_BTN_CLASS =
   "group flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-surface-hover/35";
@@ -3125,86 +3091,6 @@ function ToolDetailDrawer({
         </div>
       )}
       {children}
-    </div>
-  );
-}
-
-function OrchPlanToolCard({
-  block,
-  defaultOpen = false,
-  live,
-}: {
-  block: Extract<Block, { kind: "tool_use" }>;
-  defaultOpen?: boolean;
-  live?: boolean;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
-  const holdFold = useFoldHold();
-  const { t } = useI18n();
-  const input = (block.input && typeof block.input === "object" ? block.input : {}) as {
-    goal?: unknown;
-    tasks?: unknown;
-  };
-  const goal = typeof input.goal === "string" ? input.goal : "";
-  const tasks = Array.isArray(input.tasks) ? (input.tasks as Record<string, unknown>[]) : [];
-  return (
-    <div className={TOOL_CARD_SHELL_CLASS}>
-      <button
-        onClick={(e) => {
-          holdFold(!open);
-          toggleHoldPosition(e, setOpen);
-        }}
-        className={TOOL_CARD_BTN_CLASS}
-      >
-        <ToolIcon name={block.toolName} className="text-content-subtle" />
-        <span className={cn("shrink-0 font-medium text-content-muted", block.status === "running" && !!live && "shimmer-text")}>
-          {t("orch.tool.submitTitle")}
-        </span>
-        {goal && (
-          <span className="truncate text-content-subtle" title={goal}>
-            {goal}
-          </span>
-        )}
-        {block.status === "error" && <span className="shrink-0 text-danger whitespace-nowrap [font-size:var(--chat-fs-xxs)]">{t("chatStream.opFailed")}</span>}
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 [font-size:var(--chat-fs-xxs)]">
-          <span className="tabular-nums text-content-subtle">
-            {t("orch.tool.taskCount", { n: tasks.length })}
-          </span>
-          <Chevron open={open} />
-        </span>
-      </button>
-      {open && (
-        <div className="mt-1 mb-1.5 ml-1.5 space-y-2 rounded-[10px] border border-edge/65 bg-surface-card-well p-2.5">
-          {goal && (
-            <div>
-              <div className="mb-0.5 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">{t("orch.tool.goal")}</div>
-              <div className="whitespace-pre-wrap text-content-muted">{goal}</div>
-            </div>
-          )}
-          {tasks.length > 0 && (
-            <div>
-              <div className="mb-0.5 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">{t("orch.tool.taskList")}</div>
-              <div className="space-y-1">
-                {tasks.map((task, i) => (
-                  <div key={i} className="flex gap-1.5 text-content-muted">
-                    {/* main 侧钳制时才编 t1..tN,工具入参无 id —— 按提交顺序显示。 */}
-                    <span className="shrink-0 font-mono text-content-subtle">{`t${i + 1}`}</span>
-                    <span className="min-w-0 flex-1 break-words">{String(task.spec ?? "")}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-          {block.result !== undefined && (
-            <div>
-              <div className="mb-0.5 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">{t("chatStream.tool.result")}</div>
-              <pre className="max-h-40 overflow-auto rounded bg-surface-muted/60 p-2 text-content-muted [font-size:var(--chat-fs-xs)]">
-                {truncateResult(block.result)}
-              </pre>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }

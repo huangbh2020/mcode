@@ -37,7 +37,6 @@ import { revisePiSessionFile } from "@main/lib/piSessionRevise.js";
 import { getFileSnapshot } from "@main/lib/fileSnapshotRegistry.js";
 import { resolveGitBash } from "@main/lib/binaryResolve.js";
 import { killProcessTree } from "@main/lib/procTree.js";
-import { getEnabledPluginSkillRoots } from "@main/plugins/pluginManager.js";
 import { getMcpManagement } from "@main/lib/mcpConfig.js";
 import { getCustomPromptSetting } from "@main/lib/customPrompt.js";
 import { resolveSessionProjectRoot } from "@main/lib/sessionProject.js";
@@ -48,12 +47,6 @@ import {
   PI_IDENTITY_PROMPT,
   SCHEDULED_TASK_PROPOSAL_NUDGE,
 } from "@main/lib/systemPrompt.js";
-import {
-  ORCH_PLAN_MCP_SERVER,
-  ORCH_PLAN_TOOL_NAME,
-  buildOrchPlanHostServer,
-  buildOrchPlanNudge,
-} from "@main/orchestrator/planTool.js";
 import { BROWSER_MCP_SERVER, buildBrowserMcpTools } from "@main/providers/browserMcpTools.js";
 import {
   PLUGIN_TOOLS_MCP_SERVER,
@@ -187,7 +180,6 @@ function buildProviderEntries(
 
 function buildPiSystemPromptAppend(opts: {
   customPrompt: string | null;
-  orchPlanNudge: string | null;
 }): string {
   const bashHint =
     process.platform === "win32" ? bashPathHintFor(detectBashEnv("pi")) : "";
@@ -197,7 +189,6 @@ function buildPiSystemPromptAppend(opts: {
     ASK_NATIVE_TOOL_PROMPT,
     PLAN_MODE_PROMPT,
     bashHint,
-    ...(opts.orchPlanNudge ? [opts.orchPlanNudge] : []),
     ...(opts.customPrompt ? [opts.customPrompt] : []),
   );
 }
@@ -267,7 +258,6 @@ export class PiAgentSdkProvider implements AgentProvider {
     builtinModels: [],
     supportsCustomEndpoint: false,
     supportsConversationRevision: true,
-    supportsOrchestrationPlanning: true,
   };
 
   private readonly liveTransports = new Map<string, LivePiTransport>();
@@ -361,25 +351,17 @@ export class PiAgentSdkProvider implements AgentProvider {
     const skillAllowNames = req.skills && req.skills.length > 0 ? req.skills : undefined;
     const projectPath = resolveSessionProjectRoot(req.sessionId, req.cwd);
 
-    const [mcpManagement, customPrompt, pluginSkillRoots, orchPlanNudge] = await Promise.all([
+    const [mcpManagement, customPrompt] = await Promise.all([
       getMcpManagement(),
       getCustomPromptSetting(),
-      getEnabledPluginSkillRoots(),
-      req.orchestration
-        ? buildOrchPlanNudge(req.sessionId, ORCH_PLAN_TOOL_NAME).catch((err) => {
-            ctx.log.warn(`pi: orchestration planner nudge unavailable: ${(err as Error).message}`);
-            return "";
-          })
-        : Promise.resolve(""),
     ]);
 
     const browserEnabled = !mcpManagement.browserDisabled;
     const desktopEnabled = Boolean(mcpManagement.desktopEnabled);
     const providerEntries = buildProviderEntries(publicProviders, ctx.log);
-    const skillPlan = buildPiCliSkillsPlan(req.cwd, skillAllowNames, pluginSkillRoots);
+    const skillPlan = buildPiCliSkillsPlan(req.cwd, skillAllowNames, []);
     const systemPromptAppend = buildPiSystemPromptAppend({
       customPrompt,
-      orchPlanNudge: req.orchestration ? orchPlanNudge || null : null,
     });
 
     const fingerprint = createHash("sha256")
@@ -394,7 +376,6 @@ export class PiAgentSdkProvider implements AgentProvider {
           skillPaths: skillPlan.skillPaths,
           browserEnabled,
           desktopEnabled,
-          orchestration: Boolean(req.orchestration),
           providers: providerEntries.map((p) => [p.name, p.config]),
           mcpDisabled: mcpManagement.userDisabled,
           mcpProjectEnabled: mcpManagement.projectEnabled,
@@ -426,16 +407,6 @@ export class PiAgentSdkProvider implements AgentProvider {
         });
         hostServers.push(srv);
         extraHttpServers.push({ name: BROWSER_MCP_SERVER, url: srv.config.url });
-      }
-
-      if (req.orchestration) {
-        const srv = await startHostMcpServer({
-          name: ORCH_PLAN_MCP_SERVER,
-          ...buildOrchPlanHostServer(req.sessionId),
-          log: ctx.log,
-        });
-        hostServers.push(srv);
-        extraHttpServers.push({ name: ORCH_PLAN_MCP_SERVER, url: srv.config.url });
       }
 
       const desktopMcp = await prepareDesktopMcpForSession({
@@ -607,7 +578,6 @@ export class PiAgentSdkProvider implements AgentProvider {
             snapshots,
             systemPromptAppend: buildPiSystemPromptAppend({
               customPrompt,
-              orchPlanNudge: null,
             }),
             allowImages: false,
             abortSignal: childSignal,

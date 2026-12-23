@@ -82,7 +82,6 @@ export async function executeSendTurn(
     referencedSessions: input.referencedSessions,
     pluginMentions: input.pluginMentions,
     userMessage: input.userMessage,
-    orchestration: input.orchestration,
   });
 
   if (isFirstMessage) {

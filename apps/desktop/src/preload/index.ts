@@ -25,8 +25,6 @@ const api = {
         IPC.CLAUDE_CLEAR_SETTLED_TASKS,
         input,
       )) as RpcMap["claude.clearSettledTasks"],
-    stopService: ((input) =>
-      ipcRenderer.invoke(IPC.CLAUDE_STOP_SERVICE, input)) as RpcMap["claude.stopService"],
     approve: ((input) =>
       ipcRenderer.invoke(IPC.CLAUDE_APPROVE, input)) as RpcMap["claude.approve"],
     listGlobalAllowedTools: (() =>
@@ -129,35 +127,6 @@ const api = {
       ipcRenderer.invoke(IPC.SETTING_SET, input)) as RpcMap["setting.set"],
     getMany: ((input) =>
       ipcRenderer.invoke(IPC.SETTING_GET_MANY, input)) as RpcMap["setting.getMany"],
-  },
-  /** Speech-to-text (voice input) — drives sherpa-onnx ASR in main. The
-   *  renderer streams 16 kHz mono PCM via `feed`; live results arrive on
-   *  `voiceResult`. */
-  voice: {
-    start: ((input) =>
-      ipcRenderer.invoke(IPC.VOICE_START, input)) as RpcMap["voice.start"],
-    feed: ((input) =>
-      ipcRenderer.invoke(IPC.VOICE_FEED, input)) as RpcMap["voice.feed"],
-    stop: ((input) =>
-      ipcRenderer.invoke(IPC.VOICE_STOP, input)) as RpcMap["voice.stop"],
-    cancel: ((input) =>
-      ipcRenderer.invoke(IPC.VOICE_CANCEL, input)) as RpcMap["voice.cancel"],
-    modelList: (() =>
-      ipcRenderer.invoke(IPC.VOICE_MODEL_LIST)) as RpcMap["voice.modelList"],
-    warmup: (() =>
-      ipcRenderer.invoke(IPC.VOICE_WARMUP)) as RpcMap["voice.warmup"],
-    downloadModel: ((input) =>
-      ipcRenderer.invoke(IPC.VOICE_DOWNLOAD_MODEL, input)) as RpcMap["voice.downloadModel"],
-    cancelModelDownload: ((input) =>
-      ipcRenderer.invoke(IPC.VOICE_CANCEL_MODEL_DOWNLOAD, input)) as RpcMap["voice.cancelModelDownload"],
-    selectModel: ((input) =>
-      ipcRenderer.invoke(IPC.VOICE_SELECT_MODEL, input)) as RpcMap["voice.selectModel"],
-    removeModel: ((input) =>
-      ipcRenderer.invoke(IPC.VOICE_REMOVE_MODEL, input)) as RpcMap["voice.removeModel"],
-    getModelDir: ((input) =>
-      ipcRenderer.invoke(IPC.VOICE_GET_MODEL_DIR, input)) as RpcMap["voice.getModelDir"],
-    setModelDir: ((input) =>
-      ipcRenderer.invoke(IPC.VOICE_SET_MODEL_DIR, input)) as RpcMap["voice.setModelDir"],
   },
 
   /** Notification preferences + OS notification click handling. */
@@ -363,8 +332,6 @@ const api = {
       ipcRenderer.invoke(IPC.FILE_READ_BINARY, input)) as RpcMap["file.readBinary"],
     /** Read a bundled pdf.js asset (CJK CMap / font / wasm) as base64 (PDF
      *  preview) — the file:// renderer can't fetch package files itself. */
-    readPdfjsAsset: ((input) =>
-      ipcRenderer.invoke(IPC.FILE_READ_PDFJS_ASSET, input)) as RpcMap["file.readPdfjsAsset"],
     /** Path containment check (no disk access): attachment card click-to-view. */
     isViewable: ((input) =>
       ipcRenderer.invoke(IPC.FILE_IS_VIEWABLE, input)) as RpcMap["file.isViewable"],
@@ -840,38 +807,6 @@ const api = {
     status: (() => ipcRenderer.invoke(IPC.RELAY_STATUS)) as RpcMap["relay.status"],
   },
 
-  /** Agent orchestration (docs/orchestration-plan.md): runs, gates, handoff
-   *  and settings. Decomposition runs in-session via orch_submit_plan. */
-  orch: {
-    getSettings: (() => ipcRenderer.invoke(IPC.ORCH_GET_SETTINGS)) as RpcMap["orch.getSettings"],
-    saveSettings: ((input) =>
-      ipcRenderer.invoke(IPC.ORCH_SAVE_SETTINGS, input)) as RpcMap["orch.saveSettings"],
-    createRun: ((input) =>
-      ipcRenderer.invoke(IPC.ORCH_CREATE_RUN, input)) as RpcMap["orch.createRun"],
-    listRuns: ((input) =>
-      ipcRenderer.invoke(IPC.ORCH_LIST_RUNS, input)) as RpcMap["orch.listRuns"],
-    getRun: ((input) => ipcRenderer.invoke(IPC.ORCH_GET_RUN, input)) as RpcMap["orch.getRun"],
-    runControl: ((input) =>
-      ipcRenderer.invoke(IPC.ORCH_RUN_CONTROL, input)) as RpcMap["orch.runControl"],
-    updateRun: ((input) =>
-      ipcRenderer.invoke(IPC.ORCH_UPDATE_RUN, input)) as RpcMap["orch.updateRun"],
-    taskControl: ((input) =>
-      ipcRenderer.invoke(IPC.ORCH_TASK_CONTROL, input)) as RpcMap["orch.taskControl"],
-    updateTask: ((input) =>
-      ipcRenderer.invoke(IPC.ORCH_UPDATE_TASK, input)) as RpcMap["orch.updateTask"],
-    addTasks: ((input) =>
-      ipcRenderer.invoke(IPC.ORCH_ADD_TASKS, input)) as RpcMap["orch.addTasks"],
-    removeTask: ((input) =>
-      ipcRenderer.invoke(IPC.ORCH_REMOVE_TASK, input)) as RpcMap["orch.removeTask"],
-    resolveGate: ((input) =>
-      ipcRenderer.invoke(IPC.ORCH_RESOLVE_GATE, input)) as RpcMap["orch.resolveGate"],
-    mergeTask: ((input) =>
-      ipcRenderer.invoke(IPC.ORCH_MERGE_TASK, input)) as RpcMap["orch.mergeTask"],
-    handoff: ((input) => ipcRenderer.invoke(IPC.ORCH_HANDOFF, input)) as RpcMap["orch.handoff"],
-    workerSession: ((input) =>
-      ipcRenderer.invoke(IPC.ORCH_WORKER_SESSION, input)) as RpcMap["orch.workerSession"],
-  },
-
   /** Automations (scheduled tasks): CRUD + manual run + paged run history.
    *  Lifecycle changes arrive over `on.automationEvent`; the page re-lists
    *  on each push (the task table is small — no diff protocol). */
@@ -900,62 +835,12 @@ const api = {
    *  version / meets the minimum) — the provider picker's availability gate
    *  for claude-sdk, since sessions spawn that CLI directly. */
   runtimes: {
-    list: (() => ipcRenderer.invoke(IPC.RUNTIMES_LIST)) as RpcMap["runtimes.list"],
-    install: ((input) =>
-      ipcRenderer.invoke(IPC.RUNTIMES_INSTALL, input)) as RpcMap["runtimes.install"],
-    installLocal: ((input) =>
-      ipcRenderer.invoke(IPC.RUNTIMES_INSTALL_LOCAL, input)) as RpcMap["runtimes.installLocal"],
-    remove: ((input) =>
-      ipcRenderer.invoke(IPC.RUNTIMES_REMOVE, input)) as RpcMap["runtimes.remove"],
-    checkUpdates: ((input) =>
-      ipcRenderer.invoke(
-        IPC.RUNTIMES_CHECK_UPDATES,
-        input,
-      )) as RpcMap["runtimes.checkUpdates"],
-    rollback: ((input) =>
-      ipcRenderer.invoke(IPC.RUNTIMES_ROLLBACK, input)) as RpcMap["runtimes.rollback"],
     claudeCli: ((input) =>
       ipcRenderer.invoke(IPC.RUNTIMES_CLAUDE_CLI, input)) as RpcMap["runtimes.claudeCli"],
     piCli: ((input) =>
       ipcRenderer.invoke(IPC.RUNTIMES_PI_CLI, input)) as RpcMap["runtimes.piCli"],
     codexCli: ((input) =>
       ipcRenderer.invoke(IPC.RUNTIMES_CODEX_CLI, input)) as RpcMap["runtimes.codexCli"],
-  },
-
-  /** Plugins (settings panel): install/enable/remove over ~/.mcode/plugins +
-   *  marketplace management. Installs land disabled; the panel's review
-   *  dialog calls setEnabled. All RPCs resolve when done (no push channel). */
-  plugins: {
-    list: (() => ipcRenderer.invoke(IPC.PLUGINS_LIST)) as RpcMap["plugins.list"],
-    installLocal: ((input) =>
-      ipcRenderer.invoke(IPC.PLUGINS_INSTALL_LOCAL, input)) as RpcMap["plugins.installLocal"],
-    installGit: ((input) =>
-      ipcRenderer.invoke(IPC.PLUGINS_INSTALL_GIT, input)) as RpcMap["plugins.installGit"],
-    installMarketplace: ((input) =>
-      ipcRenderer.invoke(
-        IPC.PLUGINS_INSTALL_MARKETPLACE,
-        input,
-      )) as RpcMap["plugins.installMarketplace"],
-    setEnabled: ((input) =>
-      ipcRenderer.invoke(IPC.PLUGINS_SET_ENABLED, input)) as RpcMap["plugins.setEnabled"],
-    remove: ((input) => ipcRenderer.invoke(IPC.PLUGINS_REMOVE, input)) as RpcMap["plugins.remove"],
-    marketplaceList: (() =>
-      ipcRenderer.invoke(IPC.PLUGINS_MARKETPLACE_LIST)) as RpcMap["plugins.marketplaceList"],
-    marketplaceAdd: ((input) =>
-      ipcRenderer.invoke(
-        IPC.PLUGINS_MARKETPLACE_ADD,
-        input,
-      )) as RpcMap["plugins.marketplaceAdd"],
-    marketplaceRemove: ((input) =>
-      ipcRenderer.invoke(
-        IPC.PLUGINS_MARKETPLACE_REMOVE,
-        input,
-      )) as RpcMap["plugins.marketplaceRemove"],
-    marketplaceRefresh: ((input) =>
-      ipcRenderer.invoke(
-        IPC.PLUGINS_MARKETPLACE_REFRESH,
-        input,
-      )) as RpcMap["plugins.marketplaceRefresh"],
   },
 
   /** Plugin Apps v2 (docs/plugin-platform-v2-plan.md): themes/syntaxes/panels/customEditors/trusted-worker. */
@@ -1031,17 +916,6 @@ const api = {
 
   // ── Push events (main → renderer) ──
   on: {
-    /** Runtimes push events: download/extract progress and done/error per
-     *  agent. Filter by `msg.payload.agent` / `msg.payload.phase`. */
-    runtimesEvent(handler: (msg: Extract<MainToRendererMessage, { channel: "runtimes:event" }>) => void): () => void {
-      const listener = (_e: unknown, msg: MainToRendererMessage) => {
-        if (msg.channel === IPC.RUNTIMES_EVENT) handler(msg);
-      };
-      ipcRenderer.on(IPC.RUNTIMES_EVENT, listener);
-      return () => {
-        ipcRenderer.off(IPC.RUNTIMES_EVENT, listener);
-      };
-    },
     pluginAppsEvent(handler: (msg: Extract<MainToRendererMessage, { channel: "pluginApps:event" }>) => void): () => void {
       const listener = (_e: unknown, msg: MainToRendererMessage) => {
         if (msg.channel === IPC.PLUGIN_APPS_EVENT) handler(msg);
@@ -1059,17 +933,6 @@ const api = {
       ipcRenderer.on(IPC.CLAUDE_EVENT, listener);
       return () => {
         ipcRenderer.off(IPC.CLAUDE_EVENT, listener);
-      };
-    },
-    /** Orchestration push events: run snapshots, gate lifecycle, worker_done
-     *  payloads. Filter by `msg.event.kind` in the handler. */
-    orchEvent(handler: (msg: Extract<MainToRendererMessage, { channel: "orchestrator:event" }>) => void): () => void {
-      const listener = (_e: unknown, msg: MainToRendererMessage) => {
-        if (msg.channel === IPC.ORCH_EVENT) handler(msg);
-      };
-      ipcRenderer.on(IPC.ORCH_EVENT, listener);
-      return () => {
-        ipcRenderer.off(IPC.ORCH_EVENT, listener);
       };
     },
     /** Automation lifecycle pushes: a task row changed (run started/finished,
@@ -1213,26 +1076,6 @@ const api = {
       ipcRenderer.on(IPC.RELAY_EVENT, listener);
       return () => {
         ipcRenderer.off(IPC.RELAY_EVENT, listener);
-      };
-    },
-    /** Live ASR results (partial/final) for an active voice-input session. */
-    voiceResult(handler: (msg: Extract<MainToRendererMessage, { channel: "voice:result" }>) => void): () => void {
-      const listener = (_e: unknown, msg: MainToRendererMessage) => {
-        if (msg.channel === IPC.VOICE_RESULT) handler(msg);
-      };
-      ipcRenderer.on(IPC.VOICE_RESULT, listener);
-      return () => {
-        ipcRenderer.off(IPC.VOICE_RESULT, listener);
-      };
-    },
-    /** Voice-model download progress (Settings → 语音输入 → 下载语言模型). */
-    voiceDownloadProgress(handler: (msg: Extract<MainToRendererMessage, { channel: "voice:downloadProgress" }>) => void): () => void {
-      const listener = (_e: unknown, msg: MainToRendererMessage) => {
-        if (msg.channel === IPC.VOICE_DOWNLOAD_PROGRESS) handler(msg);
-      };
-      ipcRenderer.on(IPC.VOICE_DOWNLOAD_PROGRESS, listener);
-      return () => {
-        ipcRenderer.off(IPC.VOICE_DOWNLOAD_PROGRESS, listener);
       };
     },
     /** Fires when the user closes the window while GUI chat turns are still

@@ -29,7 +29,6 @@ import { guardReadPath } from "@main/lib/readGuard.js";
 import { gateBrowserNavigation } from "@main/browser/domainGate.js";
 import {
   isBrowserNavigateTool,
-  isOrchPlanToolName,
   isReadOnlyBrowserTool,
 } from "@main/providers/browserMcpNames.js";
 import { isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
@@ -227,7 +226,6 @@ export async function startPiHostBridge(
       toolName === "ExitPlanMode" ||
       toolName === "AskUserQuestion" ||
       toolName === "task" ||
-      isOrchPlanToolName(toolName) ||
       isReadOnlyBrowserTool(toolName) ||
       // mcode-plugins gates activation, `readonly` auto-allow, and `write`
       // approval inside PluginToolsMcpHost (no double-prompting here).

@@ -13,7 +13,6 @@ import type {
   ClaudeCliStatus,
   CodexCliStatus,
   PiCliStatus,
-  RuntimeAgentId,
 } from "@contracts/ipc";
 
 /** Actual transport / runtime backing each provider, shown in the agent
@@ -25,11 +24,6 @@ const PROVIDER_TRANSPORT_TAG: Record<string, string> = {
   "opencode-sdk": "CLI",
   "antigravity-acp": "ACP",
 };
-
-/** Provider id → runtime agent (all CLI/ACP providers now use local CLI probes). */
-function runtimeAgentFor(_providerId: string): RuntimeAgentId | null {
-  return null;
-}
 
 /**
  * Provider (AI backend) picker for the composer toolbar.
@@ -86,14 +80,9 @@ export function ProviderDropdown({
     if (controller) controller.onChange(pid);
     else storeSetProvider(pid);
   };
-  const runtimes = useSessionStore((s) => s.runtimes);
-  const reloadRuntimes = useSessionStore((s) => s.reloadRuntimes);
   const setSettingsOpen = useSessionStore((s) => s.setSettingsOpen);
-  // Claude left the managed-runtime set (2026-11-24): its sessions spawn the
-  // USER'S CLI, so its availability comes from the CLI probe, not the
-  // runtimes list (which no longer carries a claude row). null = not yet
-  // probed — treated as available so the item doesn't flash grey before the
-  // answer lands (and on the web shell, where the call is unsupported).
+  // Availability comes from the local CLI probes. null = not yet probed —
+  // treated as available so items don't flash grey before the answer lands.
   const [claudeCli, setClaudeCli] = useState<ClaudeCliStatus | null>(null);
   const [piCli, setPiCli] = useState<PiCliStatus | null>(null);
   const [codexCli, setCodexCli] = useState<CodexCliStatus | null>(null);
@@ -107,21 +96,12 @@ export function ProviderDropdown({
     return bucket !== undefined && bucket.length > 0;
   });
 
-  // Availability per provider, derived from the runtime list — except
-  // claude-sdk, pi-sdk and antigravity-acp, which key on the user's CLI probes.
-  // Before the list hydrates (and on the web shell, where reloadRuntimes
-  // no-ops) it's empty — treat every provider as available rather than
-  // flashing everything greyed.
-  const runtimeByAgent = new Map(runtimes.map((r) => [r.agent, r]));
   const isAvailable = (pid: string): boolean => {
     if (pid === "claude-sdk") return claudeCli === null || claudeCli.usable;
     if (pid === "pi-sdk") return piCli === null || piCli.usable;
     if (pid === "codex-sdk") return codexCli === null || codexCli.usable;
     if (pid === "antigravity-acp") return agyCli === null || agyCli.usable;
-    const agent = runtimeAgentFor(pid);
-    if (agent === null || runtimes.length === 0) return true;
-    const rt = runtimeByAgent.get(agent);
-    return rt !== undefined && rt.source !== null;
+    return true;
   };
   /** Menu-row subtitle for an unavailable provider ("CLI not installed" /
    *  "CLI too old — update it"). */
@@ -210,7 +190,6 @@ export function ProviderDropdown({
         // user installed OUTSIDE Mcode shows up on the next open; a probe is
         // one `claude --version` spawn, cheap for a user-opened menu.
         if (next) {
-          void reloadRuntimes();
           void api.runtimes
             .claudeCli({ force: true })
             .then(setClaudeCli)

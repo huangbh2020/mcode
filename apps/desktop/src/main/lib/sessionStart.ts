@@ -159,7 +159,6 @@ export function createOrReuseSession(
       usageHistory: null,
       bookmarks: null,
       subagentTranscripts: null,
-      orchMeta: input.orchMeta ?? null,
       envMode: input.envMode ?? "local",
       wtStyle: input.envMode === "worktree" ? (input.wtStyle ?? "detached") : null,
       worktreePath: null,

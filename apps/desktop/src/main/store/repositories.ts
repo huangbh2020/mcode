@@ -291,7 +291,6 @@ function rowToSession(r: SessionRow): Session {
     subagentTranscripts: (r.subagent_transcripts
       ? safeJson(r.subagent_transcripts)
       : null) as Session["subagentTranscripts"],
-    orchMeta: (r.orch_meta ? safeJson(r.orch_meta) : null) as Session["orchMeta"],
     envMode: r.env_mode === "worktree" ? "worktree" : "local",
     worktreePath: r.worktree_path ?? null,
     wtStyle: r.wt_style === "branch" ? "branch" : r.wt_style === "detached" ? "detached" : null,
@@ -330,7 +329,7 @@ export const SessionRepo = {
       v(s.usageHistory ? JSON.stringify(s.usageHistory) : null),
       v(s.bookmarks ? JSON.stringify(s.bookmarks) : null),
       v(s.subagentTranscripts ? JSON.stringify(s.subagentTranscripts) : null),
-      v(s.orchMeta ? JSON.stringify(s.orchMeta) : null),
+      null,
       v(s.envMode ?? "local"),
       v(s.worktreePath ?? null),
       v(s.wtStyle ?? null),
@@ -667,29 +666,6 @@ export const SessionRepo = {
       .prepare("SELECT * FROM sessions WHERE kind = 'side' AND parent_session_id = ? ORDER BY created_at DESC")
       .all(v(parentSessionId)) as unknown as SessionRow[];
     return rows.map(rowToSession);
-  },
-
-  /** Orchestration worker sub-sessions of a coordinator session, newest
-   *  first. Like side chats, invisible to every list/search/reuse query —
-   *  only the orchestrator (DAG panel / reconcile) consumes this. */
-  listOrchWorkersByParent(parentSessionId: string): Session[] {
-    const rows = getDb()
-      .prepare(
-        "SELECT * FROM sessions WHERE kind = 'orch-worker' AND parent_session_id = ? ORDER BY created_at DESC",
-      )
-      .all(v(parentSessionId)) as unknown as SessionRow[];
-    return rows.map(rowToSession);
-  },
-
-  /** All orchestration workers of a run (by orch_meta.runId), across
-   *  coordinators. Used by the boot reconcile to rebuild worker maps. */
-  listOrchWorkersByRun(runId: string): Session[] {
-    const rows = getDb()
-      .prepare("SELECT * FROM sessions WHERE kind = 'orch-worker'")
-      .all() as unknown as SessionRow[];
-    return rows
-      .map(rowToSession)
-      .filter((s) => (s.orchMeta?.runId ?? null) === runId);
   },
 
   /** One automation task's run sessions (kind='automation'), newest first.

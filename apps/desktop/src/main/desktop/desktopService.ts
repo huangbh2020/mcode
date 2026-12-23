@@ -23,7 +23,7 @@ import {
 } from "./cuaDriverManager.js";
 import { gateDesktopAction } from "./desktopAppGate.js";
 import { DesktopMcpHost, type DesktopSessionBinding } from "./desktopMcpHost.js";
-import { compareVersions } from "@main/runtimes/managedRuntimeRoots.js";
+import { compareVersions } from "@main/lib/claudeExecutable.js";
 
 const driverClient = new CuaDriverClient({ log });
 let cachedLatestVersion: string | null = null;

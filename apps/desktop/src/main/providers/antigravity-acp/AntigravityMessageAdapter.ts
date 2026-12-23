@@ -31,7 +31,7 @@ import { FileSnapshot, normalizeToolFilePath } from "@main/lib/fileSnapshot.js";
 import { guardBashCommand, expandTilde } from "@main/lib/bashWriteGuard.js";
 import { guardReadPath } from "@main/lib/readGuard.js";
 import { normalizeBashCommand } from "@main/lib/msysPath.js";
-import { isOrchPlanToolName, isReadOnlyBrowserTool } from "@main/providers/browserMcpNames.js";
+import { isReadOnlyBrowserTool } from "@main/providers/browserMcpNames.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 import { isPluginToolsMcpTool } from "@main/pluginApp/pluginToolsMcpNames.js";
 import {
@@ -1028,11 +1028,9 @@ export class AntigravityMessageAdapter {
       if (guard) return pickRejectOption(options);
     }
 
-    // 3. Host MCP auto-approval (orchestration submit_plan + read-only browser tools + mcode-desktop)
+    // 3. Host MCP auto-approval (read-only browser tools + mcode-desktop + plugins)
     const rawToolCandidate = toolCall.title ?? norm.toolName;
     if (
-      isOrchPlanToolName(norm.toolName) ||
-      isOrchPlanToolName(rawToolCandidate) ||
       isReadOnlyBrowserTool(norm.toolName) ||
       isReadOnlyBrowserTool(rawToolCandidate) ||
       isDesktopMcpTool(norm.toolName) ||

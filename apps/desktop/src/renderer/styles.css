@@ -3781,33 +3781,6 @@ html.sketch.dark body::after {
   [data-chat-root] .oc-edge-handle { transition: none; }
 }
 
-/* ───────────── pdf.js text layer (PdfPreviewPane) ─────────────
- * Minimal port of pdf.js's official .textLayer rules: transparent absolutely
- * positioned spans (pdf.js's TextLayer class writes each span's inline
- * geometry) overlaying the page canvas, selectable & copyable. Kept local —
- * importing pdf_viewer.css would drag in the whole viewer UI.
- */
-.pdf-text-layer {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  line-height: 1;
-  text-size-adjust: none;
-  forced-color-adjust: none;
-  transform-origin: 0 0;
-  z-index: 2;
-}
-.pdf-text-layer :where(span) {
-  position: absolute;
-  color: transparent;
-  white-space: pre;
-  cursor: text;
-  transform-origin: 0% 0%;
-}
-.pdf-text-layer ::selection {
-  background: rgb(var(--accent) / 0.35);
-}
-
 /* ───────────── 流式打字机呼吸光标 ─────────────
  * Follows the tail of actively streaming markdown replies. Appends a smoothly
  * pulsing caret after the last inline text element, vanishing naturally once

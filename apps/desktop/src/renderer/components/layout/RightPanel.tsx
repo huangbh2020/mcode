@@ -37,9 +37,6 @@ const TerminalPanel = lazy(() =>
 const TurnFlowPanel = lazy(() =>
   import("@renderer/components/ide/TurnFlowPanel.js").then((m) => ({ default: m.TurnFlowPanel })),
 );
-const OrchPanel = lazy(() =>
-  import("@renderer/components/ide/OrchPanel.js").then((m) => ({ default: m.OrchPanel })),
-);
 const GitHubPanel = lazy(() =>
   import("@renderer/components/github/GitHubPanel.js").then((m) => ({ default: m.GitHubPanel })),
 );
@@ -77,7 +74,6 @@ const EMPTY_SESSION_TABS: SessionRightPanelTabId[] = [];
 const EMPTY_AGENT_BROWSING_IDS: string[] = [];
 
 /** Temporarily hidden in the right panel rail; flip to true to restore. */
-const SHOW_ORCH_RIGHT_TAB: boolean = false;
 
 const SESSION_TAB_META: ReadonlyArray<{
   id: SessionRightPanelTabId;
@@ -129,8 +125,6 @@ export function RightPanel() {
   const terminalPosition = useSessionStore((s) => s.terminalPosition);
   const bottomTerminalOpen = useSessionStore((s) => s.bottomTerminalOpen);
   const setBottomTerminalOpen = useSessionStore((s) => s.setBottomTerminalOpen);
-  const orchRuns = useSessionStore((s) => (sessionId ? s.orchRunsBySession[sessionId] : undefined));
-  const loadOrchRuns = useSessionStore((s) => s.loadOrchRuns);
 
   // "+" menu state — opens the session-scoped tabs. Its popup can overlap the
   // embedded browser's WebContentsView, so suppress the view while open
@@ -140,8 +134,7 @@ export function RightPanel() {
   useSuppressBrowserView(addOpen, popupRef);
 
   // Effective tab: an active session-scoped tab shadows the global one.
-  const rawTab = sessionTabs?.active ?? globalTab;
-  const tab = !SHOW_ORCH_RIGHT_TAB && rawTab === "orch" ? "files" : rawTab;
+  const tab = sessionTabs?.active ?? globalTab;
 
   // Lazy-mount PluginPanelHost on first visit, then keep it alive via CSS
   // `hidden` so switching away from a plugin panel never destroys/reloads its
@@ -169,23 +162,6 @@ export function RightPanel() {
   useEffect(() => {
     if (browserVisible && activeProjectId) clearAgentBrowsing(activeProjectId);
   }, [browserVisible, activeProjectId, clearAgentBrowsing]);
-
-  // 保证当前会话的编排运行记录已拉取
-  useEffect(() => {
-    if (sessionId && orchRuns === undefined) {
-      void loadOrchRuns(sessionId);
-    }
-  }, [sessionId, orchRuns, loadOrchRuns]);
-
-  // 桌面端编排 tab 常驻可见，方便随时新建手动编排或查看历史运行；
-  // 存在运行中 run 或待处理 gate 时在图标上显示提醒点。
-  const orchAttention = useMemo(
-    () =>
-      (orchRuns ?? []).some(
-        (r) => r.status === "running" || r.gates.some((g) => g.status === "open"),
-      ),
-    [orchRuns],
-  );
 
   // Enabled plugin panels: each panel renders its own plugin-defined icon
   // directly in the right-panel rail, side by side.
@@ -273,18 +249,6 @@ export function RightPanel() {
         >
           <IconWorld size={16} className="shrink-0" />
         </RailButton>
-        {/* Orchestration DAG — runs scoped to the active (coordinator)
-            session: task graph, node controls, gates, worker reports. */}
-        {SHOW_ORCH_RIGHT_TAB && isElectron && (
-          <RailButton
-            active={tab === "orch"}
-            attention={orchAttention}
-            onClick={() => setTab("orch")}
-            title={t("layout.tabOrch")}
-          >
-            <IconGitFork size={16} className="shrink-0" />
-          </RailButton>
-        )}
         {/* Plugin-defined panel icons — one rail button per enabled plugin panel, side by side. */}
         {isElectron &&
           enabledPluginPanels.map((item) => {
@@ -467,7 +431,6 @@ export function RightPanel() {
           )}
           {tab === "turns" && <TurnFlowPanel />}
           {tab === "sidechat" && <SideChatPanel />}
-          {SHOW_ORCH_RIGHT_TAB && tab === "orch" && isElectron && <OrchPanel />}
           {pluginsMounted && isElectron && (
             <div className={cn("h-full w-full", tab === "plugins" ? "" : "hidden")}>
               <PluginPanelHost />
