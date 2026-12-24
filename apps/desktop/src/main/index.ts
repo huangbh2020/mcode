@@ -21,6 +21,7 @@ import { initUpdater, isQuittingForUpdate } from "@main/updater.js";
 import { initAutoArchiver } from "@main/session/AutoArchiver.js";
 import { notificationManager } from "@main/notifications/NotificationManager.js";
 import { initAutomationScheduler, disposeAutomationScheduler } from "@main/automation/AutomationScheduler.js";
+import { shutdownAutomationMcp } from "@main/automation/automationMcpHost.js";
 import { initPiSessionImport } from "@main/lib/piSessionImport.js";
 import { initChromeRelayFromSettings } from "@main/browser/chromeRelay.js";
 import { registerAppResourceScheme, initAppResourceProtocol } from "@main/lib/appResourceProtocol.js";
@@ -378,6 +379,7 @@ app.on("before-quit", (event) => {
   TerminalManager.disposeAll();
   lspManager.disposeAll();
   disposeAutomationScheduler();
+  shutdownAutomationMcp();
   disposePluginAppsRuntime();
   BrowserManager.disposeAll();
   closeAllRemoteWindows();

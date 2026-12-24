@@ -1,12 +1,31 @@
 import { useSessionStore, EMPTY_USAGE } from "@renderer/stores/sessionStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { isElectron } from "@renderer/lib/platform.js";
-import { cn } from "@renderer/lib/cn.js";
-import { IconChartBar, IconSparkles } from "@renderer/lib/icons.js";
+import { IconChartBar } from "@renderer/lib/icons.js";
+import type { PermissionModeOption } from "@contracts/provider";
 import { ModelDropdown } from "./ModelDropdown.js";
 import { PermissionChip } from "./EffortPermissionControl.js";
 import { ContextRing } from "./ContextRing.js";
 import { AttachMenuButton } from "./AttachMenuButton.js";
+
+/** Controlled draft binding so non-session hosts (scheduled task workbench) can
+ *  render the exact same ComposerToolbar component without mutating global
+ *  session-composer slots. */
+export interface ComposerToolbarController {
+  providerId: string;
+  model: string;
+  customModelId: string | null;
+  effort?: string;
+  onEffortChange?: (effort: string) => void;
+  antigravityAccountId?: string | null;
+  onAccountChange?: (accountId: string | null) => void;
+  nudgePulse?: number;
+  allowManage?: boolean;
+  onPickModel: (customModelId: string | null, modelId: string) => void;
+  permissionMode: string;
+  onPermissionChange: (permissionMode: string) => void;
+  permissionModes?: PermissionModeOption[];
+  disabled?: boolean;
+}
 
 /** Temporarily hidden in the composer UI; flip to true to restore. */
 
@@ -50,6 +69,7 @@ import { AttachMenuButton } from "./AttachMenuButton.js";
  */
 export function ComposerToolbar({
   sessionId,
+  controller,
   layout = "pill",
   compact = false,
   keepModelLabel = false,
@@ -62,7 +82,10 @@ export function ComposerToolbar({
   onPickSessions,
   onSlashCommand,
 }: {
-  sessionId: string;
+  sessionId?: string;
+  /** Optional controlled binding (e.g. scheduled task workbench). When set,
+   *  all controls bind to the local draft instead of the global store slots. */
+  controller?: ComposerToolbarController;
   /** Presentation: inline mini pill ("pill") vs vertical settings list
    *  ("row"). */
   layout?: "pill" | "row";
@@ -94,24 +117,56 @@ export function ComposerToolbar({
   // activeSessionId) means a backgrounded tab's toolbar no longer
   // re-renders when the foreground tab changes — each toolbar tracks its own
   // session.
-  const contextSnapshot = useSessionStore((s) => s.contextSnapshotBySession[sessionId]);
+  const contextSnapshot = useSessionStore((s) =>
+    sessionId ? s.contextSnapshotBySession[sessionId] : undefined,
+  );
   // Per-session finalized-turn usage records, feeding the ring's history view.
   // `?? EMPTY_USAGE` keeps the selector's return stable across renders (a
   // bare `?? []` would create a new array each time and trip re-renders).
-  const usageHistory = useSessionStore((s) => s.usageHistoryBySession[sessionId] ?? EMPTY_USAGE);
+  const usageHistory = useSessionStore((s) =>
+    sessionId ? (s.usageHistoryBySession[sessionId] ?? EMPTY_USAGE) : EMPTY_USAGE,
+  );
   // Pill only: which segments render (a provider may declare no permission
   // modes — dividers must not dangle around an absent segment). Effort has
   // no segment of its own anymore: it's merged into the model segment.
-  const providerId = useSessionStore((s) => s.providerId);
+  const storeProviderId = useSessionStore((s) => s.providerId);
+  const providerId = controller ? controller.providerId : storeProviderId;
   const providers = useSessionStore((s) => s.providers);
   const caps = providers.find((p) => p.id === providerId)?.capabilities;
-  const hasPerm = (caps?.permissionModes?.length ?? 0) > 0;
+  const effectivePermModes = controller?.permissionModes ?? caps?.permissionModes;
+  const hasPerm = (effectivePermModes?.length ?? 0) > 0;
+
+  const modelController = controller
+    ? {
+        providerId: controller.providerId,
+        model: controller.model,
+        customModelId: controller.customModelId,
+        effort: controller.effort,
+        onEffortChange: controller.onEffortChange,
+        antigravityAccountId: controller.antigravityAccountId,
+        onAccountChange: controller.onAccountChange,
+        nudgePulse: controller.nudgePulse,
+        allowManage: controller.allowManage,
+        onPick: controller.onPickModel,
+        disabled: controller.disabled,
+      }
+    : undefined;
+
+  const permController = controller
+    ? {
+        providerId: controller.providerId,
+        value: controller.permissionMode,
+        onChange: controller.onPermissionChange,
+        modes: controller.permissionModes,
+        disabled: controller.disabled,
+      }
+    : undefined;
 
   if (layout === "row") {
     return (
       <div className="flex w-72 flex-col items-stretch gap-0.5">
-        <ModelDropdown layout="row" sessionId={sessionId} />
-        <PermissionChip layout="row" />
+        <ModelDropdown layout="row" sessionId={sessionId} controller={modelController} />
+        <PermissionChip layout="row" controller={permController} />
         {contextSnapshot && (
           <div className="mt-1 flex items-center justify-between gap-2 border-t border-edge/60 px-2.5 pt-2">
             <span className="flex items-center gap-2 text-[13px] font-medium text-content-muted">
@@ -125,8 +180,8 @@ export function ComposerToolbar({
     );
   }
 
-  // The mini pill: attach → model(+effort) → permission → orch → ring
-  const hasAttach = !!onPickFiles && !!onPickImages && !!onSlashCommand;
+  // The mini pill: attach → model(+effort) → permission → ring
+  const hasAttach = !!onPickFiles && !!onSlashCommand;
   return (
     <div
       className="composer-minipill"
@@ -153,11 +208,12 @@ export function ComposerToolbar({
         sessionId={sessionId}
         keepLabel={keepModelLabel}
         hideEffort={hideModelEffort}
+        controller={modelController}
       />
       {hasPerm && (
         <>
           <span className="composer-minipill-mid" aria-hidden />
-          <PermissionChip layout="pill" />
+          <PermissionChip layout="pill" controller={permController} />
         </>
       )}
       {contextSnapshot && (

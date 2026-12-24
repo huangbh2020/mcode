@@ -32,6 +32,8 @@ import {
   PLUGIN_TOOLS_MCP_SERVER,
   preparePluginToolsMcpForProvider,
 } from "@main/pluginApp/aiBridge.js";
+import { AUTOMATION_MCP_SERVER } from "@main/automation/automationMcpNames.js";
+import { getAutomationMcpUrl } from "@main/automation/automationMcpHost.js";
 import { BROWSER_MCP_SERVER } from "@main/providers/browserMcpNames.js";
 import { collectOpenCodeBrowserMcp } from "@main/providers/opencode-sdk/opencodeBrowserMcp.js";
 
@@ -98,6 +100,13 @@ export async function collectOpenCodeMcpConfig(cwd: string): Promise<Record<stri
     }
   } catch (err) {
     log.warn(`opencode mcp: mcode-plugins 初始化失败:${(err as Error).message}`);
+  }
+
+  try {
+    const automationMcpUrl = await getAutomationMcpUrl();
+    out.set(AUTOMATION_MCP_SERVER, { type: "remote", url: automationMcpUrl });
+  } catch (err) {
+    log.warn(`opencode mcp: mcode-automation 初始化失败:${(err as Error).message}`);
   }
 
   // Mcode's built-in browser tools (mcp__browser__*) — the same tools Claude /

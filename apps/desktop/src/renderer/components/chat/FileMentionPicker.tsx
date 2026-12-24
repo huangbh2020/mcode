@@ -59,6 +59,13 @@ export interface FileMentionPickerProps {
   /** Called when the user selects a plugin `@<prefix>` trigger row to enter
    *  scoped search (e.g. `@db:`). */
   onSelectPluginPrefix?: (descriptor: PluginMentionDescriptor) => void;
+  /** Optional: when provided, clicking a plugin row body (or pressing Enter)
+   *  binds the WHOLE plugin immediately, while a trailing button drills into
+   *  `@<prefix>:` to pick a concrete data item. */
+  onSelectWholePlugin?: (descriptor: PluginMentionDescriptor) => void;
+  /** Optional: also list `chat:tools`-only plugins (without `chat:mention`)
+   *  so scheduled tasks can bind them as whole-plugin tool activations. */
+  includeToolOnlyPlugins?: boolean;
   /** Called when the user picks a concrete plugin mention candidate. */
   onPickPluginMention?: (
     descriptor: PluginMentionDescriptor,
@@ -81,6 +88,8 @@ export function FileMentionPicker({
   excludePaths = [],
   onPick,
   onSelectPluginPrefix,
+  onSelectWholePlugin,
+  includeToolOnlyPlugins = false,
   onPickPluginMention,
   onPickMobileUpload,
   onClose,
@@ -104,7 +113,7 @@ export function FileMentionPicker({
   const effectiveQuery = mode === "attach" ? localQuery : query ?? "";
 
   // Compute disambiguated plugin mention descriptors from enabled/approved plugins.
-  const pluginMentions = useMemo<PluginMentionDescriptor[]>(() => {
+  const pluginMentions = useMemo<Array<PluginMentionDescriptor & { hasItems: boolean }>>(() => {
     if (mode !== "mention") return [];
     const raw: Array<{
       pluginKey: string;
@@ -116,20 +125,37 @@ export function FileMentionPicker({
       description?: LocalizedText;
       icon?: string;
       resolvedIcon?: PluginMentionDescriptor["resolvedIcon"];
+      hasItems: boolean;
     }> = [];
     for (const p of pluginApps) {
-      if (!p.enabled || !p.approved || !p.capabilities.includes("chat:mention")) continue;
-      for (const m of p.mentions ?? []) {
+      if (!p.enabled || !p.approved) continue;
+      const canMention = p.capabilities.includes("chat:mention") && (p.mentions?.length ?? 0) > 0;
+      if (canMention) {
+        for (const m of p.mentions ?? []) {
+          raw.push({
+            pluginKey: p.key,
+            pluginId: p.id,
+            displayName: p.displayName,
+            mentionId: m.id,
+            prefix: m.prefix,
+            title: m.title,
+            description: m.description,
+            icon: m.icon,
+            resolvedIcon: p.resolvedIcon,
+            hasItems: true,
+          });
+        }
+      } else if (includeToolOnlyPlugins && p.capabilities.includes("chat:tools")) {
         raw.push({
           pluginKey: p.key,
           pluginId: p.id,
           displayName: p.displayName,
-          mentionId: m.id,
-          prefix: m.prefix,
-          title: m.title,
-          description: m.description,
-          icon: m.icon,
+          mentionId: "__tools__",
+          prefix: p.id.toLowerCase(),
+          title: p.displayName,
+          description: p.description,
           resolvedIcon: p.resolvedIcon,
+          hasItems: false,
         });
       }
     }
@@ -143,7 +169,7 @@ export function FileMentionPicker({
         effectivePrefix: needsDisambiguation ? `${r.pluginId}.${r.prefix}` : r.prefix,
       };
     });
-  }, [mode, pluginApps]);
+  }, [mode, pluginApps, includeToolOnlyPlugins]);
 
   // Detect scoped plugin query (`@db:` or `@db:users`).
   const scopedPlugin = useMemo<{ descriptor: PluginMentionDescriptor; subQuery: string } | null>(() => {
@@ -152,14 +178,14 @@ export function FileMentionPicker({
     if (colon <= 0) return null;
     const typedPrefix = effectiveQuery.slice(0, colon).toLowerCase();
     const hit =
-      pluginMentions.find((d) => d.effectivePrefix.toLowerCase() === typedPrefix) ??
-      pluginMentions.find((d) => d.prefix.toLowerCase() === typedPrefix);
+      pluginMentions.find((d) => d.hasItems && d.effectivePrefix.toLowerCase() === typedPrefix) ??
+      pluginMentions.find((d) => d.hasItems && d.prefix.toLowerCase() === typedPrefix);
     if (!hit) return null;
     return { descriptor: hit, subQuery: effectiveQuery.slice(colon + 1) };
   }, [mode, effectiveQuery, pluginMentions]);
 
   // Matching plugin triggers in top-level `@` / `@db` mode.
-  const matchingPluginTriggers = useMemo<PluginMentionDescriptor[]>(() => {
+  const matchingPluginTriggers = useMemo<Array<PluginMentionDescriptor & { hasItems: boolean }>>(() => {
     if (mode !== "mention" || scopedPlugin) return [];
     const q = effectiveQuery.trim().toLowerCase();
     if (!q) return pluginMentions;
@@ -366,7 +392,10 @@ export function FileMentionPicker({
         if (mode === "mention") {
           if (activeIdx < matchingPluginTriggers.length) {
             const desc = matchingPluginTriggers[activeIdx];
-            if (desc && onSelectPluginPrefix) onSelectPluginPrefix(desc);
+            if (desc) {
+              if (onSelectWholePlugin) onSelectWholePlugin(desc);
+              else if (desc.hasItems && onSelectPluginPrefix) onSelectPluginPrefix(desc);
+            }
             return;
           }
           const f = files[activeIdx - matchingPluginTriggers.length];
@@ -391,6 +420,7 @@ export function FileMentionPicker({
     confirmMention,
     confirmAttach,
     onSelectPluginPrefix,
+    onSelectWholePlugin,
     onPickPluginMention,
     onClose,
   ]);
@@ -588,23 +618,25 @@ export function FileMentionPicker({
                 {matchingPluginTriggers.map((desc, idx) => {
                   const isActive = idx === activeIdx;
                   return (
-                    <button
+                    <div
                       key={`${desc.pluginKey}:${desc.mentionId}`}
-                      type="button"
                       data-idx={idx}
                       onMouseEnter={() => setActiveIdx(idx)}
-                      onClick={() => onSelectPluginPrefix?.(desc)}
+                      onClick={() => {
+                        if (onSelectWholePlugin) onSelectWholePlugin(desc);
+                        else if (desc.hasItems) onSelectPluginPrefix?.(desc);
+                      }}
                       className={cn(
-                        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+                        "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
                         isActive
                           ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
                           : "text-content hover:bg-surface-hover",
                       )}
                     >
-                      <IconPuzzle size={15} className="shrink-0 text-accent" />
+                      <IconPuzzle size={15} className="shrink-0 text-info" />
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5 truncate font-medium">
-                          <span className="font-mono text-accent">@{desc.effectivePrefix}:</span>
+                          <span className="font-mono text-info">@{desc.effectivePrefix}{onSelectWholePlugin ? "" : ":"}</span>
                           <span>{resolveLoc(desc.title, locale)}</span>
                         </span>
                         {desc.description && (
@@ -618,7 +650,19 @@ export function FileMentionPicker({
                           {desc.pluginId}
                         </span>
                       )}
-                    </button>
+                      {onSelectWholePlugin && desc.hasItems && onSelectPluginPrefix && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectPluginPrefix(desc);
+                          }}
+                          className="shrink-0 rounded-md border border-edge bg-surface px-1.5 py-0.5 text-[10px] font-medium text-content-muted transition-colors hover:border-info/50 hover:bg-info/10 hover:text-info"
+                        >
+                          {t("automation.mention.pickItem")} ›
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>

@@ -129,7 +129,7 @@ const api = {
       ipcRenderer.invoke(IPC.SETTING_GET_MANY, input)) as RpcMap["setting.getMany"],
   },
 
-  /** Notification preferences + OS notification click handling. */
+  /** Notification preferences + OS notification click handling + outbound webhooks. */
   notification: {
     getPrefs: (() =>
       ipcRenderer.invoke(IPC.NOTIFICATION_GET_PREFS)) as RpcMap["notification.getPrefs"],
@@ -137,6 +137,14 @@ const api = {
       ipcRenderer.invoke(IPC.NOTIFICATION_SET_PREFS, input)) as RpcMap["notification.setPrefs"],
     focusSession: ((input) =>
       ipcRenderer.invoke(IPC.NOTIFICATION_FOCUS_SESSION, input)) as RpcMap["notification.focusSession"],
+    webhookList: (() =>
+      ipcRenderer.invoke(IPC.NOTIFICATION_WEBHOOK_LIST)) as RpcMap["notification.webhookList"],
+    webhookSave: ((input) =>
+      ipcRenderer.invoke(IPC.NOTIFICATION_WEBHOOK_SAVE, input)) as RpcMap["notification.webhookSave"],
+    webhookDelete: ((input) =>
+      ipcRenderer.invoke(IPC.NOTIFICATION_WEBHOOK_DELETE, input)) as RpcMap["notification.webhookDelete"],
+    webhookTest: ((input) =>
+      ipcRenderer.invoke(IPC.NOTIFICATION_WEBHOOK_TEST, input)) as RpcMap["notification.webhookTest"],
   },
 
   /** Provider list — returns all registered backends with capabilities. */

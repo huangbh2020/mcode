@@ -6,6 +6,7 @@
  * the task editor and the time the scheduler actually fires can never drift.
  */
 import { z } from "zod";
+import type { AutomationWebhookConfig } from "./webhook.js";
 
 /** "HH:mm" local wall-clock time. */
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -59,6 +60,35 @@ export const AutomationScheduleSchema = z.discriminatedUnion("type", [
 export type AutomationRunStatus = "running" | "waiting-approval" | "success" | "failed";
 
 /**
+ * One plugin reference bound to a scheduled task (`Automation.pluginRefs`).
+ * Only lightweight pointers are persisted — `contextText` is NEVER snapshotted
+ * at save time, so every scheduled fire fetches live data from the plugin.
+ *  - `mode: "plugin"` binds the whole plugin: preboots its worker, activates
+ *    its `on-mention` MCP tools, and injects a `<plugin_binding>` hint.
+ *  - `mode: "item"` anchors a specific mention item (e.g. `@db:orders`): at
+ *    fire time the scheduler live-resolves it via `resolvePluginMention`.
+ */
+export const AutomationPluginRefSchema = z.discriminatedUnion("mode", [
+  z.object({
+    mode: z.literal("plugin"),
+    pluginKey: z.string().min(1),
+    pluginId: z.string().min(1),
+    prefix: z.string().min(1),
+    displayName: z.string().min(1),
+  }),
+  z.object({
+    mode: z.literal("item"),
+    pluginKey: z.string().min(1),
+    pluginId: z.string().min(1),
+    mentionId: z.string().min(1),
+    itemId: z.string().min(1),
+    prefix: z.string().min(1),
+    label: z.string().min(1),
+  }),
+]);
+export type AutomationPluginRef = z.infer<typeof AutomationPluginRefSchema>;
+
+/**
  * One entry of a task's run ledger (`Automation.runLog`) — appended by the
  * scheduler on every fire (scheduled OR manual "run now") and updated in
  * place as the run's turn progresses to a terminal state. `status` missing =
@@ -74,6 +104,10 @@ export interface AutomationRunEntry {
   manual: boolean;
   status?: AutomationRunStatus;
   durationMs?: number;
+  /** Optional summary of live plugin resolution for this run (e.g. count or
+   *  degraded warning). */
+  pluginCount?: number;
+  pluginFailed?: string[];
 }
 
 export interface Automation {
@@ -105,11 +139,15 @@ export interface Automation {
    *  reads CURRENT file content via its tools at run time (never a stale
    *  snapshot inlined at save). */
   filePaths: string[];
+  /** Plugin references bound via `@` mentions (whole plugin or specific item).
+   *  Lightweight pointers only — live-resolved on every fire. */
+  pluginRefs: AutomationPluginRef[];
   /** Execution config, same shape as a composer selection — snapshotted onto
    *  each run's session row at creation. */
   providerId: string;
   model: string;
   customModelId: string | null;
+  antigravityAccountId?: string | null;
   effort: string;
   permissionMode: string;
   schedule: AutomationSchedule;
@@ -118,6 +156,9 @@ export interface Automation {
    *  (and their messages) are deleted after each run. In-flight runs never
    *  count toward eviction. */
   keepRuns: number;
+  /** Optional webhook notification policy for this scheduled task. Null/absent
+   *  or `{ enabled: false }` disables webhook delivery for this task. */
+  webhookConfig?: AutomationWebhookConfig | null;
   lastRunAt: number | null;
   /** Scheduler scan index — precomputed next trigger (ms epoch). Null when
    *  disabled or the schedule has no future occurrence. */
@@ -318,4 +359,44 @@ export function computeNextRun(schedule: AutomationSchedule, from: Date = new Da
     d.setMinutes(d.getMinutes() + 1);
   }
   return null;
+}
+
+/**
+ * Compute up to `count` upcoming fire timestamps strictly after `from`.
+ * Pure + deterministic — drives the schedule editor's "next 3 runs" preview.
+ */
+export function computeUpcomingRuns(
+  schedule: AutomationSchedule,
+  count: number,
+  from: Date = new Date(),
+): number[] {
+  const cap = Math.max(0, Math.min(20, count));
+  const out: number[] = [];
+  let cursor = from;
+  for (let i = 0; i < cap; i++) {
+    const next = computeNextRun(schedule, cursor);
+    if (next === null) break;
+    out.push(next);
+    if (schedule.type === "once") break;
+    cursor = new Date(next);
+  }
+  return out;
+}
+
+/* ── Built-in MCP naming helpers (shared by main bridges & renderer cards) ── */
+export const AUTOMATION_MCP_SERVER = "mcode-automation";
+export const AUTOMATION_MCP_SERVER_UNDERSCORE = "mcode_automation";
+export const AUTOMATION_MCP_PREFIX = `mcp__${AUTOMATION_MCP_SERVER}__`;
+export const AUTOMATION_TOOL_LIST = "automation_list";
+export const AUTOMATION_TOOL_LIST_PLUGINS = "automation_list_plugins";
+export const AUTOMATION_TOOL_PROPOSE = "automation_propose";
+
+/** True when a provider-level tool name matches `automation_propose`. */
+export function isAutomationProposeTool(toolName: string): boolean {
+  if (toolName === AUTOMATION_TOOL_PROPOSE) return true;
+  const idx = toolName.lastIndexOf(AUTOMATION_TOOL_PROPOSE);
+  if (idx > 0 && idx + AUTOMATION_TOOL_PROPOSE.length === toolName.length) {
+    return !/[A-Za-z0-9]/.test(toolName[idx - 1]);
+  }
+  return false;
 }

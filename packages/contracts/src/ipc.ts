@@ -23,8 +23,30 @@ import type { CodexProviderPublic } from "./codexModel.js";
 import type { ThemeName, EffectiveTheme, ThemeChangedMessage } from "./theme.js";
 import type { PairingStartResult, PairedDevice } from "./mobile.js";
 import type { RelayStatus, RelayVpsConfig, RelayVpsConfigInput } from "./relay.js";
-import { AutomationScheduleSchema } from "./automation.js";
-import type { Automation, AutomationSchedule } from "./automation.js";
+import { AutomationPluginRefSchema, AutomationScheduleSchema } from "./automation.js";
+import type { Automation, AutomationPluginRef, AutomationSchedule } from "./automation.js";
+import {
+  AutomationWebhookConfigSchema,
+  WebhookChannelSaveSchema,
+  WebhookChannelDeleteSchema,
+  WebhookChannelTestSchema,
+  WEBHOOK_CHANNELS_ENC_SETTING_KEY,
+  WEBHOOK_CHANNELS_SETTING_KEY,
+  WEBHOOK_CHANNEL_KINDS,
+  DEFAULT_AUTOMATION_WEBHOOK_CONFIG,
+} from "./webhook.js";
+import type {
+  AutomationWebhookConfig,
+  AutomationWebhookStatus,
+  DingTalkWebhookChannel,
+  DingTalkWebhookConfig,
+  WebhookChannel,
+  WebhookChannelDeleteInput,
+  WebhookChannelKind,
+  WebhookChannelSaveInput,
+  WebhookChannelTestInput,
+  WebhookSendResult,
+} from "./webhook.js";
 import type {
   GitHubContextResult,
   GitHubDeviceCodeInit,
@@ -1932,6 +1954,30 @@ export type SetNotificationPrefsInput = NotificationPrefs;
  *  session (selectSession / openTab). */
 export const FocusSessionSchema = z.object({ sessionId: z.string() });
 export type FocusSessionInput = z.infer<typeof FocusSessionSchema>;
+
+// Re-export webhook notification contracts so callers can import from "@contracts/ipc".
+export {
+  AutomationWebhookConfigSchema,
+  WebhookChannelSaveSchema,
+  WebhookChannelDeleteSchema,
+  WebhookChannelTestSchema,
+  WEBHOOK_CHANNELS_ENC_SETTING_KEY,
+  WEBHOOK_CHANNELS_SETTING_KEY,
+  WEBHOOK_CHANNEL_KINDS,
+  DEFAULT_AUTOMATION_WEBHOOK_CONFIG,
+};
+export type {
+  AutomationWebhookConfig,
+  AutomationWebhookStatus,
+  DingTalkWebhookChannel,
+  DingTalkWebhookConfig,
+  WebhookChannel,
+  WebhookChannelDeleteInput,
+  WebhookChannelKind,
+  WebhookChannelSaveInput,
+  WebhookChannelTestInput,
+  WebhookSendResult,
+};
 
 /* ── Custom model configs (user-defined Anthropic-compatible endpoints) ── */
 
@@ -4627,14 +4673,19 @@ export const AutomationSaveSchema = z.object({
   skillNames: z.array(z.string().min(1)).max(50).default([]),
   /** Absolute file paths attached as @path references (see Automation.filePaths). */
   filePaths: z.array(z.string().min(1)).max(50).default([]),
+  /** Plugin references bound via `@` mentions (live-resolved at run time). */
+  pluginRefs: z.array(AutomationPluginRefSchema).max(20).default([]),
   providerId: z.string().optional(),
   model: z.string().optional(),
   customModelId: z.string().nullable().optional(),
+  antigravityAccountId: z.string().nullable().optional(),
   effort: z.string().default("default"),
   permissionMode: z.string().default("acceptEdits"),
   schedule: AutomationScheduleSchema,
   enabled: z.boolean().default(true),
   keepRuns: z.number().int().min(1).max(200).default(20),
+  /** Per-task webhook notification config (null/absent = disabled). */
+  webhookConfig: AutomationWebhookConfigSchema.nullable().optional(),
 });
 export type AutomationSaveInput = z.infer<typeof AutomationSaveSchema>;
 
@@ -5679,6 +5730,18 @@ export interface RpcMap {
   /** Focus a session after an OS notification click. Main shows + focuses the
    *  window, then pushes `notification:focusSession` so the renderer navigates. */
   "notification.focusSession": (input: FocusSessionInput) => Promise<void>;
+  /** List all configured outbound webhook notification channels. */
+  "notification.webhookList": () => Promise<{ channels: WebhookChannel[] }>;
+  /** Create or update an outbound webhook notification channel. */
+  "notification.webhookSave": (
+    input: WebhookChannelSaveInput,
+  ) => Promise<{ channel: WebhookChannel; channels: WebhookChannel[] }>;
+  /** Delete an outbound webhook notification channel by id. */
+  "notification.webhookDelete": (
+    input: WebhookChannelDeleteInput,
+  ) => Promise<{ channels: WebhookChannel[] }>;
+  /** Send a test notification to a saved channel or an unsaved draft. */
+  "notification.webhookTest": (input: WebhookChannelTestInput) => Promise<WebhookSendResult>;
   // Custom models (user-defined Anthropic-compatible endpoints)
   "customModel.list": () => Promise<{ models: CustomModelPublic[] }>;
   "customModel.save": (input: SaveCustomModelInput) => Promise<{ models: CustomModelPublic[]; activeProviderId: string | null; syncWarning?: string }>;
@@ -6466,6 +6529,10 @@ export const IPC = {
   NOTIFICATION_GET_PREFS: "notification:getPrefs",
   NOTIFICATION_SET_PREFS: "notification:setPrefs",
   NOTIFICATION_FOCUS_SESSION: "notification:focusSession",
+  NOTIFICATION_WEBHOOK_LIST: "notification:webhookList",
+  NOTIFICATION_WEBHOOK_SAVE: "notification:webhookSave",
+  NOTIFICATION_WEBHOOK_DELETE: "notification:webhookDelete",
+  NOTIFICATION_WEBHOOK_TEST: "notification:webhookTest",
   // Custom models (user-defined Anthropic-compatible endpoints)
   CUSTOM_MODEL_LIST: "customModel:list",
   CUSTOM_MODEL_SAVE: "customModel:save",

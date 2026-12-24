@@ -1445,16 +1445,19 @@ interface AutomationRow {
   provider_id: string;
   model: string;
   custom_model_id: string | null;
+  antigravity_account_id?: string | null;
   effort: string;
   permission_mode: string;
   schedule: string;
   enabled: number;
   keep_runs: number;
+  webhook_config?: string | null;
   last_run_at: number | null;
   next_run_at: number | null;
   last_status: string | null;
   last_session_id: string | null;
   run_log: string | null;
+  plugin_refs: string | null;
   deleted_at: number | null;
   created_at: number;
   updated_at: number;
@@ -1470,14 +1473,17 @@ function rowToAutomation(r: AutomationRow): Automation {
     prompt: r.prompt,
     skillNames: (r.skill_names ? safeJson(r.skill_names) : null) as string[],
     filePaths: (r.file_paths ? safeJson(r.file_paths) : null) as string[],
+    pluginRefs: ((r.plugin_refs ? safeJson(r.plugin_refs) : null) ?? []) as Automation["pluginRefs"],
     providerId: r.provider_id ?? "claude-sdk",
     model: r.model ?? "default",
     customModelId: r.custom_model_id ?? null,
+    antigravityAccountId: r.antigravity_account_id ?? null,
     effort: r.effort ?? "default",
     permissionMode: r.permission_mode ?? "acceptEdits",
     schedule: (r.schedule ? safeJson(r.schedule) : null) as AutomationSchedule,
     enabled: !!r.enabled,
     keepRuns: r.keep_runs ?? 20,
+    webhookConfig: (r.webhook_config ? safeJson(r.webhook_config) : null) as Automation["webhookConfig"],
     lastRunAt: r.last_run_at ?? null,
     nextRunAt: r.next_run_at ?? null,
     lastStatus: (r.last_status ?? null) as Automation["lastStatus"],
@@ -1509,8 +1515,8 @@ export const AutomationRepo = {
   create(a: Automation): void {
     run(
       `INSERT INTO automations
-       (id, project_id, title, task_session_id, parent_session_id, prompt, skill_names, file_paths, provider_id, model, custom_model_id, effort, permission_mode, schedule, enabled, keep_runs, last_run_at, next_run_at, last_status, run_log, last_session_id, deleted_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, project_id, title, task_session_id, parent_session_id, prompt, skill_names, file_paths, plugin_refs, provider_id, model, custom_model_id, antigravity_account_id, effort, permission_mode, schedule, enabled, keep_runs, webhook_config, last_run_at, next_run_at, last_status, run_log, last_session_id, deleted_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       v(a.id),
       v(a.projectId),
       v(a.title),
@@ -1519,14 +1525,17 @@ export const AutomationRepo = {
       v(a.prompt),
       v(JSON.stringify(a.skillNames ?? [])),
       v(JSON.stringify(a.filePaths ?? [])),
+      v(JSON.stringify(a.pluginRefs ?? [])),
       v(a.providerId),
       v(a.model),
       v(a.customModelId),
+      v(a.antigravityAccountId ?? null),
       v(a.effort),
       v(a.permissionMode),
       v(JSON.stringify(a.schedule)),
       v(a.enabled ? 1 : 0),
       v(a.keepRuns),
+      v(a.webhookConfig ? JSON.stringify(a.webhookConfig) : null),
       v(a.lastRunAt),
       v(a.nextRunAt),
       v(a.lastStatus),
@@ -1553,14 +1562,19 @@ export const AutomationRepo = {
     if (patch.prompt !== undefined) set("prompt", patch.prompt);
     if (patch.skillNames !== undefined) set("skill_names", patch.skillNames, true);
     if (patch.filePaths !== undefined) set("file_paths", patch.filePaths, true);
+    if (patch.pluginRefs !== undefined) set("plugin_refs", patch.pluginRefs, true);
     if (patch.providerId !== undefined) set("provider_id", patch.providerId);
     if (patch.model !== undefined) set("model", patch.model);
     if (patch.customModelId !== undefined) set("custom_model_id", patch.customModelId);
+    if (patch.antigravityAccountId !== undefined) set("antigravity_account_id", patch.antigravityAccountId);
     if (patch.effort !== undefined) set("effort", patch.effort);
     if (patch.permissionMode !== undefined) set("permission_mode", patch.permissionMode);
     if (patch.schedule !== undefined) set("schedule", patch.schedule, true);
     if (patch.enabled !== undefined) set("enabled", patch.enabled ? 1 : 0);
     if (patch.keepRuns !== undefined) set("keep_runs", patch.keepRuns);
+    if (patch.webhookConfig !== undefined) {
+      set("webhook_config", patch.webhookConfig ? JSON.stringify(patch.webhookConfig) : null);
+    }
     if (patch.lastRunAt !== undefined) set("last_run_at", patch.lastRunAt);
     if (patch.nextRunAt !== undefined) set("next_run_at", patch.nextRunAt);
     if (patch.lastStatus !== undefined) set("last_status", patch.lastStatus);

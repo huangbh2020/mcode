@@ -51,8 +51,8 @@ export function AttachMenuButton({
   segment?: boolean;
   /** Open the project-file attach picker (same action as the old paperclip). */
   onPickFiles: () => void;
-  /** Open the OS / device image picker. */
-  onPickImages: () => void;
+  /** Open the OS / device image picker (omit when images aren't supported). */
+  onPickImages?: () => void;
   /** Open the device video picker (mobile upload). */
   onPickVideos?: () => void;
   /** Open the device generic file/attachment picker (mobile upload). */
@@ -110,17 +110,19 @@ export function AttachMenuButton({
               <IconFileText size={14} className="shrink-0 opacity-80" />
               <span className="font-medium">{t("chat.attachFiles")}</span>
             </Menu.Item>
-            <Menu.Item
-              onClick={onPickImages}
-              className={cn(
-                "flex w-full items-center gap-2 px-3 text-left text-[13px] outline-none select-none",
-                isElectron ? "py-2" : "py-2.5",
-                "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
-              )}
-            >
-              <IconPhoto size={14} className="shrink-0 opacity-80" />
-              <span className="font-medium">{t("chat.addImage")}</span>
-            </Menu.Item>
+            {onPickImages && (
+              <Menu.Item
+                onClick={onPickImages}
+                className={cn(
+                  "flex w-full items-center gap-2 px-3 text-left text-[13px] outline-none select-none",
+                  isElectron ? "py-2" : "py-2.5",
+                  "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
+                )}
+              >
+                <IconPhoto size={14} className="shrink-0 opacity-80" />
+                <span className="font-medium">{t("chat.addImage")}</span>
+              </Menu.Item>
+            )}
             {onPickVideos && (
               <Menu.Item
                 onClick={onPickVideos}

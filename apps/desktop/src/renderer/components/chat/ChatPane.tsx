@@ -4409,9 +4409,24 @@ function ChatPaneForSession({
         filePaths: tags
           .filter((tg) => tg.kind === "file" && tg.filePath)
           .map((tg) => tg.filePath as string),
+        pluginRefs: tags
+          .filter((tg) => tg.kind === "pluginMention" && tg.pluginMentionMeta)
+          .map((tg) => {
+            const m = tg.pluginMentionMeta!;
+            return {
+              mode: "item" as const,
+              pluginKey: m.pluginKey,
+              pluginId: m.pluginKey.split(".").slice(1).join(".") || m.pluginKey,
+              mentionId: m.mentionId,
+              itemId: m.itemId,
+              prefix: m.prefix,
+              label: m.label,
+            };
+          }),
         providerId: st.providerId,
         model: st.model,
         customModelId: st.customModelId,
+        antigravityAccountId: parent.antigravityAccountId ?? st.antigravityActiveAccountId ?? null,
         effort: st.effort,
         permissionMode: st.permissionMode,
         schedule: pendingSched,
@@ -6535,17 +6550,11 @@ function ChatPaneForSession({
             <div
               ref={composerActionRowRef}
               className={cn(
-                "composer-action-row flex items-center justify-between",
-                chipsMode === "mobile" || composerTier === 1 ? "flex-nowrap" : "flex-wrap",
+                "composer-action-row flex flex-nowrap items-center justify-between",
                 isElectron ? "gap-2 px-3.5 pb-2.5 pt-1" : "gap-1 px-2.5 pb-1.5 pt-0.5",
               )}
             >
-              <div
-                className={cn(
-                  "composer-chips flex min-w-0 max-w-full items-center gap-1",
-                  chipsMode === "mobile" || composerTier === 1 ? "flex-1" : "shrink-0",
-                )}
-              >
+              <div className="composer-chips flex min-w-0 flex-1 items-center gap-1">
                 {chipsMode === "collapsed" ? (
                   // Narrow desktop hosts (side-chat panel): keep the "+"
                   // attach menu right next to the collapsed settings toggle.

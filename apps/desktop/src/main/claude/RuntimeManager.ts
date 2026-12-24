@@ -736,6 +736,12 @@ class RuntimeManager {
       referencedSessions?: ReferencedSessionInput[];
       /** Plugin `@<prefix>` mentions attached to this turn. */
       pluginMentions?: PluginMentionRef[];
+      /** Extra plugin keys whose `on-mention` tools should be activated for
+       *  this turn (e.g. whole-plugin bindings on scheduled tasks). */
+      activePluginToolKeys?: string[];
+      /** Pre-built supplemental plugin context XML (e.g. `<plugin_binding>`
+       *  or degraded-plugin warning notes from AutomationScheduler). */
+      extraPluginContext?: string | null;
       /** The originating client's user message (id / createdAt / display
        *  blocks). Echoed to every client as a `user.message` RuntimeEvent so
        *  a prompt typed on one device (phone ⇄ PC) renders on the others in
@@ -1101,17 +1107,29 @@ class RuntimeManager {
     }
 
     let pluginContextsSection: string | null = null;
+    if (input.activePluginToolKeys && input.activePluginToolKeys.length > 0) {
+      for (const pk of input.activePluginToolKeys) {
+        if (pk) rt.mentionedPluginKeys.add(pk);
+      }
+    }
+    const pluginSectionParts: string[] = [];
     if (input.pluginMentions && input.pluginMentions.length > 0) {
       for (const pm of input.pluginMentions) {
         rt.mentionedPluginKeys.add(pm.pluginKey);
       }
       const builtPlugin = await buildPluginContextSection(input.pluginMentions);
       if (builtPlugin.section) {
-        pluginContextsSection = builtPlugin.section;
+        pluginSectionParts.push(builtPlugin.section);
         log.info(
           `runtime: injecting ${builtPlugin.count} plugin mention context(s) into turn for session ${session.id}${builtPlugin.truncated ? " (truncated)" : ""}`,
         );
       }
+    }
+    if (input.extraPluginContext && input.extraPluginContext.trim().length > 0) {
+      pluginSectionParts.push(input.extraPluginContext.trim());
+    }
+    if (pluginSectionParts.length > 0) {
+      pluginContextsSection = pluginSectionParts.join("\n\n");
     }
 
     const effectivePrompt = composeTurnPromptWithContext(input.prompt, {

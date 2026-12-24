@@ -22,6 +22,8 @@ export const zh = {
   "lib.commands.rightPanelGit": "右栏：Git",
   "lib.commands.rightPanelTurns": "右栏：轮次流程",
   "lib.commands.openSettings": "打开设置",
+  "lib.commands.openSchedCenter": "打开定时任务中心",
+  "lib.commands.newSchedTask": "新建定时任务",
   "lib.commands.navBack": "编辑器：返回上一处",
   "lib.commands.navForward": "编辑器：前往下一处",
   "lib.commands.focusComposer": "聚焦聊天输入框",

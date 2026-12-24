@@ -1,6 +1,21 @@
 import type { IpcMain } from "electron";
-import { IPC, NOTIFICATION_PREFS_SETTING_KEY, FocusSessionSchema, NotificationPrefsSchema, type NotificationPrefs } from "@contracts/ipc";
+import {
+  IPC,
+  NOTIFICATION_PREFS_SETTING_KEY,
+  FocusSessionSchema,
+  NotificationPrefsSchema,
+  WebhookChannelDeleteSchema,
+  WebhookChannelSaveSchema,
+  WebhookChannelTestSchema,
+  type NotificationPrefs,
+} from "@contracts/ipc";
 import { notificationManager } from "@main/notifications/NotificationManager.js";
+import {
+  deleteWebhookChannel,
+  listWebhookChannels,
+  saveWebhookChannel,
+} from "@main/notifications/webhooks/store.js";
+import { testWebhookChannel } from "@main/notifications/webhooks/registry.js";
 import { SettingRepo } from "@main/store/repositories.js";
 import { sendToRenderer } from "@main/window.js";
 
@@ -42,5 +57,25 @@ export function registerNotificationHandlers(ipc: IpcMain): void {
       channel: IPC.NOTIFICATION_FOCUS_SESSION,
       sessionId: input.sessionId,
     });
+  });
+
+  // Outbound webhook channels (settings → Notifications + per-task picker).
+  ipc.handle(IPC.NOTIFICATION_WEBHOOK_LIST, async () => {
+    return { channels: listWebhookChannels() };
+  });
+
+  ipc.handle(IPC.NOTIFICATION_WEBHOOK_SAVE, async (_event, raw) => {
+    const input = WebhookChannelSaveSchema.parse(raw);
+    return saveWebhookChannel(input);
+  });
+
+  ipc.handle(IPC.NOTIFICATION_WEBHOOK_DELETE, async (_event, raw) => {
+    const input = WebhookChannelDeleteSchema.parse(raw);
+    return { channels: deleteWebhookChannel(input.id) };
+  });
+
+  ipc.handle(IPC.NOTIFICATION_WEBHOOK_TEST, async (_event, raw) => {
+    const input = WebhookChannelTestSchema.parse(raw);
+    return testWebhookChannel(input);
   });
 }

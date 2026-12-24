@@ -1762,8 +1762,9 @@ button.chat-ledger-head:hover {
   border: none;
   border-radius: 9999px;
   background: transparent;
-  flex: none;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
 }
 [data-chat-root] .composer-minipill-seg {
   display: inline-flex;
@@ -1782,6 +1783,11 @@ button.chat-ledger-head:hover {
   min-width: 0;
   flex: none;
   transition: background 0.15s, color 0.15s, gap var(--composer-dur-collapse) var(--composer-ease-out);
+}
+[data-chat-root] .composer-minipill-model-seg {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 [data-chat-root] .composer-minipill-seg:hover {
   background: rgb(var(--surface-hover) / 0.65);
@@ -2423,9 +2429,11 @@ html[data-shell="mobile"] [data-chat-root] .composer-minipill[data-keep-model-la
 .composer-host .skill-pill,
 .composer-host .command-pill,
 .composer-host .file-pill,
+.composer-host .plugin-pill,
 .skill-pill-inline,
 .command-pill-inline,
-.file-pill-inline {
+.file-pill-inline,
+.plugin-pill-inline {
   display: inline-flex;
   align-items: center;
   gap: 0.2rem;
@@ -2440,7 +2448,8 @@ html[data-shell="mobile"] [data-chat-root] .composer-minipill[data-keep-model-la
 
 .composer-host .skill-pill,
 .composer-host .command-pill,
-.composer-host .file-pill {
+.composer-host .file-pill,
+.composer-host .plugin-pill {
   user-select: none;
   cursor: default;
 }
@@ -2541,6 +2550,30 @@ html[data-shell="mobile"] [data-chat-root] .composer-minipill[data-keep-model-la
 .dark .file-pill-inline {
   background-color: rgb(var(--success) / 0.13);
   border-color: rgb(var(--success) / 0.34);
+}
+
+/* Inline @-plugin mention pill: info/indigo rounded tag for whole plugins
+ * (@todos) and concrete plugin data items (@db:orders). Shares baseline pill
+ * geometry with .file-pill / .skill-pill above. */
+.composer-host .plugin-pill,
+.plugin-pill-inline {
+  border-radius: 0.375rem;
+  font-weight: 600;
+  color: rgb(var(--info));
+  background-color: rgb(var(--info) / 0.10);
+  border: 1px solid rgb(var(--info) / 0.28);
+}
+
+.composer-host .plugin-pill:hover,
+.plugin-pill-inline:hover {
+  background-color: rgb(var(--info) / 0.16);
+  border-color: rgb(var(--info) / 0.44);
+}
+
+.dark .composer-host .plugin-pill,
+.dark .plugin-pill-inline {
+  background-color: rgb(var(--info) / 0.14);
+  border-color: rgb(var(--info) / 0.36);
 }
 
 /* ───────────── Mobile focus-zoom guard ─────────────

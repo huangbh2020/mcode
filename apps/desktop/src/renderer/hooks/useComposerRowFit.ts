@@ -44,18 +44,26 @@ function measureRowBudgets(row: HTMLElement): {
   fullWidth: number;
   modelNameWidth: number;
   effortWidth: number;
+  modelIconGap: number;
   hasModelSeg: boolean;
 } {
   const rowStyle = getComputedStyle(row);
   const padX =
     (Number.parseFloat(rowStyle.paddingLeft) || 0) +
     (Number.parseFloat(rowStyle.paddingRight) || 0);
+  const borderX =
+    (Number.parseFloat(rowStyle.borderLeftWidth) || 0) +
+    (Number.parseFloat(rowStyle.borderRightWidth) || 0);
   const colGap = Number.parseFloat(rowStyle.columnGap) || 0;
-  const available = row.clientWidth;
+  // Exact sub-pixel inner width (avoids `clientWidth` integer rounding up).
+  const available = row.getBoundingClientRect().width - borderX;
 
   const rootFontSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
   const containerEl = row.closest<HTMLElement>("[data-chat-root]");
-  const isNarrowContainer = containerEl ? containerEl.clientWidth < 30 * rootFontSize : false;
+  const isNarrowContainer = containerEl
+    ? containerEl.getBoundingClientRect().width < 30 * rootFontSize
+    : false;
+  const modelIconGap = 0.3125 * rootFontSize; // 0.3125rem icon↔label gap
 
   const visibleChildren = Array.from(row.children).filter(
     (el): el is HTMLElement => el instanceof HTMLElement && el.offsetWidth > 0,
@@ -68,8 +76,17 @@ function measureRowBudgets(row: HTMLElement): {
 
   const modelNameSpan = row.querySelector<HTMLElement>(".composer-model-name");
   const effortInner = row.querySelector<HTMLElement>(".composer-effort-wrap > span");
-  const modelNameWidth = modelNameSpan ? modelNameSpan.scrollWidth : 0;
-  const effortWidth = effortInner ? effortInner.scrollWidth : 0;
+  const modelNameRectW = modelNameSpan ? modelNameSpan.getBoundingClientRect().width : 0;
+  const effortRectW = effortInner ? effortInner.getBoundingClientRect().width : 0;
+  // `scrollWidth` is rounded to an integer and can under-report by up to 0.5px;
+  // prefer exact float rect width when visible, and pad collapsed `scrollWidth`
+  // so `fullWidth` never underestimates and triggers overflow.
+  const modelNameWidth = modelNameSpan
+    ? Math.max(modelNameRectW, modelNameSpan.scrollWidth + (modelNameRectW < 1 ? 0.5 : 0))
+    : 0;
+  const effortWidth = effortInner
+    ? Math.max(effortRectW, effortInner.scrollWidth + (effortRectW < 1 ? 0.5 : 0))
+    : 0;
   const hasModelSeg = modelNameSpan !== null;
 
   let currentLabelsAndGaps = 0;
@@ -81,18 +98,19 @@ function measureRowBudgets(row: HTMLElement): {
     const isModel = span.closest(".composer-minipill-model-seg") !== null;
     const cs = getComputedStyle(span);
     const maxW = Number.parseFloat(cs.maxWidth);
+    const rawNatural = Math.max(current, span.scrollWidth + (current < 1 ? 0.5 : 0));
     const natural = isModel
       ? Math.min(modelNameWidth + effortWidth, MODEL_LABEL_MAX_PX)
       : Number.isFinite(maxW)
-        ? Math.min(span.scrollWidth, maxW)
-        : span.scrollWidth;
+        ? Math.min(rawNatural, maxW)
+        : rawNatural;
 
     let gapCurrent = 0;
     let gapExpanded = 0;
     const seg = span.closest<HTMLElement>(".composer-minipill-seg");
     if (seg) {
       gapCurrent = Number.parseFloat(getComputedStyle(seg).columnGap) || 0;
-      gapExpanded = 0.3125 * rootFontSize; // 0.3125rem icon↔label gap
+      gapExpanded = modelIconGap;
     } else if (span.closest(".composer-minipill-ringseg")) {
       const btn = span.closest("button");
       gapCurrent = btn ? Number.parseFloat(getComputedStyle(btn).columnGap) || 0 : 0;
@@ -102,9 +120,9 @@ function measureRowBudgets(row: HTMLElement): {
       if (providerChip) {
         const chipStyle = getComputedStyle(providerChip);
         const lblWrap = span.parentElement;
-        const children = Array.from(providerChip.children).filter(
-          (el): el is HTMLElement => el instanceof HTMLElement,
-        );
+        // Include SVG icon children (SVGElement is not an HTMLElement!) so
+        // flex gap counts and trailing lock-icon margins are measured accurately.
+        const children = Array.from(providerChip.children);
         const gapCount = Math.max(0, children.length - 1);
         const lastChild = children[children.length - 1];
         const hasTrailingIcon = lastChild !== undefined && lastChild !== lblWrap;
@@ -136,7 +154,7 @@ function measureRowBudgets(row: HTMLElement): {
 
   const baseWidth = naturalRowWidth - currentLabelsAndGaps;
   const fullWidth = baseWidth + fullLabelsAndGaps;
-  return { available, baseWidth, fullWidth, modelNameWidth, effortWidth, hasModelSeg };
+  return { available, baseWidth, fullWidth, modelNameWidth, effortWidth, modelIconGap, hasModelSeg };
 }
 
 export function useComposerRowFit(forceCollapsed = false) {
@@ -188,8 +206,15 @@ export function useComposerRowFit(forceCollapsed = false) {
         modelSeg.style.maxWidth = "none";
       }
 
-      const { available, baseWidth, fullWidth, modelNameWidth, effortWidth, hasModelSeg } =
-        measureRowBudgets(rowEl);
+      const {
+        available,
+        baseWidth,
+        fullWidth,
+        modelNameWidth,
+        effortWidth,
+        modelIconGap,
+        hasModelSeg,
+      } = measureRowBudgets(rowEl);
 
       rowEl.style.flexWrap = prevWrap;
       if (chips) {
@@ -203,12 +228,12 @@ export function useComposerRowFit(forceCollapsed = false) {
         modelSeg.style.maxWidth = prevModelMaxWidth;
       }
 
-      // Space remaining for the model label text (minus 5px icon↔label gap)
+      // Space remaining for the model label text (minus icon↔label gap)
       // when all secondary labels (permission / ring % / provider) are folded.
-      const modelRoom = available - baseWidth - 5;
+      const modelRoom = available - baseWidth - modelIconGap;
 
       let next: ComposerRowTier;
-      const tier0Threshold = tier > 0 ? fullWidth + RESHOW_SLACK_PX : fullWidth - 1;
+      const tier0Threshold = tier > 0 ? fullWidth + RESHOW_SLACK_PX : fullWidth + 1;
       const tier1Threshold = tier === 2 ? MIN_MODEL_LABEL_PX + RESHOW_SLACK_PX : MIN_MODEL_LABEL_PX;
       if (available >= tier0Threshold) {
         next = 0;
@@ -231,21 +256,59 @@ export function useComposerRowFit(forceCollapsed = false) {
       if (nextHideEffort !== hideEffort) setHideEffort(nextHideEffort);
     };
 
+    let rafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+
     // Observe the row, the card, the pill, the model segment (model/effort
     // text changes), and every direct child of the row (right-cluster changes
-    // like MicButton or ProviderDropdown lock/width).
+    // like ProviderDropdown lock/width). A MutationObserver catches dynamic
+    // children (ContextRing mounting, ProviderDropdown swapping unlocked↔locked)
+    // and text changes even when a truncated box keeps the same outer width.
     const ro = new ResizeObserver(measure);
-    ro.observe(rowEl);
-    ro.observe(cardEl);
-    for (const child of Array.from(rowEl.children)) {
-      if (child instanceof HTMLElement) ro.observe(child);
-    }
-    const pill = rowEl.querySelector<HTMLElement>(".composer-minipill");
-    if (pill) ro.observe(pill);
-    const modelSeg = rowEl.querySelector<HTMLElement>(".composer-minipill-model-seg");
-    if (modelSeg) ro.observe(modelSeg);
+    const observed = new Set<Element>();
+    const observeOnce = (el: Element | null) => {
+      if (el && !observed.has(el)) {
+        observed.add(el);
+        ro.observe(el);
+      }
+    };
+    const syncObserved = () => {
+      observeOnce(rowEl);
+      observeOnce(cardEl);
+      for (const child of Array.from(rowEl.children)) {
+        if (child instanceof HTMLElement) observeOnce(child);
+      }
+      observeOnce(rowEl.querySelector(".composer-minipill"));
+      observeOnce(rowEl.querySelector(".composer-minipill-model-seg"));
+    };
+    syncObserved();
+
+    const mo = new MutationObserver((records) => {
+      if (records.some((r) => r.type === "childList")) {
+        syncObserved();
+      }
+      scheduleMeasure();
+    });
+    mo.observe(rowEl, { childList: true, subtree: true, characterData: true });
+
+    let cancelled = false;
+    void document.fonts?.ready?.then(() => {
+      if (!cancelled) scheduleMeasure();
+    });
+
     measure();
-    return () => ro.disconnect();
+    return () => {
+      cancelled = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      ro.disconnect();
+      mo.disconnect();
+    };
   }, [tier, hideEffort, forceCollapsed, rowEl, cardEl]);
 
   return { rowRef: setRowEl, cardRef: setCardEl, tier, hideEffort };

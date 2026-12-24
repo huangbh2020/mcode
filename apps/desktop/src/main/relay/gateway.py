@@ -507,23 +507,53 @@ async def handle_client(
                 pass
 
 
-async def run_server() -> None:
+async def create_server() -> asyncio.AbstractServer:
     os.makedirs(HOSTS_DIR, exist_ok=True)
     sem = asyncio.Semaphore(MAX_CONNECTIONS)
-    server = await asyncio.start_server(
+    return await asyncio.start_server(
         lambda r, w: handle_client(sem, r, w),
         host=LISTEN_HOST,
         port=LISTEN_PORT,
         backlog=128,
         reuse_address=True,
     )
+
+
+async def run_server() -> None:
+    server = await create_server()
     async with server:
         await server.serve_forever()
 
 
 def main() -> None:
     parse_args()
-    asyncio.run(run_server())
+    if hasattr(asyncio, "run"):
+        asyncio.run(run_server())
+        return
+    # Python 3.6 fallback: asyncio.run() and Server.serve_forever() were added in 3.7.
+    loop = asyncio.get_event_loop()
+    server = None
+    try:
+        server = loop.run_until_complete(create_server())
+        loop.run_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if server is not None:
+            server.close()
+            try:
+                loop.run_until_complete(server.wait_closed())
+            except Exception:
+                pass
+        try:
+            tasks = asyncio.Task.all_tasks(loop)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
+        except Exception:
+            pass
+        loop.close()
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ import { Switch } from "@renderer/components/ui/index.js";
 import { PanelHeader } from "./PanelHeader.js";
 import { SettingRow } from "./SettingRow.js";
 import { SettingsSection } from "./SettingsSection.js";
+import { WebhookChannelsSection } from "./WebhookChannelsSection.js";
 
 export function NotificationsPanel() {
   const { t } = useI18n();
@@ -118,6 +119,9 @@ export function NotificationsPanel() {
           />
         </SettingRow>
       </SettingsSection>
+
+      {/* Outbound webhook channels (DingTalk & extensible providers) */}
+      <WebhookChannelsSection />
     </section>
   );
 }

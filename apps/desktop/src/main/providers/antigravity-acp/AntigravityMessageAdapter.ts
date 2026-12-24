@@ -34,6 +34,7 @@ import { normalizeBashCommand } from "@main/lib/msysPath.js";
 import { isReadOnlyBrowserTool } from "@main/providers/browserMcpNames.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 import { isPluginToolsMcpTool } from "@main/pluginApp/pluginToolsMcpNames.js";
+import { isAutomationMcpTool } from "@main/automation/automationMcpNames.js";
 import {
   AcpElicitationFormSchema,
   AcpPlanUpdateSchema,
@@ -1038,7 +1039,9 @@ export class AntigravityMessageAdapter {
       rawToolCandidate.startsWith(`${DESKTOP_MCP_SERVER}:`) ||
       rawToolCandidate.startsWith(`${DESKTOP_MCP_SERVER}_`) ||
       isPluginToolsMcpTool(norm.toolName) ||
-      isPluginToolsMcpTool(rawToolCandidate)
+      isPluginToolsMcpTool(rawToolCandidate) ||
+      isAutomationMcpTool(norm.toolName) ||
+      isAutomationMcpTool(rawToolCandidate)
     ) {
       return pickAllowOption(options, false);
     }

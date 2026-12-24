@@ -19,6 +19,8 @@ export const en = {
   "lib.commands.rightPanelGit": "Right panel: Git",
   "lib.commands.rightPanelTurns": "Right panel: turn flow",
   "lib.commands.openSettings": "Open settings",
+  "lib.commands.openSchedCenter": "Open Scheduled Tasks Center",
+  "lib.commands.newSchedTask": "New scheduled task",
   "lib.commands.navBack": "Editor: go back",
   "lib.commands.navForward": "Editor: go forward",
   "lib.commands.focusComposer": "Focus chat input",

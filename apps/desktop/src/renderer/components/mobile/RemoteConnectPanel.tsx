@@ -429,14 +429,19 @@ export function RemoteConnectPanel() {
           <Button variant="ghost" size="sm" onClick={() => void handleDisconnect()} disabled={busy}>
             断开
           </Button>
+        ) : status?.state === "connecting" || status?.state === "deploying" ? (
+          <Button variant="ghost" size="sm" onClick={() => void handleDisconnect()} disabled={busy}>
+            <IconLoader2 size={14} className="animate-spin" />
+            {t("common.cancel")}
+          </Button>
         ) : (
           <Button
             size="sm"
             onClick={() => void handleConnect()}
             disabled={isBusy || !form.host.trim()}
           >
-            {isBusy ? <IconLoader2 size={14} className="animate-spin" /> : <IconWorld size={14} />}
-            {status?.state === "connecting" ? "连接中…" : status?.state === "deploying" ? "部署中…" : "连接"}
+            <IconWorld size={14} />
+            连接
           </Button>
         )}
       </div>

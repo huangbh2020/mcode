@@ -17,7 +17,8 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Automation, AutomationSchedule } from "@contracts/automation";
-import type { AutomationSaveInput } from "@contracts/ipc";
+import type { AutomationSaveInput, AutomationWebhookConfig } from "@contracts/ipc";
+import { DEFAULT_AUTOMATION_WEBHOOK_CONFIG } from "@contracts/ipc";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { Dialog } from "@renderer/components/ui/dialog.js";
@@ -33,6 +34,7 @@ import { ModelDropdown } from "@renderer/components/chat/ModelDropdown.js";
 import { ProviderDropdown } from "@renderer/components/chat/ProviderDropdown.js";
 import { resolveEffortLevels, coerceEffortValue, defaultEffortForLevels } from "@renderer/lib/thinkingLevels.js";
 import { ScheduleEditor } from "./ScheduleEditor.js";
+import { AutomationWebhookSection } from "./AutomationWebhookSection.js";
 import { describeSchedule } from "./automationFormat.js";
 import { SlashCommandPicker } from "@renderer/components/chat/SlashCommandPicker.js";
 import { FileMentionPicker } from "@renderer/components/chat/FileMentionPicker.js";
@@ -49,6 +51,7 @@ interface EditorDraft {
   permissionMode: string;
   schedule: AutomationSchedule;
   keepRuns: number;
+  webhookConfig: AutomationWebhookConfig;
 }
 
 const DEFAULT_DRAFT: EditorDraft = {
@@ -63,6 +66,7 @@ const DEFAULT_DRAFT: EditorDraft = {
   permissionMode: "acceptEdits",
   schedule: { type: "daily", time: "09:00" },
   keepRuns: 20,
+  webhookConfig: { ...DEFAULT_AUTOMATION_WEBHOOK_CONFIG },
 };
 
 export function AutomationEditor({
@@ -188,6 +192,13 @@ export function AutomationEditor({
           permissionMode: task.permissionMode,
           schedule: task.schedule,
           keepRuns: task.keepRuns,
+          webhookConfig: task.webhookConfig
+            ? {
+                enabled: Boolean(task.webhookConfig.enabled),
+                onStatus: task.webhookConfig.onStatus ?? "all",
+                channelIds: [...(task.webhookConfig.channelIds ?? [])],
+              }
+            : { ...DEFAULT_AUTOMATION_WEBHOOK_CONFIG },
         }
       : { ...DEFAULT_DRAFT, ...(owner.exec ?? {}) };
     // Persisted drafts may carry a neutral slot the provider no longer
@@ -275,6 +286,7 @@ export function AutomationEditor({
         // drift ever rewriting what the edit policy forbids).
         skillNames: task ? task.skillNames : draft.skillNames,
         filePaths: task ? task.filePaths : draft.filePaths,
+        pluginRefs: task ? (task.pluginRefs ?? []) : [],
         providerId: draft.providerId,
         model: draft.model,
         customModelId: draft.customModelId,
@@ -285,6 +297,7 @@ export function AutomationEditor({
         // footer action, not a side effect of editing.
         enabled: task ? task.enabled : true,
         keepRuns: task ? task.keepRuns : draft.keepRuns,
+        webhookConfig: draft.webhookConfig.enabled ? draft.webhookConfig : null,
       };
       const saved = await saveAutomation(input);
       if (saved) {
@@ -610,6 +623,14 @@ export function AutomationEditor({
                 )}
               </div>
             </div>
+
+            {/* per-task webhook notification */}
+            <AutomationWebhookSection
+              compact
+              value={draft.webhookConfig}
+              onChange={(webhookConfig) => setDraft((d) => ({ ...d, webhookConfig }))}
+              onBeforeNavigateSettings={onClose}
+            />
           </div>
 
           {/* footer — cancel only: save lives in the composer's send slot */}

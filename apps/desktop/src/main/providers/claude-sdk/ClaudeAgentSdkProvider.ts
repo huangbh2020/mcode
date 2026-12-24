@@ -97,6 +97,8 @@ import { buildPluginAuthorPrompt } from "@contracts/pluginApp";
 import { gateBrowserNavigation } from "@main/browser/domainGate.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 import { prepareDesktopMcpForSession } from "@main/desktop/desktopService.js";
+import { AUTOMATION_MCP_SERVER, isAutomationMcpTool } from "@main/automation/automationMcpNames.js";
+import { getAutomationMcpUrl } from "@main/automation/automationMcpHost.js";
 import {
   PLUGIN_TOOLS_MCP_SERVER,
   isPluginToolsMcpTool,
@@ -332,6 +334,8 @@ function shouldAutoApprove(mode: PermissionMode | undefined, toolName: string): 
   // so `readonly` tools never prompt in default mode and `write` tools never
   // double-prompt.
   if (isPluginToolsMcpTool(toolName)) return true;
+  // mcode-automation tools are read-only or proposal-only (never mutate DB directly).
+  if (isAutomationMcpTool(toolName)) return true;
   if (!mode) return false;
   if (mode === "bypassPermissions" || mode === "dontAsk") return true;
   // Read-only browser tools never need approval — they can't change anything.
@@ -577,7 +581,9 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     // ("把时间改到十点") can still produce a proposal card. In-memory for the
     // app's lifetime — after a restart the model falls back on the format it
     // sees in its own earlier replies in the transcript.
-    if (/^\/schedule\b/i.test(req.prompt.trim())) this.scheduleSessions.add(req.sessionId);
+    if (/^\/schedule\b/i.test(req.prompt.trim()) || req.prompt.includes("（/schedule）")) {
+      this.scheduleSessions.add(req.sessionId);
+    }
 
     const options: ClaudeCliOptions = {
       abortController: ac,
@@ -1204,6 +1210,15 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
         ...(options.mcpServers ?? {}),
         [PLUGIN_TOOLS_MCP_SERVER]: { type: "http", url: pluginToolsMcp.url },
       };
+    }
+    try {
+      const automationMcpUrl = await getAutomationMcpUrl();
+      options.mcpServers = {
+        ...(options.mcpServers ?? {}),
+        [AUTOMATION_MCP_SERVER]: { type: "http", url: automationMcpUrl },
+      };
+    } catch (err) {
+      ctx.log.warn(`claude: mcode-automation MCP init failed: ${(err as Error).message}`);
     }
     const projectMcpNames = Object.keys(projectMcpRecord);
     if (projectMcpNames.length > 0) {

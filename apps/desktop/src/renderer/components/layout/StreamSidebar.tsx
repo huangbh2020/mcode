@@ -67,6 +67,7 @@ import { WorktreeMergeBackDialog, WorktreeRemoveDialog } from "@renderer/compone
 import { ProjectManageMenuPopup, type ManageMenuState } from "./ProjectManageMenu.js";
 import { MobileConnectButton } from "./MobileConnectDialog.js";
 import { ArchivedDialogButton } from "./ArchivedDialogButton.js";
+import { SchedCenterButton } from "@renderer/components/automation/SchedCenterButton.js";
 import { ArchivedRow, HoverIconButton, RenameDialog, SessionContextMenu } from "./SidebarShared.js";
 import { ForkSessionDialog } from "@renderer/components/chat/ForkSessionDialog.js";
 import { beginSessionDrag } from "@renderer/lib/sessionDrag.js";
@@ -1549,6 +1550,7 @@ function StreamSidebarBase() {
           <IconSettings size={14} className="shrink-0" />
           {t("layout.settings")}
         </button>
+        <SchedCenterButton />
         <ArchivedDialogButton />
         <button
           onClick={toggleTheme}

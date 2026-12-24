@@ -27,13 +27,16 @@ import { modelInitial } from "@renderer/lib/modelAvatar.js";
 import { ModelAvatar } from "./ModelAvatar.js";
 import { EFFORT_HINT_KEYS } from "./EffortPermissionControl.js";
 import { AntigravityAccountDialog } from "./AntigravityAccountDialog.js";
-import type { ThinkingLevelOption } from "@contracts/provider";
+import type { BuiltinModelOption, ThinkingLevelOption } from "@contracts/provider";
 import {
   CLAUDE_CLI_CONFIG_ID,
   CLAUDE_CLI_DEFAULT_MODEL,
   type ClaudeMenuRoleKey,
 } from "@contracts/customModel";
 import type { AntigravityAuthMethod } from "@contracts/ipc";
+
+const EMPTY_AGY_MODELS: BuiltinModelOption[] = [];
+const EMPTY_AGY_VARIANTS: Record<string, string[]> = {};
 
 /**
  * Merged model + thinking-level picker for the composer toolbar (one chip,
@@ -454,6 +457,17 @@ export function ModelDropdown({
      *  slider inside the popup works identically to the main chat composer. */
     effort?: string;
     onEffortChange?: (effort: string) => void;
+    /** Optional Antigravity account binding: when provided, switching or
+     *  adding an account inside the popup updates the local draft without
+     *  mutating any active chat session. */
+    antigravityAccountId?: string | null;
+    onAccountChange?: (accountId: string | null) => void;
+    /** Optional monotonic counter to trigger the same shake + "请先选择模型"
+     *  nudge as the main chat composer when saving with no model selected. */
+    nudgePulse?: number;
+    /** Allow showing Settings "管理模型 / 管理账号" links in full-page controlled
+     *  hosts (e.g. Scheduled Tasks Center) while keeping modal dialogs clean. */
+    allowManage?: boolean;
     disabled?: boolean;
   };
 } = {}) {
@@ -499,11 +513,19 @@ export function ModelDropdown({
   const codexAvailableModels = useSessionStore((s) => s.codexAvailableModels);
   const opencodeAvailableModels = useSessionStore((s) => s.opencodeAvailableModels);
   const antigravityAvailableModels = useSessionStore((s) => s.antigravityAvailableModels);
+  const antigravityModelsByAccount = useSessionStore((s) => s.antigravityModelsByAccount);
+  const antigravityAccountsLoaded = useSessionStore((s) => s.antigravityAccountsLoaded);
+  const ensureProviderModelsLoaded = useSessionStore((s) => s.ensureProviderModelsLoaded);
+  const reloadOpencodeAvailableModels = useSessionStore((s) => s.reloadOpencodeAvailableModels);
   const reloadAntigravityAvailableModels = useSessionStore((s) => s.reloadAntigravityAvailableModels);
   const antigravityAccounts = useSessionStore((s) => s.antigravityAccounts);
-  const antigravityActiveAccountId = useSessionStore((s) =>
+  const storeAntigravityActiveAccountId = useSessionStore((s) =>
     resolveSessionAntigravityAccountId(s, sessionId),
   );
+  const isControlledAgy = controller?.onAccountChange !== undefined;
+  const antigravityActiveAccountId = isControlledAgy
+    ? (controller.antigravityAccountId || storeAntigravityActiveAccountId)
+    : storeAntigravityActiveAccountId;
   const antigravityModelsAccountId = useSessionStore((s) => s.antigravityModelsAccountId);
   const reloadAntigravityAccounts = useSessionStore((s) => s.reloadAntigravityAccounts);
   const selectAntigravityAccount = useSessionStore((s) => s.selectAntigravityAccount);
@@ -513,6 +535,9 @@ export function ModelDropdown({
   const antigravityModelVariants = useSessionStore((s) => s.antigravityModelVariants);
   const storeEffort = useSessionStore((s) => s.effort);
   const storeSetEffort = useSessionStore((s) => s.setEffort);
+  // Local loading state for controlled Antigravity account fetches & manual retries
+  const [controlledAgyLoading, setControlledAgyLoading] = useState(false);
+  const [retryingOpencode, setRetryingOpencode] = useState(false);
   // Controlled override wins over the global slots; the pick callbacks route
   // back through onPick instead of mutating the session config.
   const model = controller ? controller.model : storeModel;
@@ -532,14 +557,110 @@ export function ModelDropdown({
   const isCodex = provider?.id === "codex-sdk";
   const isOpencode = provider?.id === "opencode-sdk";
   const isAntigravity = provider?.id === "antigravity-acp";
-  const agyLoading = isAntigravity && antigravityModelsLoading;
   const isClaude = provider?.id === "claude-sdk";
+
+  // Per-account Antigravity surface: in controlled mode, read THIS draft's
+  // selected account from `antigravityModelsByAccount` so switching accounts
+  // in a scheduled task shows that account's models, variants, and errors
+  // without ever touching the active chat session's account.
+  const agyAccountEntry = isAntigravity
+    ? antigravityModelsByAccount[antigravityActiveAccountId]
+    : undefined;
+  const effectiveAgyModels = isAntigravity
+    ? isControlledAgy
+      ? (agyAccountEntry?.models ??
+          (antigravityModelsAccountId === antigravityActiveAccountId
+            ? antigravityAvailableModels
+            : EMPTY_AGY_MODELS))
+      : antigravityAvailableModels
+    : EMPTY_AGY_MODELS;
+  const effectiveAgyVariants = isAntigravity
+    ? isControlledAgy
+      ? (agyAccountEntry?.variants ??
+          (antigravityModelsAccountId === antigravityActiveAccountId
+            ? antigravityModelVariants
+            : EMPTY_AGY_VARIANTS))
+      : antigravityModelVariants
+    : EMPTY_AGY_VARIANTS;
+  const effectiveAgyError = isAntigravity
+    ? isControlledAgy
+      ? (agyAccountEntry?.error ??
+          (antigravityModelsAccountId === antigravityActiveAccountId
+            ? antigravityModelsError
+            : null))
+      : antigravityModelsError
+    : null;
+  const agyLoading =
+    isAntigravity &&
+    (controlledAgyLoading ||
+      ((!isControlledAgy || antigravityModelsAccountId === antigravityActiveAccountId) &&
+        antigravityModelsLoading));
+  const groupLoading =
+    (isPi && !piModelsLoaded) ||
+    (isCodex && !codexModelsLoaded) ||
+    (isOpencode && (!opencodeModelsLoaded || retryingOpencode));
+  const anyLoading = agyLoading || groupLoading;
+
   // Group-bearing providers drill between the group list and a group's model
   // list; builtin-only and Antigravity render a flat list with no header.
   const hasGroups = isClaude || isPi || isCodex || isOpencode;
-  const flatModels = isAntigravity ? antigravityAvailableModels : (provider?.capabilities.builtinModels ?? []);
+  const flatModels = isAntigravity ? effectiveAgyModels : (provider?.capabilities.builtinModels ?? []);
   const builtinModels = flatModels;
   const supportsCustomEndpoint = provider?.capabilities.supportsCustomEndpoint ?? false;
+
+  // Trigger on-demand provider model discovery whenever this dropdown is bound
+  // to a provider whose models haven't been loaded yet (critical for controlled
+  // hosts like scheduled tasks, which switch providers without calling global
+  // `sessionStore.setProvider`).
+  useEffect(() => {
+    if (isPi && !piModelsLoaded) {
+      void ensureProviderModelsLoaded("pi-sdk");
+    } else if (isCodex && !codexModelsLoaded) {
+      void ensureProviderModelsLoaded("codex-sdk");
+    } else if (isOpencode && !opencodeModelsLoaded) {
+      void ensureProviderModelsLoaded("opencode-sdk");
+    } else if (isAntigravity) {
+      if (!antigravityAccountsLoaded) {
+        void reloadAntigravityAccounts();
+      }
+      const hasEntry = agyAccountEntry !== undefined;
+      if (isControlledAgy) {
+        if (!hasEntry && antigravityModelsAccountId !== antigravityActiveAccountId) {
+          let cancelled = false;
+          setControlledAgyLoading(true);
+          void reloadAntigravityAvailableModels(false, antigravityActiveAccountId).finally(() => {
+            if (!cancelled) setControlledAgyLoading(false);
+          });
+          return () => {
+            cancelled = true;
+          };
+        }
+        if (!hasEntry && !antigravityModelsLoaded) {
+          void ensureProviderModelsLoaded("antigravity-acp", antigravityActiveAccountId);
+        }
+      } else if (!antigravityModelsLoaded || antigravityModelsAccountId !== antigravityActiveAccountId) {
+        void ensureProviderModelsLoaded("antigravity-acp", antigravityActiveAccountId);
+      }
+    }
+    return undefined;
+  }, [
+    isPi,
+    isCodex,
+    isOpencode,
+    isAntigravity,
+    isControlledAgy,
+    piModelsLoaded,
+    codexModelsLoaded,
+    opencodeModelsLoaded,
+    antigravityAccountsLoaded,
+    antigravityModelsLoaded,
+    antigravityModelsAccountId,
+    antigravityActiveAccountId,
+    agyAccountEntry,
+    ensureProviderModelsLoaded,
+    reloadAntigravityAccounts,
+    reloadAntigravityAvailableModels,
+  ]);
 
   // The provider's model surface normalized into groups (see NormGroup).
   // Claude maps one group per custom config; pi/codex/opencode bucket their
@@ -698,6 +819,38 @@ export function ModelDropdown({
       ? groups.find((g) => g.key === activeClaudeProviderId)
       : undefined) ??
     (groups.length === 1 ? groups[0] : undefined);
+  // If a grouped provider's models finish loading while the popup is open and
+  // no single group can be implied (2+ suppliers and no model picked yet),
+  // automatically flip from the empty "models" view to the "configs" supplier list.
+  useEffect(() => {
+    if (open && hasGroups && view === "models" && !listGroup && groups.length > 0) {
+      setView("configs");
+    }
+  }, [open, hasGroups, view, listGroup, groups.length]);
+
+  const refreshAgyModels = async (force: boolean, accountId: string): Promise<void> => {
+    if (isControlledAgy) {
+      setControlledAgyLoading(true);
+      try {
+        await reloadAntigravityAvailableModels(force, accountId);
+      } finally {
+        setControlledAgyLoading(false);
+      }
+      return;
+    }
+    await reloadAntigravityAvailableModels(force, accountId);
+  };
+
+  const retryOpencodeModels = async (): Promise<void> => {
+    if (retryingOpencode) return;
+    setRetryingOpencode(true);
+    try {
+      await reloadOpencodeAvailableModels();
+    } finally {
+      setRetryingOpencode(false);
+    }
+  };
+
   // Opening resets the view: straight to models when a group is (or can be)
   // implied, the config list first otherwise. Builtin-only providers (no
   // group concept) always land on the flat models view.
@@ -708,15 +861,24 @@ export function ModelDropdown({
       setView(!hasGroups || listGroup || groups.length === 0 ? "models" : "configs");
       if (isClaude) {
         void reloadClaudeCliConfig();
-      }
-      if (isAntigravity) {
+      } else if (isPi && !piModelsLoaded) {
+        void ensureProviderModelsLoaded("pi-sdk");
+      } else if (isCodex && !codexModelsLoaded) {
+        void ensureProviderModelsLoaded("codex-sdk");
+      } else if (isOpencode) {
+        if (!opencodeModelsLoaded) {
+          void ensureProviderModelsLoaded("opencode-sdk");
+        } else if (opencodeAvailableModels.length === 0) {
+          void retryOpencodeModels();
+        }
+      } else if (isAntigravity) {
         void reloadAntigravityAccounts();
-        if (
-          (antigravityAvailableModels.length === 0 ||
-            antigravityModelsAccountId !== antigravityActiveAccountId) &&
-          !antigravityModelsLoading
-        ) {
-          void reloadAntigravityAvailableModels(false, antigravityActiveAccountId);
+        const needsFetch = isControlledAgy
+          ? !agyAccountEntry || agyAccountEntry.models.length === 0
+          : antigravityAvailableModels.length === 0 ||
+            antigravityModelsAccountId !== antigravityActiveAccountId;
+        if (needsFetch && !agyLoading) {
+          void refreshAgyModels(false, antigravityActiveAccountId);
         }
       }
     }
@@ -744,11 +906,11 @@ export function ModelDropdown({
 
   const handleSelectAgyAccount = async (accountId: string): Promise<void> => {
     if (switchingAccountId) return;
+    const cachedForAccount = antigravityModelsByAccount[accountId];
     if (
       accountId === antigravityActiveAccountId &&
-      antigravityAvailableModels.length > 0 &&
-      antigravityModelsAccountId === accountId &&
-      !antigravityModelsLoading
+      effectiveAgyModels.length > 0 &&
+      !agyLoading
     ) {
       setView("models");
       return;
@@ -756,6 +918,14 @@ export function ModelDropdown({
     setAccountError(null);
     setSwitchingAccountId(accountId);
     try {
+      if (controller?.onAccountChange) {
+        controller.onAccountChange(accountId);
+        setView("models");
+        if (!cachedForAccount || cachedForAccount.models.length === 0 || cachedForAccount.error) {
+          await refreshAgyModels(false, accountId);
+        }
+        return;
+      }
       const res = await selectAntigravityAccount(accountId, sessionId);
       if (!res.ok) {
         setAccountError(res.error ?? "Switch failed");
@@ -793,7 +963,7 @@ export function ModelDropdown({
           providerId,
           piModelMaps,
           opencodeModelVariants,
-          antigravityModelVariants,
+          antigravityModelVariants: effectiveAgyVariants,
         });
   const setEffort = controller ? controller.onEffortChange : storeSetEffort;
   const effort = controller ? (controller.effort ?? "") : storeEffort;
@@ -853,7 +1023,7 @@ export function ModelDropdown({
     ? t("chat.model.unconfigured")
     : t("chat.model.unselected");
   const unselected =
-    !agyLoading &&
+    !anyLoading &&
     !(activeCustom
       ? (activeClaudeMenuRole ? true : activeEntry)
       : activeCliGroup
@@ -865,7 +1035,7 @@ export function ModelDropdown({
       ? t("chat.model.cliDefault")
       : (activeCliEntry.displayName?.trim() || activeCliEntry.id)
     : undefined;
-  const chipLabel = agyLoading
+  const chipLabel = anyLoading
     ? t("chat.agyAccount.loadingModelsShort")
     : activeCustom
       ? (activeRoleDisplayName || activeEntry?.displayName?.trim() || (activeClaudeMenuRole ? model : activeEntry?.id) || (hasRawControlledModel ? model : unselectedLabel))
@@ -880,19 +1050,15 @@ export function ModelDropdown({
     return key ? t(key, { provider: provider?.displayName ?? "" }) : (m.hint ?? "");
   };
   const sliderLevels = levels && levels.length >= 2 ? levels : undefined;
-  const showEffort = !agyLoading && (!controller || hasControlledEffort) && !!levels?.length && !unselected;
+  const showEffort = !anyLoading && (!controller || hasControlledEffort) && !!levels?.length && !unselected;
 
   // Send-time "no model picked" guard: the store bumps `modelGuardPulse`
   // instead of firing a global toast, and the chip answers in place — a short
   // shake plus a small floating "请先选择模型" hint right above it (portal, so
-  // the composer card's overflow-hidden can't clip it). The pulse is a
-  // monotonic counter, so a repeat blocked send re-triggers the nudge even
-  // though the value only ever grows. The chip and the guard read the same
-  // model surface, so a pulse always coincides with `unselected`.
-  // (Controlled mode — the task editor — never nudges: an unrelated chat
-  // send's guard must not shake the dialog's chip.)
+  // the composer card's overflow-hidden can't clip it). Controlled hosts can
+  // pass `controller.nudgePulse` for the exact same guard feedback.
   const storeGuardPulse = useSessionStore((s) => s.modelGuardPulse);
-  const modelGuardPulse = controller ? 0 : storeGuardPulse;
+  const modelGuardPulse = controller ? (controller.nudgePulse ?? 0) : storeGuardPulse;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [nudge, setNudge] = useState(false);
   const [hint, setHint] = useState<{ x: number; y: number } | null>(null);
@@ -998,7 +1164,7 @@ export function ModelDropdown({
           title={
             unselected && noConfiguredModels
               ? t("chat.model.notConfigured")
-              : !agyLoading && !unselected
+              : !anyLoading && !unselected
                 ? showEffort
                   ? `${chipLabel} · ${effortLabel}`
                   : chipLabel
@@ -1008,7 +1174,7 @@ export function ModelDropdown({
           {stacked ? (
             <>
               <span className="flex min-w-0 items-center gap-2">
-                {agyLoading ? (
+                {anyLoading ? (
                   <IconLoader2 size={14} className="shrink-0 animate-spin opacity-80" />
                 ) : (
                   <IconCpu size={14} className="shrink-0 opacity-80" />
@@ -1024,7 +1190,7 @@ export function ModelDropdown({
             </>
           ) : (
             <>
-              {agyLoading ? (
+              {anyLoading ? (
                 <IconLoader2 size={13} className="shrink-0 animate-spin opacity-80" />
               ) : !unselected && modelInitial(chipLabel) ? (
                 <ModelAvatar
@@ -1076,7 +1242,7 @@ export function ModelDropdown({
               {view === "models" && (
                 <>
                   {/* Antigravity account switcher bar at top of model picker */}
-                  {isAntigravity && !controller && (
+                  {isAntigravity && (!controller || Boolean(controller.onAccountChange)) && (
                     <div className="shrink-0">
                       <div className="px-1 pt-0.5">
                         <button
@@ -1145,7 +1311,7 @@ export function ModelDropdown({
                         {isAntigravity && (
                           <button
                             type="button"
-                            onClick={() => void reloadAntigravityAvailableModels(true, antigravityActiveAccountId)}
+                            onClick={() => void refreshAgyModels(true, antigravityActiveAccountId)}
                             disabled={agyLoading}
                             title={t("chat.agyAccount.refreshModels")}
                             aria-label={t("chat.agyAccount.refreshModels")}
@@ -1319,26 +1485,54 @@ export function ModelDropdown({
                     </>
                   )}
 
-                  {/* Empty states. Claude with no configs nudges toward
-                      configuration; pi/codex toward their panels; opencode
-                      and group-less providers fall back to "none available"
-                      (the historical behavior). */}
-                  {hasGroups && !listGroup && (
-                    <div className="shrink-0 px-3 py-2 text-[13px] text-content-subtle">
-                      {!controller && (isClaude || isPi || isCodex)
-                        ? t("chat.model.notConfigured")
-                        : t("chat.model.noneAvailable")}
+                  {/* Loading skeleton for lazy-loaded grouped providers (OpenCode / Pi / Codex) */}
+                  {hasGroups && !listGroup && groupLoading && (
+                    <div className="shrink-0 px-3 py-3">
+                      <div className="flex items-center gap-2 text-xs text-content-muted">
+                        <IconLoader2 size={14} className="shrink-0 animate-spin text-accent" />
+                        <span>{t("chat.agyAccount.loadingModels")}</span>
+                      </div>
+                      <div className="mt-2.5 space-y-1.5">
+                        <div className="h-7 w-full animate-pulse rounded-lg bg-surface-muted/70" />
+                        <div className="h-7 w-4/5 animate-pulse rounded-lg bg-surface-muted/50" />
+                      </div>
                     </div>
+                  )}
+                  {/* Empty states. Claude/Pi/Codex with no configs nudge toward
+                      configuration; OpenCode offers a retry button in case the
+                      embedded server was still starting. */}
+                  {hasGroups && !listGroup && !groupLoading && (
+                    isOpencode ? (
+                      <div className="shrink-0 space-y-2 px-3 py-2.5">
+                        <div className="text-xs text-content-subtle">
+                          {t("chat.model.noneAvailable")}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void retryOpencodeModels()}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-edge bg-surface-muted/60 px-2.5 py-1 text-xs font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+                        >
+                          <IconRefresh size={12} />
+                          <span>{t("chat.agyAccount.retryModels")}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="shrink-0 px-3 py-2 text-[13px] text-content-subtle">
+                        {isClaude || isPi || isCodex
+                          ? t("chat.model.notConfigured")
+                          : t("chat.model.noneAvailable")}
+                      </div>
+                    )
                   )}
                   {!hasGroups && !agyLoading && builtinModels.length === 0 && (
                     isAntigravity ? (
                       <div className="shrink-0 space-y-2 px-3 py-2.5">
                         <div className="text-xs text-content-subtle">
-                          {antigravityModelsError || t("chat.model.noneAvailable")}
+                          {effectiveAgyError || t("chat.model.noneAvailable")}
                         </div>
                         <button
                           type="button"
-                          onClick={() => void reloadAntigravityAvailableModels(true, antigravityActiveAccountId)}
+                          onClick={() => void refreshAgyModels(true, antigravityActiveAccountId)}
                           className="inline-flex items-center gap-1.5 rounded-md border border-edge bg-surface-muted/60 px-2.5 py-1 text-xs font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
                         >
                           <IconRefresh size={12} />
@@ -1529,7 +1723,7 @@ export function ModelDropdown({
                       <IconPlus size={14} />
                       <span>{t("chat.agyAccount.add")}</span>
                     </button>
-                    {isElectron && !controller && (
+                    {isElectron && (!controller || controller.allowManage) && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1549,11 +1743,8 @@ export function ModelDropdown({
               {/* Manage-models entry — shown for providers that own a model
                   configuration surface (claude + pi + codex + opencode). All
                   live on the unified "custom-models" settings page,
-                  distinguished by a type badge in its left list. (Hidden in
-                  controlled mode — a settings detour out of the task editor
-                  dialog reads as a dead end.) This one DOES close: it
-                  navigates away. */}
-              {manageTarget && !controller && (
+                  distinguished by a type badge in its left list. */}
+              {manageTarget && (!controller || controller.allowManage) && (
                 <div className="shrink-0">
                   <div className="my-1 border-t border-edge" />
                   {isElectron ? (
@@ -1594,6 +1785,14 @@ export function ModelDropdown({
         <AntigravityAccountDialog
           open={accountDialogOpen}
           sessionId={sessionId}
+          onAccountSelected={
+            controller?.onAccountChange
+              ? (id) => {
+                  controller.onAccountChange?.(id);
+                  void refreshAgyModels(false, id);
+                }
+              : undefined
+          }
           onClose={() => setAccountDialogOpen(false)}
         />
       )}

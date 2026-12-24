@@ -42,6 +42,8 @@ import {
   registerDesktopSession,
   unregisterDesktopSession,
 } from "@main/desktop/desktopService.js";
+import { AUTOMATION_MCP_SERVER } from "@main/automation/automationMcpNames.js";
+import { getAutomationMcpUrl } from "@main/automation/automationMcpHost.js";
 import {
   PLUGIN_TOOLS_MCP_SERVER,
   getActivePluginToolNames,
@@ -556,6 +558,17 @@ export class AntigravityAcpProvider implements AgentProvider {
           url: pluginToolsMcp.url,
           headers: [],
         });
+      }
+      try {
+        const automationMcpUrl = await getAutomationMcpUrl();
+        mcpServers.push({
+          type: "http",
+          name: AUTOMATION_MCP_SERVER,
+          url: automationMcpUrl,
+          headers: [],
+        });
+      } catch (err) {
+        ctx.log.warn(`antigravity: mcode-automation MCP init failed: ${(err as Error).message}`);
       }
     } catch (err) {
       closeHostMcpServers(startedMcp);

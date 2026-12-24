@@ -82,6 +82,7 @@ class RelayManagerImpl {
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private intentionalDisconnect = false;
+  private setupFailed = false;
 
   private status: RelayStatus = {
     state: "idle",
@@ -200,6 +201,7 @@ class RelayManagerImpl {
   /** Actual SSH connection + forwarder deployment + forwardIn setup. */
   private async doConnect(): Promise<{ ok: boolean; error?: string }> {
     const cfg = this.config!;
+    this.setupFailed = false;
     this.setState({
       state: "connecting",
       error: null,
@@ -274,6 +276,10 @@ class RelayManagerImpl {
         } catch (err) {
           const msg = (err as Error).message;
           log.error(`relay: setup failed: ${msg}`);
+          // Stop auto-reconnecting on deterministic post-SSH setup failures
+          // (e.g. gateway crash, missing runtime, port in use) so the real
+          // error stays visible instead of being overwritten by a retry loop.
+          this.setupFailed = true;
           this.setState({ state: "error", error: msg, endpoint: null });
           try {
             conn.end();
@@ -292,7 +298,7 @@ class RelayManagerImpl {
           this.setState({ state: "error", error: friendly, endpoint: null });
           finish({ ok: false, error: friendly });
         }
-        if (!this.intentionalDisconnect) {
+        if (!this.intentionalDisconnect && !this.setupFailed) {
           this.scheduleReconnect();
         }
       });
@@ -304,7 +310,7 @@ class RelayManagerImpl {
         if (!settled) {
           finish({ ok: false, error: "SSH 连接意外关闭" });
         }
-        if (!this.intentionalDisconnect) {
+        if (!this.intentionalDisconnect && !this.setupFailed) {
           this.scheduleReconnect();
         }
       });
@@ -360,7 +366,7 @@ class RelayManagerImpl {
         if (!(await this.waitForGatewayReady(conn, cfg.publicPort, 3000))) {
           const detail = await this.forwarderErrorDetail(conn, "~/.mcode/gateway.log");
           throw new Error(
-            `共享网关启动失败${detail ?? "，请登录 VPS 查看 ~/.mcode/gateway.log"}`,
+            `共享网关启动失败${detail ? `：${detail}` : "，请登录 VPS 查看 ~/.mcode/gateway.log"}`,
           );
         }
         this.setState({ forwarderType: "gateway" });
@@ -532,9 +538,11 @@ class RelayManagerImpl {
     conn: Client,
     logPath = "~/.mcode/forwarder.log",
   ): Promise<string | null> {
-    const tail = await execAsync(conn, `tail -c 300 ${logPath} 2>/dev/null`);
-    const text = tail.trim().replace(/\s+/g, " ").slice(0, 160);
-    return text || null;
+    const tail = await execAsync(conn, `tail -c 600 ${logPath} 2>/dev/null`);
+    const flat = tail.trim().replace(/\s+/g, " ");
+    if (!flat) return null;
+    // Keep the tail end so a Python traceback's final exception line survives.
+    return flat.length > 240 ? `…${flat.slice(-240)}` : flat;
   }
 
   /** Atomically upload a script via SFTP (write temp then rename so concurrent
@@ -627,7 +635,7 @@ class RelayManagerImpl {
       this.reconnectTimer = null;
       if (this.intentionalDisconnect) return;
       void this.doConnect().then((result) => {
-        if (!result.ok && !this.intentionalDisconnect) {
+        if (!result.ok && !this.intentionalDisconnect && !this.setupFailed) {
           this.scheduleReconnect();
         }
       });

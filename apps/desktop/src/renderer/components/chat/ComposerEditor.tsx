@@ -127,6 +127,26 @@ export interface ComposerEditorHandle {
    *  document, in document order. The parent diffs this against its file-tag
    *  state to mirror pill deletions (Backspace removes the whole reference). */
   getFilePillPaths: () => string[];
+  /** Insert an atomic plugin-mention pill (`@todos` or `@db:orders`) replacing
+   *  the plain-text range [start, end) + a trailing space. */
+  insertPluginPill: (id: string, label: string, start: number, end: number) => void;
+  /** Append an atomic plugin-mention pill at the end without stealing focus. */
+  appendPluginPill: (id: string, label: string) => void;
+  /** Node ids of the plugin-mention pills currently in the document, in order. */
+  getPluginPillIds: () => string[];
+  /** Skill names currently embedded as atomic skill pills in the document. */
+  getSkillPillNames: () => string[];
+  /** Remove every atomic pill of `nodeType` matching `id` from the document. */
+  removePillById: (nodeType: "fileMention" | "pluginMention" | "skill", id: string) => void;
+  /** Convert plain `@<label>` markers in the text into plugin pills in place;
+   *  entries without an in-text marker are left untouched unless `appendMissing`
+   *  is true. Used when hydrating an edited scheduled task's prompt. */
+  convertPluginMarkersToPills: (
+    entries: Array<{ id: string; label: string }>,
+    appendMissing?: boolean,
+  ) => void;
+  /** Convert plain `/<name>` markers in the text into skill pills in place. */
+  convertSkillMarkersToPills: (skillNames: string[]) => void;
   /** Delete the text in the plain-text range [start, end), then place the
    *  caret at `start`. Used to remove a `/query` or `@query` trigger token. */
   deleteTextRange: (start: number, end: number) => void;
@@ -167,8 +187,13 @@ interface ComposerEditorProps {
   onChange: (text: string, textDelta: number) => void;
   /** Called when the user presses Enter without Shift (the parent decides
    *  send vs enqueue based on session state). Shift+Enter inserts a newline
-   *  and is NOT reported. */
+   *  and is NOT reported. When `enterInsertsNewline` is true, bare Enter
+   *  inserts a newline and Ctrl/Cmd+Enter triggers `onEnter`. */
   onEnter: () => void;
+  /** When true (e.g. form-hosted composer with send button hidden), bare Enter
+   *  inserts a newline instead of submitting; Ctrl/Cmd+Enter still invokes
+   *  `onEnter`. Default false (ChatPane desktop behavior). */
+  enterInsertsNewline?: boolean;
   /** Called when the user presses the bare Up arrow while `historyNavEnabled`
    *  is true — the parent recalls an OLDER sent message into the editor. */
   onHistoryUp?: () => void;
@@ -194,7 +219,7 @@ interface ComposerEditorProps {
   className?: string;
 }
 
-const PILL_NODE_NAMES = new Set(["skill", "command", "fileMention"]);
+const PILL_NODE_NAMES = new Set(["skill", "command", "fileMention", "pluginMention"]);
 
 /**
  * Factory for atomic inline pill nodes (`skill`, `command`, `fileMention`).
@@ -209,7 +234,7 @@ const PILL_NODE_NAMES = new Set(["skill", "command", "fileMention"]);
  * detection.
  */
 function createComposerPill(opts: {
-  name: "skill" | "command" | "fileMention";
+  name: "skill" | "command" | "fileMention" | "pluginMention";
   char: "/" | "@";
   className: string;
   includeTitle?: boolean;
@@ -277,6 +302,14 @@ const FilePill = createComposerPill({
   includeTitle: true,
 });
 
+/** Inline pill for `@plugin` and `@plugin:item` references: violet rounded tag. */
+const PluginPill = createComposerPill({
+  name: "pluginMention",
+  char: "@",
+  className: "plugin-pill",
+  includeTitle: true,
+});
+
 export const ComposerEditor = forwardRef<
   ComposerEditorHandle,
   ComposerEditorProps
@@ -287,6 +320,7 @@ export const ComposerEditor = forwardRef<
     initialContent,
     onChange,
     onEnter,
+    enterInsertsNewline = false,
     onHistoryUp,
     onHistoryDown,
     historyNavEnabled,
@@ -302,6 +336,7 @@ export const ComposerEditor = forwardRef<
   // latest closures without needing to recreate the editor.
   const onChangeRef = useRef(onChange);
   const onEnterRef = useRef(onEnter);
+  const enterInsertsNewlineRef = useRef(enterInsertsNewline);
   const onHistoryUpRef = useRef(onHistoryUp);
   const onHistoryDownRef = useRef(onHistoryDown);
   const historyNavEnabledRef = useRef(historyNavEnabled);
@@ -310,6 +345,7 @@ export const ComposerEditor = forwardRef<
   const onPasteFilesRef = useRef(onPasteFiles);
   onChangeRef.current = onChange;
   onEnterRef.current = onEnter;
+  enterInsertsNewlineRef.current = enterInsertsNewline;
   onHistoryUpRef.current = onHistoryUp;
   onHistoryDownRef.current = onHistoryDown;
   historyNavEnabledRef.current = historyNavEnabled;
@@ -327,6 +363,7 @@ export const ComposerEditor = forwardRef<
       SkillPill,
       CommandPill,
       FilePill,
+      PluginPill,
     ],
     content: initialContent || "",
     editable,
@@ -372,7 +409,7 @@ export const ComposerEditor = forwardRef<
       handleKeyDown: (_view, event) => {
         if (event.key === "Enter" && !event.isComposing) {
           const isMobileShell = document.documentElement.dataset.shell === "mobile";
-          if (isMobileShell) {
+          if (isMobileShell || enterInsertsNewlineRef.current) {
             if (event.ctrlKey || event.metaKey) {
               event.preventDefault();
               onEnterRef.current();
@@ -445,7 +482,9 @@ export const ComposerEditor = forwardRef<
    *  offset-mapping helper below agrees with `getTextWithSkills`. */
   function pillText(node: { type: { name: string }; attrs: Record<string, unknown> }): string {
     const label = (node.attrs.label as string | null) ?? (node.attrs.id as string | null) ?? "";
-    return node.type.name === "fileMention" ? `@${label}` : `/${label}`;
+    return node.type.name === "fileMention" || node.type.name === "pluginMention"
+      ? `@${label}`
+      : `/${label}`;
   }
 
   /** Plain-text representation of the doc: text nodes verbatim, skill nodes as
@@ -743,6 +782,45 @@ export const ComposerEditor = forwardRef<
         if (!editor) return;
         convertFileMarkersToPillsImpl(editor, files);
       },
+      insertPluginPill: (id, label, start, end) => {
+        if (!editor) return;
+        const from = textOffsetToPos(editor, start);
+        const to = textOffsetToPos(editor, end);
+        const attrs: MentionNodeAttrs = { id, label, mentionSuggestionChar: "@" };
+        editor
+          .chain()
+          .focus()
+          .deleteRange({ from, to })
+          .insertContentAt(from, [
+            { type: "pluginMention", attrs },
+            { type: "text", text: " " },
+          ])
+          .run();
+        requestAnimationFrame(() => {
+          if (!editor.isDestroyed) {
+            editor.commands.focus();
+            editor.commands.setTextSelection(from + 2);
+          }
+        });
+      },
+      appendPluginPill: (id, label) => {
+        if (!editor) return;
+        const at = Selection.atEnd(editor.state.doc).from;
+        editor
+          .chain()
+          .insertContentAt(
+            at,
+            [
+              {
+                type: "pluginMention",
+                attrs: { id, label, mentionSuggestionChar: "@" } satisfies MentionNodeAttrs,
+              },
+              { type: "text", text: " " },
+            ],
+            { updateSelection: false },
+          )
+          .run();
+      },
       getFilePillPaths: () => {
         if (!editor) return [];
         const paths: string[] = [];
@@ -752,6 +830,132 @@ export const ComposerEditor = forwardRef<
           }
         });
         return paths;
+      },
+      getPluginPillIds: () => {
+        if (!editor) return [];
+        const ids: string[] = [];
+        editor.state.doc.descendants((node) => {
+          if (node.type.name === "pluginMention" && node.attrs.id) {
+            ids.push(node.attrs.id as string);
+          }
+        });
+        return ids;
+      },
+      getSkillPillNames: () => {
+        if (!editor) return [];
+        const names: string[] = [];
+        editor.state.doc.descendants((node) => {
+          if (node.type.name === "skill") {
+            const name = (node.attrs.label as string | null) ?? (node.attrs.id as string | null);
+            if (name) names.push(name);
+          }
+        });
+        return names;
+      },
+      removePillById: (nodeType, id) => {
+        if (!editor) return;
+        const ranges: Array<{ from: number; to: number }> = [];
+        editor.state.doc.descendants((node, pos) => {
+          if (node.type.name === nodeType && (node.attrs.id === id || node.attrs.label === id)) {
+            ranges.push({ from: pos, to: pos + node.nodeSize });
+            return false;
+          }
+          return true;
+        });
+        if (ranges.length === 0) return;
+        let tr = editor.state.tr;
+        for (let i = ranges.length - 1; i >= 0; i--) {
+          const r = ranges[i];
+          tr = tr.delete(r.from, r.to);
+        }
+        editor.view.dispatch(tr);
+      },
+      convertPluginMarkersToPills: (entries, appendMissing = false) => {
+        if (!editor || entries.length === 0) return;
+        const text = textWithSkills(editor);
+        const found: Array<{ entry: { id: string; label: string }; start: number; end: number }> = [];
+        const missing: Array<{ id: string; label: string }> = [];
+        for (const entry of entries) {
+          if (!entry.label) continue;
+          const escaped = entry.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const m = new RegExp(`@${escaped}(?![A-Za-z0-9_:-])`).exec(text);
+          if (m) found.push({ entry, start: m.index, end: m.index + m[0].length });
+          else if (appendMissing) missing.push(entry);
+        }
+        found.sort((a, b) => b.start - a.start);
+        for (const { entry, start, end } of found) {
+          const from = textOffsetToPos(editor, start);
+          const to = textOffsetToPos(editor, end);
+          editor
+            .chain()
+            .deleteRange({ from, to })
+            .insertContentAt(
+              from,
+              {
+                type: "pluginMention",
+                attrs: {
+                  id: entry.id,
+                  label: entry.label,
+                  mentionSuggestionChar: "@",
+                } satisfies MentionNodeAttrs,
+              },
+              { updateSelection: false },
+            )
+            .run();
+        }
+        for (const entry of missing) {
+          const at = Selection.atEnd(editor.state.doc).from;
+          editor
+            .chain()
+            .insertContentAt(
+              at,
+              [
+                {
+                  type: "pluginMention",
+                  attrs: {
+                    id: entry.id,
+                    label: entry.label,
+                    mentionSuggestionChar: "@",
+                  } satisfies MentionNodeAttrs,
+                },
+                { type: "text", text: " " },
+              ],
+              { updateSelection: false },
+            )
+            .run();
+        }
+      },
+      convertSkillMarkersToPills: (skillNames) => {
+        if (!editor || skillNames.length === 0) return;
+        const text = textWithSkills(editor);
+        const found: Array<{ name: string; start: number; end: number }> = [];
+        for (const name of skillNames) {
+          if (!name) continue;
+          const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const m = new RegExp(`/${escaped}(?![A-Za-z0-9_-])`).exec(text);
+          if (m) found.push({ name, start: m.index, end: m.index + m[0].length });
+        }
+        found.sort((a, b) => b.start - a.start);
+        for (const { name, start, end } of found) {
+          const from = textOffsetToPos(editor, start);
+          const to = textOffsetToPos(editor, end);
+          editor
+            .chain()
+            .deleteRange({ from, to })
+            .insertContentAt(
+              from,
+              {
+                type: "skill",
+                attrs: {
+                  id: name,
+                  label: name,
+                  mentionSuggestionChar: "/",
+                } satisfies MentionNodeAttrs,
+              },
+              { updateSelection: false },
+            )
+            .run();
+        }
       },
       deleteTextRange: (start, end) => {
         if (!editor) return;

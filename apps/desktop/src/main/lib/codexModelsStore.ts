@@ -266,6 +266,14 @@ async function materializeConfigToml(cwd?: string): Promise<void> {
     } catch (err) {
       log.warn(`codexModels: mcode-plugins MCP sync failed (continuing without): ${(err as Error).message}`);
     }
+    try {
+      const { AUTOMATION_MCP_SERVER } = await import("@main/automation/automationMcpNames.js");
+      const { getAutomationMcpUrl } = await import("@main/automation/automationMcpHost.js");
+      const automationMcpUrl = await getAutomationMcpUrl();
+      sources.push([AUTOMATION_MCP_SERVER, { type: "http", url: automationMcpUrl }]);
+    } catch (err) {
+      log.warn(`codexModels: mcode-automation MCP sync failed (continuing without): ${(err as Error).message}`);
+    }
     let wrote = 0;
     for (const [name, cfg] of sources) {
       const toml = mcpServerToml(name, cfg);

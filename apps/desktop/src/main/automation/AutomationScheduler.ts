@@ -25,10 +25,10 @@
  * registry at start + on every task creation, so the hot chat path pays one
  * Map lookup per event.
  */
-import { computeNextRun, RUN_HEADER_PREFIX, type Automation, type AutomationRunEntry, type AutomationRunStatus } from "@contracts/automation";
+import { computeNextRun, RUN_HEADER_PREFIX, type Automation, type AutomationPluginRef, type AutomationRunEntry, type AutomationRunStatus } from "@contracts/automation";
 import type { Session } from "@contracts/session";
 import type { RuntimeEvent } from "@contracts/runtime";
-import { IPC } from "@contracts/ipc";
+import { IPC, type PluginMentionRef } from "@contracts/ipc";
 import { AutomationRepo, MessageRepo, ProjectRepo, SessionRepo } from "@main/store/repositories.js";
 import { awaitDb } from "@main/store/db.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
@@ -36,6 +36,10 @@ import { resolveSessionCwd } from "@main/lib/sessionCwd.js";
 import { sendToRenderer } from "@main/window.js";
 import { log } from "@main/lib/logger.js";
 import { uid } from "@main/utils.js";
+import { getEnabledPluginApps } from "@main/pluginApp/store.js";
+import { prebootPluginToolWorkers } from "@main/pluginApp/aiBridge.js";
+import { resolvePluginMention } from "@main/pluginApp/workerManager.js";
+import { dispatchAutomationWebhook } from "@main/notifications/webhooks/registry.js";
 
 /** Tick cadence. Sub-minute schedules fire within 30s of their mark —
  *  precise enough for agent runs that take minutes themselves. */
@@ -50,6 +54,57 @@ let detachObserver: (() => void) | null = null;
 const watched = new Map<string, string>();
 /** Task ids with a dispatch in flight — guards double-fire across ticks. */
 const dispatching = new Set<string>();
+
+/** Per-message text cap when capturing assistant output for webhook delivery. */
+const WEBHOOK_CAPTURE_MAX_CHARS = 60_000;
+
+interface ActiveRunCapture {
+  automationId: string;
+  projectName: string;
+  firedAt: number;
+  manual: boolean;
+  /** Assistant text chunks keyed by messageId (insertion order = chronological). */
+  messages: Map<string, string>;
+  dispatched: boolean;
+}
+
+/** Active scheduler-initiated runs keyed by taskSessionId. Only populated by
+ *  `fireTask`, so manual follow-up chats inside an automation session never
+ *  trigger outbound webhook notifications. */
+const activeRuns = new Map<string, ActiveRunCapture>();
+
+function extractFinalResultText(messages: Map<string, string>): string {
+  const all = Array.from(messages.values());
+  for (let i = all.length - 1; i >= 0; i--) {
+    const trimmed = all[i].trim();
+    if (trimmed) return trimmed;
+  }
+  return "";
+}
+
+function fireRunWebhook(
+  automationId: string,
+  run: ActiveRunCapture,
+  status: "success" | "failed",
+  errorMessage?: string,
+): void {
+  if (run.dispatched) return;
+  run.dispatched = true;
+  const freshTask = AutomationRepo.get(automationId);
+  if (!freshTask) return;
+  const finishedAt = Date.now();
+  const resultText = extractFinalResultText(run.messages);
+  void dispatchAutomationWebhook(freshTask, {
+    projectName: run.projectName,
+    status,
+    manual: run.manual,
+    firedAt: run.firedAt,
+    finishedAt,
+    durationMs: Math.max(0, finishedAt - run.firedAt),
+    resultText,
+    ...(errorMessage ? { errorMessage } : {}),
+  });
+}
 
 function notifyRenderer(automationId: string): void {
   sendToRenderer(IPC.AUTOMATION_EVENT, { channel: IPC.AUTOMATION_EVENT, automationId });
@@ -197,10 +252,30 @@ export async function fireTask(
       AutomationRepo.update(t.id, { lastStatus: "failed" });
       notifyRenderer(t.id);
       log.warn(`automation ${t.id}: project ${t.projectId} missing — run failed`);
+      const nowMs = Date.now();
+      void dispatchAutomationWebhook(t, {
+        projectName: t.projectId,
+        status: "failed",
+        manual: !opts.advanceSchedule,
+        firedAt: nowMs,
+        finishedAt: nowMs,
+        durationMs: 0,
+        resultText: "",
+        errorMessage: `Project not found (${t.projectId})`,
+      });
       return null;
     }
 
     const now = Date.now();
+    const runCapture: ActiveRunCapture = {
+      automationId: t.id,
+      projectName: project.name,
+      firedAt: now,
+      manual: !opts.advanceSchedule,
+      messages: new Map(),
+      dispatched: false,
+    };
+    activeRuns.set(sess.id, runCapture);
     const patch: Partial<Automation> = {
       lastRunAt: now,
       lastStatus: "running",
@@ -230,6 +305,7 @@ export async function fireTask(
       effort: t.effort,
       permissionMode: t.permissionMode,
       customModelId: t.customModelId,
+      antigravityAccountId: t.antigravityAccountId ?? null,
     });
     const cwd = await resolveSessionCwd(sess, project);
     const fresh = SessionRepo.get(sess.id) ?? sess;
@@ -237,6 +313,22 @@ export async function fireTask(
 
     // 持久化定时任务输出给模型的内容作为 User 消息，对齐普通会话
     const runPrompt = composeRunPrompt(t, now);
+    const pluginPrep = await prepareAutomationPluginContext(t.pluginRefs ?? []);
+    if (pluginPrep.pluginCount > 0 || pluginPrep.pluginFailed.length > 0) {
+      const latestTask = AutomationRepo.get(t.id);
+      if (latestTask && latestTask.runLog.length > 0) {
+        const lastIdx = latestTask.runLog.length - 1;
+        const updatedEntry: AutomationRunEntry = {
+          ...latestTask.runLog[lastIdx],
+          pluginCount: pluginPrep.pluginCount,
+          ...(pluginPrep.pluginFailed.length > 0 ? { pluginFailed: pluginPrep.pluginFailed } : {}),
+        };
+        AutomationRepo.update(t.id, {
+          runLog: [...latestTask.runLog.slice(0, lastIdx), updatedEntry],
+        });
+        notifyRenderer(t.id);
+      }
+    }
     const userMsgId = uid("msg_");
     const userBlocks = [{ kind: "text", text: runPrompt }];
     try {
@@ -259,6 +351,11 @@ export async function fireTask(
       // "/"-menu skills ride the SDK skills allowlist — stream-json input
       // never re-parses the "/name" literals left in the prompt text.
       ...(t.skillNames.length > 0 ? { skills: t.skillNames } : {}),
+      ...(pluginPrep.pluginMentions.length > 0 ? { pluginMentions: pluginPrep.pluginMentions } : {}),
+      ...(pluginPrep.activePluginToolKeys.length > 0
+        ? { activePluginToolKeys: pluginPrep.activePluginToolKeys }
+        : {}),
+      ...(pluginPrep.extraPluginContext ? { extraPluginContext: pluginPrep.extraPluginContext } : {}),
       userMessage: {
         id: userMsgId,
         createdAt: now,
@@ -275,7 +372,14 @@ export async function fireTask(
     // The session may already be flipped to "running" (the flip happens
     // before cwd resolution / sendTurn) — release the overlap guard or every
     // later trigger would skip forever.
-    if (task.taskSessionId) SessionRepo.updateStatus(task.taskSessionId, "errored");
+    if (task.taskSessionId) {
+      SessionRepo.updateStatus(task.taskSessionId, "errored");
+      const run = activeRuns.get(task.taskSessionId);
+      activeRuns.delete(task.taskSessionId);
+      if (run) {
+        fireRunWebhook(task.id, run, "failed", message);
+      }
+    }
     notifyRenderer(task.id);
     return null;
   } finally {
@@ -295,6 +399,112 @@ function composeRunPrompt(t: Automation, now: number): string {
   return `${body}\n\n${t.filePaths.map((p) => `@${p}`).join("\n")}`;
 }
 
+/** Live-resolve all plugin references bound to a scheduled task at fire time.
+ *  Never relies on stale snapshots: `item` refs call `resolvePluginMention`
+ *  fresh on every run; `plugin` refs activate the plugin's MCP tools and emit
+ *  a `<plugin_binding>` hint. Disabled/missing plugins degrade gracefully by
+ *  emitting a warning block instead of aborting the entire run. */
+async function prepareAutomationPluginContext(refs: readonly AutomationPluginRef[]): Promise<{
+  pluginMentions: PluginMentionRef[];
+  activePluginToolKeys: string[];
+  extraPluginContext: string | null;
+  pluginCount: number;
+  pluginFailed: string[];
+}> {
+  if (refs.length === 0) {
+    return {
+      pluginMentions: [],
+      activePluginToolKeys: [],
+      extraPluginContext: null,
+      pluginCount: 0,
+      pluginFailed: [],
+    };
+  }
+
+  const enabledApps = getEnabledPluginApps().filter((e) => e.info.approved);
+  const enabledByKey = new Map(enabledApps.map((e) => [e.info.key, e]));
+  const onlineKeys = new Set<string>();
+  const pluginMentions: PluginMentionRef[] = [];
+  const bindingLines: string[] = [];
+  const warningLines: string[] = [];
+  const pluginFailed: string[] = [];
+
+  for (const ref of refs) {
+    if (enabledByKey.has(ref.pluginKey)) {
+      onlineKeys.add(ref.pluginKey);
+    }
+  }
+
+  if (onlineKeys.size > 0) {
+    try {
+      await prebootPluginToolWorkers(Array.from(onlineKeys));
+    } catch (err) {
+      log.warn(`automation: plugin worker preboot failed: ${(err as Error).message}`);
+    }
+  }
+
+  for (const ref of refs) {
+    const labelText = ref.mode === "plugin" ? `@${ref.prefix}` : `@${ref.prefix}:${ref.label}`;
+    const enabled = enabledByKey.get(ref.pluginKey);
+    if (!enabled) {
+      pluginFailed.push(labelText);
+      warningLines.push(
+        `- ${labelText} (plugin ${ref.pluginKey}) is currently disabled, removed, or not approved. Skip this data source and explicitly note it in your response.`,
+      );
+      continue;
+    }
+
+    if (ref.mode === "plugin") {
+      bindingLines.push(
+        `- ${labelText} (${ref.displayName}, pluginKey="${ref.pluginKey}"): plugin tools are activated in this run under mcp__mcode-plugins__plugin_${ref.pluginId}_*. Use them to fetch the latest live data as needed.`,
+      );
+      continue;
+    }
+
+    try {
+      const res = await resolvePluginMention(ref.pluginKey, ref.mentionId, ref.itemId);
+      if (res.ok && res.result?.contextText) {
+        pluginMentions.push({
+          pluginKey: ref.pluginKey,
+          mentionId: ref.mentionId,
+          itemId: ref.itemId,
+          label: ref.label,
+          prefix: ref.prefix,
+          contextText: res.result.contextText,
+          summary: res.result.summary,
+          suggestedTools: res.result.suggestedTools,
+        });
+      } else {
+        pluginFailed.push(labelText);
+        warningLines.push(
+          `- ${labelText} failed to resolve live data at run time (${res.error ?? "empty context"}). Continue with the remaining context and explicitly mention this failure.`,
+        );
+      }
+    } catch (err) {
+      pluginFailed.push(labelText);
+      warningLines.push(
+        `- ${labelText} threw while resolving live data (${(err as Error).message}). Continue with the remaining context and explicitly mention this failure.`,
+      );
+    }
+  }
+
+  const sections: string[] = [];
+  if (bindingLines.length > 0) {
+    sections.push(`<plugin_bindings>\n${bindingLines.join("\n")}\n</plugin_bindings>`);
+  }
+  if (warningLines.length > 0) {
+    sections.push(`<plugin_warnings>\n${warningLines.join("\n")}\n</plugin_warnings>`);
+  }
+
+  return {
+    pluginMentions,
+    activePluginToolKeys: Array.from(onlineKeys),
+    extraPluginContext: sections.length > 0 ? sections.join("\n\n") : null,
+    pluginCount: refs.length - pluginFailed.length,
+    pluginFailed,
+  };
+}
+
 /** Runtime-event observer: track the watched task session's lifecycle into
  *  the task's lastStatus. Non-automation sessions cost one Map lookup.
  *
@@ -309,6 +519,17 @@ function onRuntimeEvent(e: RuntimeEvent): void {
   if (!sessionId) return;
   const automationId = watched.get(sessionId);
   if (!automationId) return;
+
+  if (e.type === "text.delta") {
+    const run = activeRuns.get(sessionId);
+    if (run && e.text) {
+      const prev = run.messages.get(e.messageId) ?? "";
+      if (prev.length < WEBHOOK_CAPTURE_MAX_CHARS) {
+        run.messages.set(e.messageId, prev + e.text.slice(0, WEBHOOK_CAPTURE_MAX_CHARS - prev.length));
+      }
+    }
+    return;
+  }
 
   if (
     e.type === "approval.request" ||
@@ -331,6 +552,11 @@ function onRuntimeEvent(e: RuntimeEvent): void {
     AutomationRepo.update(automationId, { lastStatus: "failed" });
     settleRun(automationId, "failed");
     notifyRenderer(automationId);
+    const run = activeRuns.get(sessionId);
+    activeRuns.delete(sessionId);
+    if (run) {
+      fireRunWebhook(automationId, run, "failed", e.message);
+    }
     return;
   }
 
@@ -343,6 +569,17 @@ function onRuntimeEvent(e: RuntimeEvent): void {
     AutomationRepo.update(automationId, { lastStatus: ok ? "success" : "failed" });
     settleRun(automationId, ok ? "success" : "failed");
     notifyRenderer(automationId);
+    const run = activeRuns.get(sessionId);
+    activeRuns.delete(sessionId);
+    // User-initiated stop (`interrupted`) does not fire an automated alert.
+    if (run && e.reason !== "interrupted") {
+      fireRunWebhook(
+        automationId,
+        run,
+        ok ? "success" : "failed",
+        ok ? undefined : `Turn ended with reason: ${e.reason}`,
+      );
+    }
     pruneExpiredTurns(automationId);
   }
 }
@@ -393,5 +630,6 @@ export function disposeAutomationScheduler(): void {
   detachObserver = null;
   watched.clear();
   dispatching.clear();
+  activeRuns.clear();
   initialized = false;
 }

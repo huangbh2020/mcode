@@ -32,10 +32,14 @@ import {
 export function AntigravityAccountDialog({
   open,
   sessionId,
+  onAccountSelected,
   onClose,
 }: {
   open: boolean;
   sessionId?: string;
+  /** Optional controlled callback (e.g. scheduled task editor) — when set,
+   *  newly captured accounts report here instead of mutating a chat session. */
+  onAccountSelected?: (accountId: string) => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -63,8 +67,9 @@ export function AntigravityAccountDialog({
   } = useAntigravityGoogleLogin({
     enabled: open,
     sessionId,
-    onSucceeded: () => {
+    onSucceeded: (account) => {
       if (!mountedRef.current) return;
+      if (onAccountSelected) onAccountSelected(account.id);
       setName("");
       setError(null);
       onClose();
@@ -131,7 +136,8 @@ export function AntigravityAccountDialog({
         return;
       }
       await reloadAntigravityAccounts();
-      await selectAntigravityAccount(res.account.id, sessionId);
+      if (onAccountSelected) onAccountSelected(res.account.id);
+      else await selectAntigravityAccount(res.account.id, sessionId);
       setName("");
       onClose();
     } catch (err) {

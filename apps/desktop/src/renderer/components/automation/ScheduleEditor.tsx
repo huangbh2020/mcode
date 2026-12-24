@@ -6,7 +6,7 @@
  * sees and when the task actually runs can never disagree.
  */
 import { useMemo } from "react";
-import { computeNextRun, type AutomationSchedule } from "@contracts/automation";
+import { computeUpcomingRuns, type AutomationSchedule } from "@contracts/automation";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { IconClock } from "@renderer/lib/icons.js";
 import { cn } from "@renderer/lib/cn.js";
@@ -53,30 +53,59 @@ export function ScheduleEditor({
 }) {
   const { t } = useI18n();
 
-  const next = useMemo(() => computeNextRun(schedule, new Date()), [schedule]);
+  const upcoming = useMemo(() => computeUpcomingRuns(schedule, 3, new Date()), [schedule]);
+  const next = upcoming[0] ?? null;
 
   const kindLabel = (k: ScheduleKind) =>
     t(`automation.sch.${k}` as const);
 
   return (
     <div className="flex flex-col gap-3">
-      {/* 顶部分段器：Apple 风格 Segmented Control，单行 6 等分，永不折行 */}
-      <div className="grid grid-cols-6 gap-0.5 rounded-xl border border-edge/40 bg-surface-muted/60 dark:bg-surface-muted/30 p-0.5">
-        {KINDS.map((k) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => onChange(defaultFor(k, Date.now()))}
-            className={cn(
-              "relative flex items-center justify-center rounded-[9px] py-1.5 px-0.5 text-xs transition-all duration-150 select-none",
-              schedule.type === k
-                ? "bg-surface text-content font-medium shadow-xs border border-edge/60 dark:bg-surface-hover dark:border-white/10 dark:text-white"
-                : "text-content-muted hover:text-content hover:bg-surface-muted/40",
-            )}
-          >
-            <span className="truncate">{kindLabel(k)}</span>
-          </button>
-        ))}
+      {/* 顶部分段器 + 一键快捷预设 */}
+      <div className="flex flex-col gap-2">
+        <div className="grid grid-cols-6 gap-0.5 rounded-xl border border-edge/40 bg-surface-muted/60 dark:bg-surface-muted/30 p-0.5">
+          {KINDS.map((k) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => onChange(defaultFor(k, Date.now()))}
+              className={cn(
+                "relative flex items-center justify-center rounded-[9px] py-1.5 px-0.5 text-xs transition-all duration-150 select-none",
+                schedule.type === k
+                  ? "bg-surface text-content font-medium shadow-xs border border-edge/60 dark:bg-surface-hover dark:border-white/10 dark:text-white"
+                  : "text-content-muted hover:text-content hover:bg-surface-muted/40",
+              )}
+            >
+              <span className="truncate">{kindLabel(k)}</span>
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { labelKey: "automation.sch.presetWorkday9", value: { type: "weekly", weekdays: [1, 2, 3, 4, 5], time: "09:00" } },
+              { labelKey: "automation.sch.presetDaily18", value: { type: "daily", time: "18:00" } },
+              { labelKey: "automation.sch.presetHourly", value: { type: "interval", everyMinutes: 60 } },
+              { labelKey: "automation.sch.presetFri17", value: { type: "weekly", weekdays: [5], time: "17:00" } },
+            ] as Array<{
+              labelKey:
+                | "automation.sch.presetWorkday9"
+                | "automation.sch.presetDaily18"
+                | "automation.sch.presetHourly"
+                | "automation.sch.presetFri17";
+              value: AutomationSchedule;
+            }>
+          ).map((preset) => (
+            <button
+              key={preset.labelKey}
+              type="button"
+              onClick={() => onChange(preset.value)}
+              className="rounded-lg border border-edge/60 bg-surface px-2 py-0.5 text-[11px] font-medium text-content-muted transition-all hover:border-accent/60 hover:bg-accent/10 hover:text-accent"
+            >
+              {t(preset.labelKey)}
+            </button>
+          ))}
+        </div>
       </div>
 
       {schedule.type === "once" && (
@@ -275,18 +304,30 @@ export function ScheduleEditor({
         <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-edge/40 bg-surface text-accent shadow-2xs dark:bg-surface-muted/50">
           <IconClock size={14} />
         </div>
-        {next !== null ? (
-          <div className="flex min-w-0 flex-1 flex-col">
+        {upcoming.length > 0 ? (
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
             <div className="flex items-center gap-1.5">
-              <span className="text-[11px] text-content-muted">{t("automation.sch.nextRun")}</span>
-              <span className="truncate font-semibold text-content">{fmtClock(next)}</span>
+              <span className="text-[11px] font-semibold text-content-muted">
+                {t("automation.sch.upcomingTitle", { n: upcoming.length })}
+              </span>
               <span className="ml-auto inline-flex shrink-0 items-center rounded-md bg-accent/10 px-1.5 py-0.5 text-[10.5px] font-medium text-accent dark:bg-accent/15">
-                {formatUntil(next)}
+                {formatUntil(upcoming[0])}
               </span>
             </div>
-            <span className="mt-0.5 truncate text-[10.5px] text-content-subtle">
-              {t("automation.sch.nextRunSaveNote")}
-            </span>
+            <div className="flex flex-col gap-0.5">
+              {upcoming.map((ts, idx) => (
+                <div
+                  key={`${ts}:${idx}`}
+                  className={cn(
+                    "flex items-center gap-2 font-mono text-[11px]",
+                    idx === 0 ? "font-semibold text-content" : "text-content-subtle",
+                  )}
+                >
+                  <span>{idx + 1}.</span>
+                  <span>{fmtClock(ts)}</span>
+                </div>
+              ))}
+            </div>
           </div>
         ) : (
           <span className="text-[11px] text-content-subtle">

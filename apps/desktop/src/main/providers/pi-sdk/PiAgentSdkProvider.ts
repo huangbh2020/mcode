@@ -54,6 +54,8 @@ import {
 } from "@main/pluginApp/aiBridge.js";
 import { DESKTOP_MCP_SERVER } from "@main/desktop/desktopMcpNames.js";
 import { prepareDesktopMcpForSession } from "@main/desktop/desktopService.js";
+import { AUTOMATION_MCP_SERVER } from "@main/automation/automationMcpNames.js";
+import { getAutomationMcpUrl } from "@main/automation/automationMcpHost.js";
 import { startHostMcpServer, type HostMcpServer } from "@main/providers/claude-sdk/hostMcpHttp.js";
 import { PiMessageAdapter } from "./PiMessageAdapter.js";
 import { createPiBashTracker, type PiBashTracker } from "./piBashTracker.js";
@@ -443,6 +445,12 @@ export class PiAgentSdkProvider implements AgentProvider {
       );
       if (pluginToolsMcp) {
         extraHttpServers.push({ name: PLUGIN_TOOLS_MCP_SERVER, url: pluginToolsMcp.url });
+      }
+      try {
+        const automationMcpUrl = await getAutomationMcpUrl();
+        extraHttpServers.push({ name: AUTOMATION_MCP_SERVER, url: automationMcpUrl });
+      } catch (err) {
+        ctx.log.warn(`pi: mcode-automation MCP init failed: ${(err as Error).message}`);
       }
 
       const piMcpConfig = await collectPiMcpConfig(req.cwd, extraHttpServers);

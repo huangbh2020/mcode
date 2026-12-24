@@ -55,6 +55,7 @@ import { Button, ConfirmDialog, Dialog, Input } from "@renderer/components/ui/in
 import { BrandLogo } from "./BrandLogo.js";
 import { MobileConnectButton } from "./MobileConnectDialog.js";
 import { ArchivedDialogButton } from "./ArchivedDialogButton.js";
+import { SchedCenterButton } from "@renderer/components/automation/SchedCenterButton.js";
 import { describeSchedule, taskNextLine } from "@renderer/components/automation/automationFormat.js";
 import { HoverIconButton, RenameDialog, SessionContextMenu, ArchivedRow } from "./SidebarShared.js";
 import { ForkSessionDialog } from "@renderer/components/chat/ForkSessionDialog.js";
@@ -1073,6 +1074,7 @@ function LeftBarBase() {
           <IconSettings size={14} className="shrink-0" />
           {t("layout.settings")}
         </button>
+        <SchedCenterButton />
         <ArchivedDialogButton />
         <button
           onClick={toggleTheme}

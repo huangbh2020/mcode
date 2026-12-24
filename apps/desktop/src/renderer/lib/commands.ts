@@ -61,6 +61,7 @@ import {
   IconArrowLeft,
   IconArrowRight,
   IconMicrophone,
+  IconClock,
 } from "@renderer/lib/icons.js";
 
 /** Visual grouping label shown as a section header in the palette. */
@@ -391,6 +392,26 @@ const STATIC_COMMANDS: StaticCommandDef[] = [
     defaultAccelerator: DEFAULT_SHORTCUTS["view.settings"],
     perform: (s) => {
       s.setSettingsOpen(true);
+    },
+  },
+  {
+    id: "view.sched-center",
+    labelKey: "lib.commands.openSchedCenter",
+    group: "视图",
+    keywords: ["schedule", "automation", "cron", "task", "定时", "任务", "自动化", "调度"],
+    icon: IconClock,
+    perform: (s) => {
+      s.setSchedPageOpen(true);
+    },
+  },
+  {
+    id: "automation.new",
+    labelKey: "lib.commands.newSchedTask",
+    group: "会话",
+    keywords: ["schedule", "new", "automation", "cron", "定时", "新建", "任务"],
+    icon: IconClock,
+    perform: (s) => {
+      s.openSchedCenterEditor({ mode: "create" });
     },
   },
   {

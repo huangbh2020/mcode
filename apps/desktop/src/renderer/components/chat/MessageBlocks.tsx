@@ -53,6 +53,8 @@ import { api } from "@renderer/lib/api.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import type { Block, TurnMeta } from "@renderer/stores/sessionStore.js";
 import { Markdown } from "./Markdown.js";
+import { ScheduledTaskApprovalCard } from "./ScheduledTaskApprovalCard.js";
+import { isAutomationProposeTool } from "@contracts/automation";
 import { DiffView } from "./DiffView.js";
 import { PlanStreamBlock } from "./PlanStreamBlock.js";
 import { TurnFilesCard } from "./TurnFilesCard.js";
@@ -2957,6 +2959,16 @@ function ToolCard({
   liveTurn?: boolean;
   projectPath?: string | null;
 }) {
+  if (isAutomationProposeTool(block.toolName)) {
+    const rawJson =
+      typeof block.input === "string"
+        ? block.input
+        : JSON.stringify(block.input ?? {}, null, 2);
+    if (block.status === "running" && (!block.input || typeof block.input !== "object")) {
+      return null;
+    }
+    return <ScheduledTaskApprovalCard rawJson={rawJson} />;
+  }
   const isEdit = isEditToolName(block.toolName);
   const editInput = isEdit ? getNormalizedEditInput(block.input) : null;
   if (editInput) {

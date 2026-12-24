@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { Project, Session, MessageRecord, SessionTodoItem, SessionPlanDraft, SessionBookmark } from "@contracts/session";
-import type { Automation } from "@contracts/automation";
+import type { Automation, AutomationPluginRef, AutomationSchedule } from "@contracts/automation";
 import { describeSchedule } from "@renderer/components/automation/automationFormat.js";
 import type { AutomationSaveInput } from "@contracts/ipc";
 import type {
@@ -2277,6 +2277,29 @@ export interface SessionState {
   schedSelectedId: string | null;
   /** 左栏发起者徽标点击后进入的过滤:只看该会话发起的任务。null = 全部。 */
   schedFilterParent: string | null;
+  /** Optional one-shot request to open the global Scheduled Tasks Center
+   *  directly in its unified create/edit composer view (optionally seeded from
+   *  an in-chat proposal card or an existing task). */
+  schedEditorRequest: {
+    mode: "create" | "edit";
+    taskId?: string | null;
+    draft?: {
+      title?: string;
+      prompt?: string;
+      projectId?: string | null;
+      parentSessionId?: string | null;
+      providerId?: string;
+      model?: string;
+      customModelId?: string | null;
+      antigravityAccountId?: string | null;
+      effort?: string;
+      permissionMode?: string;
+      schedule?: AutomationSchedule;
+      pluginRefs?: AutomationPluginRef[];
+      filePaths?: string[];
+      skillNames?: string[];
+    };
+  } | null;
   /** Orchestrator event subscription state; true after `initDeferred`
    *  subscribes (guards against double-subscription). */
   _orchSubscribed: boolean;
@@ -3144,6 +3167,8 @@ export interface SessionState {
   openSchedPanel: (filterParent?: string | null) => void;
   setSchedSelected: (automationId: string) => void;
   setSchedFilterParent: (parentSessionId: string | null) => void;
+  openSchedCenterEditor: (req: SessionState["schedEditorRequest"]) => void;
+  clearSchedEditorRequest: () => void;
   loadAutomations: () => Promise<void>;
   /** Load the confirmed-proposal fingerprint ledger (settings table) once per
    *  app run; cards call this on mount. */
@@ -7837,6 +7862,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   confirmedProposalFpsLoaded: false,
   schedSelectedId: null,
   schedFilterParent: null,
+  schedEditorRequest: null,
   taskScheduleBySession: {},
   taskScheduleEditorOpenBySession: {},
   schedHintVisibleBySession: {},
@@ -13506,6 +13532,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   setSchedFilterParent: (parentSessionId) => set({ schedFilterParent: parentSessionId }),
 
+  openSchedCenterEditor: (req) => {
+    set({
+      schedEditorRequest: req,
+      schedPageOpen: true,
+      settingsOpen: false,
+      settingsSection: null,
+    });
+    if (!get().automationsLoaded) void get().loadAutomations();
+  },
+
+  clearSchedEditorRequest: () => set({ schedEditorRequest: null }),
+
   loadAutomations: async () => {
     try {
       const { automations } = await api.automation.list();
@@ -15806,15 +15844,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         }
         const cached = s.antigravityModelsByAccount[targetAccountId];
         if (cached && cached.models.length > 0 && !cached.error) {
-          set({
-            antigravityAvailableModels: cached.models,
-            antigravityModelVariants: cached.variants,
-            antigravityModelsLoaded: true,
-            antigravityModelsLoading: false,
-            antigravityModelsError: null,
-            antigravityModelsAccountId: targetAccountId,
-          });
-          validateComposerSelection(set, get);
+          const activeAccount = resolveSessionAntigravityAccountId(s, s.activeSessionId);
+          if (activeAccount === targetAccountId) {
+            set({
+              antigravityAvailableModels: cached.models,
+              antigravityModelVariants: cached.variants,
+              antigravityModelsLoaded: true,
+              antigravityModelsLoading: false,
+              antigravityModelsError: null,
+              antigravityModelsAccountId: targetAccountId,
+            });
+            validateComposerSelection(set, get);
+          }
           return;
         }
         const existing = antigravityModelsLoadByAccount.get(targetAccountId);
@@ -15988,9 +16029,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const entry = { models, variants, error: res.error ?? null };
       const shouldCache = models.length > 0 && !res.error;
       set((s) => {
-        const nextByAccount = shouldCache
-          ? { ...s.antigravityModelsByAccount, [resolvedAccountId]: entry }
-          : s.antigravityModelsByAccount;
+        const existing = s.antigravityModelsByAccount[resolvedAccountId];
+        const hasValidExisting = Boolean(existing && existing.models.length > 0 && !existing.error);
+        const nextByAccount =
+          shouldCache || force || !hasValidExisting
+            ? { ...s.antigravityModelsByAccount, [resolvedAccountId]: entry }
+            : s.antigravityModelsByAccount;
         const currentActiveAccount = resolveSessionAntigravityAccountId(s, s.activeSessionId);
         if (seq !== antigravityModelsReqSeq && currentActiveAccount !== resolvedAccountId) {
           return { antigravityModelsByAccount: nextByAccount };
@@ -16014,16 +16058,34 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     } catch (err) {
       if (seq !== antigravityModelsReqSeq) return;
       console.error("reloadAntigravityAvailableModels failed:", err);
-      if (resolveSessionAntigravityAccountId(get(), get().activeSessionId) === targetAccountId) {
-        set({
+      const errMsg = err instanceof Error ? err.message : String(err);
+      set((s) => {
+        const existing = s.antigravityModelsByAccount[targetAccountId];
+        const hasValidExisting = Boolean(existing && existing.models.length > 0 && !existing.error);
+        const nextByAccount =
+          force || !hasValidExisting
+            ? {
+                ...s.antigravityModelsByAccount,
+                [targetAccountId]: {
+                  models: EMPTY_ANTIGRAVITY_MODELS,
+                  variants: EMPTY_ANTIGRAVITY_VARIANTS,
+                  error: errMsg,
+                },
+              }
+            : s.antigravityModelsByAccount;
+        if (resolveSessionAntigravityAccountId(s, s.activeSessionId) !== targetAccountId) {
+          return { antigravityModelsByAccount: nextByAccount };
+        }
+        return {
+          antigravityModelsByAccount: nextByAccount,
           antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
           antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
           antigravityModelsLoaded: true,
           antigravityModelsLoading: false,
-          antigravityModelsError: err instanceof Error ? err.message : String(err),
+          antigravityModelsError: errMsg,
           antigravityModelsAccountId: targetAccountId,
-        });
-      }
+        };
+      });
     }
   },
 

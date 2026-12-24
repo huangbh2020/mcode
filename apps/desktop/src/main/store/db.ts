@@ -263,6 +263,14 @@ function migrate(database: Database.Database): void {
   addColumnIfMissing(database, "automations", "run_log", "TEXT NOT NULL DEFAULT '[]'");
   // Soft delete marker for scheduled tasks (ms epoch timestamp, NULL when active).
   addColumnIfMissing(database, "automations", "deleted_at", "INTEGER");
+  // Bound plugin references (AutomationPluginRef[] JSON) — lightweight pointers
+  // live-resolved on every scheduled fire so data is always fresh.
+  addColumnIfMissing(database, "automations", "plugin_refs", "TEXT NOT NULL DEFAULT '[]'");
+  // Optional Antigravity account profile id bound to the scheduled task.
+  addColumnIfMissing(database, "automations", "antigravity_account_id", "TEXT");
+  // Optional per-task webhook delivery policy (AutomationWebhookConfig JSON).
+  // NULL = disabled (default for all existing tasks).
+  addColumnIfMissing(database, "automations", "webhook_config", "TEXT");
   addColumnIfMissing(database, "projects", "archived", "INTEGER NOT NULL DEFAULT 0");
   // Optional user-assigned group name for the left-bar "grouped" view. NULL
   // means the project is ungrouped; the renderer treats "" / undefined as null.

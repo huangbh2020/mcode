@@ -213,20 +213,35 @@ function UsagePopover({
 export function AntigravityUsageBar({
   sessionId,
   sessionModel,
+  accountIdOverride,
+  modelOverride,
 }: {
-  sessionId: string;
+  sessionId?: string;
   sessionModel?: string;
+  /** Optional controlled override (e.g. scheduled task workbench) to inspect
+   *  quota for a draft account without relying on a chat session row. */
+  accountIdOverride?: string | null;
+  /** Optional controlled model override for selecting the primary quota group. */
+  modelOverride?: string;
 }) {
   const { t } = useI18n();
   // Use the live composer model when this pane is the focused session, and
   // preserve each unfocused/split session's own model so split panes using
   // different model families (Gemini vs Claude/GPT) don't jump together.
   const activeModel = useSessionStore((s) =>
-    s.activeSessionId === sessionId && s.model && s.model !== "default"
-      ? s.model
-      : sessionModel,
+    modelOverride !== undefined
+      ? modelOverride
+      : sessionId && s.activeSessionId === sessionId && s.model && s.model !== "default"
+        ? s.model
+        : sessionModel,
   );
-  const accountId = useSessionStore((s) => resolveSessionAntigravityAccountId(s, sessionId));
+  const resolvedSessionAccountId = useSessionStore((s) =>
+    resolveSessionAntigravityAccountId(s, sessionId),
+  );
+  const accountId =
+    accountIdOverride !== undefined
+      ? (accountIdOverride || resolvedSessionAccountId)
+      : resolvedSessionAccountId;
   const accountsLoaded = useSessionStore((s) => s.antigravityAccountsLoaded);
   const antigravityAccounts = useSessionStore((s) => s.antigravityAccounts);
   const accountVersion = useSessionStore((s) => s.antigravityAccountVersion);
