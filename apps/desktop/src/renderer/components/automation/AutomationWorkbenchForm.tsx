@@ -122,6 +122,7 @@ export interface AutomationWorkbenchDraftSeed {
   pluginRefs?: AutomationPluginRef[];
   filePaths?: string[];
   skillNames?: string[];
+  webhookConfig?: AutomationWebhookConfig | null;
 }
 
 interface FormState {
@@ -272,11 +273,11 @@ export function AutomationWorkbenchForm({
       schedule: task?.schedule ?? seedDraft?.schedule ?? { type: "daily", time: "09:00" },
       enabled: task ? task.enabled : true,
       keepRuns: task?.keepRuns ?? 20,
-      webhookConfig: task?.webhookConfig
+      webhookConfig: (task?.webhookConfig ?? seedDraft?.webhookConfig)
         ? {
-            enabled: Boolean(task.webhookConfig.enabled),
-            onStatus: task.webhookConfig.onStatus ?? "all",
-            channelIds: [...(task.webhookConfig.channelIds ?? [])],
+            enabled: Boolean((task?.webhookConfig ?? seedDraft?.webhookConfig)!.enabled),
+            onStatus: (task?.webhookConfig ?? seedDraft?.webhookConfig)!.onStatus ?? "all",
+            channelIds: [...((task?.webhookConfig ?? seedDraft?.webhookConfig)!.channelIds ?? [])],
           }
         : { ...DEFAULT_AUTOMATION_WEBHOOK_CONFIG },
     };

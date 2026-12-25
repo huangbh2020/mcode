@@ -34,6 +34,7 @@ import {
 import { isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 import { isPluginToolsMcpTool } from "@main/pluginApp/pluginToolsMcpNames.js";
 import { isAutomationMcpTool } from "@main/automation/automationMcpNames.js";
+import { shouldAutoApproveNotifyMcpTool } from "@main/notifications/notifyMcpNames.js";
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const PI_READONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
@@ -231,7 +232,8 @@ export async function startPiHostBridge(
       // mcode-plugins gates activation, `readonly` auto-allow, and `write`
       // approval inside PluginToolsMcpHost (no double-prompting here).
       isPluginToolsMcpTool(toolName) ||
-      isAutomationMcpTool(toolName)
+      isAutomationMcpTool(toolName) ||
+      shouldAutoApproveNotifyMcpTool(toolName, rawInput)
     ) {
       return mutated ? { updatedInput: rawInput } : {};
     }

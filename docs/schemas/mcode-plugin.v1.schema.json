@@ -58,7 +58,8 @@
           "shell:openExternal",
           "chat:mention",
           "chat:tools",
-          "ai:complete"
+          "ai:complete",
+          "notifications:webhook"
         ]
       }
     },

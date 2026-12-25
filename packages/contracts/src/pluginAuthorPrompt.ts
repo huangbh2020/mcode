@@ -27,7 +27,7 @@ export const MCODE_PLUGIN_AUTHOR_SPEC = `你正在为 **Mcode 插件平台 v2（
   - \`"sandboxed-ui"\`：隔离沙箱面板或自定义编辑器（不能外连网络、无 Node/本地进程）。
   - \`"trusted-worker"\`：需要连接数据库（SQLite/MySQL/PostgreSQL/Redis）、发 HTTP/WebSocket 请求、访问本地文件系统或执行 CLI 时选用，**必须同时声明 \`"main": "worker.mjs"\`**。
 - \`capabilities\`（必填数组，只申请实际用到的最小集合）：
-  - \`"themes:apply"\` | \`"syntaxes:apply"\` | \`"ui:panel"\`（声明 \`panels\` 必带）| \`"ui:editor"\`（声明 \`customEditors\` 必带）| \`"workspace:read"\` | \`"session:read"\` | \`"terminal:send"\` | \`"storage:own"\` | \`"settings:own"\` | \`"shell:openExternal"\` | \`"chat:mention"\`（仅 \`trusted-worker\`，声明 \`contributes.mentions\` 必带）| \`"chat:tools"\`（仅 \`trusted-worker\`，向主对话 AI 注册受控工具）| \`"ai:complete"\`（\`sandboxed-ui\` / \`trusted-worker\`，复用宿主模型轻量单轮生成）。
+  - \`"themes:apply"\` | \`"syntaxes:apply"\` | \`"ui:panel"\`（声明 \`panels\` 必带）| \`"ui:editor"\`（声明 \`customEditors\` 必带）| \`"workspace:read"\` | \`"session:read"\` | \`"terminal:send"\` | \`"storage:own"\` | \`"settings:own"\` | \`"shell:openExternal"\` | \`"chat:mention"\`（仅 \`trusted-worker\`，声明 \`contributes.mentions\` 必带）| \`"chat:tools"\`（仅 \`trusted-worker\`，向主对话 AI 注册受控工具）| \`"ai:complete"\`（\`sandboxed-ui\` / \`trusted-worker\`，复用宿主模型轻量单轮生成）| \`"notifications:webhook"\`（\`sandboxed-ui\` / \`trusted-worker\`，复用宿主全局已配置的 Webhook 渠道发送通知）。
 - \`panels\`（可选数组）：每项 \`{ "id", "title", "entry": "panel.html", "icon"?: "icon.svg", "allowMainTab"?: true, "defaultPlacement"?: "sidebar" | "mainTab" }\`。
   - 注意：\`defaultPlacement: "mainTab"\` **必须**同时设 \`allowMainTab: true\`；宽屏工具（SQL 工作台、看板、API 调试、表格等）建议开启 \`allowMainTab: true\`。
 - \`customEditors\`（可选数组）：每项 \`{ "id", "title"?, "extensions": [".ext"], "entry": "editor.html", "contentKind": "text" | "bytes" }\`（优先级低于内建 \`.md\`/\`.pdf\`/图片/视频）。
@@ -42,7 +42,7 @@ export const MCODE_PLUGIN_AUTHOR_SPEC = `你正在为 **Mcode 插件平台 v2（
 - **网络封闭**：\`sandboxed-ui\` 强制 CSP \`connect-src 'none'\` 且拦截一切外连（含 \`localhost\`）；若需求涉及网络请求、数据库或本地命令，请改用 \`execution: "trusted-worker"\` 在 \`worker.mjs\` 中执行，前端通过 \`mcode.plugin.request\` 通信。
 - 样式请同时支持浅色与深色（读取 \`colorScheme\` 并监听 \`theme.changed\` 切换 \`html.dark\`），并在 \`allowMainTab: true\` 时根据 \`placement === "mainTab"\` vs \`"sidebar"\` 自适应宽/窄布局。
 
-## 4. \`window.mcode\` Host API（\`pluginApi: 1.1\`，预注入冻结对象）
+## 4. \`window.mcode\` Host API（\`pluginApi: 1.2\`，预注入冻结对象）
 - \`await mcode.host.call("app.readContext")\` → \`{ appVersion, pluginApi, locale: "zh"|"en", colorScheme: "light"|"dark", placement?: "sidebar"|"mainTab" }\`
 - \`await mcode.host.call("project.list")\`（需 \`workspace:read\`）→ \`{ projects: [{ id, name, path }] }\`
 - \`await mcode.host.call("session.list")\`（需 \`session:read\`）→ \`{ sessions: [{ id, projectId, title, providerId, status }] }\`
@@ -51,9 +51,11 @@ export const MCODE_PLUGIN_AUTHOR_SPEC = `你正在为 **Mcode 插件平台 v2（
 - \`await mcode.settings.get(key?)\` / \`set(values)\`（需 \`settings:own\`）
 - \`await mcode.host.call("shell.openExternal", { url })\`（需 \`shell:openExternal\` + 点击手势）
 - \`await mcode.host.call("ai.complete", { system?, prompt, maxTokens?, purpose? })\`（需 \`ai:complete\`；UI 面板调用需点击手势，Prompt ≤32KiB，\`maxTokens\` ≤2048，单插件限流 20 次/分钟；不写入主会话列表）
+- \`await mcode.host.call("notifications.listWebhooks")\`（需 \`notifications:webhook\`）→ \`{ channels: [{ id, name, kind }] }\`（仅返回已启用渠道的元信息，**绝不暴露** Webhook URL 或密钥；\`panel\` / \`editor\` / \`worker\` 均可调用）
+- \`await mcode.host.call("notifications.sendWebhook", { channelId?, channelIds?, title, markdown })\`（需 \`notifications:webhook\`；不传 \`channelId\`/\`channelIds\` 时广播到全部已启用渠道；UI 面板调用需点击手势，\`worker\` 可通过 \`bridge.host.call("notifications.sendWebhook", ...)\` 在后台定时提醒或触发器中直接调用；标题 ≤256B、正文 ≤8KiB、单插件限流 10 次/分钟；消息会自动附带来源插件名；严禁在插件设置里要求用户重复填写钉钉/飞书/企微 Webhook 地址，优先复用本宿主能力！）
 - 事件订阅：\`mcode.on("theme.changed", ({ colorScheme }) => ...)\`、\`mcode.on("project.changed", ({ projects }) => ...)\`、\`mcode.on("session.status.changed", ({ sessionId, status }) => ...)\`、\`mcode.on("worker.event", ({ event, payload }) => ...)\`
 - 自定义编辑器（P2.5）：\`const ses = mcode.editor.session({ decode?, encode?, merge?, debounceMs?, onExternalChange? }); await ses.open(); ses.edit(val);\`（插件永远拿不到文件路径，只处理内容）
-- 可信 Worker（P3 \`trusted-worker\`）与 AI 联动（\`pluginApi: 1.1\`）：
+- 可信 Worker（P3 \`trusted-worker\`）与 AI 联动（\`pluginApi: 1.2\`）：
   - 前端调用：\`await mcode.plugin.request("methodName", params)\` / \`await mcode.plugin.post("eventName", payload)\`
   - \`worker.mjs\` 模板（运行在独立 Node \`utilityProcess\`）：
     \`\`\`js

@@ -56,6 +56,8 @@ import { DESKTOP_MCP_SERVER } from "@main/desktop/desktopMcpNames.js";
 import { prepareDesktopMcpForSession } from "@main/desktop/desktopService.js";
 import { AUTOMATION_MCP_SERVER } from "@main/automation/automationMcpNames.js";
 import { getAutomationMcpUrl } from "@main/automation/automationMcpHost.js";
+import { NOTIFY_MCP_SERVER } from "@main/notifications/notifyMcpNames.js";
+import { getNotifyMcpUrl } from "@main/notifications/notifyMcpHost.js";
 import { startHostMcpServer, type HostMcpServer } from "@main/providers/claude-sdk/hostMcpHttp.js";
 import { PiMessageAdapter } from "./PiMessageAdapter.js";
 import { createPiBashTracker, type PiBashTracker } from "./piBashTracker.js";
@@ -360,6 +362,9 @@ export class PiAgentSdkProvider implements AgentProvider {
 
     const browserEnabled = !mcpManagement.browserDisabled;
     const desktopEnabled = Boolean(mcpManagement.desktopEnabled);
+    const pluginsMcpEnabled = !mcpManagement.pluginsDisabled;
+    const automationMcpEnabled = !mcpManagement.automationDisabled;
+    const notifyMcpEnabled = !mcpManagement.notifyDisabled;
     const providerEntries = buildProviderEntries(publicProviders, ctx.log);
     const skillPlan = buildPiCliSkillsPlan(req.cwd, skillAllowNames, []);
     const systemPromptAppend = buildPiSystemPromptAppend({
@@ -378,6 +383,9 @@ export class PiAgentSdkProvider implements AgentProvider {
           skillPaths: skillPlan.skillPaths,
           browserEnabled,
           desktopEnabled,
+          pluginsMcpEnabled,
+          automationMcpEnabled,
+          notifyMcpEnabled,
           providers: providerEntries.map((p) => [p.name, p.config]),
           mcpDisabled: mcpManagement.userDisabled,
           mcpProjectEnabled: mcpManagement.projectEnabled,
@@ -432,25 +440,37 @@ export class PiAgentSdkProvider implements AgentProvider {
         extraHttpServers.push({ name: DESKTOP_MCP_SERVER, url: desktopMcp.url });
       }
 
-      const pluginToolsMcp = await preparePluginToolsMcpForSession(
-        {
-          sessionId: req.sessionId,
-          providerId: this.id,
-          getActivePluginToolKeys: () => req.activePluginToolKeys ?? [],
-          getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
-          isToolAlwaysAllowed: ctx.isToolAlwaysAllowed,
-          requestApproval: ctx.requestApproval,
-        },
-        { signal: ac.signal },
-      );
-      if (pluginToolsMcp) {
-        extraHttpServers.push({ name: PLUGIN_TOOLS_MCP_SERVER, url: pluginToolsMcp.url });
+      if (pluginsMcpEnabled) {
+        const pluginToolsMcp = await preparePluginToolsMcpForSession(
+          {
+            sessionId: req.sessionId,
+            providerId: this.id,
+            getActivePluginToolKeys: () => req.activePluginToolKeys ?? [],
+            getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+            isToolAlwaysAllowed: ctx.isToolAlwaysAllowed,
+            requestApproval: ctx.requestApproval,
+          },
+          { signal: ac.signal },
+        );
+        if (pluginToolsMcp) {
+          extraHttpServers.push({ name: PLUGIN_TOOLS_MCP_SERVER, url: pluginToolsMcp.url });
+        }
       }
-      try {
-        const automationMcpUrl = await getAutomationMcpUrl();
-        extraHttpServers.push({ name: AUTOMATION_MCP_SERVER, url: automationMcpUrl });
-      } catch (err) {
-        ctx.log.warn(`pi: mcode-automation MCP init failed: ${(err as Error).message}`);
+      if (automationMcpEnabled) {
+        try {
+          const automationMcpUrl = await getAutomationMcpUrl();
+          extraHttpServers.push({ name: AUTOMATION_MCP_SERVER, url: automationMcpUrl });
+        } catch (err) {
+          ctx.log.warn(`pi: mcode-automation MCP init failed: ${(err as Error).message}`);
+        }
+      }
+      if (notifyMcpEnabled) {
+        try {
+          const notifyMcpUrl = await getNotifyMcpUrl();
+          extraHttpServers.push({ name: NOTIFY_MCP_SERVER, url: notifyMcpUrl });
+        } catch (err) {
+          ctx.log.warn(`pi: mcode-notify MCP init failed: ${(err as Error).message}`);
+        }
       }
 
       const piMcpConfig = await collectPiMcpConfig(req.cwd, extraHttpServers);

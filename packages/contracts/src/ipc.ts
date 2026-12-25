@@ -30,6 +30,9 @@ import {
   WebhookChannelSaveSchema,
   WebhookChannelDeleteSchema,
   WebhookChannelTestSchema,
+  WebhookManualSendSchema,
+  SessionNotifyOnceSchema,
+  GetSessionNotifyOnceSchema,
   WEBHOOK_CHANNELS_ENC_SETTING_KEY,
   WEBHOOK_CHANNELS_SETTING_KEY,
   WEBHOOK_CHANNEL_KINDS,
@@ -40,12 +43,23 @@ import type {
   AutomationWebhookStatus,
   DingTalkWebhookChannel,
   DingTalkWebhookConfig,
+  FeishuWebhookChannel,
+  FeishuWebhookConfig,
+  WeComWebhookChannel,
+  WeComWebhookConfig,
+  GenericWebhookChannel,
+  GenericWebhookConfig,
   WebhookChannel,
   WebhookChannelDeleteInput,
   WebhookChannelKind,
   WebhookChannelSaveInput,
   WebhookChannelTestInput,
   WebhookSendResult,
+  WebhookManualSendInput,
+  WebhookManualSendResult,
+  WebhookDeliveryLogEntry,
+  SessionNotifyOnceInput,
+  GetSessionNotifyOnceInput,
 } from "./webhook.js";
 import type {
   GitHubContextResult,
@@ -809,6 +823,36 @@ export const UI_EDITOR_THEME_SETTING_KEY = "ui.editorTheme";
 export const UI_RIGHT_PANEL_TAB_SETTING_KEY = "ui.rightPanelTab";
 
 /**
+ * Setting key persisting the right-panel top rail customization (Plan A):
+ * label display mode, semantic color tint, group divider, explicit pinned
+ * order, hidden panel IDs (collapsed into the Panel Hub while staying active
+ * in the background), and per-item custom color overrides.
+ */
+export const UI_RIGHT_PANEL_RAIL_CONFIG_SETTING_KEY = "ui.rightPanelRailConfig";
+
+export const RightPanelRailLabelModeSchema = z.enum(["active", "all", "icon"]);
+export type RightPanelRailLabelMode = z.infer<typeof RightPanelRailLabelModeSchema>;
+
+export const RightPanelRailConfigSchema = z.object({
+  labelMode: RightPanelRailLabelModeSchema.default("active"),
+  colorTint: z.boolean().default(true),
+  groupDivider: z.boolean().default(true),
+  pinnedOrder: z.array(z.string()).default([]),
+  hiddenIds: z.array(z.string()).default([]),
+  customColors: z.record(z.string(), z.string()).default({}),
+});
+export type RightPanelRailConfig = z.infer<typeof RightPanelRailConfigSchema>;
+
+export const DEFAULT_RIGHT_PANEL_RAIL_CONFIG: RightPanelRailConfig = {
+  labelMode: "active",
+  colorTint: true,
+  groupDivider: true,
+  pinnedOrder: [],
+  hiddenIds: [],
+  customColors: {},
+};
+
+/**
  * Setting key under which the settings page's last-viewed section is
  * persisted, so a plain re-open of the settings modal lands where the user
  * left off. Value is one of the SettingsPage nav ids ("general",
@@ -979,16 +1023,41 @@ export interface NotificationPrefs {
   blocking: boolean;
   /** Notify when a backgrounded subagent finishes. Default true. */
   backgroundTasks: boolean;
+
+  /* ── Outbound Webhook session notification rules ── */
+  /** Master switch for pushing regular session events to webhook channels. Default false. */
+  webhookEnabled: boolean;
+  /** Target webhook channel IDs; empty array = all enabled channels. */
+  webhookChannelIds: string[];
+  /** Push blocking events (approval / question / plan approval) to webhook. Default true. */
+  webhookBlocking: boolean;
+  /** Push turn completion to webhook (subject to minTurnDurationSec). Default true. */
+  webhookTurnComplete: boolean;
+  /** Push session errors to webhook. Default true. */
+  webhookErrors: boolean;
+  /** Push background subagent completion to webhook. Default false. */
+  webhookBackgroundTasks: boolean;
+  /** Only fire session webhook notifications when the Mcode window is unfocused/minimized. Default true. */
+  webhookOnlyWhenUnfocused: boolean;
+  /** Minimum turn duration (seconds) before `turn.done` fires a webhook (anti-spam). 0 = always. Default 60. */
+  webhookMinTurnDurationSec: number;
 }
 
-/** Default notification prefs: everything on. The user can dial back via the
- *  settings panel. */
+/** Default notification prefs: OS notifications on; session webhooks opt-in with safe anti-spam defaults. */
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   osEnabled: true,
   turnComplete: true,
   errors: true,
   blocking: true,
   backgroundTasks: true,
+  webhookEnabled: false,
+  webhookChannelIds: [],
+  webhookBlocking: true,
+  webhookTurnComplete: true,
+  webhookErrors: true,
+  webhookBackgroundTasks: false,
+  webhookOnlyWhenUnfocused: true,
+  webhookMinTurnDurationSec: 60,
 };
 
 /** zod schema for the notification prefs JSON blob. */
@@ -998,6 +1067,14 @@ export const NotificationPrefsSchema = z.object({
   errors: z.boolean().default(true),
   blocking: z.boolean().default(true),
   backgroundTasks: z.boolean().default(true),
+  webhookEnabled: z.boolean().default(false),
+  webhookChannelIds: z.array(z.string().min(1)).max(20).default([]),
+  webhookBlocking: z.boolean().default(true),
+  webhookTurnComplete: z.boolean().default(true),
+  webhookErrors: z.boolean().default(true),
+  webhookBackgroundTasks: z.boolean().default(false),
+  webhookOnlyWhenUnfocused: z.boolean().default(true),
+  webhookMinTurnDurationSec: z.number().int().min(0).max(86_400).default(60),
 });
 
 /**
@@ -1961,6 +2038,9 @@ export {
   WebhookChannelSaveSchema,
   WebhookChannelDeleteSchema,
   WebhookChannelTestSchema,
+  WebhookManualSendSchema,
+  SessionNotifyOnceSchema,
+  GetSessionNotifyOnceSchema,
   WEBHOOK_CHANNELS_ENC_SETTING_KEY,
   WEBHOOK_CHANNELS_SETTING_KEY,
   WEBHOOK_CHANNEL_KINDS,
@@ -1971,12 +2051,23 @@ export type {
   AutomationWebhookStatus,
   DingTalkWebhookChannel,
   DingTalkWebhookConfig,
+  FeishuWebhookChannel,
+  FeishuWebhookConfig,
+  WeComWebhookChannel,
+  WeComWebhookConfig,
+  GenericWebhookChannel,
+  GenericWebhookConfig,
   WebhookChannel,
   WebhookChannelDeleteInput,
   WebhookChannelKind,
   WebhookChannelSaveInput,
   WebhookChannelTestInput,
   WebhookSendResult,
+  WebhookManualSendInput,
+  WebhookManualSendResult,
+  WebhookDeliveryLogEntry,
+  SessionNotifyOnceInput,
+  GetSessionNotifyOnceInput,
 };
 
 /* ── Custom model configs (user-defined Anthropic-compatible endpoints) ── */
@@ -3702,6 +3793,12 @@ export interface McpManagementState {
   browserDisabled?: boolean;
   /** Built-in mcode-desktop (cua-driver) server enabled. Opt-in: absent/false = disabled. */
   desktopEnabled?: boolean;
+  /** Built-in mcode-plugins (App Extension chat:tools proxy) server disabled. Absent/false = enabled. */
+  pluginsDisabled?: boolean;
+  /** Built-in mcode-automation (scheduled tasks) server disabled. Absent/false = enabled. */
+  automationDisabled?: boolean;
+  /** Built-in mcode-notify (outbound webhook push) server disabled. Absent/false = enabled. */
+  notifyDisabled?: boolean;
   /** User-scope servers the user turned OFF. Their full configs are stashed
    *  here (keyed by name) so re-enabling restores them exactly; the config
    *  file meanwhile stays free of them, which is what keeps the binary from
@@ -3811,6 +3908,24 @@ export const MCP_RESERVED_NAME = "browser";
 
 /** Reserved server name — collides with the built-in desktop control proxy. */
 export const MCP_DESKTOP_RESERVED_NAME = "mcode-desktop";
+
+/** Reserved server name — collides with the built-in plugin tools MCP proxy. */
+export const MCP_PLUGINS_RESERVED_NAME = "mcode-plugins";
+
+/** Reserved server name — collides with the built-in scheduled task MCP server. */
+export const MCP_AUTOMATION_RESERVED_NAME = "mcode-automation";
+
+/** Reserved server name — collides with the built-in outbound webhook notification MCP server. */
+export const MCP_NOTIFY_RESERVED_NAME = "mcode-notify";
+
+/** All built-in MCP server names in Settings display order. */
+export const MCP_BUILTIN_NAMES = [
+  MCP_RESERVED_NAME,
+  MCP_DESKTOP_RESERVED_NAME,
+  MCP_PLUGINS_RESERVED_NAME,
+  MCP_AUTOMATION_RESERVED_NAME,
+  MCP_NOTIFY_RESERVED_NAME,
+] as const;
 
 /* ── Desktop computer-use (mcode-desktop / cua-driver) ────────────────── */
 
@@ -5742,6 +5857,14 @@ export interface RpcMap {
   ) => Promise<{ channels: WebhookChannel[] }>;
   /** Send a test notification to a saved channel or an unsaved draft. */
   "notification.webhookTest": (input: WebhookChannelTestInput) => Promise<WebhookSendResult>;
+  /** Push a manual markdown message (e.g., from an AI reply card) to selected/all enabled webhook channels. */
+  "notification.webhookSend": (input: WebhookManualSendInput) => Promise<WebhookManualSendResult>;
+  /** List recent outbound webhook delivery logs (newest first). */
+  "notification.webhookLogs": () => Promise<{ logs: WebhookDeliveryLogEntry[] }>;
+  /** Toggle one-shot "notify me via webhook when this session's turn finishes". */
+  "notification.setSessionNotifyOnce": (input: SessionNotifyOnceInput) => Promise<{ enabled: boolean }>;
+  /** Query whether one-shot webhook notification is armed for a session. */
+  "notification.getSessionNotifyOnce": (input: GetSessionNotifyOnceInput) => Promise<{ enabled: boolean }>;
   // Custom models (user-defined Anthropic-compatible endpoints)
   "customModel.list": () => Promise<{ models: CustomModelPublic[] }>;
   "customModel.save": (input: SaveCustomModelInput) => Promise<{ models: CustomModelPublic[]; activeProviderId: string | null; syncWarning?: string }>;
@@ -6533,6 +6656,10 @@ export const IPC = {
   NOTIFICATION_WEBHOOK_SAVE: "notification:webhookSave",
   NOTIFICATION_WEBHOOK_DELETE: "notification:webhookDelete",
   NOTIFICATION_WEBHOOK_TEST: "notification:webhookTest",
+  NOTIFICATION_WEBHOOK_SEND: "notification:webhookSend",
+  NOTIFICATION_WEBHOOK_LOGS: "notification:webhookLogs",
+  NOTIFICATION_SET_SESSION_NOTIFY_ONCE: "notification:setSessionNotifyOnce",
+  NOTIFICATION_GET_SESSION_NOTIFY_ONCE: "notification:getSessionNotifyOnce",
   // Custom models (user-defined Anthropic-compatible endpoints)
   CUSTOM_MODEL_LIST: "customModel:list",
   CUSTOM_MODEL_SAVE: "customModel:save",

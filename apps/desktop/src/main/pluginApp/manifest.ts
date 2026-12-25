@@ -52,6 +52,8 @@ export const KNOWN_HOST_API_METHODS = new Set<string>([
   "plugin.request",
   "plugin.post",
   "ai.complete",
+  "notifications.listWebhooks",
+  "notifications.sendWebhook",
 ]);
 
 /* ── Publisher derivation (anti-spoofing, §3.4) ── */

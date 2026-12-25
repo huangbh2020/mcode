@@ -73,6 +73,18 @@ export interface HostApiDeps {
   >;
   callWorker?: (pluginKey: string, method: string, params: unknown) => Promise<PluginHostCallResult>;
   postWorker?: (pluginKey: string, event: string, payload: unknown) => Promise<PluginHostCallResult>;
+  listWebhookChannels?: () => Array<{ id: string; name: string; kind: string }>;
+  sendWebhook?: (input: {
+    pluginKey: string;
+    pluginName: string;
+    channelIds?: string[];
+    title: string;
+    markdown: string;
+  }) => Promise<{
+    sent: number;
+    failed: number;
+    results: Array<{ channelId: string; channelName: string; ok: boolean; error?: string }>;
+  }>;
 }
 
 interface MethodDef {
@@ -189,8 +201,31 @@ const AiCompleteParamsSchema = z
   })
   .strict();
 
+const NotificationsSendWebhookParamsSchema = z
+  .object({
+    channelId: z.string().trim().min(1).max(120).optional(),
+    channelIds: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
+    title: z.string().trim().min(1),
+    markdown: z.string().trim().min(1),
+  })
+  .strict();
+
 const AI_RATE_WINDOW_MS = 60_000;
 const aiCallTimestamps = new Map<string, number[]>();
+const webhookCallTimestamps = new Map<string, number[]>();
+
+function checkWebhookRateLimit(pluginKey: string): { allowed: true } | { allowed: false; retryAfterMs: number } {
+  const now = Date.now();
+  const list = (webhookCallTimestamps.get(pluginKey) ?? []).filter((ts) => now - ts < AI_RATE_WINDOW_MS);
+  if (list.length >= PLUGIN_APP_LIMITS.webhookSendRateLimitPerMin) {
+    webhookCallTimestamps.set(pluginKey, list);
+    const oldest = list[0] ?? now;
+    return { allowed: false, retryAfterMs: Math.max(1000, AI_RATE_WINDOW_MS - (now - oldest)) };
+  }
+  list.push(now);
+  webhookCallTimestamps.set(pluginKey, list);
+  return { allowed: true };
+}
 
 function checkAiRateLimit(pluginKey: string): { allowed: true } | { allowed: false; retryAfterMs: number } {
   const now = Date.now();
@@ -453,6 +488,75 @@ const METHOD_TABLE: Record<string, MethodDef> = {
         model: res.model,
         ...(res.usage ? { usage: res.usage } : {}),
       });
+    },
+  },
+
+  "notifications.listWebhooks": {
+    surfaces: ["panel", "editor", "worker"],
+    capability: "notifications:webhook",
+    paramsSchema: EmptyParamsSchema,
+    run: (_ctx, _params, deps) => {
+      if (!deps.listWebhookChannels) {
+        return ok({ channels: [] });
+      }
+      return ok({ channels: deps.listWebhookChannels() });
+    },
+  },
+
+  "notifications.sendWebhook": {
+    surfaces: ["panel", "editor", "worker"],
+    capability: "notifications:webhook",
+    paramsSchema: NotificationsSendWebhookParamsSchema,
+    run: async (ctx, raw, deps) => {
+      if ((ctx.surface === "panel" || ctx.surface === "editor") && !ctx.userGesture) {
+        return fail("not_permitted", "notifications.sendWebhook requires an active user gesture");
+      }
+      const p = raw as z.infer<typeof NotificationsSendWebhookParamsSchema>;
+      if (Buffer.byteLength(p.title, "utf8") > PLUGIN_APP_LIMITS.maxWebhookTitleBytes) {
+        return fail(
+          "too_large",
+          `notifications.sendWebhook title exceeds ${PLUGIN_APP_LIMITS.maxWebhookTitleBytes} bytes`,
+        );
+      }
+      if (Buffer.byteLength(p.markdown, "utf8") > PLUGIN_APP_LIMITS.maxWebhookBodyBytes) {
+        return fail(
+          "too_large",
+          `notifications.sendWebhook markdown exceeds ${PLUGIN_APP_LIMITS.maxWebhookBodyBytes} bytes`,
+        );
+      }
+      const limit = checkWebhookRateLimit(ctx.pluginKey);
+      if (!limit.allowed) {
+        return fail(
+          "rate_limited",
+          `Too many notifications.sendWebhook requests (max ${PLUGIN_APP_LIMITS.webhookSendRateLimitPerMin}/min)`,
+          { retryAfterMs: limit.retryAfterMs },
+        );
+      }
+      if (!deps.sendWebhook) {
+        return fail("action_failed", "notifications.sendWebhook is not available on this host");
+      }
+      const resolved = getResolvedPluginApp(ctx.pluginKey);
+      const rawName = resolved?.manifest?.displayName;
+      const pluginName =
+        typeof rawName === "string"
+          ? rawName
+          : rawName
+            ? rawName.zh || rawName.en
+            : ctx.pluginKey;
+      const ids: string[] = [];
+      if (p.channelId) ids.push(p.channelId);
+      if (p.channelIds) ids.push(...p.channelIds);
+      const res = await deps.sendWebhook({
+        pluginKey: ctx.pluginKey,
+        pluginName,
+        channelIds: ids.length > 0 ? Array.from(new Set(ids)) : undefined,
+        title: p.title,
+        markdown: p.markdown,
+      });
+      if (res.results.length === 0) {
+        return fail("action_failed", "No enabled matching webhook channels configured on host");
+      }
+      return ok(res);
     },
   },
 };

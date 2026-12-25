@@ -14,7 +14,7 @@
  *   - sse   → { type: "remote", url, headers } (opencode's remote transport
  *              negotiates streamable-http/SSE itself)
  */
-import type { McpServerConfig } from "@contracts/ipc";
+import type { McpManagementState, McpServerConfig } from "@contracts/ipc";
 import { toOpenCodeMcpEntry, type OpenCodeMcpEntry } from "./opencodeMcpMapping.js";
 export { toOpenCodeMcpEntry } from "./opencodeMcpMapping.js";
 import {
@@ -34,6 +34,8 @@ import {
 } from "@main/pluginApp/aiBridge.js";
 import { AUTOMATION_MCP_SERVER } from "@main/automation/automationMcpNames.js";
 import { getAutomationMcpUrl } from "@main/automation/automationMcpHost.js";
+import { NOTIFY_MCP_SERVER } from "@main/notifications/notifyMcpNames.js";
+import { getNotifyMcpUrl } from "@main/notifications/notifyMcpHost.js";
 import { BROWSER_MCP_SERVER } from "@main/providers/browserMcpNames.js";
 import { collectOpenCodeBrowserMcp } from "@main/providers/opencode-sdk/opencodeBrowserMcp.js";
 
@@ -43,6 +45,12 @@ import { collectOpenCodeBrowserMcp } from "@main/providers/opencode-sdk/opencode
  */
 export async function collectOpenCodeMcpConfig(cwd: string): Promise<Record<string, OpenCodeMcpEntry>> {
   const out = new Map<string, OpenCodeMcpEntry>();
+  let management: McpManagementState = {};
+  try {
+    management = await getMcpManagement();
+  } catch (err) {
+    log.warn(`opencode mcp: 读取 MCP 管理状态失败:${(err as Error).message}`);
+  }
 
   try {
     const userCfg = await readUserClaudeJson();
@@ -62,7 +70,6 @@ export async function collectOpenCodeMcpConfig(cwd: string): Promise<Record<stri
 
   try {
     const projectServers = await readProjectMcpServers(cwd);
-    const management = await getMcpManagement();
     for (const [name, raw] of Object.entries(projectServers)) {
       const enabled = (management.projectEnabled ?? []).some(
         (e) => e.name === name && samePath(e.projectPath, cwd),
@@ -93,20 +100,33 @@ export async function collectOpenCodeMcpConfig(cwd: string): Promise<Record<stri
   // Unified plugin-tools MCP proxy (mcp__mcode-plugins__plugin_<id>_<tool>).
   // The URL carries a hash of registered tool names so enabling/disabling a
   // `chat:tools` plugin updates the server fingerprint and refreshes tools/list.
-  try {
-    const pluginToolsMcp = await preparePluginToolsMcpForProvider("opencode-sdk");
-    if (pluginToolsMcp) {
-      out.set(PLUGIN_TOOLS_MCP_SERVER, { type: "remote", url: pluginToolsMcp.url });
+  if (!management.pluginsDisabled) {
+    try {
+      const pluginToolsMcp = await preparePluginToolsMcpForProvider("opencode-sdk");
+      if (pluginToolsMcp) {
+        out.set(PLUGIN_TOOLS_MCP_SERVER, { type: "remote", url: pluginToolsMcp.url });
+      }
+    } catch (err) {
+      log.warn(`opencode mcp: mcode-plugins 初始化失败:${(err as Error).message}`);
     }
-  } catch (err) {
-    log.warn(`opencode mcp: mcode-plugins 初始化失败:${(err as Error).message}`);
   }
 
-  try {
-    const automationMcpUrl = await getAutomationMcpUrl();
-    out.set(AUTOMATION_MCP_SERVER, { type: "remote", url: automationMcpUrl });
-  } catch (err) {
-    log.warn(`opencode mcp: mcode-automation 初始化失败:${(err as Error).message}`);
+  if (!management.automationDisabled) {
+    try {
+      const automationMcpUrl = await getAutomationMcpUrl();
+      out.set(AUTOMATION_MCP_SERVER, { type: "remote", url: automationMcpUrl });
+    } catch (err) {
+      log.warn(`opencode mcp: mcode-automation 初始化失败:${(err as Error).message}`);
+    }
+  }
+
+  if (!management.notifyDisabled) {
+    try {
+      const notifyMcpUrl = await getNotifyMcpUrl();
+      out.set(NOTIFY_MCP_SERVER, { type: "remote", url: notifyMcpUrl });
+    } catch (err) {
+      log.warn(`opencode mcp: mcode-notify 初始化失败:${(err as Error).message}`);
+    }
   }
 
   // Mcode's built-in browser tools (mcp__browser__*) — the same tools Claude /

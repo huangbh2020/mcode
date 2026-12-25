@@ -10,7 +10,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { api } from "@renderer/lib/api.js";
-import { IconDatabase, IconLoader2, IconPaperclip, IconPuzzle, IconSearch, IconUpload } from "@renderer/lib/icons.js";
+import { IconBell, IconDatabase, IconLoader2, IconPaperclip, IconPuzzle, IconSearch, IconUpload } from "@renderer/lib/icons.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import type {
@@ -18,6 +18,7 @@ import type {
   LocalizedText,
   PluginMentionCandidate,
   PluginMentionDescriptor,
+  WebhookChannel,
 } from "@contracts/ipc";
 
 export type FileMentionPickerMode = "mention" | "attach";
@@ -71,6 +72,12 @@ export interface FileMentionPickerProps {
     descriptor: PluginMentionDescriptor,
     candidate: PluginMentionCandidate,
   ) => void;
+  /** Called when the user clicks "choose channel" on the built-in `@notify` row
+   *  to enter scoped `@notify:` channel selection. */
+  onSelectWebhookNotifyPrefix?: () => void;
+  /** Called when the user selects `@notify` (null = all enabled channels) or a
+   *  specific webhook channel from `@notify:<query>`. */
+  onPickWebhookNotify?: (channel: WebhookChannel | null) => void;
   /** Optional mobile upload trigger when `mode === "attach"` and `!isElectron`. */
   onPickMobileUpload?: () => void;
   onClose: () => void;
@@ -91,6 +98,8 @@ export function FileMentionPicker({
   onSelectWholePlugin,
   includeToolOnlyPlugins = false,
   onPickPluginMention,
+  onSelectWebhookNotifyPrefix,
+  onPickWebhookNotify,
   onPickMobileUpload,
   onClose,
 }: FileMentionPickerProps) {
@@ -99,6 +108,7 @@ export function FileMentionPicker({
   const [files, setFiles] = useState<FileSearchEntry[]>([]);
   const [pluginCandidates, setPluginCandidates] = useState<PluginMentionCandidate[]>([]);
   const [pluginError, setPluginError] = useState<string | null>(null);
+  const [webhookChannels, setWebhookChannels] = useState<WebhookChannel[]>([]);
   const [loading, setLoading] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -184,9 +194,74 @@ export function FileMentionPicker({
     return { descriptor: hit, subQuery: effectiveQuery.slice(colon + 1) };
   }, [mode, effectiveQuery, pluginMentions]);
 
+  // Load enabled webhook channels when opened in mention mode with webhook support.
+  useEffect(() => {
+    if (!open || mode !== "mention" || !onPickWebhookNotify || !isElectron) return;
+    let cancelled = false;
+    void api.notification
+      .webhookList()
+      .then((res) => {
+        if (cancelled) return;
+        setWebhookChannels(res.channels.filter((c) => c.enabled));
+      })
+      .catch(() => {
+        if (!cancelled) setWebhookChannels([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, mode, onPickWebhookNotify]);
+
+  // Detect scoped built-in `@notify:` / `@webhook:` channel query.
+  const scopedWebhookNotify = useMemo<{ subQuery: string } | null>(() => {
+    if (mode !== "mention" || !onPickWebhookNotify || webhookChannels.length === 0) return null;
+    const colon = effectiveQuery.indexOf(":");
+    if (colon <= 0) return null;
+    const typedPrefix = effectiveQuery.slice(0, colon).toLowerCase();
+    if (typedPrefix !== "notify" && typedPrefix !== "webhook") return null;
+    return { subQuery: effectiveQuery.slice(colon + 1) };
+  }, [mode, onPickWebhookNotify, webhookChannels.length, effectiveQuery]);
+
+  type WebhookCandidateItem =
+    | { kind: "all" }
+    | { kind: "channel"; channel: WebhookChannel };
+
+  const webhookCandidates = useMemo<WebhookCandidateItem[]>(() => {
+    if (!scopedWebhookNotify) return [];
+    const q = scopedWebhookNotify.subQuery.trim().toLowerCase();
+    const out: WebhookCandidateItem[] = [];
+    const allLabel = t("chatStream.webhook.mentionAllChannels").toLowerCase();
+    if (!q || "all".includes(q) || "全部".includes(q) || allLabel.includes(q)) {
+      out.push({ kind: "all" });
+    }
+    for (const ch of webhookChannels) {
+      if (!q || ch.name.toLowerCase().includes(q) || ch.kind.toLowerCase().includes(q)) {
+        out.push({ kind: "channel", channel: ch });
+      }
+    }
+    return out;
+  }, [scopedWebhookNotify, webhookChannels, t]);
+
+  // Top-level `@notify` trigger visibility in mention mode.
+  const showWebhookTrigger = useMemo(() => {
+    if (mode !== "mention" || !onPickWebhookNotify || webhookChannels.length === 0) return false;
+    if (scopedPlugin || scopedWebhookNotify) return false;
+    const q = effectiveQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      "notify".includes(q) ||
+      "webhook".includes(q) ||
+      "提醒".includes(q) ||
+      "通知".includes(q) ||
+      webhookChannels.some((c) => c.name.toLowerCase().includes(q))
+    );
+  }, [mode, onPickWebhookNotify, webhookChannels, scopedPlugin, scopedWebhookNotify, effectiveQuery]);
+
+  const webhookOffset = showWebhookTrigger ? 1 : 0;
+
   // Matching plugin triggers in top-level `@` / `@db` mode.
   const matchingPluginTriggers = useMemo<Array<PluginMentionDescriptor & { hasItems: boolean }>>(() => {
-    if (mode !== "mention" || scopedPlugin) return [];
+    if (mode !== "mention" || scopedPlugin || scopedWebhookNotify) return [];
     const q = effectiveQuery.trim().toLowerCase();
     if (!q) return pluginMentions;
     return pluginMentions.filter((d) => {
@@ -197,11 +272,13 @@ export function FileMentionPicker({
         title.includes(q)
       );
     });
-  }, [mode, scopedPlugin, effectiveQuery, pluginMentions, locale]);
+  }, [mode, scopedPlugin, scopedWebhookNotify, effectiveQuery, pluginMentions, locale]);
 
-  const totalItems = scopedPlugin
-    ? pluginCandidates.length
-    : matchingPluginTriggers.length + files.length;
+  const totalItems = scopedWebhookNotify
+    ? webhookCandidates.length
+    : scopedPlugin
+      ? pluginCandidates.length
+      : webhookOffset + matchingPluginTriggers.length + files.length;
 
   // Reset transient state when reopened.
   useEffect(() => {
@@ -227,6 +304,12 @@ export function FileMentionPicker({
   // Debounced search driven by the effective query (scoped plugin OR project files).
   useEffect(() => {
     if (!open) return;
+    if (scopedWebhookNotify) {
+      setPluginCandidates([]);
+      setPluginError(null);
+      setLoading(false);
+      return;
+    }
     if (scopedPlugin) {
       if (!isElectron) {
         setPluginCandidates([]);
@@ -296,7 +379,7 @@ export function FileMentionPicker({
         });
     }, DEBOUNCE_MS);
     return () => window.clearTimeout(t);
-  }, [open, projectPath, effectiveQuery, scopedPlugin]);
+  }, [open, projectPath, effectiveQuery, scopedPlugin, scopedWebhookNotify]);
 
   // Keep active row in view.
   useEffect(() => {
@@ -382,6 +465,13 @@ export function FileMentionPicker({
         if (totalItems === 0) return;
         e.preventDefault();
         e.stopPropagation();
+        if (scopedWebhookNotify) {
+          const cand = webhookCandidates[activeIdx];
+          if (cand && onPickWebhookNotify) {
+            onPickWebhookNotify(cand.kind === "all" ? null : cand.channel);
+          }
+          return;
+        }
         if (scopedPlugin) {
           const cand = pluginCandidates[activeIdx];
           if (cand && onPickPluginMention) {
@@ -390,15 +480,20 @@ export function FileMentionPicker({
           return;
         }
         if (mode === "mention") {
-          if (activeIdx < matchingPluginTriggers.length) {
-            const desc = matchingPluginTriggers[activeIdx];
+          if (showWebhookTrigger && activeIdx === 0) {
+            if (onSelectWebhookNotifyPrefix) onSelectWebhookNotifyPrefix();
+            else onPickWebhookNotify?.(null);
+            return;
+          }
+          if (activeIdx < webhookOffset + matchingPluginTriggers.length) {
+            const desc = matchingPluginTriggers[activeIdx - webhookOffset];
             if (desc) {
               if (onSelectWholePlugin) onSelectWholePlugin(desc);
               else if (desc.hasItems && onSelectPluginPrefix) onSelectPluginPrefix(desc);
             }
             return;
           }
-          const f = files[activeIdx - matchingPluginTriggers.length];
+          const f = files[activeIdx - webhookOffset - matchingPluginTriggers.length];
           if (f) confirmMention(f);
         } else {
           confirmAttach();
@@ -415,6 +510,10 @@ export function FileMentionPicker({
     activeIdx,
     mode,
     scopedPlugin,
+    scopedWebhookNotify,
+    webhookCandidates,
+    showWebhookTrigger,
+    webhookOffset,
     pluginCandidates,
     matchingPluginTriggers,
     confirmMention,
@@ -422,6 +521,8 @@ export function FileMentionPicker({
     onSelectPluginPrefix,
     onSelectWholePlugin,
     onPickPluginMention,
+    onSelectWebhookNotifyPrefix,
+    onPickWebhookNotify,
     onClose,
   ]);
 
@@ -499,7 +600,16 @@ export function FileMentionPicker({
         </div>
       ) : (
         <div className="flex items-center gap-1.5 border-b border-edge px-2.5 py-1.5 text-[11px] text-content-muted">
-          {scopedPlugin ? (
+          {scopedWebhookNotify ? (
+            <>
+              <IconBell size={12} className="shrink-0 text-amber-500 opacity-90" />
+              <span className="truncate font-medium text-content">@notify:</span>
+              <span className="truncate text-content-subtle">
+                {t("chatStream.webhook.mentionTitle")}
+                {scopedWebhookNotify.subQuery ? ` · ${scopedWebhookNotify.subQuery}` : ""}
+              </span>
+            </>
+          ) : scopedPlugin ? (
             <>
               <IconDatabase size={12} className="shrink-0 text-accent opacity-80" />
               <span className="truncate font-medium text-content">
@@ -549,7 +659,59 @@ export function FileMentionPicker({
       )}
 
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
-        {scopedPlugin ? (
+        {scopedWebhookNotify ? (
+          webhookCandidates.length === 0 ? (
+            <div className="px-3 py-6 text-center text-[12px] text-content-subtle">
+              {t("chat.mention.noMatch")}
+            </div>
+          ) : (
+            webhookCandidates.map((cand, idx) => {
+              const isActive = idx === activeIdx;
+              const isAll = cand.kind === "all";
+              const kindLabel = isAll
+                ? null
+                : cand.channel.kind === "dingtalk"
+                  ? t("settings.notifications.webhookKindDingtalk")
+                  : cand.channel.kind === "feishu"
+                    ? t("settings.notifications.webhookKindFeishu")
+                    : cand.channel.kind === "wecom"
+                      ? t("settings.notifications.webhookKindWecom")
+                      : t("settings.notifications.webhookKindGeneric");
+              return (
+                <button
+                  key={isAll ? "__all__" : cand.channel.id}
+                  type="button"
+                  data-idx={idx}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={() => onPickWebhookNotify?.(isAll ? null : cand.channel)}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+                    isActive
+                      ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
+                      : "text-content hover:bg-surface-hover",
+                  )}
+                >
+                  <IconBell size={14} className="shrink-0 text-amber-500/90" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">
+                      {isAll ? t("chatStream.webhook.mentionAllChannels") : cand.channel.name}
+                    </span>
+                    <span className="block truncate text-[10px] text-content-subtle">
+                      {isAll
+                        ? t("chatStream.webhook.mentionAllDesc", { n: webhookChannels.length })
+                        : `@notify:${cand.channel.name}`}
+                    </span>
+                  </span>
+                  {kindLabel && (
+                    <span className="shrink-0 rounded border border-edge bg-surface-muted px-1.5 py-0.5 text-[10px] text-content-subtle">
+                      {kindLabel}
+                    </span>
+                  )}
+                </button>
+              );
+            })
+          )
+        ) : scopedPlugin ? (
           loading && pluginCandidates.length === 0 ? (
             <div className="flex items-center justify-center gap-1.5 px-3 py-6 text-[12px] text-content-subtle">
               <IconLoader2 size={14} className="animate-spin" />
@@ -613,9 +775,45 @@ export function FileMentionPicker({
           )
         ) : (
           <>
-            {matchingPluginTriggers.length > 0 && (
+            {(showWebhookTrigger || matchingPluginTriggers.length > 0) && (
               <div className="mb-1 border-b border-edge/60 pb-1">
-                {matchingPluginTriggers.map((desc, idx) => {
+                {showWebhookTrigger && (
+                  <div
+                    key="__webhook_notify__"
+                    data-idx={0}
+                    onMouseEnter={() => setActiveIdx(0)}
+                    onClick={() => {
+                      if (onSelectWebhookNotifyPrefix) onSelectWebhookNotifyPrefix();
+                      else onPickWebhookNotify?.(null);
+                    }}
+                    className={cn(
+                      "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+                      activeIdx === 0
+                        ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
+                        : "text-content hover:bg-surface-hover",
+                    )}
+                  >
+                    <IconBell size={15} className="shrink-0 text-amber-500" />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5 truncate font-medium">
+                        <span className="font-mono text-amber-500">
+                          @notify{onSelectWebhookNotifyPrefix ? ":" : ""}
+                        </span>
+                        <span>{t("chatStream.webhook.mentionTitle")}</span>
+                      </span>
+                      <span className="block truncate text-[10px] text-content-subtle">
+                        {t("chatStream.webhook.mentionDesc")}
+                      </span>
+                    </span>
+                    {onSelectWebhookNotifyPrefix && (
+                      <span className="shrink-0 text-[11px] text-content-subtle">
+                        {t("chatStream.webhook.mentionPickChannel")} ›
+                      </span>
+                    )}
+                  </div>
+                )}
+                {matchingPluginTriggers.map((desc, pIdx) => {
+                  const idx = webhookOffset + pIdx;
                   const isActive = idx === activeIdx;
                   return (
                     <div
@@ -668,7 +866,7 @@ export function FileMentionPicker({
               </div>
             )}
             {!projectPath ? (
-              matchingPluginTriggers.length === 0 && (
+              !showWebhookTrigger && matchingPluginTriggers.length === 0 && (
                 <div className="px-3 py-6 text-center text-[12px] text-content-subtle">
                   {t("chat.mention.openProjectFirst")}
                 </div>
@@ -679,14 +877,14 @@ export function FileMentionPicker({
                 {t("chat.mention.searching")}
               </div>
             ) : files.length === 0 ? (
-              matchingPluginTriggers.length === 0 && (
+              !showWebhookTrigger && matchingPluginTriggers.length === 0 && (
                 <div className="px-3 py-6 text-center text-[12px] text-content-subtle">
                   {t("chat.mention.noMatch")}
                 </div>
               )
             ) : (
               files.map((f, fIdx) => {
-                const idx = matchingPluginTriggers.length + fIdx;
+                const idx = webhookOffset + matchingPluginTriggers.length + fIdx;
                 const already = exclude.has(f.path);
                 const isActive = idx === activeIdx;
                 const isSel = selected.has(f.path);

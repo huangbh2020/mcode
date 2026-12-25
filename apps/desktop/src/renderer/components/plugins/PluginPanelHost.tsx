@@ -20,6 +20,7 @@ import {
   IconExternalLink,
   IconLayoutSidebarRight,
   IconLoader2,
+  IconPin,
   IconPuzzle,
   IconRefresh,
 } from "@renderer/lib/icons.js";
@@ -57,6 +58,8 @@ export function PluginPanelHost() {
   const closePluginPanelTab = useSessionStore((s) => s.closePluginPanelTab);
   const setActivePluginPanelTab = useSessionStore((s) => s.setActivePluginPanelTab);
   const setPluginPanelPlacement = useSessionStore((s) => s.setPluginPanelPlacement);
+  const rightPanelRailConfig = useSessionStore((s) => s.rightPanelRailConfig);
+  const updateRightPanelRailConfig = useSessionStore((s) => s.updateRightPanelRailConfig);
 
   const panels = useMemo<FlatPluginPanel[]>(() => {
     const out: FlatPluginPanel[] = [];
@@ -156,6 +159,25 @@ export function PluginPanelHost() {
         </span>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {rightPanelRailConfig.hiddenIds.includes(active.tabKey) && (
+            <button
+              type="button"
+              onClick={() =>
+                updateRightPanelRailConfig((prev) => ({
+                  ...prev,
+                  hiddenIds: prev.hiddenIds.filter((id) => id !== active.tabKey),
+                  pinnedOrder: prev.pinnedOrder.includes(active.tabKey)
+                    ? prev.pinnedOrder
+                    : [...prev.pinnedOrder, active.tabKey],
+                }))
+              }
+              className="mr-1 flex h-6 items-center gap-1 rounded border border-accent/35 bg-accent/15 px-1.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent/25"
+              title={t("layout.rightRail.pinToRail")}
+            >
+              <IconPin size={12} className="shrink-0" />
+              <span>{t("layout.rightRail.pinToRail")}</span>
+            </button>
+          )}
           {!isInMainTab && (
             <button
               type="button"

@@ -411,6 +411,14 @@ document 同步协议（§7）+ `FileEditor` preview 槽接线 + bytes 形态。
 - **宿主 `ai.complete`**：校验 `ai:complete` 能力与 UI 点击手势，限制 Prompt `≤ 32 KiB`、`maxTokens ≤ 2048`、单插件 `20 次/分钟`；复用 `runClaudeOneShot`（`tools: []`，不写入主会话列表）。
 - **配套 Schema / 类型**：已同步至 `docs/schemas/mcode-plugin.v1.schema.json` 与 `docs/schemas/plugin-types.d.ts`；冒烟用例见 `scripts/plugin-apps-smoke/main.ts`（26/26 通过）。
 
+### Phase 3.6 — 宿主 Webhook 通知复用（`pluginApi 1.2`，已落地）
+
+- **新增能力（1 项）**：`"notifications:webhook"`（`sandboxed-ui` / `trusted-worker`，纳入 FNV-1a 审批指纹与风险审查卡）。
+- **新增 Host API（2 项，支持 `panel` / `editor` / `worker` 三端）**：
+  - `notifications.listWebhooks`：返回宿主已启用 Webhook 渠道的 `{ id, name, kind }`，严禁暴露 URL、签名密钥或自定义请求头。
+  - `notifications.sendWebhook`：参数 `{ channelId?, channelIds?, title, markdown }`（严格校验；标题 `≤ 256 B`、正文 `≤ 8 KiB`；UI 面板调用需点击手势；单插件限流 `10 次/分钟`），经宿主统一 Webhook 引擎投递并自动标注来源插件名。
+- **配套规范与 Schema**：已同步更新至 `packages/contracts/src/pluginAuthorPrompt.ts`、`docs/schemas/mcode-plugin.v1.schema.json` 与 `docs/schemas/plugin-types.d.ts`。
+
 ---
 
 ## 10. 威胁模型与安全边界

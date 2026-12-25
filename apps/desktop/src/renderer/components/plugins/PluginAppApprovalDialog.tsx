@@ -17,6 +17,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
 import {
   IconAlertTriangle,
+  IconBell,
   IconCode,
   IconDatabase,
   IconExternalLink,
@@ -164,6 +165,12 @@ const CAPABILITY_META: Record<PluginAppCapability, CapabilityMeta> = {
     titleKey: "settings.pluginApps.cap.aiComplete.title",
     descKey: "settings.pluginApps.cap.aiComplete.desc",
     icon: IconSparkles,
+    risk: "medium",
+  },
+  "notifications:webhook": {
+    titleKey: "settings.pluginApps.cap.notificationsWebhook.title",
+    descKey: "settings.pluginApps.cap.notificationsWebhook.desc",
+    icon: IconBell,
     risk: "medium",
   },
 };

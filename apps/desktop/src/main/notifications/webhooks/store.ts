@@ -77,6 +77,32 @@ export function getWebhookChannel(id: string): WebhookChannel | null {
   return listWebhookChannels().find((c) => c.id === id) ?? null;
 }
 
+function buildChannelFromInput(
+  input: WebhookChannelSaveInput,
+  id: string,
+  createdAt: number,
+  updatedAt: number,
+): WebhookChannel {
+  const base = {
+    id,
+    name: input.name,
+    enabled: input.enabled,
+    allowAiAutoSend: input.allowAiAutoSend ?? false,
+    createdAt,
+    updatedAt,
+  };
+  switch (input.kind) {
+    case "dingtalk":
+      return { ...base, kind: "dingtalk", config: input.config };
+    case "feishu":
+      return { ...base, kind: "feishu", config: input.config };
+    case "wecom":
+      return { ...base, kind: "wecom", config: input.config };
+    case "generic":
+      return { ...base, kind: "generic", config: input.config };
+  }
+}
+
 /** Create or update a webhook channel. Returns the saved channel and updated list. */
 export function saveWebhookChannel(
   input: WebhookChannelSaveInput,
@@ -90,36 +116,20 @@ export function saveWebhookChannel(
       throw new Error(`webhook channel not found: ${input.id}`);
     }
     const prev = channels[idx];
-    const updated: WebhookChannel = {
-      id: prev.id,
-      name: input.name,
-      kind: input.kind,
-      enabled: input.enabled,
-      config: input.config,
-      createdAt: prev.createdAt,
-      updatedAt: now,
-    };
+    const updated = buildChannelFromInput(input, prev.id, prev.createdAt, now);
     const next = [...channels];
     next[idx] = updated;
     writeRawJson(JSON.stringify(next));
     return { channel: updated, channels: next };
   }
 
-  const created: WebhookChannel = {
-    id: uid("wh_"),
-    name: input.name,
-    kind: input.kind,
-    enabled: input.enabled,
-    config: input.config,
-    createdAt: now,
-    updatedAt: now,
-  };
+  const created = buildChannelFromInput(input, uid("wh_"), now, now);
   const next = [...channels, created];
   writeRawJson(JSON.stringify(next));
   return { channel: created, channels: next };
 }
 
-/** Delete a webhook channel by ID. Returns the remaining list. */
+/** Delete a webhook channel by id. Returns the remaining channels. */
 export function deleteWebhookChannel(id: string): WebhookChannel[] {
   const channels = listWebhookChannels();
   const next = channels.filter((c) => c.id !== id);

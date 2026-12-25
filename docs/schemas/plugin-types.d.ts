@@ -167,6 +167,35 @@ declare module "@mcode/plugin-types" {
     usage?: { inputTokens?: number; outputTokens?: number };
   }
 
+  /** Summary of an enabled host webhook channel (pluginApi 1.2, `notifications:webhook`). */
+  export interface HostWebhookChannelSummary {
+    id: string;
+    name: string;
+    kind: "dingtalk" | "feishu" | "wecom" | "generic" | string;
+  }
+
+  export interface NotificationsListWebhooksResult {
+    channels: HostWebhookChannelSummary[];
+  }
+
+  export interface NotificationsSendWebhookParams {
+    channelId?: string;
+    channelIds?: string[];
+    title: string;
+    markdown: string;
+  }
+
+  export interface NotificationsSendWebhookResult {
+    sent: number;
+    failed: number;
+    results: Array<{
+      channelId: string;
+      channelName: string;
+      ok: boolean;
+      error?: string;
+    }>;
+  }
+
   export interface McodeWorkerBridge {
     readonly panels: {
       handle(

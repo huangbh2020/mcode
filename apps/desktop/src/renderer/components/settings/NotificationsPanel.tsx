@@ -1,26 +1,20 @@
 /**
  * Notifications settings panel.
  *
- * Controls the user's notification preferences (NotificationPrefs), persisted
- * via the `notification:setPrefs` IPC. The main-process NotificationManager
- * reads these to decide whether to fire OS notifications; the renderer's
- * in-app toast layer (sessionStore.pushToast) also respects the same prefs
- * indirectly (toasts only fire when the window is focused, at which point OS
- * notifications are suppressed - so the prefs gate the toast content too).
- *
- * Five toggles:
- *  - OS 通知总开关   (osEnabled) - master switch for system notifications
- *  - 阻塞类事件      (blocking)  - approval / question / plan approval
- *  - 回合完成        (turnComplete)
- *  - 错误            (errors)
- *  - 后台任务        (backgroundTasks)
+ * Controls:
+ *  1. OS desktop notification preferences (NotificationPrefs)
+ *  2. Live-session outbound Webhook alert rules (blocking / turnComplete with
+ *     min-duration anti-spam / errors / backgroundTasks / unfocused-only / target channels)
+ *  3. Global Webhook channel management & recent delivery logs (WebhookChannelsSection)
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "@renderer/lib/api.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import type { NotificationPrefs } from "@contracts/ipc";
+import type { NotificationPrefs, WebhookChannel } from "@contracts/ipc";
 import { DEFAULT_NOTIFICATION_PREFS } from "@contracts/ipc";
-import { Switch } from "@renderer/components/ui/index.js";
+import { cn } from "@renderer/lib/cn.js";
+import { Input, Switch } from "@renderer/components/ui/index.js";
+import { IconAlertTriangle, IconCheck, IconSend2 } from "@renderer/lib/icons.js";
 import { PanelHeader } from "./PanelHeader.js";
 import { SettingRow } from "./SettingRow.js";
 import { SettingsSection } from "./SettingsSection.js";
@@ -29,30 +23,46 @@ import { WebhookChannelsSection } from "./WebhookChannelsSection.js";
 export function NotificationsPanel() {
   const { t } = useI18n();
   const [prefs, setPrefs] = useState<NotificationPrefs>(DEFAULT_NOTIFICATION_PREFS);
+  const [channels, setChannels] = useState<WebhookChannel[]>([]);
   const [loaded, setLoaded] = useState(false);
 
-  // Load prefs on mount.
-  useEffect(() => {
-    void api.notification.getPrefs().then((res) => {
-      setPrefs(res.prefs);
-      setLoaded(true);
+  const loadChannels = useCallback(() => {
+    void api.notification.webhookList().then((res) => {
+      setChannels(res.channels);
     });
   }, []);
 
-  // Persist a single pref change.
+  useEffect(() => {
+    void Promise.all([
+      api.notification.getPrefs().then((res) => setPrefs({ ...DEFAULT_NOTIFICATION_PREFS, ...res.prefs })),
+      api.notification.webhookList().then((res) => setChannels(res.channels)),
+    ]).finally(() => setLoaded(true));
+  }, []);
+
   const update = (patch: Partial<NotificationPrefs>) => {
     const next = { ...prefs, ...patch };
     setPrefs(next);
     void api.notification.setPrefs(next);
   };
 
+  const enabledChannels = channels.filter((c) => c.enabled);
+
+  const toggleWebhookChannelId = (id: string) => {
+    const cur = new Set(prefs.webhookChannelIds);
+    if (cur.has(id)) {
+      cur.delete(id);
+    } else {
+      cur.add(id);
+    }
+    update({ webhookChannelIds: Array.from(cur) });
+  };
+
   return (
     <section className="mx-auto w-full max-w-3xl space-y-4">
       <PanelHeader title={t("settings.notifications.title")} />
 
-      {/* Single category → one card of toggle rows. */}
+      {/* 1. OS desktop notification toggles */}
       <SettingsSection title={t("settings.notifications.section")}>
-        {/* Master OS notification switch */}
         <SettingRow
           title={t("settings.notifications.osTitle")}
           desc={t("settings.notifications.osDesc")}
@@ -67,7 +77,6 @@ export function NotificationsPanel() {
           />
         </SettingRow>
 
-        {/* Blocking events */}
         <SettingRow
           title={t("settings.notifications.blockingTitle")}
           desc={t("settings.notifications.blockingDesc")}
@@ -80,7 +89,6 @@ export function NotificationsPanel() {
           />
         </SettingRow>
 
-        {/* Turn completion */}
         <SettingRow
           title={t("settings.notifications.turnTitle")}
           desc={t("settings.notifications.turnDesc")}
@@ -93,7 +101,6 @@ export function NotificationsPanel() {
           />
         </SettingRow>
 
-        {/* Errors */}
         <SettingRow
           title={t("settings.notifications.errorsTitle")}
           desc={t("settings.notifications.errorsDesc")}
@@ -106,7 +113,6 @@ export function NotificationsPanel() {
           />
         </SettingRow>
 
-        {/* Background tasks */}
         <SettingRow
           title={t("settings.notifications.backgroundTitle")}
           desc={t("settings.notifications.backgroundDesc")}
@@ -120,8 +126,164 @@ export function NotificationsPanel() {
         </SettingRow>
       </SettingsSection>
 
-      {/* Outbound webhook channels (DingTalk & extensible providers) */}
-      <WebhookChannelsSection />
+      {/* 2. Live-session outbound Webhook alert rules */}
+      <SettingsSection
+        title={t("settings.notifications.webhookSessionSection")}
+        desc={t("settings.notifications.webhookSessionDesc")}
+        icon={IconSend2}
+      >
+        <SettingRow
+          title={t("settings.notifications.webhookSessionEnableTitle")}
+          desc={t("settings.notifications.webhookSessionEnableDesc")}
+        >
+          <Switch
+            checked={prefs.webhookEnabled}
+            disabled={!loaded}
+            onCheckedChange={(v) => update({ webhookEnabled: v })}
+            label={prefs.webhookEnabled ? t("settings.on") : t("settings.off")}
+          />
+        </SettingRow>
+
+        {prefs.webhookEnabled && (
+          <>
+            {loaded && enabledChannels.length === 0 && (
+              <div className="flex items-center gap-2 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-600 dark:text-amber-400">
+                <IconAlertTriangle size={14} className="shrink-0" />
+                <span>{t("settings.notifications.webhookSessionNoChannelsHint")}</span>
+              </div>
+            )}
+
+            {enabledChannels.length > 0 && (
+              <div className="space-y-2 px-4 py-3">
+                <div>
+                  <div className="text-[0.8571em] font-medium text-content">
+                    {t("settings.notifications.webhookSessionChannelsTitle")}
+                  </div>
+                  <div className="text-[0.7857em] text-content-subtle">
+                    {t("settings.notifications.webhookSessionChannelsDesc")}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => update({ webhookChannelIds: [] })}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs transition-colors",
+                      prefs.webhookChannelIds.length === 0
+                        ? "border-accent bg-accent/10 font-medium text-accent"
+                        : "border-edge bg-surface text-content-muted hover:border-edge-strong",
+                    )}
+                  >
+                    {prefs.webhookChannelIds.length === 0 && <IconCheck size={12} />}
+                    <span>{t("settings.notifications.webhookSessionAllChannels")}</span>
+                  </button>
+                  {enabledChannels.map((ch) => {
+                    const selected = prefs.webhookChannelIds.includes(ch.id);
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => toggleWebhookChannelId(ch.id)}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs transition-colors",
+                          selected
+                            ? "border-accent bg-accent/10 font-medium text-accent"
+                            : "border-edge bg-surface text-content-muted hover:border-edge-strong",
+                        )}
+                      >
+                        {selected && <IconCheck size={12} />}
+                        <span>{ch.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <SettingRow
+              title={t("settings.notifications.webhookSessionUnfocusedTitle")}
+              desc={t("settings.notifications.webhookSessionUnfocusedDesc")}
+            >
+              <Switch
+                checked={prefs.webhookOnlyWhenUnfocused}
+                disabled={!loaded}
+                onCheckedChange={(v) => update({ webhookOnlyWhenUnfocused: v })}
+                label={prefs.webhookOnlyWhenUnfocused ? t("settings.on") : t("settings.off")}
+              />
+            </SettingRow>
+
+            <SettingRow
+              title={t("settings.notifications.blockingTitle")}
+              desc={t("settings.notifications.blockingDesc")}
+            >
+              <Switch
+                checked={prefs.webhookBlocking}
+                disabled={!loaded}
+                onCheckedChange={(v) => update({ webhookBlocking: v })}
+                label={prefs.webhookBlocking ? t("settings.on") : t("settings.off")}
+              />
+            </SettingRow>
+
+            <SettingRow
+              title={t("settings.notifications.turnTitle")}
+              desc={t("settings.notifications.turnDesc")}
+            >
+              <Switch
+                checked={prefs.webhookTurnComplete}
+                disabled={!loaded}
+                onCheckedChange={(v) => update({ webhookTurnComplete: v })}
+                label={prefs.webhookTurnComplete ? t("settings.on") : t("settings.off")}
+              />
+            </SettingRow>
+
+            {prefs.webhookTurnComplete && (
+              <SettingRow
+                title={t("settings.notifications.webhookSessionMinDurationTitle")}
+                desc={t("settings.notifications.webhookSessionMinDurationDesc")}
+              >
+                <Input
+                  type="number"
+                  min={0}
+                  max={86400}
+                  value={String(prefs.webhookMinTurnDurationSec)}
+                  onChange={(e) => {
+                    const n = Math.max(0, Math.min(86400, Number.parseInt(e.target.value || "0", 10) || 0));
+                    update({ webhookMinTurnDurationSec: n });
+                  }}
+                  className="w-24 text-right font-mono text-xs"
+                />
+              </SettingRow>
+            )}
+
+            <SettingRow
+              title={t("settings.notifications.errorsTitle")}
+              desc={t("settings.notifications.errorsDesc")}
+            >
+              <Switch
+                checked={prefs.webhookErrors}
+                disabled={!loaded}
+                onCheckedChange={(v) => update({ webhookErrors: v })}
+                label={prefs.webhookErrors ? t("settings.on") : t("settings.off")}
+              />
+            </SettingRow>
+
+            <SettingRow
+              title={t("settings.notifications.backgroundTitle")}
+              desc={t("settings.notifications.backgroundDesc")}
+            >
+              <Switch
+                checked={prefs.webhookBackgroundTasks}
+                disabled={!loaded}
+                onCheckedChange={(v) => update({ webhookBackgroundTasks: v })}
+                label={prefs.webhookBackgroundTasks ? t("settings.on") : t("settings.off")}
+              />
+            </SettingRow>
+          </>
+        )}
+      </SettingsSection>
+
+      {/* 3. Outbound webhook channels (DingTalk / Feishu / WeCom / Generic HTTP) + delivery logs */}
+      <WebhookChannelsSection onChannelsChanged={loadChannels} />
     </section>
   );
 }

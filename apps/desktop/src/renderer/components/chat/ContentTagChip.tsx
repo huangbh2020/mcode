@@ -1,7 +1,7 @@
 import { forwardRef } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { IconClipboard, IconDatabase, IconFile, IconCode, IconMessage, IconMessages, IconPhoto, IconVideo, IconX } from "@renderer/lib/icons.js";
+import { IconBell, IconClipboard, IconDatabase, IconFile, IconCode, IconMessage, IconMessages, IconPhoto, IconVideo, IconX } from "@renderer/lib/icons.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { isImageFile, isVideoFile, type ContentTag } from "@renderer/lib/contentTag.js";
 
@@ -35,6 +35,7 @@ export const ContentTagChip = forwardRef<
   const isAnnotation = tag.kind === "annotation";
   const isSession = tag.kind === "session";
   const isPluginMention = tag.kind === "pluginMention";
+  const isWebhookNotify = tag.kind === "webhookNotify";
   const sessionProviderIcon = isSession && tag.sessionMeta?.providerId
     ? getProviderIcon(tag.sessionMeta.providerId)
     : null;
@@ -79,9 +80,11 @@ export const ContentTagChip = forwardRef<
     >
       <button
         type="button"
-        onClick={onToggle}
+        onClick={isWebhookNotify ? undefined : onToggle}
         title={
-          isSession
+          isWebhookNotify
+            ? t("chatStream.webhook.mentionChipTitle")
+            : isSession
             ? (open ? t("chat.tag.hidePreview") : t("chat.tag.viewSession"))
             : isFile
             ? (tag.filePath ?? tag.preview)
@@ -93,7 +96,9 @@ export const ContentTagChip = forwardRef<
         }
         className="flex items-center gap-1.5"
       >
-        {isSession ? (
+        {isWebhookNotify ? (
+          <IconBell size={12} className="shrink-0 text-amber-500 opacity-90" />
+        ) : isSession ? (
           sessionProviderIcon ? (
             <sessionProviderIcon.Icon size={12} className={cn("shrink-0 opacity-90", sessionProviderIcon.color)} />
           ) : (

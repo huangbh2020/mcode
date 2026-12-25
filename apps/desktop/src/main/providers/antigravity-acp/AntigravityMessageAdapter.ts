@@ -35,6 +35,7 @@ import { isReadOnlyBrowserTool } from "@main/providers/browserMcpNames.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 import { isPluginToolsMcpTool } from "@main/pluginApp/pluginToolsMcpNames.js";
 import { isAutomationMcpTool } from "@main/automation/automationMcpNames.js";
+import { shouldAutoApproveNotifyMcpTool } from "@main/notifications/notifyMcpNames.js";
 import {
   AcpElicitationFormSchema,
   AcpPlanUpdateSchema,
@@ -1041,7 +1042,9 @@ export class AntigravityMessageAdapter {
       isPluginToolsMcpTool(norm.toolName) ||
       isPluginToolsMcpTool(rawToolCandidate) ||
       isAutomationMcpTool(norm.toolName) ||
-      isAutomationMcpTool(rawToolCandidate)
+      isAutomationMcpTool(rawToolCandidate) ||
+      shouldAutoApproveNotifyMcpTool(norm.toolName, toolCall.rawInput) ||
+      shouldAutoApproveNotifyMcpTool(rawToolCandidate, toolCall.rawInput)
     ) {
       return pickAllowOption(options, false);
     }

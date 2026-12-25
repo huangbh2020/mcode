@@ -1,0 +1,2639 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mcode 右侧边栏导航重设计 · 插件扩展与高辨识度方案</title>
+<style>
+/* ═══════════════════════════════════════════════════════════════════════════
+   Mcode 右侧边栏（RightPanel Rail）重设计交互原型
+   主题色值严格对齐 apps/desktop/src/renderer/styles.css（2026-11-27 通透雾灰）
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root {
+  --surface: #2a2e37;
+  --surface-muted: #20232a;
+  --surface-hover: #3f4552;
+  --surface-card: #333843;
+  --surface-card-header: #393f4b;
+  --surface-card-well: #242830;
+  --surface-card-item: #3b414e;
+  --content: #f4f6fa;
+  --content-muted: #ccd1db;
+  --content-subtle: #9ca3b2;
+  --edge: #4b5262;
+  --input-edge: #5d6578;
+  --accent: #38bdf8;
+  --accent-bg: rgba(56, 189, 248, 0.15);
+  --accent-border: rgba(56, 189, 248, 0.36);
+  --danger: #f87171;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --page-bg: #17191f;
+  --shadow-popup: 0 14px 36px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.28);
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+
+body.light {
+  --surface: #ffffff;
+  --surface-muted: #f0f2f6;
+  --surface-hover: #e2e5eb;
+  --surface-card: #f9fafc;
+  --surface-card-header: #f3f5f9;
+  --surface-card-well: #f4f6fa;
+  --surface-card-item: #ffffff;
+  --content: #09090b;
+  --content-muted: #3f3f46;
+  --content-subtle: #5c616c;
+  --edge: #d0d4dc;
+  --input-edge: #cacdd4;
+  --accent: #0284c7;
+  --accent-bg: rgba(2, 132, 199, 0.12);
+  --accent-border: rgba(2, 132, 199, 0.32);
+  --danger: #dc2626;
+  --success: #047857;
+  --warning: #b45309;
+  --page-bg: #e9ecf2;
+  --shadow-popup: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
+  --shadow-card: 0 2px 12px rgba(15, 23, 42, 0.07);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  background: var(--page-bg);
+  color: var(--content);
+  font-size: 13px;
+  line-height: 1.5;
+  min-height: 100vh;
+  transition: background .2s, color .2s;
+}
+
+button, input {
+  font: inherit;
+  color: inherit;
+}
+
+.ic {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ic.sm { width: 14px; height: 14px; }
+.ic.xs { width: 12px; height: 12px; }
+.mono { font-family: var(--mono); }
+
+/* ─── Page Header ─── */
+.page-head {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 13px 24px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--edge);
+}
+.page-head-title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.page-head h1 {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.2px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.badge-pill {
+  font-size: 10px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  white-space: nowrap;
+}
+.page-head .sub {
+  font-size: 12px;
+  color: var(--content-subtle);
+}
+.head-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: none;
+}
+.nav-anchor {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--edge);
+  background: var(--surface-card);
+  color: var(--content-muted);
+  font-size: 12px;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.nav-anchor:hover {
+  background: var(--surface-hover);
+  color: var(--content);
+}
+.theme-btn {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 8px;
+  border: 1px solid var(--edge);
+  background: var(--surface-card);
+  color: var(--content-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.theme-btn:hover {
+  background: var(--surface-hover);
+  color: var(--content);
+}
+
+/* ─── Main Scrollable Canvas ─── */
+.main-scroll {
+  padding: 22px 24px 56px;
+}
+.container {
+  max-width: 1380px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+/* ─── Section Header ─── */
+.section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.section-num {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-card);
+  border: 1px solid var(--edge);
+  color: var(--accent);
+}
+.section-head h2 {
+  font-size: 14.5px;
+  font-weight: 650;
+}
+.section-head .desc {
+  font-size: 12px;
+  color: var(--content-subtle);
+}
+
+/* ─── Before / After Comparison Strip ─── */
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
+  gap: 16px;
+}
+.compare-card {
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding: 14px 16px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.compare-card.recommended {
+  border-color: var(--accent-border);
+}
+.compare-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tag-bad {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(248, 113, 113, 0.14);
+  color: var(--danger);
+  border: 1px solid rgba(248, 113, 113, 0.3);
+}
+.tag-good {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+}
+.mini-rail-shell {
+  background: var(--surface-muted);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.mini-rail {
+  height: 40px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--edge);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+}
+.mini-rail-body {
+  height: 52px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--content-subtle);
+}
+.bullet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--content-muted);
+  padding-left: 2px;
+}
+.bullet-list li {
+  list-style: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+.bullet-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  margin-top: 7px;
+  flex: none;
+}
+
+/* ─── Sandbox Layout ─── */
+.sandbox-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 18px;
+  align-items: start;
+}
+@media (max-width: 1080px) {
+  .sandbox-wrap {
+    grid-template-columns: 1fr;
+  }
+}
+
+.stage-card {
+  background: var(--surface-muted);
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: var(--shadow-card);
+}
+
+/* Control toolbar above live simulator */
+.controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+}
+.ctrl-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ctrl-label {
+  font-size: 11.5px;
+  color: var(--content-subtle);
+  white-space: nowrap;
+}
+.seg-ctrl {
+  display: inline-flex;
+  background: var(--surface-muted);
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+.seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--content-subtle);
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+  white-space: nowrap;
+}
+.seg-btn:hover { color: var(--content); }
+.seg-btn.active {
+  background: var(--surface-hover);
+  color: var(--content);
+  font-weight: 600;
+}
+.toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--edge);
+  background: var(--surface-card);
+  color: var(--content-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+  transition: all .15s;
+}
+.toggle-chip:hover { background: var(--surface-hover); }
+.toggle-chip.on {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.toggle-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--content-subtle);
+}
+.toggle-chip.on .toggle-dot {
+  background: var(--accent);
+}
+.width-slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.width-slider-wrap input[type="range"] {
+  width: 110px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.width-val {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--content-muted);
+  min-width: 40px;
+  text-align: right;
+}
+.preset-btn {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--edge);
+  background: var(--surface-card);
+  color: var(--content-subtle);
+  cursor: pointer;
+}
+.preset-btn:hover { color: var(--content); background: var(--surface-hover); }
+
+/* ─── Simulated Mcode IDE Frame ─── */
+.ide-stage {
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  min-height: 460px;
+  padding: 8px 4px;
+  position: relative;
+}
+.mock-chat-edge {
+  flex: 1;
+  min-width: 90px;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-right: none;
+  border-radius: 12px 0 0 12px;
+  opacity: 0.48;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+  overflow: hidden;
+}
+.mock-chat-line {
+  height: 10px;
+  border-radius: 5px;
+  background: var(--surface-hover);
+}
+.resize-handle {
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  flex: none;
+  z-index: 4;
+}
+.resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  transform: translateY(-50%);
+  width: 2px;
+  height: 36px;
+  border-radius: 2px;
+  background: var(--edge);
+  transition: background .15s, height .15s;
+}
+.resize-handle:hover::after,
+.resize-handle.dragging::after {
+  background: var(--accent);
+  height: 64px;
+}
+
+@media (max-width: 680px) {
+  .mock-chat-edge, .resize-handle { display: none; }
+}
+.right-panel {
+  flex: none;
+  width: 440px;
+  min-width: 260px;
+  max-width: 100%;
+  height: 470px;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: visible; /* allow popovers to extend cleanly */
+  position: relative;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+}
+
+/* ─── Top Rail (h-10 = 40px) ─── */
+.rail {
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 7px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--edge);
+  border-radius: 12px 12px 0 0;
+  position: relative;
+  user-select: none;
+}
+.rail-track {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.rail-sep {
+  width: 1px;
+  height: 15px;
+  background: var(--edge);
+  margin: 0 3px;
+  flex: none;
+  opacity: 0.8;
+}
+
+/* Rail button */
+.rail-btn {
+  position: relative;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--content-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  flex: none;
+  transition: background .14s, color .14s, border-color .14s, padding .18s;
+}
+.rail-btn.icon-only {
+  width: 28px;
+  padding: 0;
+}
+.rail-btn:hover {
+  background: var(--surface-hover);
+  color: var(--content);
+}
+.rail-btn.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.rail-btn.active.tinted {
+  background: color-mix(in srgb, var(--item-color, var(--accent)) 16%, transparent);
+  color: var(--item-color, var(--accent));
+}
+.rail-btn.tinted:not(.active) .btn-icon {
+  color: color-mix(in srgb, var(--item-color) 72%, var(--content-muted));
+}
+.rail-btn.tinted:not(.active):hover .btn-icon {
+  color: var(--item-color);
+}
+/* Ephemeral (temporary opened hidden/session tab) */
+.rail-btn.ephemeral {
+  border-style: dashed;
+  border-color: var(--edge);
+}
+.rail-btn.ephemeral.active {
+  border-color: color-mix(in srgb, var(--item-color, var(--accent)) 45%, transparent);
+}
+.rail-label {
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  max-width: 68px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: -0.1px;
+}
+.rail-btn .close-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  margin-left: -1px;
+  opacity: 0.65;
+  transition: opacity .12s, background .12s;
+}
+.rail-btn .close-x:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.14);
+}
+body.light .rail-btn .close-x:hover {
+  background: rgba(0, 0, 0, 0.08);
+}
+
+/* Badges on rail button */
+.rail-badge {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3.5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 0 0 1.5px var(--surface);
+}
+.rail-dot {
+  position: absolute;
+  bottom: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--surface);
+  pointer-events: none;
+}
+
+/* Drag-to-reorder visuals */
+.rail-btn.dragging {
+  opacity: 0.35;
+  transform: scale(0.94);
+}
+.rail-btn.drag-over-left::before,
+.rail-btn.drag-over-right::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 6px var(--accent);
+  pointer-events: none;
+}
+.rail-btn.drag-over-left::before { left: -3px; }
+.rail-btn.drag-over-right::after { right: -3px; }
+
+/* Right-end controls inside rail */
+.rail-end {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 4px;
+  border-left: 1px solid transparent;
+}
+.rail-end.has-overflow {
+  border-left-color: var(--edge);
+}
+.overflow-btn {
+  position: relative;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--content-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  transition: all .14s;
+}
+.overflow-btn:hover,
+.overflow-btn.open {
+  background: var(--surface-hover);
+  color: var(--content);
+}
+.overflow-btn.drag-hide-target {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.overflow-count {
+  font-size: 10px;
+  padding: 0 4px;
+  height: 15px;
+  line-height: 15px;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  color: var(--content-muted);
+}
+.overflow-btn.open .overflow-count {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.rail-util-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--content-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background .14s, color .14s;
+}
+.rail-util-btn:hover,
+.rail-util-btn.open {
+  background: var(--surface-hover);
+  color: var(--content);
+}
+
+/* ─── Instant Follow Tooltip ─── */
+.rail-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: #14171d;
+  color: #f4f6fa;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.38);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity .1s ease, left .08s ease, top .08s ease;
+}
+body.light .rail-tooltip {
+  background: #181a20;
+  color: #f9fafb;
+}
+.rail-tooltip.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+.tt-cat {
+  font-size: 10px;
+  color: #9ca3b2;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.tt-kbd {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: #cbd5e1;
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+/* ─── Panel Body Preview ─── */
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 0 0 12px 12px;
+  background: var(--surface);
+}
+.panel-subbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--edge);
+  background: var(--surface-card);
+  font-size: 12px;
+}
+.panel-subbar-title {
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.panel-subbar-meta {
+  font-size: 11px;
+  color: var(--content-subtle);
+}
+.panel-subbar-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sub-pill-btn {
+  border: 1px solid var(--edge);
+  background: var(--surface);
+  color: var(--content-muted);
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: all .14s;
+}
+.sub-pill-btn:hover {
+  background: var(--surface-hover);
+  color: var(--content);
+}
+.sub-pill-btn.pin-cta {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.panel-content {
+  flex: 1;
+  padding: 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--surface-card);
+  border: 1px solid color-mix(in srgb, var(--edge) 65%, transparent);
+  font-size: 12px;
+}
+.mock-row .meta {
+  font-size: 11px;
+  color: var(--content-subtle);
+  font-family: var(--mono);
+}
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-right: 6px;
+}
+
+/* ─── Unified Panel Hub Popover (Quick Switch + Manage/Reorder) ─── */
+.hub-popover {
+  position: absolute;
+  top: 44px;
+  right: 8px;
+  width: 318px;
+  max-width: calc(100% - 16px);
+  max-height: 410px;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 11px;
+  box-shadow: var(--shadow-popup);
+  z-index: 60;
+  display: none;
+  flex-direction: column;
+  overflow: hidden;
+  animation: popIn .12s ease-out;
+}
+.hub-popover.open { display: flex; }
+@keyframes popIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.hub-header {
+  padding: 9px 10px 8px;
+  border-bottom: 1px solid var(--edge);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface-card);
+}
+.hub-search-box {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--surface-muted);
+  border: 1px solid var(--input-edge);
+}
+.hub-search-box:focus-within {
+  border-color: var(--accent);
+}
+.hub-search-box input {
+  border: none;
+  outline: none;
+  background: transparent;
+  width: 100%;
+  font-size: 12px;
+  color: var(--content);
+}
+.hub-search-box input::placeholder { color: var(--content-subtle); }
+.hub-mode-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--edge);
+  background: var(--surface);
+  color: var(--content-muted);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: all .14s;
+}
+.hub-mode-btn:hover { background: var(--surface-hover); color: var(--content); }
+.hub-mode-btn.active {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.hub-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.hub-list::-webkit-scrollbar { width: 6px; }
+.hub-list::-webkit-scrollbar-thumb { background: var(--surface-hover); border-radius: 4px; }
+
+.hub-group-title {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.3px;
+  color: var(--content-subtle);
+  padding: 6px 8px 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.hub-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background .12s;
+  position: relative;
+}
+.hub-item:hover,
+.hub-item.kb-focus {
+  background: var(--surface-hover);
+}
+.hub-item.active-item {
+  background: var(--accent-bg);
+}
+.hub-item-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--surface-card);
+  border: 1px solid color-mix(in srgb, var(--edge) 60%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.hub-item-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.hub-item-name {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--content);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hub-item-desc {
+  font-size: 10.5px;
+  color: var(--content-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hub-badge {
+  font-size: 9.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface-muted);
+  color: var(--content-subtle);
+  border: 1px solid var(--edge);
+}
+.hub-badge.overflowed {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 40%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+}
+.pin-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--content-subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.45;
+  transition: all .12s;
+}
+.hub-item:hover .pin-btn,
+.pin-btn.pinned {
+  opacity: 1;
+}
+.pin-btn:hover {
+  background: var(--surface-card);
+  color: var(--content);
+}
+.pin-btn.pinned {
+  color: var(--accent);
+}
+
+/* Manage mode rows */
+.drag-grip {
+  color: var(--content-subtle);
+  cursor: grab;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  opacity: 0.6;
+}
+.drag-grip:hover { opacity: 1; color: var(--content); }
+.hub-item.manage-row { cursor: default; }
+.hub-item.manage-row.row-drag-over {
+  outline: 1.5px solid var(--accent);
+  background: var(--accent-bg);
+}
+.mini-switch {
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  border: 1px solid var(--edge);
+  position: relative;
+  cursor: pointer;
+  flex: none;
+  transition: all .15s;
+}
+.mini-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--content-subtle);
+  transition: transform .15s, background .15s;
+}
+.mini-switch.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.mini-switch.on::after {
+  transform: translateX(13px);
+  background: #fff;
+}
+
+.hub-footer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--edge);
+  background: var(--surface-card);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--content-subtle);
+}
+.hub-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+.hub-link-btn:hover { background: var(--accent-bg); }
+
+/* ─── Context Menu ─── */
+.ctx-menu {
+  position: fixed;
+  z-index: 10000;
+  min-width: 205px;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  padding: 4px;
+  box-shadow: var(--shadow-popup);
+  display: none;
+  flex-direction: column;
+  gap: 1px;
+}
+.ctx-menu.open { display: flex; }
+.ctx-head {
+  padding: 5px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--content-subtle);
+  border-bottom: 1px solid var(--edge);
+  margin-bottom: 3px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ctx-item {
+  border: none;
+  background: transparent;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--content-muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.ctx-item:hover {
+  background: var(--surface-hover);
+  color: var(--content);
+}
+.ctx-sep {
+  height: 1px;
+  background: var(--edge);
+  margin: 4px 4px;
+}
+.ctx-swatches {
+  padding: 5px 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ctx-swatches-label {
+  font-size: 10.5px;
+  color: var(--content-subtle);
+}
+.swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform .12s;
+}
+.swatch:hover { transform: scale(1.18); }
+.swatch.selected { border-color: var(--content); }
+
+/* ─── Right Inspector / Guide Column ─── */
+.guide-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.info-card {
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding: 14px 16px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.info-card h3 {
+  font-size: 13px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.try-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.try-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--content-muted);
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface-card);
+  border: 1px solid color-mix(in srgb, var(--edge) 55%, transparent);
+}
+.try-num {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-top: 1px;
+}
+.try-item strong { color: var(--content); font-weight: 600; }
+
+.json-box {
+  background: var(--surface-card-well);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 10px 11px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--content-muted);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 205px;
+  overflow-y: auto;
+}
+
+/* ─── Alternative Directions Grid ─── */
+.alt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+}
+.alt-card {
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: var(--shadow-card);
+}
+.alt-card.featured {
+  border-color: var(--accent-border);
+}
+.alt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.alt-head h3 { font-size: 13.5px; font-weight: 650; }
+.alt-preview {
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  background: var(--surface-muted);
+  overflow: hidden;
+  min-height: 116px;
+}
+.pros-cons {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--content-muted);
+}
+.pros-cons span.pro { color: var(--success); font-weight: 600; margin-right: 4px; }
+.pros-cons span.con { color: var(--warning); font-weight: 600; margin-right: 4px; }
+
+/* Scheme B preview (Header Switcher) */
+.b-header {
+  height: 40px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--edge);
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  gap: 6px;
+}
+.b-dropdown-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--accent-border);
+}
+
+/* Scheme C preview (Vertical Activity Bar) */
+.c-layout {
+  display: flex;
+  height: 116px;
+}
+.c-body {
+  flex: 1;
+  background: var(--surface);
+  padding: 10px 12px;
+  font-size: 11.5px;
+  color: var(--content-subtle);
+}
+.c-vbar {
+  width: 38px;
+  background: var(--surface-card);
+  border-left: 1px solid var(--edge);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 0;
+  gap: 4px;
+}
+
+/* Toast */
+.toast {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%) translateY(16px);
+  background: #14171d;
+  color: #f4f6fa;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 7px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .18s, transform .18s;
+  z-index: 12000;
+}
+.toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+</style>
+</head>
+<body>
+
+<header class="page-head">
+  <div class="page-head-title">
+    <h1>
+      Mcode 右侧边栏导航重设计
+      <span class="badge-pill">交互设计稿 · RightPanel Rail</span>
+    </h1>
+    <p class="sub">解决多插件图标雷同、盲点试错、顶栏挤压问题 —— 智能胶囊标签 + 语义微色标 + 拖拽排序 + 固定/隐藏收纳 + 即时搜索调度中心</p>
+  </div>
+  <div class="head-actions">
+    <a class="nav-anchor" href="#sec-compare">痛点对比</a>
+    <a class="nav-anchor" href="#sec-sandbox">交互沙盒</a>
+    <a class="nav-anchor" href="#sec-alternatives">方案对比</a>
+    <button class="theme-btn" id="themeBtn" title="切换深色 / 浅色主题" aria-label="切换主题">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+    </button>
+  </div>
+</header>
+
+<main class="main-scroll">
+  <div class="container">
+
+    <!-- ═══════════════════════════ SECTION 1: BEFORE / AFTER ═══════════════════════════ -->
+    <section id="sec-compare">
+      <div class="section-head">
+        <span class="section-num">01</span>
+        <h2>现状痛点 vs 重设计效果</h2>
+        <span class="desc">同等 440px 右侧边栏宽度、同样安装 7+ 个插件时的视觉与操作对比</span>
+      </div>
+
+      <div class="compare-grid">
+        <!-- BEFORE -->
+        <div class="compare-card">
+          <div class="compare-top">
+            <span class="tag-bad">现状 · 痛点复现</span>
+            <span style="font-size:11.5px;color:var(--content-subtle)">全部单色线框图标平铺，无排序/隐藏/溢出</span>
+          </div>
+          <div class="mini-rail-shell">
+            <div class="mini-rail" style="gap:5px;">
+              <button class="rail-btn icon-only" title="文件"><svg class="ic" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2"/></svg></button>
+              <button class="rail-btn icon-only" title="Git"><svg class="ic" viewBox="0 0 24 24"><circle cx="7" cy="18" r="2"/><circle cx="7" cy="6" r="2"/><circle cx="17" cy="12" r="2"/><path d="M7 8v8M9 18h4a4 4 0 0 0 4-4v-0"/></svg></button>
+              <button class="rail-btn icon-only" title="浏览器"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M11.5 3a17 17 0 0 0 0 18M12.5 3a17 17 0 0 1 0 18"/></svg><span class="rail-badge">3</span></button>
+              <button class="rail-btn icon-only" title="数据库"><svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6a8 3 0 0 0 16 0V6M4 12v6a8 3 0 0 0 16 0v-6"/></svg></button>
+              <button class="rail-btn icon-only" title="专注/咖啡"><svg class="ic" viewBox="0 0 24 24"><path d="M3 14c.83.64 2.08 1 3.5 1s2.67-.36 3.5-1M4 10h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5v-5Z"/><path d="M16 10h2a2 2 0 0 1 0 4h-2M7 6V4M11 6V4"/></svg></button>
+              <button class="rail-btn icon-only active" title="服务器"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg></button>
+              <button class="rail-btn icon-only" title="待办"><svg class="ic" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg></button>
+              <button class="rail-btn icon-only" title="API 调试"><svg class="ic" viewBox="0 0 24 24"><path d="M13 3L4 14h7l-1 7 9-11h-7z"/></svg></button>
+              <button class="rail-btn icon-only" title="Docker"><svg class="ic" viewBox="0 0 24 24"><path d="M3 13h18l-1.5 5a4 4 0 0 1-3.8 3H8.5a5 5 0 0 1-5.5-5v-3Z"/><path d="M7 10h3v3H7zM10 10h3v3h-3zM13 10h3v3h-3zM10 7h3v3h-3z"/></svg></button>
+              <button class="rail-btn icon-only" title="便签"><svg class="ic" viewBox="0 0 24 24"><path d="M5 4h14v12l-4 4H5zM15 16v4"/></svg></button>
+              <div style="margin-left:auto;display:flex;gap:2px;opacity:.75;">
+                <button class="rail-util-btn"><svg class="ic" viewBox="0 0 24 24"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/></svg></button>
+                <button class="rail-util-btn"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+              </div>
+            </div>
+            <div class="mini-rail-body">
+              <span>😵 图标全是灰白细线：数据库 vs 服务器 vs 容器长得太像；原生 title 提示要等 600ms；再装两个插件就会把右侧按钮挤爆。</span>
+            </div>
+          </div>
+          <ul class="bullet-list">
+            <li><span class="bullet-dot" style="background:var(--danger)"></span><span><b>盲点试错成本高</b>：纯单色小图标没有文字或色彩锚点，经常点 2~3 个才找到目标插件。</span></li>
+            <li><span class="bullet-dot" style="background:var(--danger)"></span><span><b>隐藏与禁用强绑定</b>：不想在顶栏看到某插件，只能去设置彻底禁用（导致 AI 工具 / @提及也失效）。</span></li>
+            <li><span class="bullet-dot" style="background:var(--danger)"></span><span><b>无排序 & 无溢出保护</b>：高频插件排在末尾，窄屏下图标相互挤压或裁切。</span></li>
+          </ul>
+        </div>
+
+        <!-- AFTER -->
+        <div class="compare-card recommended">
+          <div class="compare-top">
+            <span class="tag-good">推荐方案 · 分层 + 胶囊 + 调度中心</span>
+            <span style="font-size:11.5px;color:var(--content-subtle)">一眼辨识、自由排布、低频收纳不失活</span>
+          </div>
+          <div class="mini-rail-shell">
+            <div class="mini-rail">
+              <button class="rail-btn icon-only tinted" style="--item-color:#60a5fa"><span class="btn-icon"><svg class="ic" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2"/></svg></span></button>
+              <button class="rail-btn icon-only tinted" style="--item-color:#fb923c"><span class="btn-icon"><svg class="ic" viewBox="0 0 24 24"><circle cx="7" cy="18" r="2"/><circle cx="7" cy="6" r="2"/><circle cx="17" cy="12" r="2"/><path d="M7 8v8M9 18h4a4 4 0 0 0 4-4v-0"/></svg></span></button>
+              <button class="rail-btn icon-only tinted" style="--item-color:#38bdf8"><span class="btn-icon"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M11.5 3a17 17 0 0 0 0 18M12.5 3a17 17 0 0 1 0 18"/></svg></span><span class="rail-badge">3</span></button>
+              <span class="rail-sep"></span>
+              <button class="rail-btn active tinted" style="--item-color:#818cf8;padding:0 9px;"><span class="btn-icon"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg></span><span class="rail-label">服务器</span></button>
+              <button class="rail-btn icon-only tinted" style="--item-color:#2dd4bf"><span class="btn-icon"><svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6a8 3 0 0 0 16 0V6M4 12v6a8 3 0 0 0 16 0v-6"/></svg></span></button>
+              <button class="rail-btn icon-only tinted" style="--item-color:#34d399"><span class="btn-icon"><svg class="ic" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg></span></button>
+              <div class="rail-end has-overflow" style="margin-left:auto;">
+                <button class="overflow-btn" title="更多面板与管理"><svg class="ic sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/></svg><span class="overflow-count">+5</span></button>
+                <button class="rail-util-btn"><svg class="ic" viewBox="0 0 24 24"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/></svg></button>
+              </div>
+            </div>
+            <div class="mini-rail-body">
+              <span>✨ 激活项展开中文胶囊 + 分组竖线 + 柔和语义色标 + 0ms 连续悬停浮标；低频插件收纳进「+5 面板中心」，随时搜索或一键打开。</span>
+            </div>
+          </div>
+          <ul class="bullet-list">
+            <li><span class="bullet-dot" style="background:var(--accent)"></span><span><b>空间 + 色彩 + 文字三重辨识</b>：激活项自动展开短名，内置与插件分隔清晰，支持自定义短名与色标。</span></li>
+            <li><span class="bullet-dot" style="background:var(--accent)"></span><span><b>隐藏 ≠ 禁用</b>：隐藏的插件仅从顶栏收纳进面板中心（AI 工具照常运行），临时打开以虚线胶囊访客态呈现。</span></li>
+            <li><span class="bullet-dot" style="background:var(--accent)"></span><span><b>拖拽排序 + 自适应折叠</b>：顶栏直接拖拽调序，侧栏拖窄自动折叠末尾项进溢出角标，绝不挤压。</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════ SECTION 2: INTERACTIVE SANDBOX ═══════════════════════════ -->
+    <section id="sec-sandbox">
+      <div class="section-head">
+        <span class="section-num">02</span>
+        <h2>全功能交互原型沙盒（可直接拖拽、右键、搜索、调宽体验）</h2>
+        <span class="desc">模拟真实 Mcode 右侧边栏，已内置 10 个核心/插件面板 + 4 个会话面板</span>
+      </div>
+
+      <div class="sandbox-wrap">
+        <!-- Left: Stage -->
+        <div class="stage-card">
+          <!-- Controls Bar -->
+          <div class="controls-bar">
+            <div class="ctrl-group">
+              <span class="ctrl-label">顶栏样式</span>
+              <div class="seg-ctrl" id="labelModeCtrl">
+                <button class="seg-btn active" data-mode="active">智能胶囊</button>
+                <button class="seg-btn" data-mode="all">图标+短名</button>
+                <button class="seg-btn" data-mode="icon">纯图标</button>
+              </div>
+            </div>
+
+            <button class="toggle-chip on" id="toggleTintBtn" title="开启后各插件带低饱和语义色，提升周边视觉辨识">
+              <span class="toggle-dot"></span>语义色标
+            </button>
+
+            <button class="toggle-chip on" id="toggleGroupSepBtn" title="在内置核心与扩展插件之间显示极细竖线">
+              <span class="toggle-dot"></span>分组分隔线
+            </button>
+
+            <div class="width-slider-wrap">
+              <span class="ctrl-label">侧栏宽度</span>
+              <input type="range" id="widthRange" min="290" max="660" value="460">
+              <span class="width-val" id="widthVal">460px</span>
+              <button class="preset-btn" data-w="320">窄</button>
+              <button class="preset-btn" data-w="460">中</button>
+              <button class="preset-btn" data-w="640">宽</button>
+            </div>
+          </div>
+
+          <!-- Simulated IDE Area -->
+          <div class="ide-stage">
+            <div class="mock-chat-edge" aria-hidden="true">
+              <div style="font-size:11px;color:var(--content-subtle);margin-bottom:4px;">对话主区（示意）</div>
+              <div class="mock-chat-line" style="width:72%;"></div>
+              <div class="mock-chat-line" style="width:90%;opacity:.6;"></div>
+              <div class="mock-chat-line" style="width:55%;opacity:.45;"></div>
+              <div style="margin-top:auto;height:66px;border-radius:10px;border:1px solid var(--edge);background:var(--surface-card);"></div>
+            </div>
+
+            <div class="resize-handle" id="dragResizeHandle" title="左右拖动改变右侧边栏宽度"></div>
+
+            <!-- Live RightPanel -->
+            <div class="right-panel" id="rightPanel" style="width:460px;">
+              <!-- Top Rail -->
+              <div class="rail" id="railBar">
+                <div class="rail-track" id="railTrack"></div>
+                <div class="rail-end" id="railEnd">
+                  <button class="overflow-btn" id="hubTrigger" aria-label="面板中心与更多">
+                    <svg class="ic sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/></svg>
+                    <span class="overflow-count" id="hubCountBadge">+4</span>
+                  </button>
+                  <button class="rail-util-btn" id="maxBtn" title="最大化 / 还原右侧栏">
+                    <svg class="ic" viewBox="0 0 24 24"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Unified Panel Hub Popover -->
+              <div class="hub-popover" id="hubPopover" role="dialog" aria-label="面板中心">
+                <div class="hub-header">
+                  <div class="hub-search-box" id="hubSearchWrap">
+                    <svg class="ic xs" style="color:var(--content-subtle)" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+                    <input type="text" id="hubSearchInput" placeholder="搜索面板 / 插件 (如 db, ssh, 待办)..." autocomplete="off">
+                  </div>
+                  <button class="hub-mode-btn" id="hubManageBtn" title="切换排序与显示管理模式">
+                    <svg class="ic xs" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/></svg>
+                    <span id="hubManageLabel">整理</span>
+                  </button>
+                </div>
+                <div class="hub-list" id="hubList"></div>
+                <div class="hub-footer">
+                  <span id="hubFooterHint">↑↓ 切换 · Enter 打开 · 右键顶栏快捷配置</span>
+                  <button class="hub-link-btn" id="resetDefaultBtn">恢复默认</button>
+                </div>
+              </div>
+
+              <!-- Panel Body -->
+              <div class="panel-body">
+                <div class="panel-subbar" id="panelSubbar"></div>
+                <div class="panel-content" id="panelContent"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Try-it Guide + Live Persisted State -->
+        <aside class="guide-col">
+          <div class="info-card">
+            <h3>
+              <svg class="ic sm" style="color:var(--accent)" viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+              建议亲自试试这些交互
+            </h3>
+            <div class="try-list">
+              <div class="try-item">
+                <span class="try-num">1</span>
+                <span><strong>顶栏直接拖拽</strong>：按住顶栏任意固定图标左右拖动，直接调整排序；拖到右上角「面板中心」按钮上松手可快速隐藏。</span>
+              </div>
+              <div class="try-item">
+                <span class="try-num">2</span>
+                <span><strong>右键任意图标</strong>：一键隐藏/固定、即时切换语义色标、移到最前或直达整理视图。</span>
+              </div>
+              <div class="try-item">
+                <span class="try-num">3</span>
+                <span><strong>点击右上角「面板中心 +N」</strong>：直接输入 <code class="mono">db</code> / <code class="mono">api</code> / <code class="mono">定时</code> 搜索直达；打开隐藏面板会以<strong>虚线临时访客</strong>出现，可随时点 📌 固定。</span>
+              </div>
+              <div class="try-item">
+                <span class="try-num">4</span>
+                <span><strong>切到「整理」模式</strong>：在弹窗内通过手柄拖拽排序 + 开关批量启用/隐藏（隐藏不禁用插件的 AI 工具）。</span>
+              </div>
+              <div class="try-item">
+                <span class="try-num">5</span>
+                <span><strong>拖窄侧栏宽度</strong>（滑块或竖向分隔条）：观察放不下的固定项如何自动折进 <code class="mono">+N</code> 溢出区，拉宽自动恢复。</span>
+              </div>
+              <div class="try-item">
+                <span class="try-num">6</span>
+                <span><strong>横滑鼠标体验 0ms 连续浮标</strong>：在同一排图标间快速移动鼠标，零延迟跟随展示全称、分类与快捷键。</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="info-card">
+            <h3>
+              <svg class="ic sm" style="color:var(--accent)" viewBox="0 0 24 24"><path d="M4 7v10c0 2 3.5 3 8 3s8-1 8-3V7"/><ellipse cx="12" cy="7" rx="8" ry="3"/></svg>
+              持久化配置预览（SQLite settings）
+            </h3>
+            <div style="font-size:11.5px;color:var(--content-subtle)">
+              Key: <code class="mono" style="color:var(--accent)">ui.rightPanelRailConfig</code> · 随你的操作实时更新
+            </div>
+            <pre class="json-box" id="configPreview"></pre>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════ SECTION 3: ALTERNATIVE DIRECTIONS ═══════════════════════════ -->
+    <section id="sec-alternatives">
+      <div class="section-head">
+        <span class="section-num">03</span>
+        <h2>三种布局方向横向对比（供选型拍板）</h2>
+        <span class="desc">为什么优先推荐沙盒里的方案 A，以及方案 B / C 的适用边界</span>
+      </div>
+
+      <div class="alt-grid">
+        <!-- Scheme A -->
+        <div class="alt-card featured">
+          <div class="alt-head">
+            <h3>方案 A · 智能胶囊顶栏 + 面板中心</h3>
+            <span class="tag-good">最推荐</span>
+          </div>
+          <div class="alt-preview">
+            <div class="mini-rail" style="border-bottom:1px solid var(--edge);">
+              <button class="rail-btn icon-only tinted" style="--item-color:#60a5fa"><span class="btn-icon"><svg class="ic sm" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2"/></svg></span></button>
+              <button class="rail-btn icon-only tinted" style="--item-color:#fb923c"><span class="btn-icon"><svg class="ic sm" viewBox="0 0 24 24"><circle cx="7" cy="18" r="2"/><circle cx="7" cy="6" r="2"/><circle cx="17" cy="12" r="2"/><path d="M7 8v8M9 18h4a4 4 0 0 0 4-4"/></svg></span></button>
+              <span class="rail-sep"></span>
+              <button class="rail-btn active tinted" style="--item-color:#2dd4bf;padding:0 8px;height:26px;"><span class="btn-icon"><svg class="ic sm" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6a8 3 0 0 0 16 0V6M4 12v6a8 3 0 0 0 16 0v-6"/></svg></span><span class="rail-label">数据库</span></button>
+              <button class="rail-btn icon-only tinted" style="--item-color:#34d399"><span class="btn-icon"><svg class="ic sm" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg></span></button>
+              <div style="margin-left:auto;display:flex;align-items:center;gap:2px;">
+                <span class="overflow-btn" style="height:24px;padding:0 5px;pointer-events:none;"><span class="overflow-count">+6</span></span>
+              </div>
+            </div>
+            <div style="padding:10px 12px;font-size:11.5px;color:var(--content-subtle);">
+              在现有 <code class="mono">RightPanel.tsx</code> 的 40px 顶栏上原地升级，不增加任何新边框，高频一键点、低频搜索进。
+            </div>
+          </div>
+          <div class="pros-cons">
+            <div><span class="pro">✓ 优点</span>零空间浪费；与现有 Mcode 架构无缝衔接；覆盖 300px 窄栏到全屏各种尺寸。</div>
+            <div><span class="con">△ 权衡</span>纯图标态若固定太多，仍需靠空间记忆 + 色标 + 悬停浮标辅助。</div>
+          </div>
+        </div>
+
+        <!-- Scheme B -->
+        <div class="alt-card">
+          <div class="alt-head">
+            <h3>方案 B · 下拉标题切换器（极窄友好）</h3>
+            <span class="badge-pill" style="background:var(--surface-card);color:var(--content-subtle);border-color:var(--edge)">备选 / 可作极窄自动降级</span>
+          </div>
+          <div class="alt-preview">
+            <div class="b-header">
+              <div class="b-dropdown-trigger">
+                <svg class="ic sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>
+                <span>服务器监控</span>
+                <svg class="ic xs" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+              </div>
+              <div style="margin-left:auto;display:flex;align-items:center;gap:3px;">
+                <button class="rail-btn icon-only" style="pointer-events:none;" title="固定捷径: 文件"><svg class="ic sm" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2"/></svg></button>
+                <button class="rail-btn icon-only" style="pointer-events:none;" title="固定捷径: Git"><svg class="ic sm" viewBox="0 0 24 24"><circle cx="7" cy="18" r="2"/><circle cx="7" cy="6" r="2"/><circle cx="17" cy="12" r="2"/><path d="M7 8v8M9 18h4a4 4 0 0 0 4-4"/></svg></button>
+                <button class="rail-util-btn" style="pointer-events:none;"><svg class="ic sm" viewBox="0 0 24 24"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/></svg></button>
+              </div>
+            </div>
+            <div style="padding:10px 12px;font-size:11.5px;color:var(--content-subtle);">
+              类似浏览器 / Figma 检视器：左上角始终显示「当前面板全称 ▾」，点击展开带搜索的完整列表，右侧只留 2~3 个置顶捷径。
+            </div>
+          </div>
+          <div class="pros-cons">
+            <div><span class="pro">✓ 优点</span>彻底消除图标猜谜，即使装 30 个插件也不拥挤，极窄宽度下依然清晰。</div>
+            <div><span class="con">△ 权衡</span>高频面板切换需要多点一次（点下拉→点目标），不如单次直达顺手；适合作为方案 A 在 &lt;280px 时的自动降级形态。</div>
+          </div>
+        </div>
+
+        <!-- Scheme C -->
+        <div class="alt-card">
+          <div class="alt-head">
+            <h3>方案 C · 右外缘竖向活动栏（VS Code 式）</h3>
+            <span class="badge-pill" style="background:var(--surface-card);color:var(--content-subtle);border-color:var(--edge)">备选 · 重度多插件</span>
+          </div>
+          <div class="alt-preview">
+            <div class="c-layout">
+              <div class="c-body">
+                <div style="font-weight:600;color:var(--content);margin-bottom:4px;">服务器监控</div>
+                <div>顶部高度完全释放给插件内容区，所有面板图标竖排在最右侧边缘。</div>
+              </div>
+              <div class="c-vbar">
+                <button class="rail-btn icon-only" style="width:26px;height:26px;pointer-events:none;"><svg class="ic sm" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2"/></svg></button>
+                <button class="rail-btn icon-only active" style="width:26px;height:26px;pointer-events:none;"><svg class="ic sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg></button>
+                <button class="rail-btn icon-only" style="width:26px;height:26px;pointer-events:none;"><svg class="ic sm" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6a8 3 0 0 0 16 0V6"/></svg></button>
+                <button class="rail-btn icon-only" style="width:26px;height:26px;pointer-events:none;"><svg class="ic sm" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="pros-cons">
+            <div><span class="pro">✓ 优点</span>纵向可容纳 15+ 个图标，完全不受右侧边栏宽度变化影响。</div>
+            <div><span class="con">△ 权衡</span>永久吃掉 38px 宝贵水平宽度（侧栏代码树/浏览器会变窄），且竖栏仍无法直接放中文标签，辨识问题仍需靠浮标/色标解决。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</main>
+
+<!-- Instant Follow Tooltip -->
+<div class="rail-tooltip" id="railTooltip" role="tooltip">
+  <span id="ttName"></span>
+  <span class="tt-cat" id="ttCat"></span>
+  <span class="tt-kbd" id="ttKbd" style="display:none;"></span>
+</div>
+
+<!-- Right-Click Context Menu -->
+<div class="ctx-menu" id="ctxMenu" role="menu"></div>
+
+<!-- Toast Feedback -->
+<div class="toast" id="toast"></div>
+
+<script>
+/* ═══════════════════════════════════════════════════════════════════════════
+   Interactive Prototype State & Logic
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+const ICONS = {
+  folder: `<svg class="ic" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2"/></svg>`,
+  git: `<svg class="ic" viewBox="0 0 24 24"><circle cx="7" cy="18" r="2"/><circle cx="7" cy="6" r="2"/><circle cx="17" cy="12" r="2"/><path d="M7 8v8M9 18h4a4 4 0 0 0 4-4"/></svg>`,
+  browser: `<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M11.5 3a17 17 0 0 0 0 18M12.5 3a17 17 0 0 1 0 18"/></svg>`,
+  terminal: `<svg class="ic" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M12 19h7"/></svg>`,
+  database: `<svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6a8 3 0 0 0 16 0V6M4 12v6a8 3 0 0 0 16 0v-6"/></svg>`,
+  coffee: `<svg class="ic" viewBox="0 0 24 24"><path d="M3 14c.83.64 2.08 1 3.5 1s2.67-.36 3.5-1M4 10h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5v-5Z"/><path d="M16 10h2a2 2 0 0 1 0 4h-2M7 6V4M11 6V4"/></svg>`,
+  server: `<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>`,
+  todos: `<svg class="ic" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>`,
+  api: `<svg class="ic" viewBox="0 0 24 24"><path d="M13 3L4 14h7l-1 7 9-11h-7z"/></svg>`,
+  docker: `<svg class="ic" viewBox="0 0 24 24"><path d="M3 13h18l-1.5 5a4 4 0 0 1-3.8 3H8.5a5 5 0 0 1-5.5-5v-3Z"/><path d="M7 10h3v3H7zM10 10h3v3h-3zM13 10h3v3h-3zM10 7h3v3h-3z"/></svg>`,
+  notes: `<svg class="ic" viewBox="0 0 24 24"><path d="M5 4h14v12l-4 4H5zM15 16v4M8 9h8M8 13h5"/></svg>`,
+  turns: `<svg class="ic" viewBox="0 0 24 24"><path d="M13 5h8M13 9h5M13 15h8M13 19h5M3 5h6v6H3zM3 15h6v6H3z"/></svg>`,
+  sidechat: `<svg class="ic" viewBox="0 0 24 24"><path d="M21 14l-3-3h-7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v10z"/><path d="M14 15v2a1 1 0 0 1-1 1H6l-3 3V11a1 1 0 0 1 1-1h2"/></svg>`,
+  sched: `<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>`,
+  github: `<svg class="ic" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>`,
+  pin: `<svg class="ic xs" viewBox="0 0 24 24"><path d="M15 4.5l-4 4L7 10l-1.5 1.5 7 7L14 17l1.5-4 4-4M9 15l-4.5 4.5M14.5 4L20 9.5"/></svg>`,
+  pinOff: `<svg class="ic xs" viewBox="0 0 24 24"><path d="M3 3l18 18M15 4.5l-3.249 3.249m-2.57 1.433L7 10l-1.5 1.5 7 7L14 17l.82-2.186m1.43-2.563L19.5 9M9 15l-4.5 4.5M14.5 4L20 9.5"/></svg>`,
+  grip: `<svg class="ic xs" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1" fill="currentColor"/><circle cx="15" cy="6" r="1" fill="currentColor"/><circle cx="9" cy="12" r="1" fill="currentColor"/><circle cx="15" cy="12" r="1" fill="currentColor"/><circle cx="9" cy="18" r="1" fill="currentColor"/><circle cx="15" cy="18" r="1" fill="currentColor"/></svg>`,
+  x: `<svg class="ic xs" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>`,
+  ext: `<svg class="ic xs" viewBox="0 0 24 24"><path d="M12 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6M11 13l9-9M15 4h5v5"/></svg>`,
+  eyeOff: `<svg class="ic xs" viewBox="0 0 24 24"><path d="M3 3l18 18M10.584 10.587a2 2 0 0 0 2.828 2.83M9.363 5.365A9.466 9.466 0 0 1 12 5c4 0 7.333 2.333 10 7-.778 1.361-1.612 2.524-2.503 3.488m-2.14 1.861C15.726 18.449 13.942 19 12 19c-4 0-7.333-2.333-10-7 1.369-2.395 2.913-4.175 4.632-5.341"/></svg>`,
+  arrowLeft: `<svg class="ic xs" viewBox="0 0 24 24"><path d="M5 12h14M5 12l6 6M5 12l6-6"/></svg>`,
+  sliders: `<svg class="ic xs" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/></svg>`,
+};
+
+const COLOR_SWATCHES = [
+  "#38bdf8", "#60a5fa", "#818cf8", "#2dd4bf", "#34d399", "#fbbf24", "#fb923c", "#f472b6",
+];
+
+const INITIAL_ITEMS = [
+  // Core built-in tabs
+  { id: "files", group: "core", name: "文件资源管理器", shortName: "文件", icon: "folder", color: "#60a5fa", shortcut: "Ctrl+Shift+E", desc: "项目目录树与文件预览", keywords: "files wenjian explorer", rows: [["src/renderer/RightPanel.tsx", "492 行"], ["packages/contracts/src/ipc.ts", "已修改"], ["apps/desktop/src/renderer/styles.css", "4298 行"]] },
+  { id: "git", group: "core", name: "Git 变更与分支", shortName: "Git", icon: "git", color: "#fb923c", shortcut: "Ctrl+Shift+G", desc: "暂存区、提交历史与 Diff", keywords: "git branch commit diff", rows: [["M  RightPanel.tsx", "+42 -11"], ["M  sessionStore.ts", "+28 -2"], ["?  right-rail-redesign.html", "未跟踪"]] },
+  { id: "browser", group: "core", name: "应用内浏览器", shortName: "浏览器", icon: "browser", color: "#38bdf8", badge: 3, shortcut: "Ctrl+Shift+B", desc: "内置预览与 AI 驱动浏览（3 个标签页）", keywords: "browser web liulanqi", rows: [["localhost:5173 — Mcode Dev", "活跃"], ["code.claude.com/docs", "后台"], ["github.com/mcode", "后台"]] },
+
+  // Plugin panels
+  { id: "plugin:server", group: "plugin", name: "服务器 / SSH 运维", shortName: "服务器", icon: "server", color: "#818cf8", allowMainTab: true, desc: "SSH 节点、进程与端口状态监控", keywords: "server ssh fuwuqi ops", rows: [["prod-api-01 (10.0.1.12)", "CPU 18% · 在线", "#34d399"], ["staging-worker (10.0.2.8)", "CPU 41% · 在线", "#34d399"], ["redis-cache-01", "内存 62%", "#fbbf24"]] },
+  { id: "plugin:database", group: "plugin", name: "数据库查询", shortName: "数据库", icon: "database", color: "#2dd4bf", allowMainTab: true, desc: "SQLite / Postgres 表浏览与 SQL 执行", keywords: "database db sql shujuku", rows: [["sessions (SQLite)", "148 条记录"], ["settings (SQLite)", "34 项配置"], ["messages (SQLite)", "6,420 条记录"]] },
+  { id: "plugin:todos", group: "plugin", name: "待办事项", shortName: "待办", icon: "todos", color: "#34d399", allowMainTab: true, desc: "任务清单、排期与 AI 协同待办", keywords: "todos task daiban", rows: [["完成右侧边栏重设计方案", "进行中", "#38bdf8"], ["补齐 i18n 中英文词条", "待办", "#9ca3b2"], ["回归测试插件 Webview 保活", "待办", "#9ca3b2"]] },
+  { id: "plugin:coffee", group: "plugin", name: "专注计时 / 休息提醒", shortName: "专注", icon: "coffee", color: "#fbbf24", allowMainTab: false, desc: "番茄钟与防久坐提醒插件", keywords: "coffee focus zhuanzhu pomodoro", rows: [["当前番茄钟", "18:42 剩余", "#fbbf24"], ["今日已完成专注", "4 轮 (100 分钟)"]] },
+  { id: "plugin:api", group: "plugin", name: "API 请求调试", shortName: "API", icon: "api", color: "#f472b6", allowMainTab: true, desc: "HTTP / GraphQL 接口调试与集合", keywords: "api http rest postman", rows: [["GET /api/v1/sessions", "200 OK · 14ms", "#34d399"], ["POST /api/v1/plugins/sync", "201 Created · 62ms", "#34d399"]] },
+  { id: "plugin:docker", group: "plugin", name: "Docker 容器管理", shortName: "容器", icon: "docker", color: "#60a5fa", allowMainTab: true, desc: "本地容器启停与实时日志查看", keywords: "docker container rongqi", rows: [["mcode-postgres-16", "Up 3 days", "#34d399"], ["mcode-redis-7", "Up 3 days", "#34d399"], ["minio-local", "Exited (0)", "#9ca3b2"]] },
+  { id: "plugin:notes", group: "plugin", name: "项目速记便签", shortName: "便签", icon: "notes", color: "#fbbf24", allowMainTab: false, desc: "随手记录架构思路与临时代码片段", keywords: "notes memo bianqian", rows: [["v2.4 发布检查清单", "更新于 10 分钟前"], ["快捷键冲突备忘", "更新于昨天"]] },
+
+  // Session-scoped tabs (existing Mcode "+" items)
+  { id: "turns", group: "session", name: "回合脉络 (Turn Flow)", shortName: "脉络", icon: "turns", color: "#38bdf8", desc: "当前会话的回合与工具调用时间线", keywords: "turns flow mailuo", rows: [["Turn #14 · 读取 RightPanel.tsx", "1.2s"], ["Turn #15 · 生成交互设计稿", "进行中"]] },
+  { id: "sidechat", group: "session", name: "侧边子对话", shortName: "子对话", icon: "sidechat", color: "#818cf8", shortcut: "Ctrl+Shift+K", desc: "不打断主对话的临时问答窗口", keywords: "sidechat chat ziduihua", rows: [["子对话已就绪", "独立上下文，不污染主会话"]] },
+  { id: "sched", group: "session", name: "定时任务", shortName: "定时", icon: "sched", color: "#2dd4bf", desc: "本项目的自动化定时任务", keywords: "sched cron dingshi automation", rows: [["每日 09:30 · 待办与 PR 汇总", "已启用", "#34d399"]] },
+  { id: "github", group: "session", name: "GitHub PR / Issue", shortName: "GitHub", icon: "github", color: "#cbd5e1", desc: "关联仓库的 PR 审查与 Issue", keywords: "github pr issue", rows: [["#182 右侧栏插件排序与收纳", "Open", "#34d399"]] },
+];
+
+const DEFAULT_PINNED = [
+  "files", "git", "browser",
+  "plugin:server", "plugin:database", "plugin:todos", "plugin:coffee"
+];
+
+let state = {
+  items: INITIAL_ITEMS.map(x => ({ ...x })),
+  pinnedOrder: [...DEFAULT_PINNED],
+  activeId: "plugin:server",
+  ephemeralIds: [], // temporarily opened hidden/session tabs shown at end of rail
+  labelMode: "active", // "active" | "all" | "icon"
+  colorTint: true,
+  groupSep: true,
+  panelWidth: 460,
+  hubOpen: false,
+  hubMode: "quick", // "quick" | "manage"
+  hubQuery: "",
+  kbIndex: 0,
+  overflowIds: [], // computed dynamically based on panelWidth
+  maximized: false,
+};
+
+// DOM refs
+const $rightPanel = document.getElementById("rightPanel");
+const $railTrack = document.getElementById("railTrack");
+const $railEnd = document.getElementById("railEnd");
+const $hubTrigger = document.getElementById("hubTrigger");
+const $hubCountBadge = document.getElementById("hubCountBadge");
+const $hubPopover = document.getElementById("hubPopover");
+const $hubSearchInput = document.getElementById("hubSearchInput");
+const $hubSearchWrap = document.getElementById("hubSearchWrap");
+const $hubManageBtn = document.getElementById("hubManageBtn");
+const $hubManageLabel = document.getElementById("hubManageLabel");
+const $hubList = document.getElementById("hubList");
+const $hubFooterHint = document.getElementById("hubFooterHint");
+const $panelSubbar = document.getElementById("panelSubbar");
+const $panelContent = document.getElementById("panelContent");
+const $configPreview = document.getElementById("configPreview");
+const $tooltip = document.getElementById("railTooltip");
+const $ttName = document.getElementById("ttName");
+const $ttCat = document.getElementById("ttCat");
+const $ttKbd = document.getElementById("ttKbd");
+const $ctxMenu = document.getElementById("ctxMenu");
+const $toast = document.getElementById("toast");
+const $widthRange = document.getElementById("widthRange");
+const $widthVal = document.getElementById("widthVal");
+
+const itemById = (id) => state.items.find(x => x.id === id);
+const isPinned = (id) => state.pinnedOrder.includes(id);
+
+let toastTimer = null;
+function showToast(msg) {
+  $toast.textContent = msg;
+  $toast.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $toast.classList.remove("show"), 2000);
+}
+
+/* ─── Estimate button width for responsive overflow ─── */
+function estimateBtnWidth(item, isActive, isEphemeral) {
+  const showLabel =
+    state.labelMode === "all" ||
+    (state.labelMode === "active" && isActive);
+  if (!showLabel) return 28;
+  // Rough width: 16px icon + 5px gap + 12px padding + chars * 11.5px + optional close X
+  const textPx = Math.min(68, [...item.shortName].reduce((sum, ch) => sum + (/[\x00-\x7f]/.test(ch) ? 7.2 : 11.8), 0));
+  return Math.ceil(28 + 5 + textPx + (isEphemeral ? 16 : 4));
+}
+
+function computeLayout() {
+  const actualW = $rightPanel.clientWidth || state.panelWidth;
+  const availWidth = Math.max(120, Math.min(state.panelWidth, actualW) - 96); // reserve right-end controls + padding
+  const visiblePinned = [];
+  const overflowPinned = [];
+
+  // If an ephemeral item is open, reserve its width first so user always sees what they opened
+  const activeEphemerals = state.ephemeralIds
+    .filter(id => !isPinned(id))
+    .map(itemById)
+    .filter(Boolean);
+
+  let reserved = 0;
+  for (const ep of activeEphemerals) {
+    reserved += estimateBtnWidth(ep, ep.id === state.activeId, true) + 3;
+  }
+  if (activeEphemerals.length > 0 && state.groupSep) reserved += 8;
+
+  let used = reserved;
+  let prevGroup = null;
+
+  // Ensure active pinned item stays visible even on very narrow widths
+  const pinnedItems = state.pinnedOrder.map(itemById).filter(Boolean);
+
+  for (const item of pinnedItems) {
+    const needSep = state.groupSep && prevGroup && prevGroup !== item.group ? 8 : 0;
+    const w = estimateBtnWidth(item, item.id === state.activeId, false) + 3 + needSep;
+    if (used + w <= availWidth || visiblePinned.length < 2) {
+      visiblePinned.push(item);
+      used += w;
+      prevGroup = item.group;
+    } else {
+      overflowPinned.push(item);
+    }
+  }
+
+  // If the active item ended up in overflow, swap it with the last visible non-active item
+  const activeInOverflowIdx = overflowPinned.findIndex(x => x.id === state.activeId);
+  if (activeInOverflowIdx !== -1 && visiblePinned.length > 0) {
+    const activeItem = overflowPinned.splice(activeInOverflowIdx, 1)[0];
+    const displaced = visiblePinned.pop();
+    visiblePinned.push(activeItem);
+    overflowPinned.unshift(displaced);
+  }
+
+  state.overflowIds = overflowPinned.map(x => x.id);
+  return { visiblePinned, overflowPinned, activeEphemerals };
+}
+
+/* ─── Render Top Rail ─── */
+let dragSrcId = null;
+
+function renderRail() {
+  const { visiblePinned, overflowPinned, activeEphemerals } = computeLayout();
+  $railTrack.innerHTML = "";
+
+  let prevGroup = null;
+  visiblePinned.forEach((item) => {
+    if (state.groupSep && prevGroup && prevGroup !== item.group) {
+      const sep = document.createElement("span");
+      sep.className = "rail-sep";
+      $railTrack.appendChild(sep);
+    }
+    $railTrack.appendChild(createRailBtn(item, false));
+    prevGroup = item.group;
+  });
+
+  if (activeEphemerals.length > 0) {
+    if (visiblePinned.length > 0) {
+      const sep = document.createElement("span");
+      sep.className = "rail-sep";
+      $railTrack.appendChild(sep);
+    }
+    activeEphemerals.forEach((item) => {
+      $railTrack.appendChild(createRailBtn(item, true));
+    });
+  }
+
+  // Update overflow / hub count badge
+  const hiddenCount = state.items.filter(x => !isPinned(x.id) && x.group !== "session").length;
+  const totalCollapsed = overflowPinned.length + hiddenCount;
+  $hubCountBadge.textContent = totalCollapsed > 0 ? `+${totalCollapsed}` : "全部";
+  $railEnd.classList.toggle("has-overflow", overflowPinned.length > 0);
+  $hubTrigger.classList.toggle("open", state.hubOpen);
+}
+
+function createRailBtn(item, isEphemeral) {
+  const active = item.id === state.activeId;
+  const showLabel =
+    state.labelMode === "all" ||
+    (state.labelMode === "active" && active);
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "rail-btn";
+  if (!showLabel) btn.classList.add("icon-only");
+  if (active) btn.classList.add("active");
+  if (state.colorTint) btn.classList.add("tinted");
+  if (isEphemeral) btn.classList.add("ephemeral");
+  btn.style.setProperty("--item-color", item.color);
+  btn.dataset.id = item.id;
+
+  btn.innerHTML = `
+    <span class="btn-icon" style="display:inline-flex">${ICONS[item.icon]}</span>
+    ${showLabel ? `<span class="rail-label">${item.shortName}</span>` : ""}
+    ${isEphemeral && showLabel ? `<span class="close-x" title="关闭临时面板">${ICONS.x}</span>` : ""}
+    ${item.badge ? `<span class="rail-badge">${item.badge}</span>` : ""}
+  `;
+
+  btn.addEventListener("click", (e) => {
+    if (e.target.closest(".close-x")) {
+      e.stopPropagation();
+      closeEphemeral(item.id);
+      return;
+    }
+    if (isEphemeral && active && !showLabel) {
+      closeEphemeral(item.id);
+      return;
+    }
+    selectPanel(item.id);
+  });
+
+  // Instant follow tooltip
+  btn.addEventListener("mouseenter", () => showTooltip(btn, item, isEphemeral));
+  btn.addEventListener("mouseleave", scheduleHideTooltip);
+
+  // Right-click context menu
+  btn.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    hideTooltipNow();
+    openContextMenu(e.clientX, e.clientY, item);
+  });
+
+  // Direct Drag-to-Reorder for pinned buttons
+  if (!isEphemeral) {
+    btn.draggable = true;
+    btn.addEventListener("dragstart", (e) => {
+      dragSrcId = item.id;
+      btn.classList.add("dragging");
+      hideTooltipNow();
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", item.id);
+    });
+    btn.addEventListener("dragend", () => {
+      dragSrcId = null;
+      btn.classList.remove("dragging");
+      clearDragIndicators();
+      $hubTrigger.classList.remove("drag-hide-target");
+    });
+    btn.addEventListener("dragover", (e) => {
+      if (!dragSrcId || dragSrcId === item.id) return;
+      e.preventDefault();
+      clearDragIndicators();
+      const rect = btn.getBoundingClientRect();
+      const isLeft = e.clientX < rect.left + rect.width / 2;
+      btn.classList.add(isLeft ? "drag-over-left" : "drag-over-right");
+    });
+    btn.addEventListener("dragleave", () => {
+      btn.classList.remove("drag-over-left", "drag-over-right");
+    });
+    btn.addEventListener("drop", (e) => {
+      e.preventDefault();
+      if (!dragSrcId || dragSrcId === item.id) return;
+      const rect = btn.getBoundingClientRect();
+      const insertBefore = e.clientX < rect.left + rect.width / 2;
+      reorderPinned(dragSrcId, item.id, insertBefore);
+      clearDragIndicators();
+    });
+  }
+
+  return btn;
+}
+
+function clearDragIndicators() {
+  document.querySelectorAll(".drag-over-left, .drag-over-right").forEach(el => {
+    el.classList.remove("drag-over-left", "drag-over-right");
+  });
+}
+
+// Allow dropping onto the Hub button to hide a pinned item quickly!
+$hubTrigger.addEventListener("dragover", (e) => {
+  if (!dragSrcId) return;
+  e.preventDefault();
+  $hubTrigger.classList.add("drag-hide-target");
+});
+$hubTrigger.addEventListener("dragleave", () => {
+  $hubTrigger.classList.remove("drag-hide-target");
+});
+$hubTrigger.addEventListener("drop", (e) => {
+  e.preventDefault();
+  $hubTrigger.classList.remove("drag-hide-target");
+  if (!dragSrcId) return;
+  togglePin(dragSrcId, false);
+});
+
+function reorderPinned(srcId, targetId, insertBefore) {
+  const arr = state.pinnedOrder.filter(id => id !== srcId);
+  const idx = arr.indexOf(targetId);
+  if (idx === -1) return;
+  arr.splice(insertBefore ? idx : idx + 1, 0, srcId);
+  state.pinnedOrder = arr;
+  renderAll();
+  showToast(`已调整「${itemById(srcId).shortName}」的位置`);
+}
+
+/* ─── Instant Continuous Tooltip (80ms initial, 0ms while gliding) ─── */
+let ttShowTimer = null;
+let ttHideTimer = null;
+let ttWarm = false;
+
+function showTooltip(el, item, isEphemeral) {
+  clearTimeout(ttHideTimer);
+  const paint = () => {
+    const groupName = item.group === "core" ? "内置" : item.group === "plugin" ? "插件" : "会话页";
+    $ttName.textContent = isEphemeral ? `${item.name}（临时）` : item.name;
+    $ttCat.textContent = groupName;
+    if (item.shortcut) {
+      $ttKbd.textContent = item.shortcut;
+      $ttKbd.style.display = "inline";
+    } else {
+      $ttKbd.style.display = "none";
+    }
+    const r = el.getBoundingClientRect();
+    $tooltip.style.left = "0px";
+    $tooltip.style.top = "0px";
+    $tooltip.classList.add("show");
+    const tw = $tooltip.offsetWidth;
+    const left = Math.max(8, Math.min(window.innerWidth - tw - 8, r.left + r.width / 2 - tw / 2));
+    $tooltip.style.left = `${left}px`;
+    $tooltip.style.top = `${r.bottom + 7}px`;
+    ttWarm = true;
+  };
+  clearTimeout(ttShowTimer);
+  if (ttWarm) {
+    paint();
+  } else {
+    ttShowTimer = setTimeout(paint, 90);
+  }
+}
+
+function scheduleHideTooltip() {
+  clearTimeout(ttShowTimer);
+  ttHideTimer = setTimeout(() => {
+    $tooltip.classList.remove("show");
+    ttWarm = false;
+  }, 160);
+}
+
+function hideTooltipNow() {
+  clearTimeout(ttShowTimer);
+  clearTimeout(ttHideTimer);
+  $tooltip.classList.remove("show");
+  ttWarm = false;
+}
+
+/* ─── Select / Pin / Hide / Ephemeral Actions ─── */
+function selectPanel(id) {
+  state.activeId = id;
+  if (!isPinned(id)) {
+    if (!state.ephemeralIds.includes(id)) {
+      state.ephemeralIds = [id]; // keep max 1 ephemeral tab clean, or keep recent
+    }
+  } else {
+    // Switching back to a pinned tab auto-clears ephemeral hidden plugins
+    state.ephemeralIds = state.ephemeralIds.filter(eid => itemById(eid)?.group === "session");
+  }
+  state.hubOpen = false;
+  renderAll();
+}
+
+function closeEphemeral(id) {
+  state.ephemeralIds = state.ephemeralIds.filter(x => x !== id);
+  if (state.activeId === id) {
+    state.activeId = state.pinnedOrder[0] || "files";
+  }
+  renderAll();
+}
+
+function togglePin(id, forceState) {
+  const currentlyPinned = isPinned(id);
+  const nextPinned = forceState !== undefined ? forceState : !currentlyPinned;
+  const item = itemById(id);
+  if (!item) return;
+
+  if (nextPinned && !currentlyPinned) {
+    state.pinnedOrder = [...state.pinnedOrder, id];
+    state.ephemeralIds = state.ephemeralIds.filter(x => x !== id);
+    showToast(`已将「${item.shortName}」固定到顶栏`);
+  } else if (!nextPinned && currentlyPinned) {
+    if (state.pinnedOrder.length <= 2) {
+      showToast("顶栏至少保留 2 个固定面板");
+      return;
+    }
+    state.pinnedOrder = state.pinnedOrder.filter(x => x !== id);
+    if (state.activeId === id) {
+      state.ephemeralIds = [id];
+    }
+    showToast(`已将「${item.shortName}」收纳至面板中心（后台仍正常运行）`);
+  }
+  renderAll();
+}
+
+/* ─── Render Active Panel Content ─── */
+function renderPanelBody() {
+  const item = itemById(state.activeId) || state.items[0];
+  const pinned = isPinned(item.id);
+  const groupTag = item.group === "core" ? "内置核心" : item.group === "plugin" ? "已启用插件" : "会话临时页";
+
+  $panelSubbar.innerHTML = `
+    <div class="panel-subbar-title">
+      <span style="display:inline-flex;color:${state.colorTint ? item.color : 'var(--accent)'}">${ICONS[item.icon]}</span>
+      <span>${item.name}</span>
+      <span class="hub-badge">${groupTag}</span>
+    </div>
+    <div class="panel-subbar-actions">
+      ${!pinned ? `<button class="sub-pill-btn pin-cta" id="bodyPinBtn">${ICONS.pin} 固定到顶栏</button>` : ""}
+      ${item.allowMainTab ? `<button class="sub-pill-btn" id="bodyMainTabBtn" title="移到中间主标签页展开">${ICONS.ext} 主标签页</button>` : ""}
+    </div>
+  `;
+
+  const pinBtn = document.getElementById("bodyPinBtn");
+  if (pinBtn) pinBtn.onclick = () => togglePin(item.id, true);
+  const mainTabBtn = document.getElementById("bodyMainTabBtn");
+  if (mainTabBtn) mainTabBtn.onclick = () => showToast(`已在中间主标签页打开「${item.name}」`);
+
+  $panelContent.innerHTML = `
+    <div style="font-size:12px;color:var(--content-subtle);margin-bottom:2px;">${item.desc}</div>
+    ${item.rows.map(([left, right, dotColor]) => `
+      <div class="mock-row">
+        <span>${dotColor ? `<span class="status-dot" style="background:${dotColor}"></span>` : ""}${left}</span>
+        <span class="meta">${right}</span>
+      </div>
+    `).join("")}
+    <div style="margin-top:auto;padding-top:10px;font-size:11px;color:var(--content-subtle);border-top:1px dashed var(--edge);display:flex;justify-content:space-between;">
+      <span>提示：在顶栏图标上<b>右键</b>可换色标 / 隐藏 / 排序</span>
+      <span class="mono">${pinned ? "状态: 顶栏常驻" : "状态: 临时访客"}</span>
+    </div>
+  `;
+}
+
+/* ─── Render Panel Hub Popover ─── */
+let manageDragId = null;
+
+function renderHub() {
+  $hubPopover.classList.toggle("open", state.hubOpen);
+  $hubManageBtn.classList.toggle("active", state.hubMode === "manage");
+  $hubManageLabel.textContent = state.hubMode === "manage" ? "完成" : "整理";
+  $hubSearchWrap.style.visibility = state.hubMode === "manage" ? "hidden" : "visible";
+  $hubFooterHint.textContent = state.hubMode === "manage"
+    ? "拖动 ⋮⋮ 排序 · 开关控制是否显示在顶栏"
+    : "↑↓ 切换 · Enter 打开 · 点击 📌 固定到顶栏";
+
+  if (!state.hubOpen) return;
+
+  $hubList.innerHTML = "";
+
+  if (state.hubMode === "manage") {
+    renderHubManageMode();
+  } else {
+    renderHubQuickMode();
+  }
+}
+
+function getFilteredQuickItems() {
+  const q = state.hubQuery.trim().toLowerCase();
+  if (!q) return state.items;
+  return state.items.filter(item =>
+    item.name.toLowerCase().includes(q) ||
+    item.shortName.toLowerCase().includes(q) ||
+    item.desc.toLowerCase().includes(q) ||
+    item.keywords.toLowerCase().includes(q)
+  );
+}
+
+function renderHubQuickMode() {
+  const q = state.hubQuery.trim().toLowerCase();
+  const matched = getFilteredQuickItems();
+
+  if (matched.length === 0) {
+    $hubList.innerHTML = `<div style="padding:26px 12px;text-align:center;color:var(--content-subtle);font-size:12px;">没有匹配「${state.hubQuery}」的面板或插件</div>`;
+    return;
+  }
+
+  let flatList = [];
+  const appendGroup = (title, list, extraHint) => {
+    if (list.length === 0) return;
+    const g = document.createElement("div");
+    g.className = "hub-group-title";
+    g.innerHTML = `<span>${title}</span>${extraHint ? `<span style="font-weight:400">${extraHint}</span>` : ""}`;
+    $hubList.appendChild(g);
+
+    list.forEach((item) => {
+      const idx = flatList.length;
+      flatList.push(item);
+      const pinned = isPinned(item.id);
+      const overflowed = state.overflowIds.includes(item.id);
+      const row = document.createElement("div");
+      row.className = "hub-item";
+      if (item.id === state.activeId) row.classList.add("active-item");
+      if (idx === state.kbIndex) row.classList.add("kb-focus");
+
+      row.innerHTML = `
+        <div class="hub-item-icon" style="color:${state.colorTint ? item.color : 'var(--content-muted)'}">
+          ${ICONS[item.icon]}
+        </div>
+        <div class="hub-item-info">
+          <div class="hub-item-name">
+            <span>${item.name}</span>
+            ${overflowed ? `<span class="hub-badge overflowed">窄屏折叠</span>` : ""}
+          </div>
+          <div class="hub-item-desc">${item.desc}</div>
+        </div>
+        <button type="button" class="pin-btn ${pinned ? 'pinned' : ''}" title="${pinned ? '从顶栏隐藏（保留后台运行）' : '固定到顶栏'}">
+          ${pinned ? ICONS.pin : ICONS.pin}
+        </button>
+      `;
+
+      row.addEventListener("click", (e) => {
+        if (e.target.closest(".pin-btn")) {
+          e.stopPropagation();
+          togglePin(item.id);
+          return;
+        }
+        selectPanel(item.id);
+      });
+      $hubList.appendChild(row);
+    });
+  };
+
+  if (q) {
+    appendGroup(`搜索结果 (${matched.length})`, matched);
+  } else {
+    const overflowList = state.overflowIds.map(itemById).filter(Boolean);
+    const hiddenPlugins = state.items.filter(x => !isPinned(x.id) && x.group !== "session");
+    const sessionTabs = state.items.filter(x => !isPinned(x.id) && x.group === "session");
+    const visiblePinned = state.pinnedOrder.filter(id => !state.overflowIds.includes(id)).map(itemById).filter(Boolean);
+
+    appendGroup("窄屏自动折叠（已固定）", overflowList, "拉宽自动恢复");
+    appendGroup("更多面板与插件（已隐藏）", hiddenPlugins, "后台仍运行");
+    appendGroup("会话临时面板", sessionTabs, "跟随当前会话");
+    appendGroup("当前显示在顶栏", visiblePinned, `${visiblePinned.length} 项`);
+  }
+
+  state._flatHubIds = flatList.map(x => x.id);
+}
+
+function renderHubManageMode() {
+  const pinnedList = state.pinnedOrder.map(itemById).filter(Boolean);
+  const hiddenList = state.items.filter(x => !isPinned(x.id));
+
+  const g1 = document.createElement("div");
+  g1.className = "hub-group-title";
+  g1.innerHTML = `<span>已固定在顶栏（拖动排序）</span><span>${pinnedList.length} 项</span>`;
+  $hubList.appendChild(g1);
+
+  pinnedList.forEach((item) => {
+    const row = document.createElement("div");
+    row.className = "hub-item manage-row";
+    row.draggable = true;
+    row.innerHTML = `
+      <span class="drag-grip" title="按住上下拖动调整顺序">${ICONS.grip}</span>
+      <div class="hub-item-icon" style="color:${state.colorTint ? item.color : 'var(--content-muted)'}">
+        ${ICONS[item.icon]}
+      </div>
+      <div class="hub-item-info">
+        <div class="hub-item-name">
+          <span>${item.shortName}</span>
+          <span style="font-size:11px;font-weight:400;color:var(--content-subtle)">${item.name}</span>
+        </div>
+      </div>
+      <button type="button" class="mini-switch on" aria-label="显示在顶栏" title="点击隐藏（收纳到面板中心）"></button>
+    `;
+
+    row.querySelector(".mini-switch").addEventListener("click", () => togglePin(item.id, false));
+
+    row.addEventListener("dragstart", (e) => {
+      manageDragId = item.id;
+      e.dataTransfer.effectAllowed = "move";
+    });
+    row.addEventListener("dragover", (e) => {
+      if (!manageDragId || manageDragId === item.id) return;
+      e.preventDefault();
+      row.classList.add("row-drag-over");
+    });
+    row.addEventListener("dragleave", () => row.classList.remove("row-drag-over"));
+    row.addEventListener("drop", (e) => {
+      e.preventDefault();
+      row.classList.remove("row-drag-over");
+      if (!manageDragId || manageDragId === item.id) return;
+      reorderPinned(manageDragId, item.id, true);
+      manageDragId = null;
+    });
+
+    $hubList.appendChild(row);
+  });
+
+  const g2 = document.createElement("div");
+  g2.className = "hub-group-title";
+  g2.style.marginTop = "6px";
+  g2.innerHTML = `<span>已隐藏（收纳在面板中心）</span><span>${hiddenList.length} 项</span>`;
+  $hubList.appendChild(g2);
+
+  hiddenList.forEach((item) => {
+    const row = document.createElement("div");
+    row.className = "hub-item manage-row";
+    row.innerHTML = `
+      <span style="width:16px;flex:none;"></span>
+      <div class="hub-item-icon" style="opacity:.7;color:${state.colorTint ? item.color : 'var(--content-muted)'}">
+        ${ICONS[item.icon]}
+      </div>
+      <div class="hub-item-info">
+        <div class="hub-item-name" style="color:var(--content-muted)">
+          <span>${item.shortName}</span>
+          <span style="font-size:11px;font-weight:400;color:var(--content-subtle)">${item.name}</span>
+        </div>
+      </div>
+      <button type="button" class="mini-switch" aria-label="隐藏" title="点击固定到顶栏"></button>
+    `;
+    row.querySelector(".mini-switch").addEventListener("click", () => togglePin(item.id, true));
+    $hubList.appendChild(row);
+  });
+}
+
+/* ─── Right-Click Context Menu ─── */
+function openContextMenu(x, y, item) {
+  const pinned = isPinned(item.id);
+  $ctxMenu.innerHTML = `
+    <div class="ctx-head">
+      <span style="display:inline-flex;color:${item.color}">${ICONS[item.icon]}</span>
+      <span>${item.name}</span>
+    </div>
+    <button class="ctx-item" id="ctxPinToggle">
+      ${pinned ? ICONS.eyeOff : ICONS.pin}
+      <span>${pinned ? "隐藏（移至面板中心）" : "固定到顶栏"}</span>
+    </button>
+    ${pinned ? `<button class="ctx-item" id="ctxMoveFront">${ICONS.arrowLeft}<span>移到顶栏最前</span></button>` : ""}
+    ${item.allowMainTab ? `<button class="ctx-item" id="ctxMainTab">${ICONS.ext}<span>在主标签页打开</span></button>` : ""}
+    <div class="ctx-sep"></div>
+    <div class="ctx-swatches">
+      <div class="ctx-swatches-label">自定义语义色标（区分相似图标）</div>
+      <div class="swatch-row">
+        ${COLOR_SWATCHES.map(c => `
+          <button type="button" class="swatch ${item.color === c ? 'selected' : ''}" data-color="${c}" style="background:${c}" title="${c}"></button>
+        `).join("")}
+      </div>
+    </div>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" id="ctxManage">${ICONS.sliders}<span>自定义顶栏排序与隐藏...</span></button>
+  `;
+
+  $ctxMenu.classList.add("open");
+  const mw = $ctxMenu.offsetWidth;
+  const mh = $ctxMenu.offsetHeight;
+  $ctxMenu.style.left = `${Math.min(window.innerWidth - mw - 10, x)}px`;
+  $ctxMenu.style.top = `${Math.min(window.innerHeight - mh - 10, y)}px`;
+
+  document.getElementById("ctxPinToggle").onclick = () => {
+    closeContextMenu();
+    togglePin(item.id);
+  };
+  const moveFront = document.getElementById("ctxMoveFront");
+  if (moveFront) {
+    moveFront.onclick = () => {
+      closeContextMenu();
+      state.pinnedOrder = [item.id, ...state.pinnedOrder.filter(id => id !== item.id)];
+      renderAll();
+      showToast(`已将「${item.shortName}」移至最前`);
+    };
+  }
+  const mainTab = document.getElementById("ctxMainTab");
+  if (mainTab) {
+    mainTab.onclick = () => {
+      closeContextMenu();
+      showToast(`已在中间主标签页打开「${item.name}」`);
+    };
+  }
+  document.getElementById("ctxManage").onclick = () => {
+    closeContextMenu();
+    state.hubOpen = true;
+    state.hubMode = "manage";
+    renderAll();
+  };
+  $ctxMenu.querySelectorAll(".swatch").forEach(sw => {
+    sw.onclick = () => {
+      item.color = sw.dataset.color;
+      state.colorTint = true;
+      document.getElementById("toggleTintBtn").classList.add("on");
+      closeContextMenu();
+      renderAll();
+      showToast(`已更新「${item.shortName}」色标`);
+    };
+  });
+}
+
+function closeContextMenu() {
+  $ctxMenu.classList.remove("open");
+}
+
+/* ─── Render Config Inspector ─── */
+function renderConfigPreview() {
+  const customColors = {};
+  state.items.forEach((it, idx) => {
+    if (it.color !== INITIAL_ITEMS[idx].color) {
+      customColors[it.id] = it.color;
+    }
+  });
+  const payload = {
+    labelMode: state.labelMode,
+    colorTint: state.colorTint,
+    groupDivider: state.groupSep,
+    pinnedOrder: state.pinnedOrder,
+    hiddenIds: state.items.filter(x => !isPinned(x.id) && x.group !== "session").map(x => x.id),
+    ...(Object.keys(customColors).length ? { customColors } : {}),
+  };
+  $configPreview.textContent = JSON.stringify(payload, null, 2);
+}
+
+function renderAll() {
+  $rightPanel.style.width = `${state.panelWidth}px`;
+  $widthRange.value = String(state.panelWidth);
+  $widthVal.textContent = `${state.panelWidth}px`;
+  renderRail();
+  renderPanelBody();
+  renderHub();
+  renderConfigPreview();
+}
+
+/* ─── Wire UI Controls ─── */
+document.getElementById("themeBtn").addEventListener("click", () => {
+  document.body.classList.toggle("light");
+});
+
+document.getElementById("labelModeCtrl").addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn) return;
+  document.querySelectorAll("#labelModeCtrl .seg-btn").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  state.labelMode = btn.dataset.mode;
+  renderAll();
+});
+
+document.getElementById("toggleTintBtn").addEventListener("click", (e) => {
+  state.colorTint = !state.colorTint;
+  e.currentTarget.classList.toggle("on", state.colorTint);
+  renderAll();
+});
+
+document.getElementById("toggleGroupSepBtn").addEventListener("click", (e) => {
+  state.groupSep = !state.groupSep;
+  e.currentTarget.classList.toggle("on", state.groupSep);
+  renderAll();
+});
+
+$widthRange.addEventListener("input", () => {
+  state.panelWidth = Number($widthRange.value);
+  renderAll();
+});
+
+document.querySelectorAll(".preset-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    state.panelWidth = Number(btn.dataset.w);
+    renderAll();
+  });
+});
+
+document.getElementById("maxBtn").addEventListener("click", () => {
+  state.maximized = !state.maximized;
+  state.panelWidth = state.maximized ? 660 : 460;
+  renderAll();
+  showToast(state.maximized ? "已展开右侧栏（宽屏模式）" : "已还原默认宽度");
+});
+
+$hubTrigger.addEventListener("click", (e) => {
+  e.stopPropagation();
+  closeContextMenu();
+  state.hubOpen = !state.hubOpen;
+  if (state.hubOpen) {
+    state.hubMode = "quick";
+    state.hubQuery = "";
+    state.kbIndex = 0;
+    $hubSearchInput.value = "";
+    renderAll();
+    setTimeout(() => $hubSearchInput.focus(), 20);
+  } else {
+    renderAll();
+  }
+});
+
+$hubManageBtn.addEventListener("click", () => {
+  state.hubMode = state.hubMode === "manage" ? "quick" : "manage";
+  renderAll();
+});
+
+$hubSearchInput.addEventListener("input", () => {
+  state.hubQuery = $hubSearchInput.value;
+  state.kbIndex = 0;
+  renderHub();
+});
+
+$hubSearchInput.addEventListener("keydown", (e) => {
+  const ids = state._flatHubIds || [];
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    state.kbIndex = ids.length ? (state.kbIndex + 1) % ids.length : 0;
+    renderHub();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    state.kbIndex = ids.length ? (state.kbIndex - 1 + ids.length) % ids.length : 0;
+    renderHub();
+  } else if (e.key === "Enter" && ids[state.kbIndex]) {
+    e.preventDefault();
+    selectPanel(ids[state.kbIndex]);
+  } else if (e.key === "Escape") {
+    state.hubOpen = false;
+    renderAll();
+  }
+});
+
+document.getElementById("resetDefaultBtn").addEventListener("click", () => {
+  state.items = INITIAL_ITEMS.map(x => ({ ...x }));
+  state.pinnedOrder = [...DEFAULT_PINNED];
+  state.ephemeralIds = [];
+  state.activeId = "plugin:server";
+  state.labelMode = "active";
+  state.colorTint = true;
+  state.groupSep = true;
+  document.querySelectorAll("#labelModeCtrl .seg-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === "active"));
+  document.getElementById("toggleTintBtn").classList.add("on");
+  document.getElementById("toggleGroupSepBtn").classList.add("on");
+  renderAll();
+  showToast("已恢复默认排序与显示设置");
+});
+
+// Drag resize handle
+const $handle = document.getElementById("dragResizeHandle");
+let resizing = false;
+let startX = 0;
+let startW = 460;
+$handle.addEventListener("mousedown", (e) => {
+  resizing = true;
+  startX = e.clientX;
+  startW = state.panelWidth;
+  $handle.classList.add("dragging");
+  document.body.style.cursor = "col-resize";
+  e.preventDefault();
+});
+window.addEventListener("mousemove", (e) => {
+  if (!resizing) return;
+  const delta = startX - e.clientX;
+  state.panelWidth = Math.max(290, Math.min(660, Math.round(startW + delta)));
+  renderAll();
+});
+window.addEventListener("mouseup", () => {
+  if (!resizing) return;
+  resizing = false;
+  $handle.classList.remove("dragging");
+  document.body.style.cursor = "";
+});
+
+// Global click outside to close popovers
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#ctxMenu")) closeContextMenu();
+  if (state.hubOpen && !e.target.closest("#hubPopover") && !e.target.closest("#hubTrigger")) {
+    state.hubOpen = false;
+    renderAll();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeContextMenu();
+    if (state.hubOpen) {
+      state.hubOpen = false;
+      renderAll();
+    }
+  }
+});
+
+window.addEventListener("resize", () => renderRail());
+
+// Initial render
+renderAll();
+</script>
+</body>
+</html>

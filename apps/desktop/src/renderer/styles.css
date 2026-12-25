@@ -1069,9 +1069,7 @@ button.chat-ledger-head:hover {
   overflow-y: auto;
   overscroll-behavior: contain;
   contain: layout style;
-  padding-right: 4px;
-  scrollbar-width: thin;
-  scrollbar-color: rgb(var(--content-subtle) / 0.28) transparent;
+  scrollbar-width: none;
 }
 
 .chat-process-shell[data-phase="done"] .chat-process-viewport.is-bounded {
@@ -1079,16 +1077,7 @@ button.chat-ledger-head:hover {
 }
 
 .chat-process-viewport.is-bounded::-webkit-scrollbar {
-  width: 5px;
-}
-
-.chat-process-viewport.is-bounded::-webkit-scrollbar-thumb {
-  background: rgb(var(--content-subtle) / 0.25);
-  border-radius: 9999px;
-}
-
-.chat-process-viewport.is-bounded:hover::-webkit-scrollbar-thumb {
-  background: rgb(var(--content-subtle) / 0.45);
+  display: none;
 }
 
 /* 取消内部子折叠块 / <pre> 的纵向 max-height + overflow-y，杜绝嵌套滚动条；
@@ -1110,13 +1099,13 @@ button.chat-ledger-head:hover {
   overflow-y: visible;
 }
 
-/* 上下边缘渐隐遮罩提示还有可滚历史/后续步骤（避开右侧 8px 滚动条轨道）。 */
+/* 上下边缘渐隐遮罩提示还有可滚历史/后续步骤（滚动条已隐藏，横向铺满视口）。 */
 .chat-process-shell[data-bounded="true"][data-fade-top="true"]::before,
 .chat-process-shell[data-bounded="true"][data-fade-bottom="true"]::after {
   content: "";
   position: absolute;
   left: 0;
-  right: 8px;
+  right: 0;
   height: 22px;
   pointer-events: none;
   z-index: 4;

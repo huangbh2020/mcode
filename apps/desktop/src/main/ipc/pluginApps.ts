@@ -115,6 +115,8 @@ import {
   unregisterBoundPluginFrame,
 } from "@main/pluginApp/hostApi/events.js";
 import { dispatchHostApiCall, type HostApiDeps } from "@main/pluginApp/hostApi/methods.js";
+import { listWebhookChannels } from "@main/notifications/webhooks/store.js";
+import { dispatchPluginWebhook } from "@main/notifications/webhooks/registry.js";
 import {
   configurePluginWorkerManager,
   createElectronUtilityProcessSpawner,
@@ -289,6 +291,29 @@ function buildHostApiDeps(): HostApiDeps {
         clearTimeout(timer);
         releaseBridge?.();
       }
+    },
+    listWebhookChannels: () =>
+      listWebhookChannels()
+        .filter((c) => c.enabled)
+        .map((c) => ({ id: c.id, name: c.name, kind: c.kind })),
+    sendWebhook: async ({ pluginKey, pluginName, channelIds, title, markdown }) => {
+      const res = await dispatchPluginWebhook({
+        pluginKey,
+        pluginName,
+        channelIds,
+        title,
+        markdown,
+      });
+      return {
+        sent: res.sent,
+        failed: res.failed,
+        results: res.results.map((r) => ({
+          channelId: r.channelId,
+          channelName: r.channelName,
+          ok: r.ok,
+          ...(r.error ? { error: r.error } : {}),
+        })),
+      };
     },
   };
 }

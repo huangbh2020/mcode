@@ -44,6 +44,8 @@ import {
 } from "@main/desktop/desktopService.js";
 import { AUTOMATION_MCP_SERVER } from "@main/automation/automationMcpNames.js";
 import { getAutomationMcpUrl } from "@main/automation/automationMcpHost.js";
+import { NOTIFY_MCP_SERVER } from "@main/notifications/notifyMcpNames.js";
+import { getNotifyMcpUrl } from "@main/notifications/notifyMcpHost.js";
 import {
   PLUGIN_TOOLS_MCP_SERVER,
   getActivePluginToolNames,
@@ -264,13 +266,20 @@ export class AntigravityAcpProvider implements AgentProvider {
     const customPrompt = customPromptRaw?.trim() || "";
     const browserMcpEnabled = !mcpState.browserDisabled;
     const desktopMcpEnabled = Boolean(mcpState.desktopEnabled);
+    const pluginsMcpEnabled = !mcpState.pluginsDisabled;
+    const automationMcpEnabled = !mcpState.automationDisabled;
+    const notifyMcpEnabled = !mcpState.notifyDisabled;
     const combinedPrompt = customPrompt;
     const ac = new AbortController();
     const activePluginToolKeys = req.activePluginToolKeys ?? [];
-    await prebootPluginToolWorkers(activePluginToolKeys, { signal: ac.signal });
-    const activePluginToolNames = getActivePluginToolNames(activePluginToolKeys);
+    if (pluginsMcpEnabled) {
+      await prebootPluginToolWorkers(activePluginToolKeys, { signal: ac.signal });
+    }
+    const activePluginToolNames = pluginsMcpEnabled
+      ? getActivePluginToolNames(activePluginToolKeys)
+      : [];
     const profileRev = getAntigravityProfileRevision(launchCtx.accountId);
-    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${activePluginToolNames.join(",")}\0${launchCtx.accountId}:${profileRev}\0${combinedPrompt}`;
+    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${pluginsMcpEnabled ? "1" : "0"}\0${automationMcpEnabled ? "1" : "0"}\0${notifyMcpEnabled ? "1" : "0"}\0${activePluginToolNames.join(",")}\0${launchCtx.accountId}:${profileRev}\0${combinedPrompt}`;
 
     let finished = false;
     let host = this.hostPool.get(req.sessionId);
@@ -301,7 +310,12 @@ export class AntigravityAcpProvider implements AgentProvider {
               ctx,
               bypass,
               combinedPrompt,
-              browserMcpEnabled,
+              {
+                browser: browserMcpEnabled,
+                plugins: pluginsMcpEnabled,
+                automation: automationMcpEnabled,
+                notify: notifyMcpEnabled,
+              },
               lockedCtx,
               fingerprint,
               ac.signal,
@@ -487,7 +501,7 @@ export class AntigravityAcpProvider implements AgentProvider {
     ctx: ProviderContext,
     bypass: boolean,
     customPrompt: string,
-    browserMcpEnabled: boolean,
+    builtinMcpFlags: { browser: boolean; plugins: boolean; automation: boolean; notify: boolean },
     launchCtx: AntigravityLaunchContext,
     fingerprint: string,
     signal: AbortSignal,
@@ -497,7 +511,7 @@ export class AntigravityAcpProvider implements AgentProvider {
     const turnNumberBox: { n?: number } = { n: req.turnNumber };
 
     const hostMcpSpecs: Array<{ name: string; spec: HostMcpServerSpec }> = [];
-    if (browserMcpEnabled) {
+    if (builtinMcpFlags.browser) {
       hostMcpSpecs.push({
         name: BROWSER_MCP_SERVER,
         spec: buildBrowserMcpTools(req.cwd, req.sessionId, () => turnNumberBox.n),
@@ -540,35 +554,52 @@ export class AntigravityAcpProvider implements AgentProvider {
           headers: [],
         });
       }
-      const pluginToolsMcp = await preparePluginToolsMcpForSession(
-        {
-          sessionId: req.sessionId,
-          providerId: this.id,
-          getActivePluginToolKeys: () => req.activePluginToolKeys ?? [],
-          getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
-          isToolAlwaysAllowed: ctx.isToolAlwaysAllowed,
-          requestApproval: ctx.requestApproval,
-        },
-        { signal },
-      );
-      if (pluginToolsMcp) {
-        mcpServers.push({
-          type: "http",
-          name: PLUGIN_TOOLS_MCP_SERVER,
-          url: pluginToolsMcp.url,
-          headers: [],
-        });
+      if (builtinMcpFlags.plugins) {
+        const pluginToolsMcp = await preparePluginToolsMcpForSession(
+          {
+            sessionId: req.sessionId,
+            providerId: this.id,
+            getActivePluginToolKeys: () => req.activePluginToolKeys ?? [],
+            getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+            isToolAlwaysAllowed: ctx.isToolAlwaysAllowed,
+            requestApproval: ctx.requestApproval,
+          },
+          { signal },
+        );
+        if (pluginToolsMcp) {
+          mcpServers.push({
+            type: "http",
+            name: PLUGIN_TOOLS_MCP_SERVER,
+            url: pluginToolsMcp.url,
+            headers: [],
+          });
+        }
       }
-      try {
-        const automationMcpUrl = await getAutomationMcpUrl();
-        mcpServers.push({
-          type: "http",
-          name: AUTOMATION_MCP_SERVER,
-          url: automationMcpUrl,
-          headers: [],
-        });
-      } catch (err) {
-        ctx.log.warn(`antigravity: mcode-automation MCP init failed: ${(err as Error).message}`);
+      if (builtinMcpFlags.automation) {
+        try {
+          const automationMcpUrl = await getAutomationMcpUrl();
+          mcpServers.push({
+            type: "http",
+            name: AUTOMATION_MCP_SERVER,
+            url: automationMcpUrl,
+            headers: [],
+          });
+        } catch (err) {
+          ctx.log.warn(`antigravity: mcode-automation MCP init failed: ${(err as Error).message}`);
+        }
+      }
+      if (builtinMcpFlags.notify) {
+        try {
+          const notifyMcpUrl = await getNotifyMcpUrl();
+          mcpServers.push({
+            type: "http",
+            name: NOTIFY_MCP_SERVER,
+            url: notifyMcpUrl,
+            headers: [],
+          });
+        } catch (err) {
+          ctx.log.warn(`antigravity: mcode-notify MCP init failed: ${(err as Error).message}`);
+        }
       }
     } catch (err) {
       closeHostMcpServers(startedMcp);

@@ -22,6 +22,7 @@ import { initAutoArchiver } from "@main/session/AutoArchiver.js";
 import { notificationManager } from "@main/notifications/NotificationManager.js";
 import { initAutomationScheduler, disposeAutomationScheduler } from "@main/automation/AutomationScheduler.js";
 import { shutdownAutomationMcp } from "@main/automation/automationMcpHost.js";
+import { shutdownNotifyMcp } from "@main/notifications/notifyMcpHost.js";
 import { initPiSessionImport } from "@main/lib/piSessionImport.js";
 import { initChromeRelayFromSettings } from "@main/browser/chromeRelay.js";
 import { registerAppResourceScheme, initAppResourceProtocol } from "@main/lib/appResourceProtocol.js";
@@ -380,6 +381,7 @@ app.on("before-quit", (event) => {
   lspManager.disposeAll();
   disposeAutomationScheduler();
   shutdownAutomationMcp();
+  shutdownNotifyMcp();
   disposePluginAppsRuntime();
   BrowserManager.disposeAll();
   closeAllRemoteWindows();

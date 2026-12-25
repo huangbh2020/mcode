@@ -31,7 +31,7 @@ export const PLUGIN_APPS_STORAGE_KEY_PREFIX = "pluginApps.storage.";
 export const PLUGIN_APPS_SETTINGS_KEY_PREFIX = "pluginApps.settings.";
 export const UI_TERMINAL_THEME_SETTING_KEY = "ui.terminalTheme";
 
-export const PLUGIN_APP_API_VERSION = { major: 1, minor: 1 } as const;
+export const PLUGIN_APP_API_VERSION = { major: 1, minor: 2 } as const;
 
 export const PLUGIN_APP_MENTION_PREFIX_RE = /^[a-z][a-z0-9_-]{0,23}$/;
 export const PLUGIN_TOOL_NAME_RE = /^[a-z][a-z0-9_]{1,47}$/;
@@ -57,6 +57,9 @@ export const PLUGIN_APP_LIMITS = {
   maxAiCompletePromptBytes: 32 * 1024,
   maxAiCompleteTokens: 2048,
   aiCompleteRateLimitPerMin: 20,
+  maxWebhookTitleBytes: 256,
+  maxWebhookBodyBytes: 8 * 1024,
+  webhookSendRateLimitPerMin: 10,
 } as const;
 
 export const RESERVED_PLUGIN_PUBLISHERS = ["official", "mcode"] as const;
@@ -87,6 +90,7 @@ export const PluginAppCapabilitySchema = z.enum([
   "chat:mention",
   "chat:tools",
   "ai:complete",
+  "notifications:webhook",
 ]);
 export type PluginAppCapability = z.infer<typeof PluginAppCapabilitySchema>;
 
@@ -415,6 +419,18 @@ export const PluginAppManifestSchema = z
         code: z.ZodIssueCode.custom,
         path: ["capabilities"],
         message: 'Capability "ai:complete" requires execution "sandboxed-ui" or "trusted-worker"',
+      });
+    }
+    if (
+      capSet.has("notifications:webhook") &&
+      m.execution !== "sandboxed-ui" &&
+      m.execution !== "trusted-worker"
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["capabilities"],
+        message:
+          'Capability "notifications:webhook" requires execution "sandboxed-ui" or "trusted-worker"',
       });
     }
     const reservedMentions = new Set<string>(RESERVED_MENTION_PREFIXES);

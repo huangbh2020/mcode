@@ -145,6 +145,14 @@ const api = {
       ipcRenderer.invoke(IPC.NOTIFICATION_WEBHOOK_DELETE, input)) as RpcMap["notification.webhookDelete"],
     webhookTest: ((input) =>
       ipcRenderer.invoke(IPC.NOTIFICATION_WEBHOOK_TEST, input)) as RpcMap["notification.webhookTest"],
+    webhookSend: ((input) =>
+      ipcRenderer.invoke(IPC.NOTIFICATION_WEBHOOK_SEND, input)) as RpcMap["notification.webhookSend"],
+    webhookLogs: (() =>
+      ipcRenderer.invoke(IPC.NOTIFICATION_WEBHOOK_LOGS)) as RpcMap["notification.webhookLogs"],
+    setSessionNotifyOnce: ((input) =>
+      ipcRenderer.invoke(IPC.NOTIFICATION_SET_SESSION_NOTIFY_ONCE, input)) as RpcMap["notification.setSessionNotifyOnce"],
+    getSessionNotifyOnce: ((input) =>
+      ipcRenderer.invoke(IPC.NOTIFICATION_GET_SESSION_NOTIFY_ONCE, input)) as RpcMap["notification.getSessionNotifyOnce"],
   },
 
   /** Provider list — returns all registered backends with capabilities. */

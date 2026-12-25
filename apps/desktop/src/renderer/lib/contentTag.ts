@@ -10,7 +10,7 @@
  * State is owned by the composer (ChatPane); it is intentionally not in the
  * Zustand store because it's ephemeral per-turn UI state, not session data.
  */
-import type { PickedElement, PluginMentionRef } from "@contracts/ipc";
+import type { PickedElement, PluginMentionRef, WebhookChannelKind } from "@contracts/ipc";
 import { browserUuid } from "@renderer/lib/uuid.js";
 import { formatAnnotationsPrompt, type MdAnnotation } from "@renderer/lib/mdAnnotations.js";
 import {
@@ -90,7 +90,14 @@ export const TAG_THRESHOLD_LINES = 3;
  *  for a batch of Markdown preview review annotations, "session" for an
  *  explicitly referenced historical conversation (assembled main-side via
  *  `referencedSessions` without bloating the prompt or UI bubble). */
-export type ContentTagKind = "paste" | "file" | "element" | "annotation" | "session" | "pluginMention";
+export type ContentTagKind =
+  | "paste"
+  | "file"
+  | "element"
+  | "annotation"
+  | "session"
+  | "pluginMention"
+  | "webhookNotify";
 
 /** One content tag. `id` is the React key + removal handle. `content` is the
  *  full pasted text (for paste) or the `@path` reference string (for file),
@@ -113,6 +120,12 @@ export interface ContentTag {
   };
   /** Structured metadata when kind === "pluginMention". */
   pluginMentionMeta?: PluginMentionRef;
+  /** Structured metadata when kind === "webhookNotify" (`@notify` or `@notify:<channel>`). */
+  webhookNotifyMeta?: {
+    channelId?: string;
+    channelName?: string;
+    channelKind?: WebhookChannelKind;
+  };
   /** Structured summary metadata when kind === "annotation". */
   annotationMeta?: {
     count: number;
@@ -306,9 +319,9 @@ export function composePromptWithTags(
   const parts: string[] = [];
   let pasteIdx = 0;
   for (const tag of tags) {
-    if (tag.kind === "session" || tag.kind === "pluginMention") {
-      // Historical session references and plugin mentions are assembled in main
-      // via `referencedSessions` / `pluginMentions` — never inlined raw here.
+    if (tag.kind === "session" || tag.kind === "pluginMention" || tag.kind === "webhookNotify") {
+      // Historical session references, plugin mentions, and `@notify` webhook
+      // reminders are handled out-of-band — never inlined raw into prompt text.
       continue;
     } else if (tag.kind === "file") {
       parts.push(tag.content); // already "@path"
@@ -391,6 +404,30 @@ export function makePluginMentionTag(ref: PluginMentionRef): ContentTag {
     preview,
     content: full,
     pluginMentionMeta: ref,
+  };
+}
+
+/** Build a ContentTag referencing a one-shot `@notify` (or `@notify:<channel>`) webhook reminder. */
+export function makeWebhookNotifyTag(meta?: {
+  channelId?: string;
+  channelName?: string;
+  channelKind?: WebhookChannelKind;
+}): ContentTag {
+  const full = meta?.channelName ? `@notify:${meta.channelName}` : "@notify";
+  const preview =
+    full.length > TAG_PREVIEW_CHARS ? full.slice(0, TAG_PREVIEW_CHARS) + "…" : full;
+  return {
+    id: cryptoRandomId(),
+    kind: "webhookNotify",
+    preview,
+    content: full,
+    webhookNotifyMeta: meta?.channelId
+      ? {
+          channelId: meta.channelId,
+          channelName: meta.channelName,
+          channelKind: meta.channelKind,
+        }
+      : {},
   };
 }
 

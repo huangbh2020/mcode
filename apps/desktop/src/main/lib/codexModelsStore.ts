@@ -255,24 +255,38 @@ async function materializeConfigToml(cwd?: string): Promise<void> {
     } catch (err) {
       log.warn(`codexModels: mcode-desktop MCP sync failed (continuing without): ${(err as Error).message}`);
     }
-    try {
-      const { PLUGIN_TOOLS_MCP_SERVER, preparePluginToolsMcpForProvider } = await import(
-        "@main/pluginApp/aiBridge.js"
-      );
-      const pluginToolsMcp = await preparePluginToolsMcpForProvider("codex-sdk");
-      if (pluginToolsMcp) {
-        sources.push([PLUGIN_TOOLS_MCP_SERVER, { type: "http", url: pluginToolsMcp.url }]);
+    if (!management.pluginsDisabled) {
+      try {
+        const { PLUGIN_TOOLS_MCP_SERVER, preparePluginToolsMcpForProvider } = await import(
+          "@main/pluginApp/aiBridge.js"
+        );
+        const pluginToolsMcp = await preparePluginToolsMcpForProvider("codex-sdk");
+        if (pluginToolsMcp) {
+          sources.push([PLUGIN_TOOLS_MCP_SERVER, { type: "http", url: pluginToolsMcp.url }]);
+        }
+      } catch (err) {
+        log.warn(`codexModels: mcode-plugins MCP sync failed (continuing without): ${(err as Error).message}`);
       }
-    } catch (err) {
-      log.warn(`codexModels: mcode-plugins MCP sync failed (continuing without): ${(err as Error).message}`);
     }
-    try {
-      const { AUTOMATION_MCP_SERVER } = await import("@main/automation/automationMcpNames.js");
-      const { getAutomationMcpUrl } = await import("@main/automation/automationMcpHost.js");
-      const automationMcpUrl = await getAutomationMcpUrl();
-      sources.push([AUTOMATION_MCP_SERVER, { type: "http", url: automationMcpUrl }]);
-    } catch (err) {
-      log.warn(`codexModels: mcode-automation MCP sync failed (continuing without): ${(err as Error).message}`);
+    if (!management.automationDisabled) {
+      try {
+        const { AUTOMATION_MCP_SERVER } = await import("@main/automation/automationMcpNames.js");
+        const { getAutomationMcpUrl } = await import("@main/automation/automationMcpHost.js");
+        const automationMcpUrl = await getAutomationMcpUrl();
+        sources.push([AUTOMATION_MCP_SERVER, { type: "http", url: automationMcpUrl }]);
+      } catch (err) {
+        log.warn(`codexModels: mcode-automation MCP sync failed (continuing without): ${(err as Error).message}`);
+      }
+    }
+    if (!management.notifyDisabled) {
+      try {
+        const { NOTIFY_MCP_SERVER } = await import("@main/notifications/notifyMcpNames.js");
+        const { getNotifyMcpUrl } = await import("@main/notifications/notifyMcpHost.js");
+        const notifyMcpUrl = await getNotifyMcpUrl();
+        sources.push([NOTIFY_MCP_SERVER, { type: "http", url: notifyMcpUrl }]);
+      } catch (err) {
+        log.warn(`codexModels: mcode-notify MCP sync failed (continuing without): ${(err as Error).message}`);
+      }
     }
     let wrote = 0;
     for (const [name, cfg] of sources) {

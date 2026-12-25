@@ -26,6 +26,10 @@ import {
   McpUnauthorizeSchema,
   MCP_RESERVED_NAME,
   MCP_DESKTOP_RESERVED_NAME,
+  MCP_PLUGINS_RESERVED_NAME,
+  MCP_AUTOMATION_RESERVED_NAME,
+  MCP_NOTIFY_RESERVED_NAME,
+  MCP_BUILTIN_NAMES,
   type McpScope,
   type McpServerConfig,
   type McpServerEntry,
@@ -61,6 +65,15 @@ import { stopDesktopDriverProcess } from "@main/desktop/desktopService.js";
 const BUILTIN_DETAIL = "navigate / snapshot / click 等应用内浏览器工具";
 /** Description line for the built-in desktop control server row. */
 const BUILTIN_DESKTOP_DETAIL = "cua-driver 后台无感操控本地桌面应用（窗口/无障碍树/点击/输入）";
+/** Description line for the built-in plugin tools proxy row. */
+const BUILTIN_PLUGINS_DETAIL = "应用插件工具代理（暴露已启用插件注册的 plugin_* 对话工具）";
+/** Description line for the built-in automation server row. */
+const BUILTIN_AUTOMATION_DETAIL = "automation_list / automation_propose 等定时任务查询与创建提议工具";
+/** Description line for the built-in notify server row. */
+const BUILTIN_NOTIFY_DETAIL = "notify_webhook_list / notify_webhook_send 等 Webhook 消息推送工具";
+
+const BUILTIN_NAME_SET = new Set<string>(MCP_BUILTIN_NAMES);
+const BUILTIN_ORDER = new Map<string, number>(MCP_BUILTIN_NAMES.map((n, i) => [n, i]));
 
 /* ── OAuth needs-auth state ──
  * The CLI records remote servers that demanded OAuth but hold no stored
@@ -496,6 +509,33 @@ export function registerMcpHandlers(ipcMain: IpcMain): void {
       enabled: Boolean(state.desktopEnabled),
     });
 
+    // Built-in App Extension plugin tools proxy (default ON).
+    servers.push({
+      name: MCP_PLUGINS_RESERVED_NAME,
+      scope: "builtin",
+      kind: "builtin",
+      detail: BUILTIN_PLUGINS_DETAIL,
+      enabled: !state.pluginsDisabled,
+    });
+
+    // Built-in scheduled task MCP server (default ON).
+    servers.push({
+      name: MCP_AUTOMATION_RESERVED_NAME,
+      scope: "builtin",
+      kind: "builtin",
+      detail: BUILTIN_AUTOMATION_DETAIL,
+      enabled: !state.automationDisabled,
+    });
+
+    // Built-in outbound webhook notification MCP server (default ON).
+    servers.push({
+      name: MCP_NOTIFY_RESERVED_NAME,
+      scope: "builtin",
+      kind: "builtin",
+      detail: BUILTIN_NOTIFY_DETAIL,
+      enabled: !state.notifyDisabled,
+    });
+
     // Remote servers' OAuth state. The CLI's needs-auth flag is a live signal
     // (written on an actual 401 while connecting), so it BEATS a stored token:
     // a token can sit under a credential key the runtime never looks up, or be
@@ -536,9 +576,23 @@ export function registerMcpHandlers(ipcMain: IpcMain): void {
       if (config && authProbeCache.get(authProbeKey(s.name, config.url))?.requiresAuth) s.needsAuth = true;
     }
 
-    servers.sort((a, b) =>
-      a.scope === b.scope ? a.name.localeCompare(b.name) : a.scope === "user" ? -1 : b.scope === "user" ? 1 : a.scope === "project" ? -1 : b.scope === "plugin" ? -1 : 1,
-    );
+    servers.sort((a, b) => {
+      if (a.scope === b.scope) {
+        if (a.scope === "builtin") {
+          return (BUILTIN_ORDER.get(a.name) ?? 999) - (BUILTIN_ORDER.get(b.name) ?? 999);
+        }
+        return a.name.localeCompare(b.name);
+      }
+      return a.scope === "user"
+        ? -1
+        : b.scope === "user"
+          ? 1
+          : a.scope === "project"
+            ? -1
+            : b.scope === "plugin"
+              ? -1
+              : 1;
+    });
     return { servers };
   });
 
@@ -548,15 +602,28 @@ export function registerMcpHandlers(ipcMain: IpcMain): void {
     try {
       if (input.scope === "builtin") {
         const state = await getMcpManagement();
-        if (input.name === MCP_DESKTOP_RESERVED_NAME) {
-          state.desktopEnabled = input.enabled;
-          saveMcpManagement(state);
-          if (!input.enabled) {
-            void stopDesktopDriverProcess().catch(() => {});
-          }
-          return { ok: true };
+        switch (input.name) {
+          case MCP_RESERVED_NAME:
+            state.browserDisabled = !input.enabled;
+            break;
+          case MCP_DESKTOP_RESERVED_NAME:
+            state.desktopEnabled = input.enabled;
+            if (!input.enabled) {
+              void stopDesktopDriverProcess().catch(() => {});
+            }
+            break;
+          case MCP_PLUGINS_RESERVED_NAME:
+            state.pluginsDisabled = !input.enabled;
+            break;
+          case MCP_AUTOMATION_RESERVED_NAME:
+            state.automationDisabled = !input.enabled;
+            break;
+          case MCP_NOTIFY_RESERVED_NAME:
+            state.notifyDisabled = !input.enabled;
+            break;
+          default:
+            return { ok: false, error: `未知的内置 server: ${input.name}` };
         }
-        state.browserDisabled = !input.enabled;
         saveMcpManagement(state);
         return { ok: true };
       }
@@ -751,7 +818,7 @@ export function registerMcpHandlers(ipcMain: IpcMain): void {
   // ── Add a user-scope server ──
   ipcMain.handle(IPC.MCP_SAVE, async (_evt, raw) => {
     const input = McpSaveSchema.parse(raw);
-    if (input.name === MCP_RESERVED_NAME || input.name === MCP_DESKTOP_RESERVED_NAME) {
+    if (BUILTIN_NAME_SET.has(input.name)) {
       return { ok: false, error: `「${input.name}」是内置 server 的保留名` };
     }
     try {
@@ -818,6 +885,10 @@ export function registerMcpHandlers(ipcMain: IpcMain): void {
       const stash = state.userDisabled ?? {};
       let changed = false;
       for (const item of input.servers) {
+        if (BUILTIN_NAME_SET.has(item.name)) {
+          errors.push({ name: item.name, error: `「${item.name}」是内置 server 的保留名` });
+          continue;
+        }
         if (item.name in fileServers || item.name in stash) {
           skipped.push(item.name);
           continue;

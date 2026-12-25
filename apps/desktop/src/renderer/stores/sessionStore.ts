@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { Project, Session, MessageRecord, SessionTodoItem, SessionPlanDraft, SessionBookmark } from "@contracts/session";
 import type { Automation, AutomationPluginRef, AutomationSchedule } from "@contracts/automation";
+import type { AutomationWebhookConfig } from "@contracts/webhook";
 import { describeSchedule } from "@renderer/components/automation/automationFormat.js";
 import type { AutomationSaveInput } from "@contracts/ipc";
 import type {
@@ -119,6 +120,10 @@ import {
   UI_USER_MSG_COLOR_SETTING_KEY,
   UI_ACCENT_COLOR_SETTING_KEY,
   UI_RIGHT_PANEL_TAB_SETTING_KEY,
+  UI_RIGHT_PANEL_RAIL_CONFIG_SETTING_KEY,
+  RightPanelRailConfigSchema,
+  DEFAULT_RIGHT_PANEL_RAIL_CONFIG,
+  type RightPanelRailConfig,
   UI_SETTINGS_SECTION_SETTING_KEY,
   UI_VOICE_LANG_SETTING_KEY,
   UI_VOICE_ENGINE_SETTING_KEY,
@@ -713,12 +718,14 @@ export type Block =
       kind: "attachment";
       preview: string;
       content: string;
-      attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention";
+      attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention" | "webhookNotify";
       filePath?: string;
       referencedSessionId?: string;
       referencedProviderId?: string;
       untilMessageId?: string;
       pluginMention?: PluginMentionRef;
+      webhookNotifyChannelId?: string;
+      webhookNotifyChannelName?: string;
     }
   | {
       kind: "plan";
@@ -994,12 +1001,14 @@ export interface QueuedPrompt {
 export interface PromptAttachment {
   preview: string;
   content: string;
-  attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention";
+  attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention" | "webhookNotify";
   filePath?: string;
   referencedSessionId?: string;
   referencedProviderId?: string;
   untilMessageId?: string;
   pluginMention?: PluginMentionRef;
+  webhookNotifyChannelId?: string;
+  webhookNotifyChannelName?: string;
 }
 
 /** One-shot hand-off item for queuing a historical session reference into a
@@ -2089,6 +2098,10 @@ export interface SessionState {
    *  "turns"/"sidechat"/"browser" tabs are NOT part of this value — they live
    *  in sessionRightTabsBySession and shadow it while one of them is active. */
   rightPanelTab: RightPanelGlobalTab;
+  /** User customization for the right-panel top rail: display style, semantic
+   *  tints, pinned order, hidden items, and per-item color overrides.
+   *  Persisted under UI_RIGHT_PANEL_RAIL_CONFIG_SETTING_KEY. */
+  rightPanelRailConfig: RightPanelRailConfig;
   /** Per-session open set + active tab of the session-scoped right-panel tabs
    *  ("turns" / "sidechat" / "browser"). Outer key = sessionId. `open` is
    *  insertion-ordered (rail icon order); `active` must be a member of `open`
@@ -2298,6 +2311,7 @@ export interface SessionState {
       pluginRefs?: AutomationPluginRef[];
       filePaths?: string[];
       skillNames?: string[];
+      webhookConfig?: AutomationWebhookConfig | null;
     };
   } | null;
   /** Orchestrator event subscription state; true after `initDeferred`
@@ -2851,6 +2865,15 @@ export interface SessionState {
   setActivePluginPanelTab: (tabKey: string | null) => void;
   selectRightPluginPanel: (tabKey: string) => void;
   setPluginPanelPlacement: (tabKey: string, placement: PluginAppPanelPlacement) => void;
+  /** Update right-panel rail customization (partial patch or updater fn) and
+   *  persist to SQLite settings under UI_RIGHT_PANEL_RAIL_CONFIG_SETTING_KEY. */
+  updateRightPanelRailConfig: (
+    patch:
+      | Partial<RightPanelRailConfig>
+      | ((prev: RightPanelRailConfig) => RightPanelRailConfig),
+  ) => void;
+  /** Reset right-panel rail customization back to defaults. */
+  resetRightPanelRailConfig: () => void;
   /** Bind (or rebind) a keyboard shortcut for `commandId`. Pass `null` to
    *  clear the override and fall back to the compiled-in default. Persists
    *  the whole override map to the `settings` table as one JSON blob. */
@@ -7873,6 +7896,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   // init() hydrates from the settings table. rightPanelTab / ideEditorMode
   // are global user prefs.
   rightPanelTab: "files",
+  rightPanelRailConfig: DEFAULT_RIGHT_PANEL_RAIL_CONFIG,
   sessionRightTabsBySession: {},
   customCommandsByProject: {},
   ideOpenFilesByProject: {},
@@ -8531,6 +8555,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           UI_SHORTCUTS_SETTING_KEY,
           UI_PANE_WIDTHS_SETTING_KEY,
           UI_RIGHT_PANEL_TAB_SETTING_KEY,
+          UI_RIGHT_PANEL_RAIL_CONFIG_SETTING_KEY,
           UI_SETTINGS_SECTION_SETTING_KEY,
           UI_IDE_OPEN_FILES_SETTING_KEY,
           UI_IDE_ACTIVE_FILE_SETTING_KEY,
@@ -8598,6 +8623,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             ds[PLUGIN_APPS_PANEL_PLACEMENTS_SETTING_KEY],
           ),
         });
+      }
+      if (ds[UI_RIGHT_PANEL_RAIL_CONFIG_SETTING_KEY] != null) {
+        try {
+          const parsed = RightPanelRailConfigSchema.safeParse(
+            JSON.parse(ds[UI_RIGHT_PANEL_RAIL_CONFIG_SETTING_KEY]!),
+          );
+          if (parsed.success) {
+            set({ rightPanelRailConfig: parsed.data });
+          }
+        } catch {
+          // Ignore malformed persisted blob — defaults stay in place.
+        }
       }
       if (isElectron && !pluginAppsEventSubscribed) {
         pluginAppsEventSubscribed = true;
@@ -11182,6 +11219,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ...(a.referencedProviderId ? { referencedProviderId: a.referencedProviderId } : {}),
           ...(a.untilMessageId ? { untilMessageId: a.untilMessageId } : {}),
           ...(a.pluginMention ? { pluginMention: a.pluginMention } : {}),
+          ...(a.webhookNotifyChannelId ? { webhookNotifyChannelId: a.webhookNotifyChannelId } : {}),
+          ...(a.webhookNotifyChannelName ? { webhookNotifyChannelName: a.webhookNotifyChannelName } : {}),
         });
       }
     }
@@ -11309,6 +11348,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               a.attachmentKind === "pluginMention" && Boolean(a.pluginMention),
           )
           .map((a) => a.pluginMention);
+        const webhookNotifyAtts =
+          attachments?.filter((a) => a.attachmentKind === "webhookNotify") ?? [];
+        if (webhookNotifyAtts.length > 0 && isElectron) {
+          const wantsAll = webhookNotifyAtts.some((a) => !a.webhookNotifyChannelId);
+          const channelIds = wantsAll
+            ? []
+            : Array.from(
+                new Set(
+                  webhookNotifyAtts
+                    .map((a) => a.webhookNotifyChannelId)
+                    .filter((id): id is string => typeof id === "string" && id.length > 0),
+                ),
+              );
+          void api.notification
+            .setSessionNotifyOnce({ sessionId, enabled: true, channelIds })
+            .catch(() => {});
+        }
         ({ session: updated } = await api.claude.sendTurn({
           sessionId,
           prompt,
@@ -11484,6 +11540,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ...(a.referencedProviderId ? { referencedProviderId: a.referencedProviderId } : {}),
           ...(a.untilMessageId ? { untilMessageId: a.untilMessageId } : {}),
           ...(a.pluginMention ? { pluginMention: a.pluginMention } : {}),
+          ...(a.webhookNotifyChannelId ? { webhookNotifyChannelId: a.webhookNotifyChannelId } : {}),
+          ...(a.webhookNotifyChannelName ? { webhookNotifyChannelName: a.webhookNotifyChannelName } : {}),
         });
       }
     }
@@ -11592,6 +11650,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               a.attachmentKind === "pluginMention" && Boolean(a.pluginMention),
           )
           .map((a) => a.pluginMention);
+        const webhookNotifyAtts =
+          attachments?.filter((a) => a.attachmentKind === "webhookNotify") ?? [];
+        if (webhookNotifyAtts.length > 0 && isElectron) {
+          const wantsAll = webhookNotifyAtts.some((a) => !a.webhookNotifyChannelId);
+          const channelIds = wantsAll
+            ? []
+            : Array.from(
+                new Set(
+                  webhookNotifyAtts
+                    .map((a) => a.webhookNotifyChannelId)
+                    .filter((id): id is string => typeof id === "string" && id.length > 0),
+                ),
+              );
+          void api.notification
+            .setSessionNotifyOnce({ sessionId, enabled: true, channelIds })
+            .catch(() => {});
+        }
         ({ session: updated } = await api.claude.sendTurn({
           sessionId,
           // Carries the preserved plan payload (if any) — the bubble's text
@@ -15054,6 +15129,33 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       })
       .catch((err) => {
         console.error("persist pluginApps.panelPlacements failed:", err);
+      });
+  },
+
+  updateRightPanelRailConfig: (patch) => {
+    const prev = get().rightPanelRailConfig;
+    const next: RightPanelRailConfig =
+      typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
+    set({ rightPanelRailConfig: next });
+    void api.setting
+      .set({
+        key: UI_RIGHT_PANEL_RAIL_CONFIG_SETTING_KEY,
+        value: JSON.stringify(next),
+      })
+      .catch((err) => {
+        console.error("persist ui.rightPanelRailConfig failed:", err);
+      });
+  },
+
+  resetRightPanelRailConfig: () => {
+    set({ rightPanelRailConfig: DEFAULT_RIGHT_PANEL_RAIL_CONFIG });
+    void api.setting
+      .set({
+        key: UI_RIGHT_PANEL_RAIL_CONFIG_SETTING_KEY,
+        value: JSON.stringify(DEFAULT_RIGHT_PANEL_RAIL_CONFIG),
+      })
+      .catch((err) => {
+        console.error("reset ui.rightPanelRailConfig failed:", err);
       });
   },
 

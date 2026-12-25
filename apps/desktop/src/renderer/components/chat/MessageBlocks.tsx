@@ -18,6 +18,7 @@ import {
   IconChevronRight,
   IconX,
   IconAlertTriangle,
+  IconBell,
   IconRobot,
   IconClipboard,
   IconFile,
@@ -2514,7 +2515,7 @@ function AttachmentCard({
   /** "quote" = a side-chat's reference to its parent session's latest output
    *  — rendered like a paste (inline content block, popover to expand).
    *  "session" = an explicit reference to a historical session. */
-  attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention";
+  attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention" | "webhookNotify";
   filePath?: string;
   referencedSessionId?: string;
   referencedProviderId?: string;
@@ -2527,6 +2528,7 @@ function AttachmentCard({
   const isFile = attachmentKind === "file";
   const isSession = attachmentKind === "session";
   const isPluginMention = attachmentKind === "pluginMention";
+  const isWebhookNotify = attachmentKind === "webhookNotify";
   const isImage = isFile && !!filePath && isImageFilePath(filePath);
   const isVideo = isFile && !!filePath && isVideoFilePath(filePath);
   const sessionProviderIcon =
@@ -2550,6 +2552,7 @@ function AttachmentCard({
   };
 
   const handleClick = () => {
+    if (isWebhookNotify) return;
     if (isFile && filePath && !isImage) {
       void api.file.isViewable({ filePath }).then((res) => {
         if (res.viewable) useSessionStore.getState().openFileInIde(filePath);
@@ -2614,7 +2617,9 @@ function AttachmentCard({
         ref={btnRef}
         onClick={handleClick}
         title={
-          isSession
+          isWebhookNotify
+            ? t("chatStream.webhook.mentionChipTitle")
+            : isSession
             ? (open ? t("chat.tag.hidePreview") : t("chat.tag.viewSession"))
             : isFile && !isImage
             ? (filePath ?? preview)
@@ -2633,7 +2638,9 @@ function AttachmentCard({
             : "border-edge/70 bg-surface-card text-content hover:bg-surface-hover/80 hover:border-edge shadow-2xs",
         )}
       >
-        {isSession ? (
+        {isWebhookNotify ? (
+          <IconBell size={12} className="shrink-0 text-amber-500 opacity-90" />
+        ) : isSession ? (
           sessionProviderIcon ? (
             <sessionProviderIcon.Icon size={12} className={cn("shrink-0 opacity-90", sessionProviderIcon.color)} />
           ) : (
@@ -2653,7 +2660,7 @@ function AttachmentCard({
           <IconClipboard size={12} className="shrink-0 text-emerald-500 opacity-90" />
         )}
         <span className="max-w-[220px] truncate font-medium text-content">{preview}</span>
-        {(!isFile || isImage) && (
+        {!isWebhookNotify && (!isFile || isImage) && (
           <IconChevronDown
             size={11}
             className={cn("shrink-0 text-content-muted transition-transform", !open && "-rotate-90")}
@@ -2687,6 +2694,7 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
   const isFile = block.attachmentKind === "file";
   const isSession = block.attachmentKind === "session";
   const isPluginMention = block.attachmentKind === "pluginMention";
+  const isWebhookNotify = block.attachmentKind === "webhookNotify";
   const isImage = isFile && !!block.filePath && isImageFilePath(block.filePath);
   const isVideo = isFile && !!block.filePath && isVideoFilePath(block.filePath);
   const sessionProviderIcon =
@@ -2701,6 +2709,7 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
   };
 
   const handleClick = () => {
+    if (isWebhookNotify) return;
     if (isFile && block.filePath && !isImage) {
       void api.file.isViewable({ filePath: block.filePath }).then((res) => {
         if (res.viewable) useSessionStore.getState().openFileInIde(block.filePath!);
@@ -2753,7 +2762,9 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
           filePath: block.filePath,
         };
 
-  const typeLabel = isSession
+  const typeLabel = isWebhookNotify
+    ? t("chatStream.webhook.mentionTypeLabel")
+    : isSession
     ? t("chatStream.attachment.typeSession")
     : isFile
       ? isImage
@@ -2790,7 +2801,9 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
           <div
             className={cn(
               "flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[11px]",
-              isSession
+              isWebhookNotify
+                ? "bg-amber-500/10 text-amber-500"
+                : isSession
                 ? "bg-accent/10 text-accent"
                 : isFile
                 ? isImage
@@ -2801,7 +2814,9 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
                 : "bg-emerald-500/10 text-emerald-500",
             )}
           >
-            {isSession ? (
+            {isWebhookNotify ? (
+              <IconBell size={12} />
+            ) : isSession ? (
               sessionProviderIcon ? (
                 <sessionProviderIcon.Icon size={12} className={sessionProviderIcon.color} />
               ) : (
@@ -3075,31 +3090,60 @@ function ToolDetailDrawer({
     }
   };
 
+  const hasBody = Boolean(children);
+
   return (
-    <div className="mt-1 mb-1.5 overflow-hidden rounded-[10px] border border-edge/65 bg-surface-card-well text-xs">
-      <div className="flex items-center justify-between gap-2 border-b border-edge/50 bg-surface-card-header/65 px-2.5 py-1.5 text-[11px] text-content-subtle">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-content-muted">
-          {icon}
-          <span className="min-w-0 truncate">{headerTitle}</span>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {headerRight}
-          {copyText && (
-            <button
-              type="button"
-              onClick={() => void handleCopy()}
-              className="inline-flex items-center gap-1 rounded-md border border-edge/60 bg-surface-card-item px-2 py-0.5 text-[10.5px] text-content-muted transition-colors hover:border-accent/50 hover:text-content"
-            >
-              {copied ? <IconCheck size={11} className="text-accent" /> : <IconCopy size={11} />}
-              <span>{copied ? t("chatStream.drawer.copied") : (copyLabel ?? t("chatStream.drawer.copyContent"))}</span>
-            </button>
+    <div className="mt-1 mb-1.5 overflow-hidden rounded-lg border border-edge/40 bg-surface-card-well/45 text-xs">
+      {commandText ? (
+        <div
+          className={cn(
+            "flex items-start gap-2 px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed text-content",
+            hasBody && "border-b border-edge/35",
+          )}
+        >
+          <span className="select-none text-accent-strong/85">$</span>
+          <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">{commandText}</span>
+          {(headerRight || copyText) && (
+            <div className="flex shrink-0 items-center gap-1.5 pt-0.5 font-sans">
+              {headerRight}
+              {copyText && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopy()}
+                  title={copyLabel ?? t("chatStream.drawer.copyCmd")}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-content"
+                >
+                  {copied ? <IconCheck size={11} className="text-accent" /> : <IconCopy size={11} />}
+                  <span>{copied ? t("chatStream.drawer.copied") : t("common.copy")}</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
-      </div>
-      {commandText && (
-        <div className="flex items-start gap-2 border-b border-dashed border-edge/45 px-3 py-2 font-mono text-[11.5px] leading-relaxed text-content">
-          <span className="select-none font-bold text-accent-strong">$</span>
-          <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">{commandText}</span>
+      ) : (
+        <div
+          className={cn(
+            "flex items-center justify-between gap-2 bg-surface-card-header/40 px-2.5 py-1 text-[11px] text-content-subtle",
+            hasBody && "border-b border-edge/40",
+          )}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-content-muted">
+            {icon}
+            <span className="min-w-0 truncate">{headerTitle}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {headerRight}
+            {copyText && (
+              <button
+                type="button"
+                onClick={() => void handleCopy()}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-content"
+              >
+                {copied ? <IconCheck size={11} className="text-accent" /> : <IconCopy size={11} />}
+                <span>{copied ? t("chatStream.drawer.copied") : (copyLabel ?? t("chatStream.drawer.copyContent"))}</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
       {children}
@@ -3802,6 +3846,16 @@ function CollapsibleRunGroup<TItem extends RunChipItem<TOp>, TOp extends { block
   }, [items, t]);
 
   const singleItem = items.length === 1 ? items[0] : null;
+  const renderDrawerContent = (targetItem: TItem) => {
+    const defaultRender = () => {
+      const nodes = targetItem.ops
+        .map((op, idx) => renderOp(op, idx, targetItem.ops.length))
+        .filter((node) => node !== null && node !== undefined && node !== false);
+      return nodes.length > 0 ? nodes : null;
+    };
+    const body = renderDrawerBody ? renderDrawerBody(targetItem, defaultRender) : defaultRender();
+    return body ? <div className="space-y-2 px-2.5 py-2">{body}</div> : null;
+  };
 
   return (
     <div className={TOOL_CARD_SHELL_CLASS}>
@@ -3852,13 +3906,7 @@ function CollapsibleRunGroup<TItem extends RunChipItem<TOp>, TOp extends { block
           copyText={getCopyText?.(singleItem) ?? singleItem.title}
           copyLabel={getCommandText?.(singleItem) ? t("chatStream.drawer.copyCmd") : t("chatStream.drawer.copyContent")}
         >
-          <div className="space-y-2 p-2.5">
-            {(() => {
-              const defaultRender = () =>
-                singleItem.ops.map((op, idx) => renderOp(op, idx, singleItem.ops.length));
-              return renderDrawerBody ? renderDrawerBody(singleItem, defaultRender) : defaultRender();
-            })()}
-          </div>
+          {renderDrawerContent(singleItem)}
         </ToolDetailDrawer>
       )}
 
@@ -3908,13 +3956,7 @@ function CollapsibleRunGroup<TItem extends RunChipItem<TOp>, TOp extends { block
                     copyText={getCopyText?.(item) ?? item.title}
                     copyLabel={getCommandText?.(item) ? t("chatStream.drawer.copyCmd") : t("chatStream.drawer.copyContent")}
                   >
-                    <div className="space-y-2 p-2.5">
-                      {(() => {
-                        const defaultRender = () =>
-                          item.ops.map((op, idx) => renderOp(op, idx, item.ops.length));
-                        return renderDrawerBody ? renderDrawerBody(item, defaultRender) : defaultRender();
-                      })()}
-                    </div>
+                    {renderDrawerContent(item)}
                   </ToolDetailDrawer>
                 )}
               </div>
@@ -4494,25 +4536,30 @@ function BashRunGroup({
       }
       getCommandText={(activeCmd) => activeCmd.fullCommand}
       getCopyText={(activeCmd) => activeCmd.fullCommand}
-      renderOp={({ block: b }, idx, totalOps) => (
-        <div key={b.toolCallId} className="space-y-1">
-          {totalOps > 1 && (
-            <div className="flex items-center justify-between font-mono text-content-subtle [font-size:var(--chat-fs-xxs)]">
-              <span>{t("chatStream.bashGroup.runIndex", { n: idx + 1 })}</span>
-              {b.status === "error" && <span className="text-danger">{t("chatStream.opFailed")}</span>}
-            </div>
-          )}
-          {b.result !== undefined ? (
-            <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all font-mono text-content-muted [font-size:var(--chat-fs-xs)]">
-              {resultPreview(b.result)}
-            </pre>
-          ) : (
-            <div className="font-mono text-content-subtle [font-size:var(--chat-fs-xs)]">
-              {t("chatStream.emptyPlaceholder")}
-            </div>
-          )}
-        </div>
-      )}
+      renderOp={({ block: b }, idx, totalOps) => {
+        const output = b.result !== undefined ? resultPreview(b.result) : "";
+        const hasOutput = output.trim().length > 0;
+        if (totalOps === 1 && !hasOutput) return null;
+        return (
+          <div key={b.toolCallId} className="space-y-1">
+            {totalOps > 1 && (
+              <div className="flex items-center justify-between font-mono text-content-subtle [font-size:var(--chat-fs-xxs)]">
+                <span>{t("chatStream.bashGroup.runIndex", { n: idx + 1 })}</span>
+                {b.status === "error" && <span className="text-danger">{t("chatStream.opFailed")}</span>}
+              </div>
+            )}
+            {hasOutput ? (
+              <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all font-mono text-content-muted [font-size:var(--chat-fs-xs)]">
+                {output}
+              </pre>
+            ) : (
+              <div className="font-mono text-content-subtle [font-size:var(--chat-fs-xs)]">
+                {t("chatStream.emptyPlaceholder")}
+              </div>
+            )}
+          </div>
+        );
+      }}
     />
   );
 }
@@ -4690,36 +4737,43 @@ const GenericToolCard = memo(function GenericToolCard({
           <div className="text-content-muted">{t("chatStream.planApprovalBroken.desc")}</div>
         </div>
       )}
-      {open && (
-        <ToolDetailDrawer
-          icon={<ToolIcon name={block.toolName} className="shrink-0 text-content-subtle" />}
-          headerTitle={summaryToolPath ?? toolDisplayName(t, block.toolName)}
-          commandText={commandText}
-          copyText={commandText ?? (block.result !== undefined ? resultPreview(block.result) : safeStringify(block.input))}
-          copyLabel={commandText ? t("chatStream.drawer.copyCmd") : t("chatStream.drawer.copyContent")}
-        >
-          <div className="space-y-2 p-2.5">
-            {!commandText && (
-              <div>
-                <div className="mb-1 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">{t("chatStream.tool.input")}</div>
-                <pre className="max-h-60 overflow-auto rounded-md bg-surface-card/60 p-2 font-mono text-content-muted [font-size:var(--chat-fs-xs)]">
-                  {safeStringify(block.input)}
-                </pre>
-              </div>
-            )}
-            {block.result !== undefined && (
-              <div>
+      {open && (() => {
+        const resultText = block.result !== undefined ? resultPreview(block.result) : "";
+        const hasResult = resultText.trim().length > 0;
+        const showBody = !commandText || hasResult;
+        return (
+          <ToolDetailDrawer
+            icon={<ToolIcon name={block.toolName} className="shrink-0 text-content-subtle" />}
+            headerTitle={summaryToolPath ?? toolDisplayName(t, block.toolName)}
+            commandText={commandText}
+            copyText={commandText ?? (block.result !== undefined ? resultText : safeStringify(block.input))}
+            copyLabel={commandText ? t("chatStream.drawer.copyCmd") : t("chatStream.drawer.copyContent")}
+          >
+            {showBody ? (
+              <div className="space-y-2 px-2.5 py-2">
                 {!commandText && (
-                  <div className="mb-1 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">{t("chatStream.tool.result")}</div>
+                  <div>
+                    <div className="mb-1 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">{t("chatStream.tool.input")}</div>
+                    <pre className="max-h-60 overflow-auto rounded-md bg-surface-card/60 p-2 font-mono text-content-muted [font-size:var(--chat-fs-xs)]">
+                      {safeStringify(block.input)}
+                    </pre>
+                  </div>
                 )}
-                <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all font-mono text-content-muted [font-size:var(--chat-fs-xs)]">
-                  {resultPreview(block.result)}
-                </pre>
+                {block.result !== undefined && (hasResult || !commandText) && (
+                  <div>
+                    {!commandText && (
+                      <div className="mb-1 uppercase text-content-subtle [font-size:var(--chat-fs-xxs)]">{t("chatStream.tool.result")}</div>
+                    )}
+                    <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all font-mono text-content-muted [font-size:var(--chat-fs-xs)]">
+                      {resultText}
+                    </pre>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        </ToolDetailDrawer>
-      )}
+            ) : null}
+          </ToolDetailDrawer>
+        );
+      })()}
     </div>
   );
 });

@@ -25,6 +25,8 @@ const KNOWN_METHODS = new Set([
   "plugin.request",
   "plugin.post",
   "ai.complete",
+  "notifications.listWebhooks",
+  "notifications.sendWebhook",
 ]);
 
 interface HostErrorPayload {
@@ -87,7 +89,11 @@ async function hostCall(
     throw new McodeHostError({ code: "cancelled", message: "Request aborted" });
   }
   const userGesture =
-    method === "shell.openExternal" || method === "ai.complete" ? hasRecentUserGesture() : false;
+    method === "shell.openExternal" ||
+    method === "ai.complete" ||
+    method === "notifications.sendWebhook"
+      ? hasRecentUserGesture()
+      : false;
   const invokePromise = ipcRenderer.invoke("pluginHost:call", {
     method,
     params: params ?? {},

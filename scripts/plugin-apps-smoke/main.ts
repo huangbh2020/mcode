@@ -1365,6 +1365,111 @@ try {
     }
   });
 
+  await test("API 1.2: notifications:webhook enforces capability, gesture, size caps & rate limit", async () => {
+    const dir = path.join(workTmp, "fixture-webhook-plugin");
+    writeJson(path.join(dir, "mcode-plugin.json"), {
+      id: "alert-helper",
+      version: "1.0.0",
+      displayName: { zh: "告警助手", en: "Alert Helper" },
+      execution: "sandboxed-ui",
+      capabilities: ["ui:panel", "notifications:webhook"],
+      panels: [{ id: "main", title: "Alerts", entry: "panel.html" }],
+    });
+    writeText(path.join(dir, "panel.html"), "<html>ok</html>");
+    const installed = await installPluginAppFromLocal(dir);
+    assert.equal(installed.ok, true, installed.error);
+    const key = installed.plugin!.key;
+    approvePluginApp(key, installed.plugin!.fingerprint, true);
+
+    const sentPayloads: Array<{ pluginKey: string; pluginName: string; title: string; channelIds?: string[] }> = [];
+    const whDeps: HostApiDeps = {
+      appVersion: "0.1.0",
+      getLocale: () => "zh",
+      getColorScheme: () => "dark",
+      listProjects: () => [],
+      listSessions: () => [],
+      sendTerminalText: () => false,
+      openExternalUrl: async () => ({ ok: true }),
+      listWebhookChannels: () => [{ id: "wh_1", name: "Ops DingTalk", kind: "dingtalk" }],
+      sendWebhook: async (input) => {
+        sentPayloads.push({
+          pluginKey: input.pluginKey,
+          pluginName: input.pluginName,
+          title: input.title,
+          channelIds: input.channelIds,
+        });
+        return {
+          sent: 1,
+          failed: 0,
+          results: [{ channelId: "wh_1", channelName: "Ops DingTalk", ok: true }],
+        };
+      },
+    };
+
+    // Denied for plugin without notifications:webhook
+    const deniedCap = await dispatchHostApiCall(
+      { pluginKey: "local.db-b", surface: "worker", targetId: "main" },
+      "notifications.listWebhooks",
+      {},
+      whDeps,
+    );
+    assert.equal(deniedCap.ok, false);
+    assert.equal(deniedCap.error?.code, "not_permitted");
+
+    // List returns channel metadata without URL/secret
+    const listed = await dispatchHostApiCall(
+      { pluginKey: key, surface: "panel", targetId: "main" },
+      "notifications.listWebhooks",
+      {},
+      whDeps,
+    );
+    assert.equal(listed.ok, true, listed.error?.message);
+    assert.deepEqual(listed.data, { channels: [{ id: "wh_1", name: "Ops DingTalk", kind: "dingtalk" }] });
+
+    // Panel send without userGesture is rejected
+    const noGesture = await dispatchHostApiCall(
+      { pluginKey: key, surface: "panel", targetId: "main", userGesture: false },
+      "notifications.sendWebhook",
+      { title: "Hi", markdown: "Body" },
+      whDeps,
+    );
+    assert.equal(noGesture.ok, false);
+    assert.equal(noGesture.error?.code, "not_permitted");
+
+    // Oversized body rejected
+    const tooBig = await dispatchHostApiCall(
+      { pluginKey: key, surface: "panel", targetId: "main", userGesture: true },
+      "notifications.sendWebhook",
+      { title: "Hi", markdown: "X".repeat(9 * 1024) },
+      whDeps,
+    );
+    assert.equal(tooBig.ok, false);
+    assert.equal(tooBig.error?.code, "too_large");
+
+    // Rate limit: 10 allowed per minute, 11th rejected
+    for (let i = 0; i < 10; i++) {
+      const res = await dispatchHostApiCall(
+        { pluginKey: key, surface: "panel", targetId: "main", userGesture: true },
+        "notifications.sendWebhook",
+        { channelId: "wh_1", title: `Alert ${i}`, markdown: `Detail ${i}` },
+        whDeps,
+      );
+      assert.equal(res.ok, true, `send ${i} failed: ${res.error?.message}`);
+    }
+    assert.equal(sentPayloads.length, 10);
+    assert.equal(sentPayloads[0].pluginName, "告警助手");
+    assert.deepEqual(sentPayloads[0].channelIds, ["wh_1"]);
+
+    const limited = await dispatchHostApiCall(
+      { pluginKey: key, surface: "worker", targetId: "main" },
+      "notifications.sendWebhook",
+      { title: "Alert 10", markdown: "Detail 10" },
+      whDeps,
+    );
+    assert.equal(limited.ok, false);
+    assert.equal(limited.error?.code, "rate_limited");
+  });
+
   console.log(`\nALL ${passed} PLUGIN-APPS SMOKE TESTS PASSED`);
 } finally {
   stopAllDevWatchers();

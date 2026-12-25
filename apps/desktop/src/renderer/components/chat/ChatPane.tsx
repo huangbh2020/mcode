@@ -66,6 +66,7 @@ import {
   makeElementAnnotationsTag,
   makeAnnotationTag,
   makePluginMentionTag,
+  makeWebhookNotifyTag,
   shouldPromoteToTag,
   FILE_DRAG_MIME,
 } from "@renderer/lib/contentTag.js";
@@ -91,6 +92,7 @@ import { SessionDirectoryChip } from "./SessionDirectoryChip.js";
 import { ComposerToolbarToggle } from "./ComposerToolbarToggle.js";
 import { AntigravityUsageBar } from "./AntigravityUsageBar.js";
 import { ProviderDropdown } from "./ProviderDropdown.js";
+import { WebhookPushButton } from "./WebhookPushButton.js";
 import { QuestionPrompt } from "./QuestionPrompt.js";
 import { ApprovalPrompt } from "./ApprovalPrompt.js";
 import { PlanApprovalPrompt } from "./PlanApprovalPrompt.js";
@@ -105,7 +107,7 @@ import { ActivityCluster, ComposerSpeedBadge, type ActivityClusterHandle } from 
 import { BackgroundTasksBar } from "./BackgroundTasksBar.js";
 import { QuickReplyBar } from "./QuickReplyBar.js";
 import { splitCursorPlaceholder } from "@renderer/lib/quickReplies.js";
-import type { QuickReplyItem } from "@contracts/ipc";
+import type { QuickReplyItem, WebhookChannel } from "@contracts/ipc";
 import { StreamAnchorPauseContext } from "./streamAnchorPause.js";
 import { isInFlightAutomation } from "@renderer/components/automation/automationFormat.js";
 import { MessageTimeline, type UserItemIndexMap } from "./MessageTimeline.js";
@@ -1620,6 +1622,19 @@ function composeSendAttachments(tags: ReadonlyArray<ContentTag>): SendAttachment
         content: t.content,
         attachmentKind: "pluginMention" as const,
         pluginMention: t.pluginMentionMeta,
+      };
+    }
+    if (t.kind === "webhookNotify") {
+      return {
+        preview: t.preview,
+        content: t.content,
+        attachmentKind: "webhookNotify" as const,
+        ...(t.webhookNotifyMeta?.channelId
+          ? { webhookNotifyChannelId: t.webhookNotifyMeta.channelId }
+          : {}),
+        ...(t.webhookNotifyMeta?.channelName
+          ? { webhookNotifyChannelName: t.webhookNotifyMeta.channelName }
+          : {}),
       };
     }
     return {
@@ -3596,6 +3611,61 @@ function ChatPaneForSession({
     [clearTriggerToken],
   );
 
+  /** Switch the `@query` token to `@notify:` so the user can pick a specific webhook channel. */
+  const handleSelectWebhookNotifyPrefix = useCallback(() => {
+    const editor = editorRef.current;
+    const start = triggerStartRef.current;
+    const caret = editor?.getCaretOffset() ?? -1;
+    const nextToken = "@notify:";
+    if (editor && start !== null && caret >= 0) {
+      editor.replaceTextRange(start, caret, nextToken);
+      setValue(editor.getTextWithSkills());
+      setPickerQuery("notify:");
+      setPickerKind("mention");
+    }
+  }, []);
+
+  /** Confirm `@notify` (null = all enabled channels) or `@notify:<channel>`:
+   *  attach a deduplicated `webhookNotify` tag chip and clear the `@` trigger token. */
+  const handlePickWebhookNotify = useCallback(
+    (channel: WebhookChannel | null) => {
+      setTags((prev) => {
+        if (!channel) {
+          // Picking "all enabled channels" replaces any channel-specific notify tags.
+          const alreadyAll = prev.some(
+            (tg) => tg.kind === "webhookNotify" && !tg.webhookNotifyMeta?.channelId,
+          );
+          if (alreadyAll) return prev;
+          const withoutNotify = prev.filter((tg) => tg.kind !== "webhookNotify");
+          return [...withoutNotify, makeWebhookNotifyTag()];
+        }
+        // Picking a specific channel replaces an "all channels" tag and deduplicates by id.
+        if (
+          prev.some(
+            (tg) =>
+              tg.kind === "webhookNotify" &&
+              tg.webhookNotifyMeta?.channelId === channel.id,
+          )
+        ) {
+          return prev;
+        }
+        const withoutAll = prev.filter(
+          (tg) => !(tg.kind === "webhookNotify" && !tg.webhookNotifyMeta?.channelId),
+        );
+        return [
+          ...withoutAll,
+          makeWebhookNotifyTag({
+            channelId: channel.id,
+            channelName: channel.name,
+            channelKind: channel.kind,
+          }),
+        ];
+      });
+      clearTriggerToken();
+    },
+    [clearTriggerToken],
+  );
+
   /** Slash picker confirm: replace the `/query` trigger token in the editor
    *  with an inline skill pill (an atomic, non-editable node), then continue
    *  typing after it. The pill is `/name` when serialized, sent in place. */
@@ -4386,6 +4456,12 @@ function ChatPaneForSession({
           title: t("chat.sessionRef.promptRequired"),
         });
         editorRef.current?.focus();
+      } else if (tags.some((tg) => tg.kind === "webhookNotify")) {
+        useToastStore.getState().push({
+          kind: "info",
+          title: t("chatStream.webhook.promptRequired"),
+        });
+        editorRef.current?.focus();
       }
       return;
     }
@@ -4400,6 +4476,16 @@ function ChatPaneForSession({
       const title =
         (text.trim().slice(0, 40) + (text.trim().length > 40 ? "…" : "")) ||
         t("automation.formUntitled");
+      const notifyTags = tags.filter((tg) => tg.kind === "webhookNotify");
+      const notifyChannelIds = notifyTags.some((tg) => !tg.webhookNotifyMeta?.channelId)
+        ? []
+        : Array.from(
+            new Set(
+              notifyTags
+                .map((tg) => tg.webhookNotifyMeta?.channelId)
+                .filter((id): id is string => typeof id === "string" && id.length > 0),
+            ),
+          );
       const automation = await st.createScheduledTask({
         projectId: parent.projectId,
         parentSessionId: sessionId,
@@ -4432,6 +4518,15 @@ function ChatPaneForSession({
         schedule: pendingSched,
         enabled: true,
         keepRuns: 20,
+        ...(notifyTags.length > 0
+          ? {
+              webhookConfig: {
+                enabled: true,
+                channelIds: notifyChannelIds,
+                onStatus: "all" as const,
+              },
+            }
+          : {}),
       });
       if (automation) {
         editorRef.current?.clear();
@@ -4567,6 +4662,12 @@ function ChatPaneForSession({
           title: t("chat.sessionRef.promptRequired"),
         });
         editorRef.current?.focus();
+      } else if (tags.some((tg) => tg.kind === "webhookNotify")) {
+        useToastStore.getState().push({
+          kind: "info",
+          title: t("chatStream.webhook.promptRequired"),
+        });
+        editorRef.current?.focus();
       }
       return;
     }
@@ -4635,7 +4736,20 @@ function ChatPaneForSession({
                   content: a.content,
                   pluginMentionMeta: a.pluginMention,
                 }
-              : {
+              : a.attachmentKind === "webhookNotify"
+                ? {
+                    id: `${draft.idPrefix}-${i}`,
+                    kind: "webhookNotify",
+                    preview: a.preview,
+                    content: a.content,
+                    webhookNotifyMeta: a.webhookNotifyChannelId
+                      ? {
+                          channelId: a.webhookNotifyChannelId,
+                          channelName: a.webhookNotifyChannelName,
+                        }
+                      : {},
+                  }
+                : {
                   id: `${draft.idPrefix}-${i}`,
                   kind: a.attachmentKind === "file" ? "file" : "paste",
                   preview: a.preview,
@@ -4743,7 +4857,20 @@ function ChatPaneForSession({
               content: ab.content,
               pluginMentionMeta: ab.pluginMention,
             }
-          : {
+          : ab.attachmentKind === "webhookNotify"
+            ? {
+                id: `edit-tag-${i}`,
+                kind: "webhookNotify",
+                preview: ab.preview,
+                content: ab.content,
+                webhookNotifyMeta: ab.webhookNotifyChannelId
+                  ? {
+                      channelId: ab.webhookNotifyChannelId,
+                      channelName: ab.webhookNotifyChannelName,
+                    }
+                  : {},
+              }
+            : {
               id: `edit-tag-${i}`,
               // "quote" (side-chat reference) re-inlines as a paste block — only
               // the composer's ContentTag has no quote kind; the persisted record
@@ -6683,6 +6810,8 @@ function ChatPaneForSession({
             onPick={handleMentionPick}
             onSelectPluginPrefix={handleSelectPluginPrefix}
             onPickPluginMention={handlePickPluginMention}
+            onSelectWebhookNotifyPrefix={handleSelectWebhookNotifyPrefix}
+            onPickWebhookNotify={handlePickWebhookNotify}
             onClose={() => setPickerKind(null)}
           />
           {/* Inline /-slash skill picker. Anchored above the textarea;
@@ -7356,6 +7485,7 @@ const MessageRow = memo(function MessageRow({
               {(showCopy || onScrollToTop) && (
                 <div className="-ml-1.5 inline-flex items-center gap-1">
                   {showCopy && <CopyButton text={copyText} labeled />}
+                  {showCopy && <WebhookPushButton markdown={copyText} labeled={isElectron} />}
                   {showCopy && onFork && (
                     <button
                       type="button"

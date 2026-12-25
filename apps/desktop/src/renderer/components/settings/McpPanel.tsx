@@ -16,6 +16,7 @@ import { useCallback, useEffect, useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { api } from "@renderer/lib/api.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
 import {
   Button,
@@ -40,12 +41,27 @@ import {
 import {
   MCP_RESERVED_NAME,
   MCP_DESKTOP_RESERVED_NAME,
+  MCP_PLUGINS_RESERVED_NAME,
+  MCP_AUTOMATION_RESERVED_NAME,
+  MCP_NOTIFY_RESERVED_NAME,
+  MCP_BUILTIN_NAMES,
   type McpImportSource,
   type McpKind,
   type McpScope,
   type McpServerConfig,
   type McpServerEntry,
 } from "@contracts/ipc";
+
+/** Localized description key for each built-in MCP server (falls back to `s.detail`). */
+const BUILTIN_DESC_KEY: Record<string, MessageId> = {
+  [MCP_RESERVED_NAME]: "settings.mcp.builtinDesc.browser",
+  [MCP_DESKTOP_RESERVED_NAME]: "settings.mcp.builtinDesc.desktop",
+  [MCP_PLUGINS_RESERVED_NAME]: "settings.mcp.builtinDesc.plugins",
+  [MCP_AUTOMATION_RESERVED_NAME]: "settings.mcp.builtinDesc.automation",
+  [MCP_NOTIFY_RESERVED_NAME]: "settings.mcp.builtinDesc.notify",
+};
+
+const BUILTIN_NAME_SET = new Set<string>(MCP_BUILTIN_NAMES);
 
 /** MCP server name charset — mirrored from the zod schema in the contract. */
 const MCP_NAME_RE = /^[A-Za-z0-9_-]+$/;
@@ -172,6 +188,7 @@ export function McpPanel() {
   const projectPath = managedProject?.path ?? null;
 
   const [servers, setServers] = useState<McpServerEntry[]>(EMPTY_SERVERS);
+  const [desktopInstalled, setDesktopInstalled] = useState<boolean>(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Row key of an in-flight toggle (disables that row's switch only).
@@ -199,6 +216,22 @@ export function McpPanel() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!isElectron) return;
+    let alive = true;
+    void api.desktop
+      .status({ force: false })
+      .then((s) => {
+        if (alive) setDesktopInstalled(Boolean(s.installed));
+      })
+      .catch(() => {
+        if (alive) setDesktopInstalled(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const toggle = async (s: McpServerEntry) => {
     setError(null);
@@ -287,7 +320,7 @@ export function McpPanel() {
   const userServers = servers.filter((s) => s.scope === "user");
   const projectServers = servers.filter((s) => s.scope === "project");
   const pluginServers = servers.filter((s) => s.scope === "plugin");
-  const builtin = servers.find((s) => s.scope === "builtin" && s.name === MCP_RESERVED_NAME);
+  const builtinServers = servers.filter((s) => s.scope === "builtin");
 
   return (
     <section className="mx-auto w-full max-w-3xl space-y-4">
@@ -501,24 +534,34 @@ export function McpPanel() {
 
       {/* ───────── 内置 ───────── */}
       <SettingsSection title={t("settings.mcp.builtinSection")} desc={t("settings.mcp.builtinSectionDesc")}>
-        {builtin && (
-          <SettingRow
-            title={
-              <span className="flex items-center gap-1.5">
-                <span className="font-mono">{builtin.name}</span>
-                <KindBadge kind={builtin.kind} />
-              </span>
-            }
-            desc={builtin.detail}
-          >
-            <Switch
-              checked={builtin.enabled}
-              onCheckedChange={() => void toggle(builtin)}
-              disabled={busyKey === rowKey(builtin)}
-              label={t(builtin.enabled ? "settings.mcp.toggleOff" : "settings.mcp.toggleOn", { name: builtin.name })}
-            />
-          </SettingRow>
-        )}
+        {builtinServers.map((s) => {
+          const isDesktopUninstalled = s.name === MCP_DESKTOP_RESERVED_NAME && !desktopInstalled;
+          const descKey = BUILTIN_DESC_KEY[s.name];
+          const desc = isDesktopUninstalled
+            ? t("settings.mcp.builtinDesc.desktopNeedDriver")
+            : descKey
+              ? t(descKey)
+              : s.detail;
+          return (
+            <SettingRow
+              key={rowKey(s)}
+              title={
+                <span className="flex items-center gap-1.5">
+                  <span className="font-mono">{s.name}</span>
+                  <KindBadge kind={s.kind} />
+                </span>
+              }
+              desc={desc}
+            >
+              <Switch
+                checked={isDesktopUninstalled ? false : s.enabled}
+                onCheckedChange={() => void toggle(s)}
+                disabled={busyKey === rowKey(s) || isDesktopUninstalled}
+                label={t(s.enabled ? "settings.mcp.toggleOff" : "settings.mcp.toggleOn", { name: s.name })}
+              />
+            </SettingRow>
+          );
+        })}
       </SettingsSection>
 
       <ConfirmDialog
@@ -641,7 +684,7 @@ function AddServerDialog({
       setError(t("settings.nameCharsError"));
       return;
     }
-    if (trimmedName === MCP_RESERVED_NAME || trimmedName === MCP_DESKTOP_RESERVED_NAME) {
+    if (BUILTIN_NAME_SET.has(trimmedName)) {
       setError(t("settings.mcp.errReserved", { name: trimmedName }));
       return;
     }

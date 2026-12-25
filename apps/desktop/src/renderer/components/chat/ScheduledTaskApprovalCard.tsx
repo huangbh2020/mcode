@@ -34,7 +34,13 @@ import {
   type AutomationPluginRef,
   type AutomationSchedule,
 } from "@contracts/automation";
-import type { LocalizedText } from "@contracts/ipc";
+import {
+  AutomationWebhookConfigSchema,
+  DEFAULT_AUTOMATION_WEBHOOK_CONFIG,
+  type AutomationWebhookConfig,
+  type LocalizedText,
+} from "@contracts/ipc";
+import { AutomationWebhookSection } from "@renderer/components/automation/AutomationWebhookSection.js";
 import {
   describeSchedule,
   fmtClock,
@@ -66,6 +72,7 @@ interface TaskProposalData {
   pluginRefs: AutomationPluginRef[];
   filePaths: string[];
   skillNames: string[];
+  webhookConfig: AutomationWebhookConfig | null;
 }
 
 interface ScheduledTaskApprovalCardProps {
@@ -115,6 +122,9 @@ function extractProposal(raw: string): TaskProposalData | null {
         if (parsed.success) pluginRefs.push(parsed.data);
       }
     }
+    const parsedWebhook = obj.webhookConfig
+      ? AutomationWebhookConfigSchema.safeParse(obj.webhookConfig)
+      : null;
     return {
       action,
       targetTaskId,
@@ -137,6 +147,7 @@ function extractProposal(raw: string): TaskProposalData | null {
       pluginRefs,
       filePaths,
       skillNames,
+      webhookConfig: parsedWebhook?.success ? parsedWebhook.data : null,
     };
   } catch {
     return null;
@@ -183,6 +194,15 @@ export const ScheduledTaskApprovalCard = memo(function ScheduledTaskApprovalCard
   const [prompt, setPrompt] = useState<string>(() => proposal?.prompt ?? "");
   const [pluginRefs, setPluginRefs] = useState<AutomationPluginRef[]>(
     () => proposal?.pluginRefs ?? [],
+  );
+  const [webhookConfig, setWebhookConfig] = useState<AutomationWebhookConfig>(() =>
+    proposal?.webhookConfig
+      ? {
+          enabled: Boolean(proposal.webhookConfig.enabled),
+          onStatus: proposal.webhookConfig.onStatus ?? "all",
+          channelIds: [...(proposal.webhookConfig.channelIds ?? [])],
+        }
+      : { ...DEFAULT_AUTOMATION_WEBHOOK_CONFIG },
   );
   const [exec, setExec] = useState(() => {
     const st = useSessionStore.getState();
@@ -337,6 +357,7 @@ export const ScheduledTaskApprovalCard = memo(function ScheduledTaskApprovalCard
               schedule,
               enabled: true,
               keepRuns: 20,
+              webhookConfig: webhookConfig.enabled ? webhookConfig : null,
             })
           : await st.createScheduledTask({
               projectId,
@@ -355,6 +376,7 @@ export const ScheduledTaskApprovalCard = memo(function ScheduledTaskApprovalCard
               schedule,
               enabled: true,
               keepRuns: 20,
+              webhookConfig: webhookConfig.enabled ? webhookConfig : null,
             });
 
       if (saved) {
@@ -396,6 +418,7 @@ export const ScheduledTaskApprovalCard = memo(function ScheduledTaskApprovalCard
         pluginRefs,
         filePaths: proposal.filePaths,
         skillNames: proposal.skillNames,
+        webhookConfig: webhookConfig.enabled ? webhookConfig : null,
       },
     });
   };
@@ -675,6 +698,26 @@ export const ScheduledTaskApprovalCard = memo(function ScheduledTaskApprovalCard
             })}
           </div>
         )}
+
+        {/* Optional webhook delivery settings (editable before confirm) */}
+        {!confirmed ? (
+          <AutomationWebhookSection
+            value={webhookConfig}
+            onChange={setWebhookConfig}
+            compact
+          />
+        ) : webhookConfig.enabled ? (
+          <div className="flex items-center gap-2 rounded-xl border border-edge/60 bg-surface px-3 py-2 text-xs text-content-muted">
+            <span className="font-medium text-content">{t("automation.webhook.title")}</span>
+            <span className="text-[11px] text-content-subtle">
+              {webhookConfig.onStatus === "success"
+                ? t("automation.webhook.whenSuccess")
+                : webhookConfig.onStatus === "failure"
+                  ? t("automation.webhook.whenFailure")
+                  : t("automation.webhook.whenAll")}
+            </span>
+          </div>
+        ) : null}
 
         {/* Prompt box */}
         <div className="overflow-hidden rounded-xl border border-edge/55 bg-surface">

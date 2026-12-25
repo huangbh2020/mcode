@@ -99,6 +99,8 @@ import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNa
 import { prepareDesktopMcpForSession } from "@main/desktop/desktopService.js";
 import { AUTOMATION_MCP_SERVER, isAutomationMcpTool } from "@main/automation/automationMcpNames.js";
 import { getAutomationMcpUrl } from "@main/automation/automationMcpHost.js";
+import { NOTIFY_MCP_SERVER, shouldAutoApproveNotifyMcpTool } from "@main/notifications/notifyMcpNames.js";
+import { getNotifyMcpUrl } from "@main/notifications/notifyMcpHost.js";
 import {
   PLUGIN_TOOLS_MCP_SERVER,
   isPluginToolsMcpTool,
@@ -1019,7 +1021,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
           : { behavior: "allow" };
       }
       const mode = ctx.getPermissionMode?.();
-      if (shouldAutoApprove(mode, toolName)) {
+      if (shouldAutoApprove(mode, toolName) || shouldAutoApproveNotifyMcpTool(toolName, effectiveInput)) {
         return effectiveInput
           ? { behavior: "allow", updatedInput: effectiveInput }
           : { behavior: "allow" };
@@ -1194,31 +1196,46 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
         [DESKTOP_MCP_SERVER]: { type: "http", url: desktopMcp.url },
       };
     }
-    const pluginToolsMcp = await preparePluginToolsMcpForSession(
-      {
-        sessionId: req.sessionId,
-        providerId: this.id,
-        getActivePluginToolKeys: () => req.activePluginToolKeys ?? [],
-        getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
-        isToolAlwaysAllowed: ctx.isToolAlwaysAllowed,
-        requestApproval: ctx.requestApproval,
-      },
-      { signal: ac.signal },
-    );
+    const pluginToolsMcp = !mcpState.pluginsDisabled
+      ? await preparePluginToolsMcpForSession(
+          {
+            sessionId: req.sessionId,
+            providerId: this.id,
+            getActivePluginToolKeys: () => req.activePluginToolKeys ?? [],
+            getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+            isToolAlwaysAllowed: ctx.isToolAlwaysAllowed,
+            requestApproval: ctx.requestApproval,
+          },
+          { signal: ac.signal },
+        )
+      : null;
     if (pluginToolsMcp) {
       options.mcpServers = {
         ...(options.mcpServers ?? {}),
         [PLUGIN_TOOLS_MCP_SERVER]: { type: "http", url: pluginToolsMcp.url },
       };
     }
-    try {
-      const automationMcpUrl = await getAutomationMcpUrl();
-      options.mcpServers = {
-        ...(options.mcpServers ?? {}),
-        [AUTOMATION_MCP_SERVER]: { type: "http", url: automationMcpUrl },
-      };
-    } catch (err) {
-      ctx.log.warn(`claude: mcode-automation MCP init failed: ${(err as Error).message}`);
+    if (!mcpState.automationDisabled) {
+      try {
+        const automationMcpUrl = await getAutomationMcpUrl();
+        options.mcpServers = {
+          ...(options.mcpServers ?? {}),
+          [AUTOMATION_MCP_SERVER]: { type: "http", url: automationMcpUrl },
+        };
+      } catch (err) {
+        ctx.log.warn(`claude: mcode-automation MCP init failed: ${(err as Error).message}`);
+      }
+    }
+    if (!mcpState.notifyDisabled) {
+      try {
+        const notifyMcpUrl = await getNotifyMcpUrl();
+        options.mcpServers = {
+          ...(options.mcpServers ?? {}),
+          [NOTIFY_MCP_SERVER]: { type: "http", url: notifyMcpUrl },
+        };
+      } catch (err) {
+        ctx.log.warn(`claude: mcode-notify MCP init failed: ${(err as Error).message}`);
+      }
     }
     const projectMcpNames = Object.keys(projectMcpRecord);
     if (projectMcpNames.length > 0) {

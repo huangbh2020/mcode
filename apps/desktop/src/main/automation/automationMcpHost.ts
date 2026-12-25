@@ -15,7 +15,9 @@ import {
   AutomationScheduleSchema,
   computeNextRun,
 } from "@contracts/automation";
+import { AutomationWebhookConfigSchema } from "@contracts/webhook";
 import { AutomationRepo, ProjectRepo } from "@main/store/repositories.js";
+import { listWebhookChannels } from "@main/notifications/webhooks/store.js";
 import { getEnabledPluginApps } from "@main/pluginApp/store.js";
 import { listPluginMentionDescriptors } from "@main/pluginApp/aiBridge.js";
 import { listRegisteredPluginTools } from "@main/pluginApp/workerManager.js";
@@ -49,6 +51,7 @@ const ProposeInputSchema = z.object({
   pluginRefs: z.array(AutomationPluginRefSchema).max(20).optional(),
   filePaths: z.array(z.string().min(1)).max(50).optional(),
   skillNames: z.array(z.string().min(1)).max(50).optional(),
+  webhookConfig: AutomationWebhookConfigSchema.nullable().optional(),
   summary: z.string().max(400).optional(),
 });
 
@@ -88,11 +91,15 @@ function buildAutomationTools(): HostMcpTool[] {
             pluginRefs: t.pluginRefs ?? [],
             filePaths: t.filePaths ?? [],
             skillNames: t.skillNames ?? [],
+            webhookConfig: t.webhookConfig ?? null,
             lastStatus: t.lastStatus,
             deletedAt: t.deletedAt,
           }));
+        const webhooks = listWebhookChannels()
+          .filter((c) => c.enabled)
+          .map((c) => ({ id: c.id, name: c.name, kind: c.kind }));
         return {
-          content: [{ type: "text", text: JSON.stringify({ tasks: items }, null, 2) }],
+          content: [{ type: "text", text: JSON.stringify({ tasks: items, enabledWebhookChannels: webhooks }, null, 2) }],
         };
       },
     },
@@ -192,6 +199,16 @@ function buildAutomationTools(): HostMcpTool[] {
           },
           filePaths: { type: "array", items: { type: "string" } },
           skillNames: { type: "array", items: { type: "string" } },
+          webhookConfig: {
+            type: "object",
+            description:
+              'Optional webhook push configuration for run results: { enabled: boolean, onStatus?: "all" | "success" | "failure", channelIds?: string[] } (empty channelIds = all enabled channels; inspect available channel ids via automation_list or notify_webhook_list).',
+            properties: {
+              enabled: { type: "boolean" },
+              onStatus: { type: "string", enum: ["all", "success", "failure"] },
+              channelIds: { type: "array", items: { type: "string" } },
+            },
+          },
           summary: { type: "string", description: "One-line explanation of what this proposal does." },
         },
       },
