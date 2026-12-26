@@ -804,6 +804,30 @@ body {
   }
 }
 
+/* Flowing 1.5px bottom progress rail on running StreamSidebar cards — conveys
+   live turn motion without adding vertical height to the card. */
+@keyframes stream-rail-flow {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+.stream-live-rail {
+  background: linear-gradient(90deg, transparent, rgb(var(--accent)), transparent);
+  background-size: 200% 100%;
+  animation: stream-rail-flow 1.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stream-live-rail {
+    animation: none;
+    background: rgb(var(--accent) / 0.45);
+  }
+}
+
 /* ───────────── User message bubble fill ─────────────
  * The bubble color (--user-bubble) is user-configurable, so the fill must
  * stay an alpha tint of that color — but the tint STRENGTH is a theme

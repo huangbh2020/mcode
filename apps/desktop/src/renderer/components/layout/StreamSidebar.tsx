@@ -31,7 +31,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import {
-  IconAlertCircle,
+  IconBolt,
   IconInbox,
   IconListTree,
   IconCheck,
@@ -41,7 +41,6 @@ import {
   IconFolder,
   IconFolderPlus,
   IconGitFork,
-  IconLoader2,
   IconMoon,
   IconPinnedFilled,
   IconPlus,
@@ -53,13 +52,11 @@ import {
 } from "@renderer/lib/icons.js";
 import { cn } from "@renderer/lib/cn.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
-import { describeSchedule } from "@renderer/components/automation/automationFormat.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
-import { hexToTriplet } from "@renderer/lib/colorUtils.js";
 import { formatRelativeTime, formatFullTime } from "@renderer/lib/time.js";
 import { normWorktreeKey, worktreeDisplayName } from "@renderer/lib/worktree.js";
 import { useTheme, applyThemeClass } from "@renderer/lib/theme.js";
-import { Button, ConfirmDialog } from "@renderer/components/ui/index.js";
+import { ConfirmDialog } from "@renderer/components/ui/index.js";
 import { api } from "@renderer/lib/api.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
 import { useSessionStore, orchRunningAnchors, backgroundActivityKey } from "@renderer/stores/sessionStore.js";
@@ -68,13 +65,13 @@ import { ProjectManageMenuPopup, type ManageMenuState } from "./ProjectManageMen
 import { MobileConnectButton } from "./MobileConnectDialog.js";
 import { ArchivedDialogButton } from "./ArchivedDialogButton.js";
 import { SchedCenterButton } from "@renderer/components/automation/SchedCenterButton.js";
-import { ArchivedRow, HoverIconButton, RenameDialog, SessionContextMenu } from "./SidebarShared.js";
+import { HoverIconButton, RenameDialog, SessionContextMenu } from "./SidebarShared.js";
 import { ForkSessionDialog } from "@renderer/components/chat/ForkSessionDialog.js";
 import { beginSessionDrag } from "@renderer/lib/sessionDrag.js";
 import { ProjectAvatar } from "./ProjectAvatar.js";
-import { BrandLogo } from "./BrandLogo.js";
 import type { Project, Session } from "@contracts/session";
 import type { GitWorktreeInfo } from "@contracts/ipc";
+import type { ApprovalRequestEvent, PlanApprovalRequestEvent } from "@contracts/runtime";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 
 /** mm:ss (h:mm:ss past an hour) for the running-turn duration label. */
@@ -98,6 +95,15 @@ export function LeftBarTopHeader({ onAddProject }: { onAddProject: () => void })
   const mode = useSessionStore((s) => s.leftBarMode);
   const setLeftBarMode = useSessionStore((s) => s.setLeftBarMode);
   const openTabCount = useSessionStore((s) => s.openTabs.length);
+  // Primitive count selector (Zustand stability rule): surfaces pending
+  // approvals right on the 动态 tab even while the user is in the 项目 tree.
+  const pendingApprovalCount = useSessionStore((s) => {
+    const ids = new Set<string>();
+    for (const ap of s.pendingApprovals) ids.add(ap.sessionId);
+    for (const sid of Object.keys(s.pendingPlanApprovalBySession)) ids.add(sid);
+    for (const sid of Object.keys(s.pendingQuestionBySession)) ids.add(sid);
+    return ids.size;
+  });
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-edge bg-surface px-2">
       <div
@@ -121,17 +127,27 @@ export function LeftBarTopHeader({ onAddProject }: { onAddProject: () => void })
         >
           <IconInbox size={13} className="shrink-0" />
           <span className="truncate">{t("layout.sidebar.tabStream")}</span>
-          {openTabCount > 0 && (
+          {pendingApprovalCount > 0 ? (
             <span
-              className={cn(
-                "shrink-0 rounded-full px-1.5 [font-size:var(--rp-fs-xxs)] leading-[1.5] tabular-nums",
-                mode === "stream"
-                  ? "bg-accent/12 text-accent"
-                  : "bg-surface-hover text-content-subtle",
-              )}
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[#d97706] px-1.5 [font-size:var(--rp-fs-xxs)] font-bold leading-[1.5] tabular-nums text-white dark:bg-[#f59e0b] dark:text-[#111318]"
+              title={t("layout.stream.summaryApproval", { n: pendingApprovalCount })}
             >
-              {openTabCount}
+              <IconBolt size={9} className="shrink-0" />
+              {pendingApprovalCount}
             </span>
+          ) : (
+            openTabCount > 0 && (
+              <span
+                className={cn(
+                  "shrink-0 rounded-full px-1.5 [font-size:var(--rp-fs-xxs)] leading-[1.5] tabular-nums",
+                  mode === "stream"
+                    ? "bg-accent/12 text-accent"
+                    : "bg-surface-hover text-content-subtle",
+                )}
+              >
+                {openTabCount}
+              </span>
+            )
           )}
         </button>
         <button
@@ -170,7 +186,7 @@ export function LeftBarTopHeader({ onAddProject }: { onAddProject: () => void })
 type StreamStatus =
   | { kind: "working"; startedAt: number }
   | { kind: "background" }
-  | { kind: "input" }
+  | { kind: "input"; reason: "tool" | "plan" | "question"; detail?: string }
   | { kind: "failed" }
   | { kind: "done" }
   | { kind: "time" };
@@ -181,6 +197,8 @@ interface StreamStatusSignals {
   /** 编排运行中(画布流)的会话 → loading 起始锚点。与普通回合运行同款
    *  "working" 展示(sky + 走字时长)。 */
   orchRunningAt: Record<string, number>;
+  pendingApprovalBySession: Map<string, ApprovalRequestEvent>;
+  pendingPlanApprovalBySession: Record<string, PlanApprovalRequestEvent>;
   pendingQuestionBySession: Record<string, unknown>;
   turnErrorBySession: Record<string, boolean>;
   unreadBySession: Record<string, number>;
@@ -189,7 +207,30 @@ interface StreamStatusSignals {
   backgroundActive: Set<string>;
 }
 
+function formatApprovalDetail(ap: ApprovalRequestEvent): string {
+  if (ap.domain) return `${ap.toolName} · ${ap.domain}`;
+  if (ap.desktopApp) return `${ap.toolName} · ${ap.desktopApp}`;
+  if (ap.description) {
+    const trimmed = ap.description.trim().replace(/\s+/g, " ");
+    if (trimmed) return `${ap.toolName} · ${trimmed}`;
+  }
+  return ap.toolName;
+}
+
 function statusOf(s: Session, sig: StreamStatusSignals): StreamStatus {
+  // Pending approvals / plan approvals / user questions take highest priority
+  // — even while the turn is technically "running", the agent is blocked waiting
+  // for human input.
+  const toolApproval = sig.pendingApprovalBySession.get(s.id);
+  if (toolApproval) {
+    return { kind: "input", reason: "tool", detail: formatApprovalDetail(toolApproval) };
+  }
+  if (sig.pendingPlanApprovalBySession[s.id] != null) {
+    return { kind: "input", reason: "plan" };
+  }
+  if (sig.pendingQuestionBySession[s.id] != null) {
+    return { kind: "input", reason: "question" };
+  }
   if (sig.runningBySession[s.id]) {
     return { kind: "working", startedAt: sig.runningTurnStartedAt[s.id] ?? Date.now() };
   }
@@ -199,7 +240,6 @@ function statusOf(s: Session, sig: StreamStatusSignals): StreamStatus {
   if (sig.backgroundActive.has(s.id)) {
     return { kind: "background" };
   }
-  if (sig.pendingQuestionBySession[s.id] != null) return { kind: "input" };
   if (sig.turnErrorBySession[s.id]) return { kind: "failed" };
   if ((sig.unreadBySession[s.id] ?? 0) > 0) return { kind: "done" };
   return { kind: "time" };
@@ -255,6 +295,7 @@ function useBackgroundActiveTick(
 function StreamSidebarBase() {
   const { t } = useI18n();
   const projects = useSessionStore((s) => s.projects);
+  const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   // The visible list is the open-tab mirror — this is the filter source.
   const openTabs = useSessionStore((s) => s.openTabs);
@@ -263,7 +304,6 @@ function StreamSidebarBase() {
   const pinnedSessions = useSessionStore((s) => s.pinnedSessions);
   const streamSessions = useSessionStore((s) => s.streamSessions);
   const sessionsByProject = useSessionStore((s) => s.sessionsByProject);
-  const sessionsHasMoreByProject = useSessionStore((s) => s.sessionsHasMoreByProject);
   const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
   const streamDirty = useSessionStore((s) => s.streamDirty);
   const archivedSessionsByProject = useSessionStore((s) => s.archivedSessionsByProject);
@@ -271,7 +311,16 @@ function StreamSidebarBase() {
   const runningTurnStartedAt = useSessionStore((s) => s.runningTurnStartedAt);
   const orchRunsBySession = useSessionStore((s) => s.orchRunsBySession);
   const orchRunningAt = useMemo(() => orchRunningAnchors(orchRunsBySession), [orchRunsBySession]);
+  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
+  const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
   const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
+  const pendingApprovalBySession = useMemo(() => {
+    const map = new Map<string, ApprovalRequestEvent>();
+    for (const ap of pendingApprovals) {
+      if (!map.has(ap.sessionId)) map.set(ap.sessionId, ap);
+    }
+    return map;
+  }, [pendingApprovals]);
   const turnErrorBySession = useSessionStore((s) => s.turnErrorBySession);
   const streamDismissedBySession = useSessionStore((s) => s.streamDismissedBySession);
   const unreadBySession = useSessionStore((s) => s.unreadBySession);
@@ -279,13 +328,8 @@ function StreamSidebarBase() {
   const worktreeNames = useSessionStore((s) => s.worktreeNames);
   const projectColors = useSessionStore((s) => s.projectColors);
   const gitChangeVersionByRepo = useSessionStore((s) => s.gitChangeVersionByRepo);
-  // The archive shelf shares the tree view's store field (one data source,
-  // persisted under "leftbar.archivedOpen") instead of local component state
-  // — a leftBarMode switch must not reset it.
-  const archivedViewOpen = useSessionStore((s) => s.archivedViewOpen);
 
   const loadStreamSessions = useSessionStore((s) => s.loadStreamSessions);
-  const loadMoreSessions = useSessionStore((s) => s.loadMoreSessions);
   const ensureWorktreeInfo = useSessionStore((s) => s.ensureWorktreeInfo);
   // Split-view aware session open (member focus / focused-slot takeover /
   // plain openTab outside split view) — same entry semantics as the tree
@@ -293,13 +337,11 @@ function StreamSidebarBase() {
   const openSession = useSessionStore((s) => s.openSessionFromSidebar);
   const dismissStreamSessions = useSessionStore((s) => s.dismissStreamSessions);
   const startSession = useSessionStore((s) => s.startSession);
-  const startTerminalSession = useSessionStore((s) => s.startTerminalSession);
   const archiveSession = useSessionStore((s) => s.archiveSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const setSessionPinned = useSessionStore((s) => s.setSessionPinned);
   const renameSession = useSessionStore((s) => s.renameSession);
   const renameWorktree = useSessionStore((s) => s.renameWorktree);
-  const archiveProject = useSessionStore((s) => s.archiveProject);
   const setArchivedViewOpen = useSessionStore((s) => s.setArchivedViewOpen);
   const deleteProject = useSessionStore((s) => s.deleteProject);
   const addProject = useSessionStore((s) => s.addProjectFromFolder);
@@ -331,9 +373,6 @@ function StreamSidebarBase() {
   }, [projects]);
 
   const streamScope = useSessionStore((s) => s.streamScope);
-  const streamCollapsedProjects = useSessionStore((s) => s.streamCollapsedProjects);
-  const toggleStreamProjectCollapsed = useSessionStore((s) => s.toggleStreamProjectCollapsed);
-  const setStreamProjectCollapsed = useSessionStore((s) => s.setStreamProjectCollapsed);
   // Store action, aliased to the old local-setter name — every scope menu
   // row writes through it (persisting the choice for the next visit).
   const setScope = useSessionStore((s) => s.setStreamScope);
@@ -594,19 +633,6 @@ function StreamSidebarBase() {
     }
   }, [scope, allStreamPool.length, scopedSessions.length, scopedProjectId, setScope]);
 
-  // Fixed project order independent of session `updatedAt` so active project
-  // sections never jump around when turns update or finish.
-  const projectOrderById = useMemo(() => {
-    const sorted = projects.slice().sort((a, b) => {
-      if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
-      if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
-      return a.id.localeCompare(b.id);
-    });
-    const map = new Map<string, number>();
-    sorted.forEach((p, idx) => map.set(p.id, idx));
-    return map;
-  }, [projects]);
-
   // Keep open session positions stable (never jump when `updatedAt` bumps on
   // each turn), while ordering newest-created sessions first so newly created
   // sessions appear at the top.
@@ -628,23 +654,6 @@ function StreamSidebarBase() {
     [openOrderById],
   );
 
-  // History drawer rows remain newest-first by updatedAt.
-  const sortCompleted = useCallback(
-    (list: Session[]): Session[] =>
-      list.slice().sort((a, b) => {
-        const aPinned = a.pinnedAt != null;
-        const bPinned = b.pinnedAt != null;
-        if (aPinned !== bPinned) return aPinned ? -1 : 1;
-        if (aPinned && bPinned && a.pinnedAt !== b.pinnedAt) {
-          return (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
-        }
-        if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
-        if (a.createdAt !== b.createdAt) return b.createdAt - a.createdAt;
-        return a.id.localeCompare(b.id);
-      }),
-    [],
-  );
-
   // ── Live duration ticker: only ticks while a turn or orchestration is actively
   //  running (background services alone stay calm and don't spin a timer).
   const anyBackground = useBackgroundActiveTick(scopedSessions, runningBySession);
@@ -664,6 +673,8 @@ function StreamSidebarBase() {
       runningTurnStartedAt,
       orchRunningAt,
       backgroundActive: anyBackground,
+      pendingApprovalBySession,
+      pendingPlanApprovalBySession,
       pendingQuestionBySession,
       turnErrorBySession,
       unreadBySession,
@@ -673,117 +684,94 @@ function StreamSidebarBase() {
       runningTurnStartedAt,
       orchRunningAt,
       anyBackground,
+      pendingApprovalBySession,
+      pendingPlanApprovalBySession,
       pendingQuestionBySession,
       turnErrorBySession,
       unreadBySession,
     ],
   );
 
-  // Group sessions by project and split each project into "进行中" and
-  // "已完成（历史会话）". Active project sections keep a fixed order based
-  // on project sortOrder so they never jump when a session's updatedAt bumps;
-  // dormant history-only projects still sort by most recent activity.
-  const projectSections = useMemo(() => {
-    const buckets = new Map<
-      string,
-      {
-        projectId: string;
-        inProgress: Session[];
-        completed: Session[];
-        maxUpdatedAt: number;
-        firstIdx: number;
-      }
-    >();
-    scopedSessions.forEach((s, idx) => {
-      let bucket = buckets.get(s.projectId);
-      if (!bucket) {
-        bucket = {
-          projectId: s.projectId,
-          inProgress: [],
-          completed: [],
-          maxUpdatedAt: s.updatedAt,
-          firstIdx: idx,
-        };
-        buckets.set(s.projectId, bucket);
-      }
+  // ── Route 1: Status-First Dispatch buckets (orthogonal to the Project Tree
+  // tab). Collect all in-progress/open sessions in scope and partition them by
+  // human-attention priority: urgent (approval / failed) → running (working /
+  // background) → done (unseen) → idle (collapsible).
+  type StatusFilter = "all" | "input" | "working" | "done" | "failed";
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [idleOpen, setIdleOpen] = useState(true);
+
+  const inProgressSessions = useMemo(() => {
+    const list: Session[] = [];
+    for (const s of scopedSessions) {
       const st = statusOf(s, statusSignals);
       if (isInProgressSession(s, st, openSessionSet, streamDismissedBySession)) {
-        bucket.inProgress.push(s);
-      } else {
-        bucket.completed.push(s);
+        list.push(s);
       }
-      if (s.updatedAt > bucket.maxUpdatedAt) bucket.maxUpdatedAt = s.updatedAt;
-    });
-    if (scopedProjectId && !buckets.has(scopedProjectId) && projectById.get(scopedProjectId)) {
-      buckets.set(scopedProjectId, {
-        projectId: scopedProjectId,
-        inProgress: [],
-        completed: [],
-        maxUpdatedAt: 0,
-        firstIdx: 0,
-      });
     }
-    return Array.from(buckets.values())
-      .map((b) => ({
-        projectId: b.projectId,
-        project: projectById.get(b.projectId) ?? null,
-        inProgress: sortInProgress(b.inProgress),
-        completed: sortCompleted(b.completed),
-        maxUpdatedAt: b.maxUpdatedAt,
-        firstIdx: b.firstIdx,
-      }))
-      .sort((a, b) => {
-        const aHasLive = a.inProgress.length > 0;
-        const bHasLive = b.inProgress.length > 0;
-        if (aHasLive !== bHasLive) return aHasLive ? -1 : 1;
-        if (aHasLive && bHasLive) {
-          const aOrder = projectOrderById.get(a.projectId) ?? Number.MAX_SAFE_INTEGER;
-          const bOrder = projectOrderById.get(b.projectId) ?? Number.MAX_SAFE_INTEGER;
-          if (aOrder !== bOrder) return aOrder - bOrder;
-          return a.projectId.localeCompare(b.projectId);
-        }
-        if (a.maxUpdatedAt !== b.maxUpdatedAt) return b.maxUpdatedAt - a.maxUpdatedAt;
-        return a.firstIdx - b.firstIdx;
-      });
-  }, [scopedSessions, scopedProjectId, projectById, projectOrderById, statusSignals, openSessionSet, streamDismissedBySession, sortInProgress, sortCompleted]);
+    return sortInProgress(list);
+  }, [scopedSessions, statusSignals, openSessionSet, streamDismissedBySession, sortInProgress]);
 
-  // Scheme A: active focus cards (inProgress > 0) sit on top with a collapsed
-  // footer history drawer; dormant projects (inProgress === 0) collapse into
-  // compact 1-line rows below so old history never swamps the activity view.
-  const activeSections = useMemo(
-    () => projectSections.filter((s) => s.inProgress.length > 0),
-    [projectSections],
-  );
-  const dormantSections = useMemo(
-    () => projectSections.filter((s) => s.inProgress.length === 0),
-    [projectSections],
-  );
-  const [historyDrawerOpenById, setHistoryDrawerOpenById] = useState<Record<string, boolean>>({});
-  const toggleHistoryDrawer = useCallback((projectId: string) => {
-    setHistoryDrawerOpenById((prev) => ({ ...prev, [projectId]: !prev[projectId] }));
-  }, []);
-  const [dormantSectionOpen, setDormantSectionOpen] = useState(false);
-  const [dormantExpandedById, setDormantExpandedById] = useState<Record<string, boolean>>({});
-  const toggleDormantExpanded = useCallback((projectId: string) => {
-    setDormantExpandedById((prev) => ({ ...prev, [projectId]: !prev[projectId] }));
-  }, []);
+  const statusCounts = useMemo(() => {
+    let input = 0;
+    let working = 0;
+    let done = 0;
+    let failed = 0;
+    for (const s of inProgressSessions) {
+      const st = statusOf(s, statusSignals);
+      if (st.kind === "input") input++;
+      else if (st.kind === "working" || st.kind === "background") working++;
+      else if (st.kind === "done") done++;
+      else if (st.kind === "failed") failed++;
+    }
+    return { all: inProgressSessions.length, input, working, done, failed };
+  }, [inProgressSessions, statusSignals]);
 
-  // ── Archive shelf content: archived projects + archived sessions
-  // (flattened across projects, newest first), matching the tree's bin.
-  const archivedProjects = useMemo(() => projects.filter((p) => p.archived), [projects]);
-  const archivedList = useMemo(() => {
-    const out: Session[] = [];
-    for (const list of Object.values(archivedSessionsByProject)) out.push(...list);
-    return out.sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [archivedSessionsByProject]);
-  const archivedCount = archivedProjects.length + archivedList.length;
+  // Auto-reset an active status filter pill when that bucket empties (e.g. the
+  // user just approved the last pending approval) so the view never stalls empty.
+  useEffect(() => {
+    if (statusFilter === "input" && statusCounts.input === 0) setStatusFilter("all");
+    else if (statusFilter === "failed" && statusCounts.failed === 0) setStatusFilter("all");
+  }, [statusFilter, statusCounts.input, statusCounts.failed]);
+
+  const statusBuckets = useMemo(() => {
+    const urgentInput: Session[] = [];
+    const urgentFailed: Session[] = [];
+    const runWorking: Session[] = [];
+    const runBg: Session[] = [];
+    const doneList: Session[] = [];
+    const idleList: Session[] = [];
+
+    for (const s of inProgressSessions) {
+      const st = statusOf(s, statusSignals);
+      if (statusFilter === "input" && st.kind !== "input") continue;
+      if (statusFilter === "working" && st.kind !== "working" && st.kind !== "background") continue;
+      if (statusFilter === "done" && st.kind !== "done") continue;
+      if (statusFilter === "failed" && st.kind !== "failed") continue;
+
+      if (st.kind === "input") urgentInput.push(s);
+      else if (st.kind === "failed") urgentFailed.push(s);
+      else if (st.kind === "working") runWorking.push(s);
+      else if (st.kind === "background") runBg.push(s);
+      else if (st.kind === "done") doneList.push(s);
+      else idleList.push(s);
+    }
+
+    return {
+      urgent: [...urgentInput, ...urgentFailed],
+      running: [...runWorking, ...runBg],
+      done: doneList,
+      idle: idleList,
+    };
+  }, [inProgressSessions, statusSignals, statusFilter]);
+
+  const totalFilteredCount =
+    statusBuckets.urgent.length +
+    statusBuckets.running.length +
+    statusBuckets.done.length +
+    statusBuckets.idle.length;
 
   // ── Dialogs / menus (same wiring as the tree view).
   const [ctxMenu, setCtxMenu] = useState<{ session: Session; x: number; y: number; isTab?: boolean } | null>(null);
-  const [projectCtxMenu, setProjectCtxMenu] = useState<
-    { projectId: string; inProgress: Session[]; x: number; y: number } | null
-  >(null);
-  const projectCtxAnchor = useCursorAnchor(projectCtxMenu);
   const [forkSessionTarget, setForkSessionTarget] = useState<Session | null>(null);
   const [renaming, setRenaming] = useState<
     { id: string; title: string; kind: "session" | "project" | "worktree" | "group" } | null
@@ -848,13 +836,6 @@ function StreamSidebarBase() {
       await new Promise((r) => requestAnimationFrame(() => r(null)));
       if (tryScroll()) return;
       const st = useSessionStore.getState();
-      const activeSess = sessionById.get(id);
-      if (activeSess && st.streamCollapsedProjects[activeSess.projectId]) {
-        setStreamProjectCollapsed(activeSess.projectId, false);
-        await new Promise((r) => requestAnimationFrame(() => r(null)));
-        await new Promise((r) => requestAnimationFrame(() => r(null)));
-        if (tryScroll()) return;
-      }
       if (st.archivedSessionsByProject && Object.values(st.archivedSessionsByProject).some((l) => l.some((x) => x.id === id))) {
         setArchivedViewOpen(true);
         await new Promise((r) => requestAnimationFrame(() => r(null)));
@@ -869,23 +850,12 @@ function StreamSidebarBase() {
         if (tryScroll()) break;
       }
     })();
-  }, [sessionById, setStreamProjectCollapsed, setArchivedViewOpen]);
+  }, [setArchivedViewOpen]);
 
-  const prevActiveSessionIdRef = useRef<string | null>(activeSessionId);
   useEffect(() => {
-    const prev = prevActiveSessionIdRef.current;
-    prevActiveSessionIdRef.current = activeSessionId;
     if (!activeSessionId) return;
-    // Expand a collapsed project section only when the active session switches
-    // to a session inside it — manual collapse of the current project stays folded.
-    if (prev !== activeSessionId) {
-      const activeSess = sessionById.get(activeSessionId);
-      if (activeSess && useSessionStore.getState().streamCollapsedProjects[activeSess.projectId]) {
-        setStreamProjectCollapsed(activeSess.projectId, false);
-      }
-    }
     locateActiveSession();
-  }, [activeSessionId, sessionById, setStreamProjectCollapsed, locateActiveSession]);
+  }, [activeSessionId, locateActiveSession]);
 
   // Every card rendered in the active ("inProgress") stream list can be closed
   // or dismissed — open tabs as well as failed, done, background, working, and
@@ -916,60 +886,16 @@ function StreamSidebarBase() {
     [dismissStreamSessions],
   );
 
-  // Close a project card in the stream view: close/dismiss every tab, split
-  // member, and failed/unread/running/background/input session belonging to
-  // that project without archiving or deleting the project itself.
-  const closeProjectFromStream = useCallback(
-    (projectId: string, inProgress: Session[]) => {
-      const st = useSessionStore.getState();
-      const ids = new Set<string>();
-      for (const s of inProgress) ids.add(s.id);
-      const addIfProject = (sid: string) => {
-        if (sessionById.get(sid)?.projectId === projectId) ids.add(sid);
-      };
-      for (const id of st.openTabs) {
-        addIfProject(id);
-        const members = st.splitGroupsBySession[id];
-        if (members) {
-          for (const m of members) addIfProject(m);
-        }
-      }
-      if (st.activeSessionId) addIfProject(st.activeSessionId);
-      for (const [sid, hasErr] of Object.entries(st.turnErrorBySession)) {
-        if (hasErr) addIfProject(sid);
-      }
-      for (const [sid, count] of Object.entries(st.unreadBySession)) {
-        if (count > 0) addIfProject(sid);
-      }
-      for (const [sid, running] of Object.entries(st.runningBySession)) {
-        if (running) addIfProject(sid);
-      }
-      for (const sid of Object.keys(st.pendingQuestionBySession)) {
-        addIfProject(sid);
-      }
-      for (const sid of Object.keys({
-        ...st.bashTasksBySession,
-        ...st.servicesBySession,
-        ...st.subagentsBySession,
-      })) {
-        if (backgroundActivityKey(st, sid) !== "00") addIfProject(sid);
-      }
-      for (const sid of Object.keys(orchRunningAnchors(st.orchRunsBySession))) {
-        addIfProject(sid);
-      }
-      closeSessionTabsFromStream(Array.from(ids));
-    },
-    [sessionById, closeSessionTabsFromStream],
-  );
-
-  // Visual top-to-bottom order of open/dismissible vertical tabs in the current view.
-  const visibleTabIds = useMemo(
-    () =>
-      activeSections.flatMap((sec) =>
-        sec.inProgress.filter((s) => isClosable(s)).map((s) => s.id),
-      ),
-    [activeSections, isClosable],
-  );
+  // Visual top-to-bottom order of open/dismissible rows in the current status-grouped view.
+  const visibleTabIds = useMemo(() => {
+    const ordered = [
+      ...statusBuckets.urgent,
+      ...statusBuckets.running,
+      ...statusBuckets.done,
+      ...(idleOpen ? statusBuckets.idle : []),
+    ];
+    return ordered.filter((s) => isClosable(s)).map((s) => s.id);
+  }, [statusBuckets, idleOpen, isClosable]);
 
   const ctxTabMeta = useMemo(() => {
     if (!ctxMenu?.isTab || !isClosable(ctxMenu.session)) return null;
@@ -993,7 +919,7 @@ function StreamSidebarBase() {
 
   const isCtxWorking = ctxMenu ? statusOf(ctxMenu.session, statusSignals).kind === "working" : false;
 
-  // ── Shared card renderer inside project sections.
+  // ── Route 1 Refined A card renderer (~39px 2-line: title+status / full project name+branch).
   const renderCard = useCallback(
     (s: Session, opts: { pinned: boolean }) => {
       const proj = projectById.get(s.projectId);
@@ -1006,7 +932,6 @@ function StreamSidebarBase() {
           session={s}
           projectName={proj?.name ?? "?"}
           projectColor={proj ? projectDisplayColor(proj, projectColors) : "#71717a"}
-          showProjectIdentity={false}
           canCloseTab={isClosable(s)}
           status={status}
           now={nowTick}
@@ -1014,7 +939,6 @@ function StreamSidebarBase() {
           pinned={opts.pinned}
           worktreeBranch={wt?.branch || null}
           worktreeUnmerged={unmerged}
-          localBranch={localBranchOf(s)}
           onSelect={() => void openSession(s.id)}
           onCloseTab={() => closeSessionFromStream(s.id)}
           onContext={(x, y) => setCtxMenu({ session: s, x, y, isTab: true })}
@@ -1030,7 +954,6 @@ function StreamSidebarBase() {
       activeSessionId,
       statusSignals,
       worktreeOf,
-      localBranchOf,
       openSession,
       closeSessionFromStream,
       registerNode,
@@ -1072,6 +995,114 @@ function StreamSidebarBase() {
   };
 
   const scopedProject = scopedProjectId ? projectById.get(scopedProjectId) ?? null : null;
+
+  // Candidate non-archived projects for the "+ 新建" trigger under the current
+  // scope (all projects, a group, a single project, or a worktree). Current
+  // active project floats to the top of the picker for fast 1-click access.
+  const newSessionProjects = useMemo(() => {
+    let list: Project[];
+    if (scopedProject) {
+      list = [scopedProject];
+    } else if (scope?.startsWith("g:")) {
+      const groupName = scope.slice(2);
+      list = projects.filter((p) => !p.archived && p.group === groupName);
+    } else {
+      list = projects.filter((p) => !p.archived);
+    }
+    if (!activeProjectId || list.length <= 1) return list;
+    const active = list.find((p) => p.id === activeProjectId);
+    if (!active) return list;
+    return [active, ...list.filter((p) => p.id !== activeProjectId)];
+  }, [projects, scope, scopedProject, activeProjectId]);
+
+  const renderNewSessionTrigger = (variant: "compact" | "empty") => {
+    if (scopedWorktree) {
+      return (
+        <button
+          type="button"
+          onClick={() => void startSession(scopedWorktree.projectId, { worktreePath: scopedWorktree.path })}
+          className={
+            variant === "compact"
+              ? "inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1.5 [font-size:var(--rp-fs-xs)] font-medium text-content-muted transition-colors hover:bg-accent/12 hover:text-accent-strong"
+              : "inline-flex items-center gap-1 rounded-md bg-accent/10 px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-accent/15"
+          }
+          title={t("layout.newSessionInWorktree")}
+          aria-label={t("layout.newSessionInWorktree")}
+        >
+          <IconPlus size={12} className="shrink-0" />
+          <span>{variant === "compact" ? t("layout.stream.newSessionShort") : t("layout.newSession")}</span>
+        </button>
+      );
+    }
+
+    if (newSessionProjects.length === 0) return null;
+
+    if (newSessionProjects.length === 1) {
+      const target = newSessionProjects[0];
+      return (
+        <button
+          type="button"
+          onClick={() => void startSession(target.id)}
+          className={
+            variant === "compact"
+              ? "inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1.5 [font-size:var(--rp-fs-xs)] font-medium text-content-muted transition-colors hover:bg-accent/12 hover:text-accent-strong"
+              : "inline-flex items-center gap-1 rounded-md bg-accent/10 px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-accent/15"
+          }
+          title={t("layout.newSessionHere")}
+          aria-label={t("layout.newSessionHere")}
+        >
+          <IconPlus size={12} className="shrink-0" />
+          <span>{variant === "compact" ? t("layout.stream.newSessionShort") : t("layout.newSessionHere")}</span>
+        </button>
+      );
+    }
+
+    return (
+      <Menu.Root>
+        <Menu.Trigger
+          className={
+            variant === "compact"
+              ? "inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1.5 [font-size:var(--rp-fs-xs)] font-medium text-content-muted transition-colors hover:bg-accent/12 hover:text-accent-strong"
+              : "inline-flex items-center gap-1 rounded-md bg-accent/10 px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-accent/15"
+          }
+          title={t("layout.stream.pickProjectForNewSession")}
+          aria-label={t("layout.newSession")}
+        >
+          <IconPlus size={12} className="shrink-0" />
+          <span>{variant === "compact" ? t("layout.stream.newSessionShort") : t("layout.newSession")}</span>
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner side="bottom" align={variant === "compact" ? "end" : "center"} sideOffset={4}>
+            <Menu.Popup
+              className={cn(
+                "z-50 max-h-80 min-w-[200px] max-w-[260px] overflow-y-auto origin-top-right rounded-xl border border-edge bg-surface p-1 shadow-xl",
+                "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
+                "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
+                "transition-[transform,opacity] duration-100",
+              )}
+            >
+              <div className="px-2.5 py-1 [font-size:var(--rp-fs-xxs)] font-medium text-content-subtle">
+                {t("layout.stream.pickProjectForNewSession")}
+              </div>
+              {newSessionProjects.map((p) => (
+                <Menu.Item
+                  key={p.id}
+                  className={menuItemClass}
+                  onClick={() => void startSession(p.id)}
+                >
+                  <ProjectAvatar name={p.name} color={projectDisplayColor(p, projectColors)} />
+                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                  {p.id === activeProjectId && (
+                    <span className="h-[5px] w-[5px] shrink-0 rounded-full bg-accent" aria-hidden />
+                  )}
+                </Menu.Item>
+              ))}
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+    );
+  };
 
   return (
     <div className="flex h-full flex-col [font-size:var(--right-panel-font-size)]">
@@ -1201,28 +1232,103 @@ function StreamSidebarBase() {
           </Menu.Portal>
           </Menu.Root>
         </div>
+
+        {renderNewSessionTrigger("compact")}
       </div>
 
-      {/* Scheme A: active focus cards on top (with collapsible footer history
-          drawer) + dormant projects collapsed to compact single rows below. */}
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {projectSections.length === 0 ? (
+      {/* Route 1 status radar filter pills — orthogonal to the Project Tree tab. */}
+      {inProgressSessions.length > 0 && (
+        <div className="no-scrollbar mb-1.5 flex shrink-0 items-center gap-1 overflow-x-auto border-b border-edge/60 pb-1.5">
+          <button
+            type="button"
+            onClick={() => setStatusFilter("all")}
+            className={cn(
+              "inline-flex h-[21px] shrink-0 items-center gap-1 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
+              statusFilter === "all"
+                ? "border-edge bg-surface-muted text-content"
+                : "border-transparent text-content-subtle hover:bg-surface-hover/70 hover:text-content",
+            )}
+          >
+            <span>{t("layout.stream.filterAll")}</span>
+            <span className="font-mono tabular-nums opacity-85">{statusCounts.all}</span>
+          </button>
+
+          {statusCounts.input > 0 && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter((cur) => (cur === "input" ? "all" : "input"))}
+              className={cn(
+                "inline-flex h-[21px] shrink-0 items-center gap-0.5 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
+                statusFilter === "input"
+                  ? "border-transparent bg-[#d97706] text-white dark:bg-[#f59e0b] dark:text-[#111318]"
+                  : "border-[#d97706]/25 bg-[#d97706]/12 text-[#b45309] hover:bg-[#d97706]/18 dark:border-[#f59e0b]/25 dark:bg-[#f59e0b]/15 dark:text-[#fbbf24]",
+              )}
+            >
+              <IconBolt size={9} className="shrink-0" />
+              <span>{t("layout.stream.statusApprovalShort")}</span>
+              <span className="font-mono tabular-nums">{statusCounts.input}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setStatusFilter((cur) => (cur === "working" ? "all" : "working"))}
+            className={cn(
+              "inline-flex h-[21px] shrink-0 items-center gap-1 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
+              statusFilter === "working"
+                ? "border-accent/35 bg-accent/12 text-accent-strong"
+                : "border-transparent text-content-subtle hover:bg-surface-hover/70 hover:text-content",
+            )}
+          >
+            <span className="h-[5px] w-[5px] rounded-full bg-accent" aria-hidden />
+            <span>{t("layout.stream.filterWorking")}</span>
+            <span className="font-mono tabular-nums opacity-85">{statusCounts.working}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStatusFilter((cur) => (cur === "done" ? "all" : "done"))}
+            className={cn(
+              "inline-flex h-[21px] shrink-0 items-center gap-0.5 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
+              statusFilter === "done"
+                ? "border-success/35 bg-success/12 text-success"
+                : "border-transparent text-content-subtle hover:bg-surface-hover/70 hover:text-content",
+            )}
+          >
+            <IconCheck size={9} className="shrink-0 text-success" />
+            <span>{t("layout.stream.statusDone")}</span>
+            <span className="font-mono tabular-nums opacity-85">{statusCounts.done}</span>
+          </button>
+
+          {statusCounts.failed > 0 && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter((cur) => (cur === "failed" ? "all" : "failed"))}
+              className={cn(
+                "inline-flex h-[21px] shrink-0 items-center gap-1 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
+                statusFilter === "failed"
+                  ? "border-danger/35 bg-danger/12 text-danger"
+                  : "border-transparent text-danger/90 hover:bg-danger/10",
+              )}
+            >
+              <span>{t("layout.stream.statusFailed")}</span>
+              <span className="font-mono tabular-nums">{statusCounts.failed}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Route 1 Refined A: cross-project status dispatch sections
+          (urgent → running → done → collapsible idle), compact ~39px 2-line cards. */}
+      <div className="min-h-0 flex-1 overflow-y-auto pb-1.5">
+        {inProgressSessions.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-content-subtle [font-size:var(--rp-fs-sm)]">
             <span>
               {scope != null && allStreamPool.length > 0
                 ? t("layout.stream.emptyInScope")
                 : t("layout.stream.empty")}
             </span>
-            {scopedProjectId != null && (
-              <button
-                type="button"
-                onClick={() => void startSession(scopedProjectId)}
-                className="inline-flex items-center gap-1 rounded-md bg-accent/10 px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-accent/15"
-              >
-                <IconPlus size={12} />
-                {t("layout.newSessionHere")}
-              </button>
-            )}
+            {renderNewSessionTrigger("empty")}
             {scope != null && allStreamPool.length > 0 && (
               <button
                 type="button"
@@ -1233,305 +1339,87 @@ function StreamSidebarBase() {
               </button>
             )}
           </div>
+        ) : totalFilteredCount === 0 ? (
+          <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-content-subtle [font-size:var(--rp-fs-sm)]">
+            <span>{t("layout.stream.emptyInFilter")}</span>
+            <button
+              type="button"
+              onClick={() => setStatusFilter("all")}
+              className="rounded-md bg-surface-muted px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-surface-hover"
+            >
+              {t("layout.stream.showAllStatus")}
+            </button>
+          </div>
         ) : (
-          <div className="space-y-3 pt-0.5">
-            {activeSections.length > 0 ? (
-              <div className="space-y-2.5">
-                {activeSections.map(({ projectId, project, inProgress, completed }) => {
-                  const collapsed = !!streamCollapsedProjects[projectId];
-                  const projectName = project?.name ?? "?";
-                  const projectColor = project ? projectDisplayColor(project, projectColors) : "#71717a";
-                  const colorTriplet = hexToTriplet(projectColor);
-                  const headerTint = colorTriplet
-                    ? `linear-gradient(90deg, rgb(${colorTriplet} / 0.13) 0%, rgb(${colorTriplet} / 0.03) 42%, transparent 78%)`
-                    : undefined;
-                  const hasMoreHistory = !!sessionsHasMoreByProject[projectId];
-                  const hasHistory = completed.length > 0 || hasMoreHistory;
-                  const histOpen = !!historyDrawerOpenById[projectId];
-                  const historyCountLabel = `${completed.length}${hasMoreHistory ? "+" : ""}`;
-
-                  // Surface highest-priority status dot on the project card header
-                  // so users can scan active/attention projects at a glance.
-                  let headerDot: { cls: string; title: string } | null = null;
-                  {
-                    let rank = 0;
-                    for (const s of inProgress) {
-                      const st = statusOf(s, statusSignals);
-                      if (st.kind === "input" && rank < 5) {
-                        rank = 5;
-                        headerDot = { cls: "bg-[#d97706] dark:bg-[#f59e0b]", title: t("layout.stream.statusInput") };
-                      } else if (st.kind === "failed" && rank < 4) {
-                        rank = 4;
-                        headerDot = { cls: "bg-danger", title: t("layout.stream.statusFailed") };
-                      } else if (st.kind === "working" && rank < 3) {
-                        rank = 3;
-                        headerDot = {
-                          cls: "apple-live-dot bg-[#0369a1] dark:bg-[#38bdf8]",
-                          title: t("layout.stream.statusWorking", { dur: "" }).trim(),
-                        };
-                      } else if (st.kind === "background" && rank < 2) {
-                        rank = 2;
-                        headerDot = {
-                          cls: "bg-warning/80",
-                          title: t("layout.stream.statusBackground"),
-                        };
-                      } else if (st.kind === "done" && rank < 1) {
-                        rank = 1;
-                        headerDot = { cls: "bg-success", title: t("layout.stream.statusDone") };
-                      }
-                    }
-                  }
-
-                  return (
-                    <section
-                      key={projectId}
-                      className="flex min-w-0 flex-col overflow-hidden rounded-[10px] border border-edge/75 bg-surface-card shadow-[0_1px_3px_rgb(15_23_42/0.05)] dark:bg-surface-card-well dark:shadow-[0_2px_8px_rgb(0_0_0/0.22)]"
-                    >
-                      <div
-                        className={cn(
-                          "group flex items-center gap-1.5 bg-surface-card-header px-2 py-1.5 [font-size:var(--rp-fs-sm)] transition-colors",
-                          !collapsed && "border-b border-edge/65",
-                        )}
-                        style={headerTint ? { backgroundImage: headerTint } : undefined}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          setProjectCtxMenu({
-                            projectId,
-                            inProgress,
-                            x: e.clientX,
-                            y: e.clientY,
-                          });
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => toggleStreamProjectCollapsed(projectId)}
-                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                          title={collapsed ? t("layout.expand") : t("layout.collapse")}
-                          aria-expanded={!collapsed}
-                        >
-                          <IconChevronRight
-                            size={11}
-                            className={cn("shrink-0 text-content-subtle/75 transition-transform", !collapsed && "rotate-90")}
-                          />
-                          <span
-                            className="h-[7px] w-[7px] shrink-0 rounded-full"
-                            style={{ backgroundColor: projectColor }}
-                            aria-hidden
-                          />
-                          <span className="min-w-0 flex-1 truncate [font-size:var(--rp-fs-sm)] font-semibold text-content">
-                            {projectName}
-                          </span>
-                        </button>
-
-                        {headerDot && (
-                          <span
-                            className={cn("h-[7px] w-[7px] shrink-0 rounded-full", headerDot.cls)}
-                            title={headerDot.title}
-                          />
-                        )}
-
-                        {hasHistory && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (collapsed) setStreamProjectCollapsed(projectId, false);
-                              toggleHistoryDrawer(projectId);
-                            }}
-                            aria-expanded={histOpen && !collapsed}
-                            title={t("layout.stream.historyDrawer", { n: historyCountLabel })}
-                            className={cn(
-                              "inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 [font-size:var(--rp-fs-xs)] tabular-nums transition-colors",
-                              histOpen && !collapsed
-                                ? "bg-surface-hover/85 text-content"
-                                : "text-content-subtle hover:bg-surface-hover/75 hover:text-content",
-                            )}
-                          >
-                            <IconClock size={11} className="shrink-0 opacity-85" />
-                            <span>{historyCountLabel}</span>
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (collapsed) setStreamProjectCollapsed(projectId, false);
-                            void startSession(projectId);
-                          }}
-                          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle opacity-70 transition-all hover:bg-surface-hover hover:text-accent hover:opacity-100 group-hover:opacity-100"
-                          title={t("layout.newSessionHere")}
-                          aria-label={t("layout.newSessionHere")}
-                        >
-                          <IconPlus size={12} />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            closeProjectFromStream(projectId, inProgress);
-                          }}
-                          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle opacity-0 transition-all hover:bg-surface-hover hover:text-danger hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100"
-                          title={t("layout.stream.closeProjectTitle")}
-                          aria-label={t("layout.stream.closeProject")}
-                        >
-                          <IconX size={12} />
-                        </button>
-                      </div>
-
-                      {!collapsed && (
-                        <>
-                          <ul className="space-y-0.5 p-1">
-                            {inProgress.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
-                          </ul>
-
-                          {hasHistory && histOpen && (
-                            <div className="border-t border-dashed border-edge/60 bg-surface-muted/70 px-1.5 py-1.5">
-                              <div className="flex items-center justify-between px-1.5 pb-1 [font-size:var(--rp-fs-xxs)] text-content-subtle">
-                                <span>{t("layout.stream.historyDrawer", { n: historyCountLabel })}</span>
-                              </div>
-                              <ul className="space-y-0.5">
-                                {completed.map((s) => (
-                                  <HistorySessionRow
-                                    key={s.id}
-                                    session={s}
-                                    onSelect={() => void openSession(s.id)}
-                                    onContext={(x, y) => setCtxMenu({ session: s, x, y, isTab: false })}
-                                  />
-                                ))}
-                              </ul>
-                              {hasMoreHistory && (
-                                <button
-                                  type="button"
-                                  onClick={() => void loadMoreSessions(projectId)}
-                                  className="mt-0.5 w-full rounded-md py-1 text-center [font-size:var(--rp-fs-xs)] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-accent"
-                                >
-                                  {t("layout.loadMore")}
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </section>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="px-3 py-5 text-center [font-size:var(--rp-fs-sm)] text-content-subtle">
-                {t("layout.stream.emptyInProgress")}
-              </div>
+          <div className="space-y-2.5">
+            {statusBuckets.urgent.length > 0 && (
+              <section className="min-w-0">
+                <div className="flex items-center justify-between px-1 pb-1.5 [font-size:var(--rp-fs-xxs)] font-bold tracking-wide text-[#b45309] dark:text-[#fbbf24]">
+                  <span className="inline-flex items-center gap-1">
+                    <IconBolt size={10} className="shrink-0" />
+                    <span>{t("layout.stream.sectionUrgent")}</span>
+                  </span>
+                  <span className="font-mono tabular-nums">{statusBuckets.urgent.length}</span>
+                </div>
+                <ul className="space-y-[5px]">
+                  {statusBuckets.urgent.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
+                </ul>
+              </section>
             )}
 
-            {dormantSections.length > 0 && (
-              <div className="border-t border-edge/40 pt-1.5">
-                {scopedProjectId == null && (
-                  <button
-                    type="button"
-                    onClick={() => setDormantSectionOpen((prev) => !prev)}
-                    aria-expanded={dormantSectionOpen}
-                    className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left [font-size:var(--rp-fs-xs)] text-content-subtle transition-colors hover:bg-surface-hover/50 hover:text-content"
-                  >
+            {statusBuckets.running.length > 0 && (
+              <section className="min-w-0">
+                <div className="flex items-center justify-between px-1 pb-1.5 [font-size:var(--rp-fs-xxs)] font-bold tracking-wide text-content-subtle">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-[5px] w-[5px] rounded-full bg-accent" aria-hidden />
+                    <span>{t("layout.stream.sectionRunning")}</span>
+                  </span>
+                  <span className="font-mono tabular-nums">{statusBuckets.running.length}</span>
+                </div>
+                <ul className="space-y-[5px]">
+                  {statusBuckets.running.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
+                </ul>
+              </section>
+            )}
+
+            {statusBuckets.done.length > 0 && (
+              <section className="min-w-0">
+                <div className="flex items-center justify-between px-1 pb-1.5 [font-size:var(--rp-fs-xxs)] font-bold tracking-wide text-success">
+                  <span className="inline-flex items-center gap-1">
+                    <IconCheck size={10} className="shrink-0" />
+                    <span>{t("layout.stream.sectionDone")}</span>
+                  </span>
+                  <span className="font-mono tabular-nums">{statusBuckets.done.length}</span>
+                </div>
+                <ul className="space-y-[5px]">
+                  {statusBuckets.done.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
+                </ul>
+              </section>
+            )}
+
+            {statusBuckets.idle.length > 0 && (
+              <section className="min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setIdleOpen((prev) => !prev)}
+                  aria-expanded={idleOpen}
+                  className="mb-1.5 flex w-full items-center justify-between rounded-[5px] px-1 py-0.5 text-left [font-size:var(--rp-fs-xxs)] font-bold tracking-wide text-content-subtle transition-colors hover:bg-surface-muted hover:text-content"
+                >
+                  <span className="inline-flex items-center gap-1">
                     <IconChevronRight
-                      size={11}
-                      className={cn("shrink-0 opacity-75 transition-transform", dormantSectionOpen && "rotate-90")}
+                      size={10}
+                      className={cn("shrink-0 opacity-75 transition-transform", idleOpen && "rotate-90")}
                     />
-                    <span className="min-w-0 flex-1 truncate">{t("layout.stream.otherProjects")}</span>
-                    <span className="shrink-0 [font-size:var(--rp-fs-xxs)] tabular-nums opacity-75">{dormantSections.length}</span>
-                  </button>
+                    <span>{t("layout.stream.sectionIdle")}</span>
+                  </span>
+                  <span className="font-mono tabular-nums">{statusBuckets.idle.length}</span>
+                </button>
+                {idleOpen && (
+                  <ul className="space-y-[5px]">
+                    {statusBuckets.idle.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
+                  </ul>
                 )}
-
-                {(dormantSectionOpen || scopedProjectId != null) && (
-                  <div className="mt-0.5 space-y-0.5">
-                    {dormantSections.map(({ projectId, project, completed }) => {
-                      const projectName = project?.name ?? "?";
-                      const projectColor = project ? projectDisplayColor(project, projectColors) : "#71717a";
-                      const hasMoreHistory = !!sessionsHasMoreByProject[projectId];
-                      const historyCountLabel = `${completed.length}${hasMoreHistory ? "+" : ""}`;
-                      const expanded =
-                        dormantExpandedById[projectId] ?? (scopedProjectId === projectId);
-
-                      return (
-                        <div key={projectId} className="min-w-0">
-                          <div className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 [font-size:var(--rp-fs-sm)] transition-colors hover:bg-surface-hover/50">
-                            <button
-                              type="button"
-                              onClick={() => toggleDormantExpanded(projectId)}
-                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                              aria-expanded={expanded}
-                              title={expanded ? t("layout.collapse") : t("layout.expand")}
-                            >
-                              <IconChevronRight
-                                size={11}
-                                className={cn("shrink-0 text-content-subtle/75 transition-transform", expanded && "rotate-90")}
-                              />
-                              <span
-                                className="h-2 w-2 shrink-0 rounded-full opacity-75"
-                                style={{ backgroundColor: projectColor }}
-                                aria-hidden
-                              />
-                              <span className="min-w-0 flex-1 truncate [font-size:var(--rp-fs-sm)] font-medium text-content-muted group-hover:text-content">
-                                {projectName}
-                              </span>
-                              {completed.length > 0 && (
-                                <span className="shrink-0 [font-size:var(--rp-fs-xxs)] tabular-nums text-content-subtle">
-                                  {t("layout.stream.historyCountShort", { n: historyCountLabel })}
-                                </span>
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void startSession(projectId);
-                              }}
-                              className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-content-subtle opacity-0 transition-opacity hover:bg-surface-hover hover:text-accent group-hover:opacity-100"
-                              title={t("layout.newSessionHere")}
-                              aria-label={t("layout.newSessionHere")}
-                            >
-                              <IconPlus size={12} />
-                            </button>
-                          </div>
-
-                          {expanded && (
-                            <div className="ml-[9px] border-l-[1.5px] border-edge/50 pl-2 pt-0.5">
-                              {completed.length === 0 ? (
-                                <div className="py-1.5 pl-1.5 [font-size:var(--rp-fs-xs)] text-content-subtle">
-                                  {t("layout.stream.emptyCompleted")}
-                                </div>
-                              ) : (
-                                <>
-                                  <ul className="space-y-0.5">
-                                    {completed.map((s) => (
-                                      <HistorySessionRow
-                                        key={s.id}
-                                        session={s}
-                                        onSelect={() => void openSession(s.id)}
-                                        onContext={(x, y) => setCtxMenu({ session: s, x, y, isTab: false })}
-                                      />
-                                    ))}
-                                  </ul>
-                                  {hasMoreHistory && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void loadMoreSessions(projectId)}
-                                      className="mt-0.5 w-full rounded-md py-1 text-center [font-size:var(--rp-fs-xs)] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-accent"
-                                    >
-                                      {t("layout.loadMore")}
-                                    </button>
-                                  )}
-                                </>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              </section>
             )}
           </div>
         )}
@@ -1674,54 +1562,6 @@ function StreamSidebarBase() {
         repoPath={wtMerge?.repoPath ?? null}
       />
 
-      {/* Project header context menu — new session or close all tabs in project. */}
-      <Menu.Root
-        open={!!projectCtxMenu}
-        onOpenChange={(open) => { if (!open) setProjectCtxMenu(null); }}
-      >
-        <Menu.Portal>
-          <Menu.Positioner anchor={projectCtxAnchor} side="bottom" align="start">
-            <Menu.Popup
-              className={cn(
-                "z-50 min-w-[180px] origin-top-left rounded-md border border-edge bg-surface py-1 shadow-2xl",
-                "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
-                "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
-                "transition-[transform,opacity] duration-100",
-              )}
-            >
-              <Menu.Item
-                className={menuItemClass}
-                onClick={() => {
-                  const target = projectCtxMenu;
-                  setProjectCtxMenu(null);
-                  if (!target) return;
-                  if (streamCollapsedProjects[target.projectId]) {
-                    setStreamProjectCollapsed(target.projectId, false);
-                  }
-                  void startSession(target.projectId);
-                }}
-              >
-                <IconPlus size={14} className="shrink-0" />
-                {t("layout.newSessionHere")}
-              </Menu.Item>
-              <Menu.Separator className="my-1 h-px bg-edge" />
-              <Menu.Item
-                className={cn(menuItemClass, "hover:text-danger data-[highlighted]:text-danger")}
-                onClick={() => {
-                  const target = projectCtxMenu;
-                  setProjectCtxMenu(null);
-                  if (!target) return;
-                  closeProjectFromStream(target.projectId, target.inProgress);
-                }}
-              >
-                <IconX size={14} className="shrink-0" />
-                {t("layout.stream.closeProject")}
-              </Menu.Item>
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
-
       {/* Project manage menu — opened from the ⋯ on a scope-dropdown
           project row; cursor-anchored, independent Menu.Root. */}
       <ProjectManageMenuPopup
@@ -1786,19 +1626,16 @@ function StreamSidebarBase() {
 
 export const StreamSidebar = memo(StreamSidebarBase);
 
-/* ── One rich card (3 lines: project identity+status / title / branch+provider) ── */
+/* ── Route 1 Refined A card (~39px 2-line: Agent + Title + Status /
+ *    Full Project Name + Worktree Branch, left project bar + live rail) ── */
 
 function StreamCard({
-  session, projectName, projectColor, showProjectIdentity = true, canCloseTab = true, status, now, active, pinned,
-  worktreeBranch, worktreeUnmerged, localBranch, onSelect,
-  onCloseTab, onContext, registerNode,
+  session, projectName, projectColor, canCloseTab = true, status, now, active, pinned,
+  worktreeBranch, worktreeUnmerged, onSelect, onCloseTab, onContext, registerNode,
 }: {
   session: Session;
   projectName: string;
   projectColor: string;
-  /** False when the enclosing project section header (or single-project scope)
-   *  already displays the project identity — collapses the card to 2 lines. */
-  showProjectIdentity?: boolean;
   canCloseTab?: boolean;
   status: StreamStatus;
   /** Ticker snapshot for the running duration; only advances while running. */
@@ -1809,9 +1646,6 @@ function StreamCard({
   worktreeBranch: string | null;
   /** dirty || !merged — the amber "work waiting to land" dot. */
   worktreeUnmerged: boolean;
-  /** Project root's checked-out branch for LOCAL sessions (null = probe
-   *  not landed / not a git repo / worktree session). */
-  localBranch: string | null;
   onSelect: () => void;
   onCloseTab: () => void;
   onContext: (x: number, y: number) => void;
@@ -1826,6 +1660,11 @@ function StreamCard({
     getProviderIcon(session.providerId);
 
   const isIdle = status.kind === "time";
+  const isApproval = status.kind === "input";
+  const isWorking = status.kind === "working";
+  const isDone = status.kind === "done";
+  const isFailed = status.kind === "failed";
+  const isBackground = status.kind === "background";
 
   // 定时任务(v2):任务会话时钟 + 发起者徽标。automations 用渲染期快照 ——
   // automation.event 会驱动列表重渲染,徽标计数随之更新(行本身已有订阅链)。
@@ -1836,131 +1675,148 @@ function StreamCard({
     ? automations.filter((a) => a.parentSessionId === session.id && !a.deletedAt).length
     : 0;
 
-  const leftStatusIcon = (() => {
-    if (status.kind === "working") {
-      return (
+  // 18×18 merged Agent brand icon + spinning ring (working) / corner status pip.
+  const agentSlotTitle = isWorking
+    ? `${providerLabel || "Agent"} · ${t("layout.stream.statusWorking", { dur: formatRunningDuration(now - status.startedAt) })}`
+    : isApproval
+      ? `${providerLabel || "Agent"} · ${t("layout.stream.statusInput")}`
+      : isDone
+        ? `${providerLabel || "Agent"} · ${t("layout.stream.statusDone")}`
+        : isFailed
+          ? `${providerLabel || "Agent"} · ${t("layout.stream.statusFailed")}`
+          : isBackground
+            ? `${providerLabel || "Agent"} · ${t("layout.stream.statusBackground")}`
+            : providerLabel || undefined;
+
+  const mergedAgentIcon = (
+    <span
+      className="relative flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px]"
+      title={agentSlotTitle}
+    >
+      <ProviderIcon
+        size={13}
+        className={cn("shrink-0 transition-opacity", providerColor, isIdle && !active && "opacity-80 group-hover:opacity-100")}
+      />
+      {isWorking && (
         <span
-          className="flex h-4 w-4 shrink-0 items-center justify-center text-[#0369a1] dark:text-[#38bdf8]"
-          title={t("layout.stream.statusWorking", { dur: formatRunningDuration(now - status.startedAt) })}
-        >
-          <IconLoader2 size={13} className="animate-spin" />
-        </span>
-      );
-    }
+          className="pointer-events-none absolute -inset-[1.5px] animate-spin rounded-full border-[1.5px] border-transparent border-r-accent border-t-accent"
+          aria-hidden
+        />
+      )}
+      {isApproval && (
+        <span
+          className="pointer-events-none absolute -bottom-[1.5px] -right-[1.5px] h-[7px] w-[7px] animate-pulse rounded-full border-[1.5px] border-surface bg-[#d97706] dark:bg-[#f59e0b]"
+          aria-hidden
+        />
+      )}
+      {isDone && (
+        <span
+          className="pointer-events-none absolute -bottom-[1.5px] -right-[1.5px] h-[7px] w-[7px] rounded-full border-[1.5px] border-surface bg-success"
+          aria-hidden
+        />
+      )}
+      {isFailed && (
+        <span
+          className="pointer-events-none absolute -bottom-[1.5px] -right-[1.5px] h-[7px] w-[7px] rounded-full border-[1.5px] border-surface bg-danger"
+          aria-hidden
+        />
+      )}
+      {isBackground && (
+        <span
+          className="pointer-events-none absolute -bottom-[1.5px] -right-[1.5px] h-[7px] w-[7px] animate-pulse rounded-full border-[1.5px] border-surface bg-warning"
+          aria-hidden
+        />
+      )}
+    </span>
+  );
+
+  const statusChip = (() => {
     if (status.kind === "input") {
       return (
         <span
-          className="flex h-4 w-4 shrink-0 items-center justify-center text-[#b45309] dark:text-[#fbbf24]"
+          className="inline-flex items-center rounded-[4px] bg-[#d97706] px-1.5 py-[2px] [font-size:var(--rp-fs-xxs)] font-bold leading-none text-white dark:bg-[#f59e0b] dark:text-[#111318]"
           title={t("layout.stream.statusInput")}
         >
-          <IconAlertCircle size={13} />
+          {t("layout.stream.statusApprovalShort")}
         </span>
       );
     }
-    if (status.kind === "failed") {
-      return (
-        <span
-          className="flex h-4 w-4 shrink-0 items-center justify-center text-danger"
-          title={t("layout.stream.statusFailed")}
-        >
-          <IconAlertCircle size={13} />
-        </span>
-      );
-    }
-    if (status.kind === "done") {
-      return (
-        <span
-          className="flex h-4 w-4 shrink-0 items-center justify-center text-success"
-          title={t("layout.stream.statusDone")}
-        >
-          <IconCheck size={13} />
-        </span>
-      );
-    }
-    if (status.kind === "background") {
-      return (
-        <span
-          className="flex h-4 w-4 shrink-0 items-center justify-center"
-          title={t("layout.stream.statusBackground")}
-        >
-          <span className="h-[7px] w-[7px] rounded-full bg-warning/85" />
-        </span>
-      );
-    }
-    return (
-      <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden>
-        <span className="h-[7px] w-[7px] rounded-full border-[1.5px] border-content-subtle/60" />
-      </span>
-    );
-  })();
-
-  const statusChip = (() => {
     if (status.kind === "working") {
       const dur = formatRunningDuration(now - status.startedAt);
       return (
         <span
-          className="inline-flex items-center rounded-[5px] bg-accent/15 px-1.5 py-[2px] font-mono [font-size:var(--rp-fs-xs)] font-semibold leading-none tabular-nums text-accent-strong"
+          className="inline-flex items-center rounded-[4px] bg-accent/14 px-1.5 py-[2px] font-mono [font-size:var(--rp-fs-xxs)] font-bold leading-none tabular-nums text-accent-strong"
           title={t("layout.stream.statusWorking", { dur })}
         >
           {dur}
         </span>
       );
     }
-    if (status.kind === "background") {
+    if (status.kind === "done") {
       return (
-        <span className="inline-flex items-center rounded-[5px] bg-warning/15 px-1.5 py-[2px] [font-size:var(--rp-fs-xs)] font-semibold leading-none text-warning">
-          {t("layout.stream.statusBackground")}
-        </span>
-      );
-    }
-    if (status.kind === "input") {
-      return (
-        <span className="inline-flex items-center rounded-[5px] bg-warning/15 px-1.5 py-[2px] [font-size:var(--rp-fs-xs)] font-semibold leading-none text-[#b45309] dark:text-[#fbbf24]">
-          {t("layout.stream.statusInput")}
+        <span
+          className="inline-flex items-center gap-0.5 rounded-[4px] bg-success/14 px-1.5 py-[2px] [font-size:var(--rp-fs-xxs)] font-bold leading-none text-success"
+          title={t("layout.stream.statusDone")}
+        >
+          <IconCheck size={10} className="shrink-0" />
+          <span>{t("layout.stream.statusDone")}</span>
         </span>
       );
     }
     if (status.kind === "failed") {
       return (
-        <span className="inline-flex items-center rounded-[5px] bg-danger/15 px-1.5 py-[2px] [font-size:var(--rp-fs-xs)] font-semibold leading-none text-danger">
+        <span
+          className="inline-flex items-center rounded-[4px] bg-danger/14 px-1.5 py-[2px] [font-size:var(--rp-fs-xxs)] font-bold leading-none text-danger"
+          title={t("layout.stream.statusFailed")}
+        >
           {t("layout.stream.statusFailed")}
         </span>
       );
     }
-    if (status.kind === "done") {
+    if (status.kind === "background") {
       return (
-        <span className="inline-flex items-center rounded-[5px] bg-success/15 px-1.5 py-[2px] [font-size:var(--rp-fs-xs)] font-semibold leading-none text-success">
-          {t("layout.stream.statusDone")}
+        <span
+          className="inline-flex items-center rounded-[4px] bg-warning/15 px-1.5 py-[2px] [font-size:var(--rp-fs-xxs)] font-semibold leading-none text-warning"
+          title={t("layout.stream.statusBackground")}
+        >
+          {t("layout.stream.statusBackgroundShort")}
         </span>
       );
     }
     return (
-      <span className="[font-size:var(--rp-fs-xs)] tabular-nums text-content-subtle/85">
+      <span className="font-mono [font-size:var(--rp-fs-xxs)] tabular-nums text-content-subtle/80">
         {formatRelativeTime(session.updatedAt)}
       </span>
     );
   })();
 
   const rightSlot = (
-    <span className="flex shrink-0 items-center justify-end">
-      {!showCloseButton && statusChip}
+    <span className="flex shrink-0 items-center justify-end gap-1">
+      {/* Keep the urgent approval pill visible even on hover alongside close. */}
+      {(isApproval || !showCloseButton) && statusChip}
       {showCloseButton && (
         <HoverIconButton
           onClick={onCloseTab}
           title={t("layout.closeTab")}
-          className="opacity-100 hover:bg-accent/15 hover:text-accent-strong"
+          className="h-[17px] w-[17px] justify-center px-0 opacity-100 hover:bg-surface-hover hover:text-content"
         >
-          <IconX size={12} />
+          <IconX size={11} />
         </HoverIconButton>
       )}
     </span>
   );
 
-  // Unused props kept on signature for compatibility with callers
-  void projectName;
-  void projectColor;
-  void showProjectIdentity;
-  void localBranch;
+  const wtLabel = session.worktreePath
+    ? worktreeBranch || session.worktreePath.split(/[/\\/]/).pop() || null
+    : null;
+
+  const tooltipLines = [
+    session.title,
+    `${projectName}${providerLabel ? ` · ${providerLabel}` : ""} · ${formatFullTime(session.updatedAt)}`,
+  ];
+  if (wtLabel) {
+    tooltipLines.push(`⎇ ${wtLabel}${worktreeUnmerged ? ` (${t("layout.stream.unmerged")})` : ""}`);
+  }
 
   return (
     <li
@@ -1983,43 +1839,73 @@ function StreamCard({
         e.preventDefault();
         onContext(e.clientX, e.clientY);
       }}
-      title={`${session.title}\n${formatFullTime(session.updatedAt)}`}
+      title={tooltipLines.join("\n")}
       className={cn(
-        "sk-session-card group relative flex cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-[6px] transition-colors",
-        active
-          ? "sk-session-card-active bg-surface text-content shadow-[0_1px_2px_rgb(15_23_42/0.07)] ring-1 ring-inset ring-edge/50 dark:bg-surface-card-item/85 dark:shadow-[0_1px_3px_rgb(0_0_0/0.22)] dark:ring-white/[0.06]"
-          : "hover:bg-surface-hover/55",
+        "sk-session-card group relative flex cursor-pointer items-center gap-2 overflow-hidden rounded-[8px] px-2 py-[5px] transition-[background-color,box-shadow]",
+        isApproval
+          ? active
+            ? "sk-session-card-active bg-[#d97706]/[0.15] text-content shadow-[0_1px_3px_rgb(217_119_6/0.12)] ring-1 ring-inset ring-[#d97706]/65 dark:bg-[#f59e0b]/[0.19] dark:ring-[#f59e0b]/70"
+            : "bg-[#d97706]/[0.09] text-content shadow-[0_1px_2px_rgb(217_119_6/0.06)] ring-1 ring-inset ring-[#d97706]/30 hover:bg-[#d97706]/[0.14] dark:bg-[#f59e0b]/[0.12] dark:ring-[#f59e0b]/35 dark:hover:bg-[#f59e0b]/[0.17]"
+          : isFailed
+            ? active
+              ? "sk-session-card-active bg-danger/[0.14] text-content shadow-[0_1px_3px_rgb(220_38_38/0.10)] ring-1 ring-inset ring-danger/50"
+              : "bg-danger/[0.08] text-content ring-1 ring-inset ring-danger/25 hover:bg-danger/[0.13]"
+            : active
+              ? "sk-session-card-active bg-accent/[0.10] text-content shadow-[0_1px_3px_rgb(2_132_199/0.08)] ring-1 ring-inset ring-accent/40 dark:bg-accent/[0.16] dark:shadow-[0_1px_4px_rgb(0_0_0/0.24)] dark:ring-accent/45"
+              : "bg-surface-card/90 shadow-[0_1px_2px_rgb(15_23_42/0.03)] ring-1 ring-inset ring-edge/45 hover:bg-surface hover:ring-edge/70 dark:bg-surface-card/75 dark:shadow-[0_1px_2px_rgb(0_0_0/0.16)] dark:ring-white/[0.06] dark:hover:bg-surface-card dark:hover:ring-white/[0.11]",
         dragging && "opacity-40",
       )}
     >
-      {active && (
-        <span className="sk-session-active-bar absolute bottom-[7px] left-[3px] top-[7px] w-[2px] rounded-full bg-accent/90" />
-      )}
-
-      {leftStatusIcon}
+      {mergedAgentIcon}
 
       <div className="flex min-w-0 flex-1 flex-col gap-[2px]">
-        <div className="flex min-h-[17px] min-w-0 items-center gap-1">
+        {/* Line 1: Full-width Session Title — no right-side chips competing for space */}
+        <div className="flex min-w-0 items-center gap-1">
           {session.kind === "automation" && (
-            <IconClock size={11} className="shrink-0 text-accent" aria-label={t("layout.automation")} />
+            <IconClock size={10} className="shrink-0 text-accent" aria-label={t("layout.automation")} />
           )}
-          {session.kind === "terminal" && (
-            <IconTerminal size={11} className="shrink-0 text-accent" aria-label={t("layout.terminalSession")} />
+          {session.kind === "terminal" && providerLabel && (
+            <IconTerminal size={10} className="shrink-0 text-content-subtle" aria-label={t("layout.terminalSession")} />
           )}
           <span
             className={cn(
-              "min-w-0 flex-1 truncate [font-size:var(--rp-fs-md)] leading-[1.35]",
-              active
+              "min-w-0 flex-1 truncate [font-size:var(--rp-fs-sm)] leading-[1.3]",
+              active || isApproval || isWorking || isDone
                 ? "font-semibold text-content"
-                : !isIdle
-                  ? "font-medium text-content"
-                  : "font-normal text-content-muted group-hover:text-content",
+                : "font-normal text-content-muted group-hover:text-content",
             )}
           >
             {session.title}
           </span>
+        </div>
+
+        {/* Line 2: Project Name + Worktree Branch + Pin/Sched + Right Status/Timer/Close */}
+        <div className="flex min-h-[16px] min-w-0 items-center gap-[5px] [font-size:var(--rp-fs-xxs)] leading-[1.25] text-content-subtle">
+          <span
+            className="h-[5.5px] w-[5.5px] shrink-0 rounded-full"
+            style={{ backgroundColor: projectColor }}
+            aria-hidden
+          />
+          <span className="min-w-0 flex-1 truncate font-medium" title={projectName}>
+            {projectName}
+          </span>
+          {wtLabel && (
+            <span
+              className="inline-flex max-w-[36%] shrink-0 items-center gap-[2.5px] rounded-[4px] bg-accent/12 px-[4px] py-[0.5px] font-mono [font-size:9.5px] text-accent-strong"
+              title={session.worktreePath ?? wtLabel}
+            >
+              <IconGitFork size={9} className="shrink-0" />
+              <span className="min-w-0 truncate">{wtLabel}</span>
+              {worktreeUnmerged && (
+                <span
+                  className="h-[4px] w-[4px] shrink-0 rounded-full bg-[#d97706] dark:bg-[#f59e0b]"
+                  title={t("layout.stream.unmerged")}
+                />
+              )}
+            </span>
+          )}
           {pinned && (
-            <IconPinnedFilled size={10} className="shrink-0 text-accent/75" aria-label={t("layout.pinned")} />
+            <IconPinnedFilled size={9} className="shrink-0 text-accent/75" aria-label={t("layout.pinned")} />
           )}
           {parentTaskCount > 0 && (
             <button
@@ -2028,85 +1914,24 @@ function StreamCard({
                 e.stopPropagation();
                 openSchedPanel(session.id);
               }}
-              className="flex shrink-0 items-center gap-0.5 rounded border border-accent/55 px-1 [font-size:var(--rp-fs-xxs)] font-bold leading-[1.5] text-accent hover:bg-accent/10"
+              className="flex shrink-0 items-center gap-0.5 rounded border border-accent/55 px-1 [font-size:9px] font-bold leading-[1.4] text-accent hover:bg-accent/10"
               title={t("automation.parentBadge", { n: parentTaskCount })}
             >
-              <IconClock size={9} />
+              <IconClock size={8} />
               {parentTaskCount}
             </button>
           )}
-        </div>
-
-        <div className="flex min-h-[15px] min-w-0 items-center gap-1.5 [font-size:var(--rp-fs-xs)] text-content-subtle">
-          <span className="flex shrink-0 items-center" title={providerLabel || undefined}>
-            <ProviderIcon size={11} className={cn("shrink-0", providerColor)} />
-          </span>
-          {session.worktreePath ? (
-            <span className="flex min-w-0 items-center gap-1 text-accent-strong">
-              <IconGitFork size={10} className="shrink-0" />
-              <span className="min-w-0 truncate font-mono [font-size:var(--rp-fs-xxs)]" title={session.worktreePath}>
-                {worktreeBranch || session.worktreePath.split(/[/\\/]/).pop()}
-              </span>
-              {worktreeUnmerged && (
-                <span
-                  className="flex shrink-0 items-center gap-1 [font-size:var(--rp-fs-xxs)] text-[#b45309] dark:text-[#fbbf24]"
-                  title={t("layout.stream.unmerged")}
-                >
-                  <span className="h-[5px] w-[5px] rounded-full bg-[#d97706] dark:bg-[#f59e0b]" aria-hidden />
-                  {t("layout.stream.unmerged")}
-                </span>
-              )}
-            </span>
-          ) : (
-            providerLabel && <span className="min-w-0 truncate">{providerLabel}</span>
-          )}
+          {rightSlot}
         </div>
       </div>
 
-      {rightSlot}
-    </li>
-  );
-}
-
-/** Compact single-line history row inside Scheme A's collapsed project drawer. */
-function HistorySessionRow({
-  session,
-  onSelect,
-  onContext,
-}: {
-  session: Session;
-  onSelect: () => void;
-  onContext: (x: number, y: number) => void;
-}) {
-  const { t } = useI18n();
-  const { Icon: ProviderIcon, color: providerColor, label: providerLabel, dot: providerDot } =
-    getProviderIcon(session.providerId);
-
-  return (
-    <li
-      draggable
-      onDragStart={(e) => beginSessionDrag(e, session, providerDot)}
-      onClick={onSelect}
-      onMouseEnter={() => {
-        void useSessionStore.getState().prefetchSessionMessages(session.id);
-      }}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        onContext(e.clientX, e.clientY);
-      }}
-      title={`${session.title}\n${formatFullTime(session.updatedAt)}`}
-      className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 [font-size:var(--rp-fs-sm)] text-content-muted transition-colors hover:bg-surface-hover/80 hover:text-content"
-    >
-      <span className="flex shrink-0 items-center" title={providerLabel || undefined}>
-        <ProviderIcon size={11} className={cn("shrink-0", providerColor)} />
-      </span>
-      {session.pinnedAt != null && (
-        <IconPinnedFilled size={9} className="shrink-0 text-accent/70" aria-label={t("layout.pinned")} />
+      {/* Zero-height flowing bottom progress rail for actively running turns */}
+      {isWorking && (
+        <span
+          className="stream-live-rail pointer-events-none absolute bottom-0 left-2 right-2 h-[1.5px] rounded-full opacity-80"
+          aria-hidden
+        />
       )}
-      <span className="min-w-0 flex-1 truncate">{session.title}</span>
-      <span className="shrink-0 [font-size:var(--rp-fs-xxs)] tabular-nums text-content-subtle">
-        {formatRelativeTime(session.updatedAt)}
-      </span>
     </li>
   );
 }
