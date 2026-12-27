@@ -3,6 +3,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { api } from "@renderer/lib/api.js";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
 import { useSessionStore, selectActiveEnvPath } from "@renderer/stores/sessionStore.js";
+import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { formatRelativeTime } from "@renderer/lib/time.js";
 import {
@@ -68,7 +69,9 @@ function parseSlug(value: string): { owner: string; repo: string } | null {
 export function GitHubPanel() {
   const { t } = useI18n();
   const toast = useToastStore((s) => s.push);
-  const projectPath = useSessionStore(selectActiveEnvPath);
+  const envPath = useSessionStore(selectActiveEnvPath);
+  const { path: workspacePath } = useActiveFileWorkspace();
+  const projectPath = envPath ?? workspacePath;
   const projectId = useSessionStore((s) => s.activeProjectId);
   const openUrlInBrowser = useSessionStore((s) => s.openUrlInBrowser);
   const setSettingsOpen = useSessionStore((s) => s.setSettingsOpen);

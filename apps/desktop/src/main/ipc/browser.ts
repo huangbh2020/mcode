@@ -4,8 +4,9 @@
  *
  * Mirrors the terminal handler pattern: zod-validate the input, delegate to
  * BrowserManager, return `{ ok, error? }` (never throw into the renderer).
- * `projectPath` on create is scoped to a known project root for consistency
- * with the other IDE resource handlers, even though browsing itself is open.
+ * `projectPath` on create is scoped to a known workspace root (project,
+ * worktree, or registered bot home) for consistency with the other IDE
+ * resource handlers, even though browsing itself is open.
  *
  * The picker is injected by `browser.setPickMode` via executeJavaScript; picked
  * elements arrive as a `browser:event` / `pickResult` push (handled inside
@@ -44,7 +45,7 @@ import {
   BrowserAuthRespondSchema,
   BrowserDownloadActionSchema,
 } from "@contracts/ipc";
-import { isKnownProjectPath } from "@main/lib/pathGuard.js";
+import { isKnownWorkspaceRoot } from "@main/lib/pathGuard.js";
 import { BrowserManager } from "@main/browser/BrowserManager.js";
 import {
   chromeRelayStatus,
@@ -60,7 +61,7 @@ export function registerBrowserHandlers(ipcMain: IpcMain): void {
     try {
       const input = BrowserCreateSchema.parse(raw);
       const projectPath = resolve(input.projectPath);
-      if (!isKnownProjectPath(projectPath)) {
+      if (!isKnownWorkspaceRoot(projectPath)) {
         return { ok: false as const, error: "未知项目路径，拒绝创建浏览器" };
       }
       return BrowserManager.create(projectPath, input.initialDevice);

@@ -15,6 +15,7 @@ import {
   IconRefresh,
 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
 
 const GitDiffPreviewPane = lazy(() =>
   import("./GitDiffPreviewPane.js").then((m) => ({ default: m.GitDiffPreviewPane })),
@@ -87,9 +88,7 @@ export function GitPanel() {
     adjustGitDiffSplitPct((deltaPx / w) * 100);
   };
 
-  const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const projects = useSessionStore((s) => s.projects);
-  const projectPath = projects.find((p) => p.id === activeProjectId)?.path ?? null;
+  const { path: projectPath } = useActiveFileWorkspace();
 
   const [repos, setRepos] = useState<GitRepo[]>([]);
   const [loading, setLoading] = useState(true);
