@@ -1,0 +1,1172 @@
+/**
+ * BotWorkerDispatcher — coordinator-to-worktree-worker lifecycle & wakeups.
+ *
+ * When a Bot coordinator delegates repository work via `bot_worker_start`:
+ *  1. Validates the target project is within the Bot's authorized project scope.
+ *  2. Creates an isolated `kind="bot-worker"` session with `envMode="worktree"`
+ *     and `wtStyle="branch"` so the worker runs in its own `mcode/*` git branch
+ *     without touching the user's active checkout.
+ *  3. Watches `RuntimeManager.addObserver` for worker completion (`turn.done` /
+ *     `error`), records the summary on any linked `BotItem`, and wakes the
+ *     parent Bot coordinator session (queuing if the parent is currently busy).
+ *  4. Also runs the post-turn `enforceForgetBlocklist` memory guard whenever
+ *     any `kind="bot"` session finishes a turn.
+ */
+import { IPC } from "@contracts/ipc";
+import type { BotWorkerCardPayload, RuntimeEvent, TurnReplyQuote } from "@contracts/runtime";
+import type { MessageRecord, Session } from "@contracts/session";
+import { BotRepo } from "@main/store/botRepositories.js";
+import { MessageRepo, ProjectRepo, SessionRepo } from "@main/store/repositories.js";
+import { runtimeManager } from "@main/claude/RuntimeManager.js";
+import { executeSendTurn } from "@main/claude/sessionActions.js";
+import { broadcastRuntimeEvent, broadcastSessionChanged } from "@main/lib/sessionSync.js";
+import { providerRegistry } from "@main/providers/registry.js";
+import { sendToRenderer } from "@main/window.js";
+import { uid } from "@main/utils.js";
+import { log } from "@main/lib/logger.js";
+import { botManager } from "./BotManager.js";
+import { botItemService } from "./botItemService.js";
+import { reconcileBotHomeAfterTurn } from "./botMemoryService.js";
+import { patchTidyState } from "./botTidyService.js";
+import { getDb } from "@main/store/db.js";
+import {
+  formatCompactModelName,
+  probeWorkerProviders,
+  resolveWorkerModelDisplay,
+  resolveWorkerProviderSelection,
+} from "./botWorkerProviders.js";
+
+export const MAX_CONCURRENT_WORKERS_PER_BOT = 5;
+const WORKER_TEXT_CAPTURE_CAP = 24_000;
+const WORKER_WAKEUP_EXCERPT_CAP = 12_000;
+const WORKER_LIVE_ACTIVITY_THROTTLE_MS = 600;
+
+interface ActiveWorkerTrack {
+  runId: string;
+  messageId: string;
+  botId: string;
+  parentSessionId: string;
+  projectId: string;
+  projectName: string;
+  title: string;
+  providerId: string;
+  providerName: string;
+  model: string;
+  modelLabel?: string;
+  isFollowUp: boolean;
+  startedAt: number;
+  lastActivityPushAt: number;
+  liveActivity?: string;
+  itemNumber?: number;
+  messages: Map<string, string>;
+  settled: boolean;
+}
+
+export interface DispatchWorkerInput {
+  botId: string;
+  parentSessionId: string;
+  projectId?: string;
+  title: string;
+  spec: string;
+  itemNumber?: number;
+  providerId?: string;
+  model?: string;
+  effort?: string;
+}
+
+export interface DispatchWorkerResult {
+  workerSessionId: string;
+  projectId: string;
+  projectName: string;
+  providerId: string;
+  providerName: string;
+  model: string;
+  worktreePath: string | null;
+  executionMode: "worktree" | "local";
+  status: "running";
+  itemNumber?: number;
+}
+
+export interface BotWorkerSummary {
+  sessionId: string;
+  title: string;
+  projectId: string;
+  projectName: string;
+  providerId: string;
+  providerName: string;
+  model: string;
+  status: Session["status"];
+  running: boolean;
+  worktreePath: string | null;
+  executionMode: "worktree" | "local";
+  botItemId: string | null;
+  modifiedFiles: string[];
+  updatedAt: number;
+}
+
+interface PendingWakeupEntry {
+  prompt: string;
+  replyTo?: TurnReplyQuote[];
+  userMessage?: {
+    id: string;
+    createdAt: number;
+    blocks: unknown[];
+  };
+}
+
+const activeWorkers = new Map<string, ActiveWorkerTrack>();
+const pendingParentWakeups = new Map<string, PendingWakeupEntry[]>();
+let observerAttached = false;
+let detachObserver: (() => void) | null = null;
+
+interface WorkerObserverBridge {
+  onWorkerActivity?: (parentSessionId: string, workerTitle: string, activity: string) => void;
+  onWorkerSettled?: (parentSessionId: string) => void;
+}
+let workerObserverBridge: WorkerObserverBridge | null = null;
+
+/** Allow peer-bot delegation tracking to observe nested worker activity & settlement
+ *  without introducing circular module dependencies. */
+export function registerWorkerObserverBridge(bridge: WorkerObserverBridge | null): void {
+  workerObserverBridge = bridge;
+}
+
+export function hasActiveWorkersForParent(parentSessionId: string): boolean {
+  for (const track of activeWorkers.values()) {
+    if (!track.settled && track.parentSessionId === parentSessionId) return true;
+  }
+  return false;
+}
+
+export function hasPendingWakeupsForSession(sessionId: string): boolean {
+  const q = pendingParentWakeups.get(sessionId);
+  return Boolean(q && q.length > 0);
+}
+
+export function clearPendingWakeupsForSession(sessionId: string): void {
+  pendingParentWakeups.delete(sessionId);
+}
+
+/** Stop active workers and drop in-memory tracking / queued wakeups owned by `botId`. */
+export function cleanupWorkersForBot(botId: string): void {
+  for (const [workerSessionId, track] of Array.from(activeWorkers.entries())) {
+    if (track.botId === botId) {
+      track.settled = true;
+      activeWorkers.delete(workerSessionId);
+      try {
+        runtimeManager.interrupt(workerSessionId);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const ownedSessionIds = new Set(SessionRepo.listByBot(botId, true, true).map((s) => s.id));
+  for (const sid of ownedSessionIds) {
+    pendingParentWakeups.delete(sid);
+  }
+}
+
+/** Interrupt every active worker session directly parented by `parentSessionId`. */
+export function stopAllWorkersForParent(parentSessionId: string): number {
+  const targets: Array<{ workerSessionId: string; botId: string }> = [];
+  for (const [workerSessionId, track] of activeWorkers.entries()) {
+    if (!track.settled && track.parentSessionId === parentSessionId) {
+      targets.push({ workerSessionId, botId: track.botId });
+    }
+  }
+  for (const t of targets) {
+    try {
+      runtimeManager.interrupt(t.workerSessionId);
+      emitBotUpdated(t.botId);
+    } catch {
+      // ignore
+    }
+  }
+  return targets.length;
+}
+
+function emitBotUpdated(botId: string): void {
+  sendToRenderer(IPC.BOT_EVENT, {
+    channel: IPC.BOT_EVENT,
+    botId,
+    kind: "updated",
+  });
+}
+
+function summarizeToolActivity(toolName: string, input: unknown): string {
+  const cleanName = toolName.replace(/^mcp_[^_]+_/, "").replace(/^mcp__[^_]+__/, "");
+  if (input && typeof input === "object") {
+    const rec = input as Record<string, unknown>;
+    const pathVal =
+      typeof rec.file_path === "string"
+        ? rec.file_path
+        : typeof rec.Path === "string"
+          ? rec.Path
+          : typeof rec.path === "string"
+            ? rec.path
+            : undefined;
+    if (pathVal) {
+      const base = pathVal.split(/[\\/]/).pop() || pathVal;
+      return `${cleanName} · ${base}`;
+    }
+    const summaryVal =
+      typeof rec.toolSummary === "string"
+        ? rec.toolSummary
+        : typeof rec.description === "string"
+          ? rec.description
+          : undefined;
+    if (summaryVal && summaryVal.trim()) {
+      return summaryVal.trim().slice(0, 60);
+    }
+  }
+  return cleanName;
+}
+
+/** Persist (when `persist=true`) and broadcast the inline Worker status/report
+ *  card into the parent Bot contact's chat stream. */
+function publishWorkerCard(
+  parentSessionId: string,
+  card: BotWorkerCardPayload,
+  persist: boolean,
+): void {
+  if (persist) {
+    try {
+      const record: MessageRecord = {
+        id: card.messageId,
+        sessionId: parentSessionId,
+        role: "system",
+        content: {
+          blocks: [{ kind: "bot-worker", ...card }],
+        },
+        createdAt: card.startedAt,
+      };
+      MessageRepo.upsertMany([record]);
+    } catch (err) {
+      log.warn(`bot-worker: failed to persist worker card ${card.messageId}: ${(err as Error).message}`);
+    }
+  }
+  broadcastRuntimeEvent({
+    type: "bot.worker.update",
+    sessionId: parentSessionId,
+    card,
+  });
+}
+
+function extractFinalOutput(messages: Map<string, string>): string {
+  const vals = Array.from(messages.values());
+  for (let i = vals.length - 1; i >= 0; i--) {
+    const trimmed = vals[i]!.trim();
+    if (trimmed) return trimmed;
+  }
+  return "";
+}
+
+function buildQuoteExcerpt(text: string | undefined, maxLen = 96): string | undefined {
+  if (!text) return undefined;
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) =>
+      l
+        .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s*)/, "")
+        .replace(/[`*_~]/g, "")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .trim(),
+    )
+    .filter((l) => l.length > 0 && !/^[-=]{3,}$/.test(l));
+  const first = lines[0];
+  if (!first) return undefined;
+  return first.length > maxLen ? `${first.slice(0, maxLen - 1)}…` : first;
+}
+
+/** Deliver a wakeup prompt to a Bot coordinator session; queues it if the
+ *  parent session is currently mid-turn so we never collide on `sendTurn`. */
+export async function wakeBotSession(
+  sessionId: string,
+  prompt: string,
+  replyTo?: TurnReplyQuote[],
+  userMessage?: {
+    id: string;
+    createdAt: number;
+    blocks: unknown[];
+  },
+): Promise<void> {
+  const sess = SessionRepo.get(sessionId);
+  if (!sess || sess.archived) return;
+  if (sess.kind === "bot" && sess.botId) {
+    const ownerBot = BotRepo.get(sess.botId);
+    if (!ownerBot || ownerBot.paused) {
+      log.info(
+        `bot-worker: skipped wakeup for ${!ownerBot ? "missing" : "paused"} bot session ${sessionId}`,
+      );
+      return;
+    }
+  }
+
+  if (runtimeManager.runningSessionIds().includes(sessionId)) {
+    const q = pendingParentWakeups.get(sessionId) ?? [];
+    q.push({
+      prompt,
+      ...(replyTo && replyTo.length > 0 ? { replyTo } : {}),
+      ...(userMessage ? { userMessage } : {}),
+    });
+    pendingParentWakeups.set(sessionId, q);
+    log.info(`bot-worker: queued wakeup for busy bot session ${sessionId} (queue=${q.length})`);
+    return;
+  }
+
+  try {
+    await executeSendTurn(
+      { sessionId, prompt, ...(userMessage ? { userMessage } : {}) },
+      "bot-wakeup",
+      replyTo && replyTo.length > 0 ? { replyTo } : undefined,
+    );
+  } catch (err) {
+    log.warn(`bot-worker: failed to wake bot session ${sessionId}: ${(err as Error).message}`);
+  }
+}
+
+function flushPendingWakeups(sessionId: string): void {
+  const q = pendingParentWakeups.get(sessionId);
+  if (!q || q.length === 0) return;
+  pendingParentWakeups.delete(sessionId);
+  const combined = q.map((item) => item.prompt).join("\n\n---\n\n");
+  const mergedReplyTo = q.flatMap((item) => item.replyTo ?? []);
+  const queuedUserBlocks = q.flatMap((item) => item.userMessage?.blocks ?? []);
+  const firstUserMsg = q.find((item) => item.userMessage)?.userMessage;
+  const mergedUserMessage =
+    firstUserMsg && queuedUserBlocks.length > 0
+      ? {
+          id: firstUserMsg.id,
+          createdAt: firstUserMsg.createdAt,
+          blocks: queuedUserBlocks,
+        }
+      : undefined;
+  // Dispatch on next macrotask after the current turn unwinds cleanly.
+  setTimeout(() => {
+    void wakeBotSession(
+      sessionId,
+      combined,
+      mergedReplyTo.length > 0 ? mergedReplyTo : undefined,
+      mergedUserMessage,
+    );
+  }, 50);
+}
+
+function settleWorker(
+  workerSessionId: string,
+  track: ActiveWorkerTrack,
+  outcome: "completed" | "failed" | "interrupted",
+  errorMessage?: string,
+): void {
+  if (track.settled) return;
+  track.settled = true;
+  activeWorkers.delete(workerSessionId);
+
+  const workerSession = SessionRepo.get(workerSessionId);
+  const worktreePath = workerSession?.worktreePath ?? null;
+  const modifiedFiles = (workerSession?.turnFiles ?? []).map((f) => f.filePath);
+  const finalText = extractFinalOutput(track.messages);
+  const excerpt =
+    finalText.length > WORKER_WAKEUP_EXCERPT_CAP
+      ? `${finalText.slice(0, WORKER_WAKEUP_EXCERPT_CAP)}\n...[truncated]`
+      : finalText;
+
+  const finalModel =
+    (track.model && track.model !== "default" ? track.model : null) ??
+    workerSession?.contextSnapshot?.model ??
+    (workerSession?.model && workerSession.model !== "default" ? workerSession.model : null) ??
+    track.model;
+  const finalModelLabel = track.modelLabel ?? formatCompactModelName(finalModel);
+
+  const finishedAt = Date.now();
+  // Update the inline Worker card inside the Bot's chat reply stream with the
+  // settled status and full report (persisted in SQLite so reload keeps it).
+  publishWorkerCard(
+    track.parentSessionId,
+    {
+      runId: track.runId,
+      messageId: track.messageId,
+      botId: track.botId,
+      workerSessionId,
+      projectId: track.projectId,
+      projectName: track.projectName,
+      title: track.title,
+      providerId: track.providerId,
+      providerName: track.providerName,
+      ...(finalModel && finalModel !== "default" ? { model: finalModel } : {}),
+      ...(finalModelLabel ? { modelLabel: finalModelLabel } : {}),
+      status: outcome,
+      ...(track.isFollowUp ? { isFollowUp: true } : {}),
+      startedAt: track.startedAt,
+      finishedAt,
+      report: finalText || undefined,
+      ...(errorMessage ? { errorMessage } : {}),
+      ...(modifiedFiles.length > 0 ? { modifiedFiles } : {}),
+      worktreePath,
+      executionMode: workerSession?.envMode === "worktree" && worktreePath ? "worktree" : "local",
+    },
+    true,
+  );
+
+  const linkMeta: Record<string, unknown> = {
+    projectId: track.projectId,
+    projectName: track.projectName,
+    providerId: track.providerId,
+    providerName: track.providerName,
+    model: finalModel,
+    ...(finalModelLabel ? { modelLabel: finalModelLabel } : {}),
+    worktreePath,
+    outcome,
+    modifiedFileCount: modifiedFiles.length,
+  };
+
+  if (track.itemNumber !== undefined) {
+    const commentLine =
+      outcome === "failed"
+        ? `Worker "${track.title}" failed: ${errorMessage ?? "unknown error"}`
+        : outcome === "interrupted"
+          ? `Worker "${track.title}" was stopped.`
+          : `Worker "${track.title}" finished (${modifiedFiles.length} file(s) touched).`;
+    botItemService.attachLink(
+      track.botId,
+      track.itemNumber,
+      {
+        kind: "worker",
+        ref: workerSessionId,
+        label: track.title,
+        meta: linkMeta,
+      },
+      commentLine,
+    );
+  }
+
+  emitBotUpdated(track.botId);
+
+  const engineDesc =
+    finalModelLabel || (finalModel && finalModel !== "default")
+      ? `${track.providerName} (\`${track.providerId}\`, model: \`${finalModelLabel ?? finalModel}\`)`
+      : `${track.providerName} (\`${track.providerId}\`)`;
+  const reportLines = [
+    `<mcode-worker-report workerSessionId="${workerSessionId}" project="${track.projectName}" provider="${track.providerId}" outcome="${outcome}">`,
+    `Worker: **${track.title}**`,
+    `Project: ${track.projectName} (\`${track.projectId}\`)`,
+    `Engine: ${engineDesc}`,
+    ...(worktreePath ? [`Worktree: \`${worktreePath}\``] : []),
+    ...(track.itemNumber !== undefined ? [`Linked Item: #${track.itemNumber}`] : []),
+    ...(modifiedFiles.length > 0
+      ? [`Modified files (${modifiedFiles.length}): ${modifiedFiles.slice(0, 20).join(", ")}`]
+      : []),
+    ...(errorMessage ? [`Error: ${errorMessage}`] : []),
+    "",
+    "### Worker Summary",
+    excerpt || "(No text output returned)",
+    "</mcode-worker-report>",
+    "",
+    `The Worker's compact status card is collapsed by default in the chat stream (the owner can expand it or open the Worker session to inspect raw logs). Now reply cleanly and naturally to your owner with a well-structured summary of the Worker's results and any decisions/confirmations needed next; update any linked Bot Item (\`bot_item_upsert\`) if applicable. Remember your strict Coordinator role: NEVER take over browser, desktop, shell, or file execution yourself — keep \`workerSessionId="${workerSessionId}"\` in mind and forward any owner confirmation, login notice, choice, or follow-up instruction to this SAME worker via \`bot_worker_send({ workerSessionId: "${workerSessionId}", message: "..." })\`.`,
+  ];
+
+  const replyQuote: TurnReplyQuote = {
+    kind: "bot-worker",
+    cardMessageId: track.messageId,
+    workerSessionId,
+    title: track.title,
+    projectName: track.projectName,
+    providerId: track.providerId,
+    providerName: track.providerName,
+    ...(finalModelLabel ? { modelLabel: finalModelLabel } : {}),
+    outcome,
+    durationMs: Math.max(0, finishedAt - track.startedAt),
+    ...(buildQuoteExcerpt(outcome === "failed" ? errorMessage || finalText : finalText)
+      ? { excerpt: buildQuoteExcerpt(outcome === "failed" ? errorMessage || finalText : finalText) }
+      : {}),
+  };
+
+  void wakeBotSession(track.parentSessionId, reportLines.join("\n"), [replyQuote]);
+  workerObserverBridge?.onWorkerSettled?.(track.parentSessionId);
+}
+
+function handleRuntimeEvent(e: RuntimeEvent): void {
+  // 1. Track active bot-worker output & completion
+  const workerTrack = activeWorkers.get(e.sessionId);
+  if (workerTrack && !workerTrack.settled) {
+    if (e.type === "token-usage.updated") {
+      const runtimeModel = e.snapshot.model?.trim();
+      if (runtimeModel && runtimeModel !== "default" && runtimeModel !== workerTrack.model) {
+        workerTrack.model = runtimeModel;
+        const workerSess = SessionRepo.get(e.sessionId);
+        void resolveWorkerModelDisplay({
+          providerId: workerTrack.providerId,
+          model: runtimeModel,
+          customModelId: workerSess?.customModelId,
+          antigravityAccountId: workerSess?.antigravityAccountId,
+        }).then(({ modelLabel }) => {
+          workerTrack.modelLabel = modelLabel ?? formatCompactModelName(runtimeModel);
+          if (workerSess && (!workerSess.model || workerSess.model === "default")) {
+            SessionRepo.updateSettings(e.sessionId, { model: runtimeModel });
+            const fresh = SessionRepo.get(e.sessionId);
+            if (fresh) broadcastSessionChanged(fresh);
+          }
+          if (!workerTrack.settled) {
+            publishWorkerCard(
+              workerTrack.parentSessionId,
+              {
+                runId: workerTrack.runId,
+                messageId: workerTrack.messageId,
+                botId: workerTrack.botId,
+                workerSessionId: e.sessionId,
+                projectId: workerTrack.projectId,
+                projectName: workerTrack.projectName,
+                title: workerTrack.title,
+                providerId: workerTrack.providerId,
+                providerName: workerTrack.providerName,
+                model: workerTrack.model,
+                ...(workerTrack.modelLabel ? { modelLabel: workerTrack.modelLabel } : {}),
+                status: "running",
+                ...(workerTrack.isFollowUp ? { isFollowUp: true } : {}),
+                startedAt: workerTrack.startedAt,
+                ...(workerTrack.liveActivity ? { liveActivity: workerTrack.liveActivity } : {}),
+              },
+              false,
+            );
+          }
+        });
+      }
+      return;
+    }
+    if (e.type === "tool.use") {
+      const activity = summarizeToolActivity(e.toolName, e.input);
+      const now = Date.now();
+      if (
+        activity !== workerTrack.liveActivity &&
+        now - workerTrack.lastActivityPushAt >= WORKER_LIVE_ACTIVITY_THROTTLE_MS
+      ) {
+        workerTrack.liveActivity = activity;
+        workerTrack.lastActivityPushAt = now;
+        publishWorkerCard(
+          workerTrack.parentSessionId,
+          {
+            runId: workerTrack.runId,
+            messageId: workerTrack.messageId,
+            botId: workerTrack.botId,
+            workerSessionId: e.sessionId,
+            projectId: workerTrack.projectId,
+            projectName: workerTrack.projectName,
+            title: workerTrack.title,
+            providerId: workerTrack.providerId,
+            providerName: workerTrack.providerName,
+            ...(workerTrack.model && workerTrack.model !== "default" ? { model: workerTrack.model } : {}),
+            ...(workerTrack.modelLabel ? { modelLabel: workerTrack.modelLabel } : {}),
+            status: "running",
+            ...(workerTrack.isFollowUp ? { isFollowUp: true } : {}),
+            startedAt: workerTrack.startedAt,
+            liveActivity: activity,
+          },
+          false,
+        );
+        workerObserverBridge?.onWorkerActivity?.(
+          workerTrack.parentSessionId,
+          workerTrack.title,
+          activity,
+        );
+      }
+      return;
+    }
+    if (e.type === "text.delta") {
+      const prev = workerTrack.messages.get(e.messageId) ?? "";
+      if (prev.length < WORKER_TEXT_CAPTURE_CAP) {
+        const room = WORKER_TEXT_CAPTURE_CAP - prev.length;
+        workerTrack.messages.set(e.messageId, prev + e.text.slice(0, room));
+      }
+      return;
+    }
+    if (e.type === "turn.done") {
+      const outcome =
+        e.reason === "interrupted"
+          ? "interrupted"
+          : e.reason === "error"
+            ? "failed"
+            : "completed";
+      settleWorker(e.sessionId, workerTrack, outcome);
+      return;
+    }
+    if (e.type === "error") {
+      settleWorker(e.sessionId, workerTrack, "failed", e.message);
+      return;
+    }
+    return;
+  }
+
+  // 2. Post-turn hooks for Bot coordinator sessions (`kind === "bot"`)
+  if (e.type === "turn.done" || e.type === "error") {
+    const sess = SessionRepo.get(e.sessionId);
+    if (sess && sess.kind === "bot" && sess.botId) {
+      const bot = BotRepo.get(sess.botId);
+      if (bot) {
+        const homeDir = botManager.getBotHomeDir(bot);
+        const baseline = botManager.consumeTurnBaseline(e.sessionId);
+        const isTidyTurn = sess.botRole === "tidy";
+        void reconcileBotHomeAfterTurn(homeDir, baseline, e.sessionId, { isTidyTurn })
+          .then((res) => {
+            if (isTidyTurn && e.type === "turn.done" && e.reason !== "error" && e.reason !== "interrupted") {
+              const outcome = res.tidyReverted
+                ? "reverted-guard"
+                : res.memoryChanged
+                  ? "updated"
+                  : "unchanged";
+              void patchTidyState(homeDir, { lastOutcome: outcome }).catch(() => undefined);
+            }
+            if (res.tidyReverted) {
+              log.warn(`bot-tidy: reverted unsafe MEMORY.md edit for ${bot.slug}`);
+            }
+            if (res.strippedLines > 0) {
+              log.info(`bot-memory: readd-guard stripped ${res.strippedLines} forgotten line(s) from ${bot.slug}`);
+            }
+            if (res.restoredNeverCount > 0) {
+              log.warn(`bot-soul: restored ${res.restoredNeverCount} dropped ## Never rule(s) for ${bot.slug}`);
+            }
+          })
+          .catch((err) => {
+            log.warn(`bot-memory: post-turn reconcile failed: ${(err as Error).message}`);
+          });
+      }
+      flushPendingWakeups(e.sessionId);
+    }
+  }
+}
+
+/** Startup reconcile: mark any persisted `bot-worker` inline cards and
+ *  sessions orphaned in `running` state from a prior crash/restart as
+ *  `interrupted` / `idle` so the UI never shows phantom live tasks. */
+export function reconcileOrphanedBotWorkers(): { reconciledCards: number; reconciledSessions: number } {
+  const runningSet = new Set(runtimeManager.runningSessionIds());
+  let reconciledCards = 0;
+  let reconciledSessions = 0;
+
+  try {
+    const db = getDb();
+    const cardRows = db
+      .prepare("SELECT id, session_id, role, content, created_at FROM messages WHERE id LIKE 'bw_%' AND content LIKE '%\"running\"%'")
+      .all() as Array<{ id: string; session_id: string; role: string; content: string; created_at: number }>;
+
+    const updates: MessageRecord[] = [];
+    for (const row of cardRows) {
+      let parsed: { blocks?: Array<Record<string, unknown>> };
+      try {
+        parsed = JSON.parse(row.content) as { blocks?: Array<Record<string, unknown>> };
+      } catch {
+        continue;
+      }
+      const blocks = parsed.blocks;
+      if (!Array.isArray(blocks) || blocks.length === 0) continue;
+      const first = blocks[0];
+      if (!first || first.kind !== "bot-worker" || first.status !== "running") continue;
+      const workerSessionId = typeof first.workerSessionId === "string" ? first.workerSessionId : "";
+      if (workerSessionId && (activeWorkers.has(workerSessionId) || runningSet.has(workerSessionId))) {
+        continue;
+      }
+      const nextBlock = {
+        ...first,
+        status: "interrupted",
+        finishedAt: Date.now(),
+        errorMessage: "应用在任务运行期间重启或中断，未自动续跑。",
+      };
+      updates.push({
+        id: row.id,
+        sessionId: row.session_id,
+        role: row.role as MessageRecord["role"],
+        content: { ...parsed, blocks: [nextBlock, ...blocks.slice(1)] },
+        createdAt: row.created_at,
+      });
+      reconciledCards++;
+    }
+    if (updates.length > 0) {
+      MessageRepo.upsertMany(updates);
+    }
+
+    const stuckSessions = db
+      .prepare("SELECT id FROM sessions WHERE kind = 'bot-worker' AND status = 'running'")
+      .all() as Array<{ id: string }>;
+    for (const s of stuckSessions) {
+      if (activeWorkers.has(s.id) || runningSet.has(s.id)) continue;
+      SessionRepo.updateStatus(s.id, "idle");
+      reconciledSessions++;
+    }
+  } catch (err) {
+    log.warn(`bot-worker: startup reconcile failed: ${(err as Error).message}`);
+  }
+
+  if (reconciledCards > 0 || reconciledSessions > 0) {
+    log.info(`bot-worker: startup reconciled ${reconciledCards} orphaned card(s), ${reconciledSessions} session(s)`);
+  }
+  return { reconciledCards, reconciledSessions };
+}
+
+/** Attach the always-on RuntimeManager observer for Bot workers & memory guard.
+ *  Idempotent; called once during main-process boot after DB init. */
+export function initBotRuntimeObservers(): void {
+  if (observerAttached) return;
+  observerAttached = true;
+  reconcileOrphanedBotWorkers();
+  botItemService.markStaleItems();
+  detachObserver = runtimeManager.addObserver(handleRuntimeEvent);
+  log.info("Bot runtime observers attached (worker completion + memory/soul governance)");
+}
+
+export function disposeBotRuntimeObservers(): void {
+  detachObserver?.();
+  detachObserver = null;
+  observerAttached = false;
+  activeWorkers.clear();
+  pendingParentWakeups.clear();
+}
+
+export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<DispatchWorkerResult> {
+  const bot = BotRepo.get(input.botId);
+  if (!bot) throw new Error(`Bot not found: ${input.botId}`);
+  if (bot.paused) throw new Error(`Bot "${bot.name}" is currently paused.`);
+
+  let activeCountForBot = 0;
+  for (const t of activeWorkers.values()) {
+    if (!t.settled && t.botId === bot.id) activeCountForBot++;
+  }
+  if (activeCountForBot >= MAX_CONCURRENT_WORKERS_PER_BOT) {
+    throw new Error(
+      `Concurrency limit reached: Bot "${bot.name}" already has ${activeCountForBot} active Workers (max ${MAX_CONCURRENT_WORKERS_PER_BOT}). Wait for an existing Worker to complete or send a follow-up via bot_worker_send instead.`,
+    );
+  }
+
+  const { defaultProject, authorizedProjects } = botManager.resolveAuthorizedProjects(bot);
+  const requestedProject = input.projectId?.trim();
+  const targetProject = requestedProject
+    ? (authorizedProjects.find((p) => p.id === requestedProject) ??
+        (() => {
+          const byName = authorizedProjects.filter(
+            (p) => p.name.toLowerCase() === requestedProject.toLowerCase(),
+          );
+          return byName.length === 1 ? byName[0]! : null;
+        })())
+    : defaultProject ?? (authorizedProjects.length === 1 ? authorizedProjects[0]! : null);
+
+  if (!targetProject) {
+    const allowedList = authorizedProjects.map((p) => `${p.name} (${p.id})`).join(", ") || "none";
+    throw new Error(
+      input.projectId
+        ? `Project "${input.projectId}" is not authorized for bot "${bot.name}". Authorized projects: ${allowedList}`
+        : `No default project bound to bot "${bot.name}". Specify a projectId from authorized projects: ${allowedList}`,
+    );
+  }
+
+  let linkedItemId: string | null = null;
+  if (input.itemNumber !== undefined) {
+    const item = botItemService.getByNumber(bot.id, input.itemNumber);
+    if (!item) {
+      throw new Error(`Item #${input.itemNumber} not found for bot "${bot.name}".`);
+    }
+    linkedItemId = item.id;
+  }
+
+  // Inherit the parent Bot contact session's active composer settings (e.g. if
+  // the user switched the Bot chat's model or effort in the toolbar) rather
+  // than stale defaults on the `bots` row.
+  const parentSession = SessionRepo.get(input.parentSessionId);
+  const effectiveBotDefaults = parentSession
+    ? {
+        providerId: parentSession.providerId || bot.providerId,
+        model: parentSession.model || bot.model,
+        effort: parentSession.effort || bot.effort,
+        customModelId:
+          parentSession.providerId === bot.providerId
+            ? (parentSession.customModelId ?? bot.customModelId)
+            : (parentSession.customModelId ?? null),
+        antigravityAccountId:
+          parentSession.antigravityAccountId ?? bot.antigravityAccountId,
+        permissionMode: parentSession.permissionMode || bot.permissionMode,
+      }
+    : bot;
+
+  const availableProviders = await probeWorkerProviders();
+  const launch = resolveWorkerProviderSelection({
+    requestedProvider: input.providerId,
+    requestedModel: input.model,
+    requestedEffort: input.effort,
+    bot: effectiveBotDefaults,
+    availableProviders,
+  });
+  const modelDisplay = await resolveWorkerModelDisplay({
+    providerId: launch.providerId,
+    model: launch.model,
+    customModelId: launch.customModelId,
+    antigravityAccountId: launch.antigravityAccountId,
+  });
+
+  const now = Date.now();
+  const workerSession: Session = {
+    id: uid(),
+    projectId: targetProject.id,
+    providerId: launch.providerId,
+    claudeSessionId: null,
+    kind: "bot-worker",
+    parentSessionId: input.parentSessionId,
+    botId: bot.id,
+    botRole: "worker",
+    botItemId: linkedItemId,
+    channelSource: null,
+    channelExternalId: null,
+    title: input.title.trim() || "Bot worker",
+    status: "idle",
+    model: launch.model,
+    effort: launch.effort,
+    permissionMode: launch.permissionMode,
+    customModelId: launch.customModelId,
+    antigravityAccountId: launch.antigravityAccountId,
+    archived: false,
+    pinnedAt: null,
+    contextSnapshot: null,
+    todos: null,
+    subagents: null,
+    planDraft: null,
+    turnFiles: null,
+    usageHistory: null,
+    bookmarks: null,
+    subagentTranscripts: null,
+    // Always isolate repository work in a dedicated named `mcode/*` worktree branch.
+    envMode: "worktree",
+    worktreePath: null,
+    wtStyle: "branch",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  SessionRepo.create(workerSession);
+  broadcastSessionChanged(workerSession);
+
+  if (input.itemNumber !== undefined) {
+    botItemService.attachLink(bot.id, input.itemNumber, {
+      kind: "worker",
+      ref: workerSession.id,
+      label: workerSession.title,
+      meta: {
+        projectId: targetProject.id,
+        projectName: targetProject.name,
+        outcome: "running",
+      },
+    });
+  }
+
+  const runId = uid();
+  const messageId = `bw_${runId}`;
+  const startedAt = Date.now();
+  const track: ActiveWorkerTrack = {
+    runId,
+    messageId,
+    botId: bot.id,
+    parentSessionId: input.parentSessionId,
+    projectId: targetProject.id,
+    projectName: targetProject.name,
+    title: workerSession.title,
+    providerId: launch.providerId,
+    providerName: launch.providerName,
+    model: modelDisplay.model,
+    modelLabel: modelDisplay.modelLabel,
+    isFollowUp: false,
+    startedAt,
+    lastActivityPushAt: startedAt,
+    itemNumber: input.itemNumber,
+    messages: new Map(),
+    settled: false,
+  };
+  activeWorkers.set(workerSession.id, track);
+
+  publishWorkerCard(
+    input.parentSessionId,
+    {
+      runId,
+      messageId,
+      botId: bot.id,
+      workerSessionId: workerSession.id,
+      projectId: targetProject.id,
+      projectName: targetProject.name,
+      title: workerSession.title,
+      providerId: launch.providerId,
+      providerName: launch.providerName,
+      ...(modelDisplay.model && modelDisplay.model !== "default" ? { model: modelDisplay.model } : {}),
+      ...(modelDisplay.modelLabel ? { modelLabel: modelDisplay.modelLabel } : {}),
+      status: "running",
+      startedAt,
+    },
+    true,
+  );
+
+  try {
+    // Persist the Bot's task specification as a standard user message inside
+    // the Worker session so inspecting the Worker shows both Bot→Worker input
+    // and Worker output just like an ordinary session.
+    const workerPromptId = `u_${uid()}`;
+    const workerPromptAt = Date.now();
+    const workerPromptBlocks = [{ kind: "text", text: input.spec }];
+    MessageRepo.upsertMany([
+      {
+        id: workerPromptId,
+        sessionId: workerSession.id,
+        role: "user",
+        content: { blocks: workerPromptBlocks },
+        createdAt: workerPromptAt,
+      },
+    ]);
+    const { session: started } = await executeSendTurn(
+      {
+        sessionId: workerSession.id,
+        prompt: input.spec,
+        userMessage: {
+          id: workerPromptId,
+          createdAt: workerPromptAt,
+          blocks: workerPromptBlocks,
+        },
+      },
+      "bot-worker",
+    );
+    const executionMode: "worktree" | "local" =
+      started.envMode === "worktree" && started.worktreePath ? "worktree" : "local";
+    if (executionMode === "local") {
+      publishWorkerCard(
+        input.parentSessionId,
+        {
+          runId,
+          messageId,
+          botId: bot.id,
+          workerSessionId: workerSession.id,
+          projectId: targetProject.id,
+          projectName: targetProject.name,
+          title: workerSession.title,
+          providerId: launch.providerId,
+          providerName: launch.providerName,
+          ...(modelDisplay.model && modelDisplay.model !== "default" ? { model: modelDisplay.model } : {}),
+          ...(modelDisplay.modelLabel ? { modelLabel: modelDisplay.modelLabel } : {}),
+          status: "running",
+          startedAt,
+          executionMode: "local",
+        },
+        true,
+      );
+    }
+    emitBotUpdated(bot.id);
+    log.info(
+      `bot-worker dispatched: ${workerSession.id} for bot ${bot.slug} in project ${targetProject.name} (provider=${launch.providerId}, model=${launch.model}, mode=${executionMode}, worktree=${started.worktreePath ?? "local"})`,
+    );
+    return {
+      workerSessionId: workerSession.id,
+      projectId: targetProject.id,
+      projectName: targetProject.name,
+      providerId: launch.providerId,
+      providerName: launch.providerName,
+      model: launch.model,
+      worktreePath: started.worktreePath ?? null,
+      executionMode,
+      status: "running",
+      ...(input.itemNumber !== undefined ? { itemNumber: input.itemNumber } : {}),
+    };
+  } catch (err) {
+    activeWorkers.delete(workerSession.id);
+    publishWorkerCard(
+      input.parentSessionId,
+      {
+        runId,
+        messageId,
+        botId: bot.id,
+        workerSessionId: workerSession.id,
+        projectId: targetProject.id,
+        projectName: targetProject.name,
+        title: workerSession.title,
+        providerId: launch.providerId,
+        providerName: launch.providerName,
+        ...(modelDisplay.model && modelDisplay.model !== "default" ? { model: modelDisplay.model } : {}),
+        ...(modelDisplay.modelLabel ? { modelLabel: modelDisplay.modelLabel } : {}),
+        status: "failed",
+        startedAt,
+        finishedAt: Date.now(),
+        errorMessage: (err as Error).message,
+      },
+      true,
+    );
+    throw err;
+  }
+}
+
+export async function sendMessageToBotWorker(input: {
+  botId: string;
+  parentSessionId: string;
+  workerSessionId: string;
+  message: string;
+}): Promise<{ workerSessionId: string; status: "running" }> {
+  const bot = BotRepo.get(input.botId);
+  if (!bot) throw new Error(`Bot not found: ${input.botId}`);
+  if (bot.paused) throw new Error(`Bot "${bot.name}" is currently paused.`);
+
+  const worker = SessionRepo.get(input.workerSessionId);
+  if (!worker || worker.kind !== "bot-worker" || worker.botId !== input.botId) {
+    throw new Error(`Worker session not found for this bot: ${input.workerSessionId}`);
+  }
+  if (activeWorkers.has(worker.id) || runtimeManager.runningSessionIds().includes(worker.id)) {
+    throw new Error(
+      `Worker session ${worker.id} is currently running; wait for it to finish or stop it before sending a follow-up.`,
+    );
+  }
+  let activeCountForBot = 0;
+  for (const t of activeWorkers.values()) {
+    if (!t.settled && t.botId === bot.id) activeCountForBot++;
+  }
+  if (activeCountForBot >= MAX_CONCURRENT_WORKERS_PER_BOT) {
+    throw new Error(
+      `Concurrency limit reached: Bot "${bot.name}" already has ${activeCountForBot} active Workers (max ${MAX_CONCURRENT_WORKERS_PER_BOT}).`,
+    );
+  }
+  const project = ProjectRepo.get(worker.projectId);
+  const itemNumber = worker.botItemId
+    ? botItemService.get(input.botId, worker.botItemId)?.number
+    : undefined;
+
+  const runId = uid();
+  const messageId = `bw_${runId}`;
+  const startedAt = Date.now();
+  const projectName = project?.name ?? worker.projectId;
+  const providerName = providerRegistry.get(worker.providerId)?.displayName ?? worker.providerId;
+  const rawWorkerModel =
+    (worker.model && worker.model !== "default" ? worker.model : null) ??
+    worker.contextSnapshot?.model ??
+    "default";
+  const modelDisplay = await resolveWorkerModelDisplay({
+    providerId: worker.providerId,
+    model: rawWorkerModel,
+    customModelId: worker.customModelId,
+    antigravityAccountId: worker.antigravityAccountId,
+  });
+  activeWorkers.set(worker.id, {
+    runId,
+    messageId,
+    botId: input.botId,
+    parentSessionId: input.parentSessionId,
+    projectId: worker.projectId,
+    projectName,
+    title: worker.title,
+    providerId: worker.providerId,
+    providerName,
+    model: modelDisplay.model,
+    modelLabel: modelDisplay.modelLabel,
+    isFollowUp: true,
+    startedAt,
+    lastActivityPushAt: startedAt,
+    itemNumber,
+    messages: new Map(),
+    settled: false,
+  });
+
+  publishWorkerCard(
+    input.parentSessionId,
+    {
+      runId,
+      messageId,
+      botId: input.botId,
+      workerSessionId: worker.id,
+      projectId: worker.projectId,
+      projectName,
+      title: worker.title,
+      providerId: worker.providerId,
+      providerName,
+      ...(modelDisplay.model !== "default" ? { model: modelDisplay.model } : {}),
+      ...(modelDisplay.modelLabel ? { modelLabel: modelDisplay.modelLabel } : {}),
+      status: "running",
+      isFollowUp: true,
+      startedAt,
+    },
+    true,
+  );
+
+  try {
+    const followUpId = `u_${uid()}`;
+    const followUpAt = Date.now();
+    const followUpBlocks = [{ kind: "text", text: input.message }];
+    MessageRepo.upsertMany([
+      {
+        id: followUpId,
+        sessionId: worker.id,
+        role: "user",
+        content: { blocks: followUpBlocks },
+        createdAt: followUpAt,
+      },
+    ]);
+    await executeSendTurn(
+      {
+        sessionId: worker.id,
+        prompt: input.message,
+        userMessage: {
+          id: followUpId,
+          createdAt: followUpAt,
+          blocks: followUpBlocks,
+        },
+      },
+      "bot-worker-followup",
+    );
+    emitBotUpdated(input.botId);
+    return { workerSessionId: worker.id, status: "running" };
+  } catch (err) {
+    activeWorkers.delete(worker.id);
+    publishWorkerCard(
+      input.parentSessionId,
+      {
+        runId,
+        messageId,
+        botId: input.botId,
+        workerSessionId: worker.id,
+        projectId: worker.projectId,
+        projectName,
+        title: worker.title,
+        providerId: worker.providerId,
+        providerName,
+        ...(modelDisplay.model !== "default" ? { model: modelDisplay.model } : {}),
+        ...(modelDisplay.modelLabel ? { modelLabel: modelDisplay.modelLabel } : {}),
+        status: "failed",
+        isFollowUp: true,
+        startedAt,
+        finishedAt: Date.now(),
+        errorMessage: (err as Error).message,
+      },
+      true,
+    );
+    throw err;
+  }
+}
+
+export function listBotWorkers(botId: string): BotWorkerSummary[] {
+  const projects = new Map(ProjectRepo.list().map((p) => [p.id, p.name]));
+  const runningSet = new Set(runtimeManager.runningSessionIds());
+  return SessionRepo.listByBot(botId, true)
+    .filter((s) => s.kind === "bot-worker")
+    .map((s) => ({
+      sessionId: s.id,
+      title: s.title,
+      projectId: s.projectId,
+      projectName: projects.get(s.projectId) ?? s.projectId,
+      providerId: s.providerId,
+      providerName: providerRegistry.get(s.providerId)?.displayName ?? s.providerId,
+      model:
+        (s.model && s.model !== "default" ? s.model : null) ??
+        s.contextSnapshot?.model ??
+        "default",
+      status: s.status,
+      running: runningSet.has(s.id),
+      worktreePath: s.worktreePath ?? null,
+      executionMode: s.envMode === "worktree" && s.worktreePath ? "worktree" : "local",
+      botItemId: s.botItemId ?? null,
+      modifiedFiles: (s.turnFiles ?? []).map((f) => f.filePath),
+      updatedAt: s.updatedAt,
+    }));
+}
+
+export function stopBotWorker(botId: string, workerSessionId: string): void {
+  const worker = SessionRepo.get(workerSessionId);
+  if (!worker || worker.kind !== "bot-worker" || worker.botId !== botId) {
+    throw new Error(`Worker session not found for this bot: ${workerSessionId}`);
+  }
+  runtimeManager.interrupt(workerSessionId);
+  emitBotUpdated(botId);
+}

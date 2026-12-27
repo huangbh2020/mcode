@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mcode 动态栏 · 方案 3 深化：Agent 图标融合设计（3 种微排布）</title>
+<style>
+  :root {
+    --surface: #ffffff;
+    --surface-muted: #f0f2f6;
+    --surface-hover: #e2e5eb;
+    --surface-card: #f9fafc;
+    --surface-card-header: #f3f5f9;
+    --content: #09090b;
+    --content-muted: #3f3f46;
+    --content-subtle: #5c616c;
+    --edge: #d0d4dc;
+    --edge-soft: #e3e6ed;
+    --accent: #0284c7;
+    --accent-strong: #0369a1;
+    --accent-soft: rgba(2, 132, 199, 0.11);
+    --success: #047857;
+    --success-soft: rgba(4, 120, 87, 0.12);
+    --warning: #b45309;
+    --warning-vivid: #d97706;
+    --warning-soft: rgba(217, 119, 6, 0.13);
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.11);
+    --page-bg: #e7ebf2;
+    --panel-shadow: 0 14px 38px rgba(15, 23, 42, 0.09), 0 1px 3px rgba(15, 23, 42, 0.06);
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sidebar-w: 280px;
+  }
+
+  body.dark {
+    --surface: #2a2e37;
+    --surface-muted: #20232a;
+    --surface-hover: #3f4552;
+    --surface-card: #333843;
+    --surface-card-header: #393f4b;
+    --content: #f4f6fa;
+    --content-muted: #ccd1db;
+    --content-subtle: #9ca3b2;
+    --edge: #4b5262;
+    --edge-soft: #3a404e;
+    --accent: #38bdf8;
+    --accent-strong: #38bdf8;
+    --accent-soft: rgba(56, 189, 248, 0.15);
+    --success: #10b981;
+    --success-soft: rgba(16, 185, 129, 0.16);
+    --warning: #fbbf24;
+    --warning-vivid: #f59e0b;
+    --warning-soft: rgba(251, 191, 36, 0.15);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.16);
+    --page-bg: #15181e;
+    --panel-shadow: 0 20px 50px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { min-height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    background: var(--page-bg);
+    color: var(--content);
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+    overflow-y: auto;
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+    transition: background 0.18s ease, color 0.18s ease;
+  }
+
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-thumb { background: var(--edge); border-radius: 99px; }
+
+  .ic {
+    width: 13px; height: 13px; flex: none;
+    stroke: currentColor; fill: none;
+    stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round;
+  }
+  .ic.xxs { width: 10px; height: 10px; }
+  .ic.xs { width: 11px; height: 11px; }
+  .ic.sm { width: 12px; height: 12px; }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .spin { animation: spin 1s linear infinite; }
+
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.4; transform: scale(0.8); }
+  }
+  .pulse-dot { animation: pulse-dot 1.4s ease-in-out infinite; }
+
+  /* ── 顶栏控制条 ── */
+  .topbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--edge);
+    flex-wrap: wrap;
+  }
+  .topbar-brand h1 {
+    font-size: 14.5px; font-weight: 700;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  }
+  .topbar-brand p { font-size: 11.5px; color: var(--content-subtle); margin-top: 2px; }
+  .pill-badge {
+    font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 99px;
+    background: var(--accent-soft); color: var(--accent-strong); white-space: nowrap;
+  }
+  .topbar-controls {
+    margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .seg {
+    display: inline-flex; align-items: center;
+    background: var(--surface-muted); border: 1px solid var(--edge-soft);
+    border-radius: 8px; padding: 2px; gap: 2px;
+  }
+  .seg-lbl { font-size: 11px; color: var(--content-subtle); padding: 0 7px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--content-muted);
+    font: inherit; font-size: 11.5px; font-weight: 500;
+    padding: 4px 9px; border-radius: 6px; cursor: pointer; transition: all 0.14s;
+  }
+  .seg button:hover { color: var(--content); }
+  .seg button.active {
+    background: var(--surface); color: var(--accent-strong); font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+  }
+  .ctrl-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 29px; padding: 0 10px; border-radius: 8px;
+    border: 1px solid rgba(217, 119, 6, 0.4);
+    background: var(--warning-soft); color: var(--warning);
+    font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  }
+  .ctrl-btn:hover { filter: brightness(1.05); }
+
+  /* Agent 图例条 */
+  .legend-bar {
+    flex: none;
+    display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+    gap: 10px 16px; padding: 7px 20px;
+    background: var(--surface-muted); border-bottom: 1px solid var(--edge-soft);
+    font-size: 11.5px; color: var(--content-subtle);
+  }
+  .legend-item {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 99px;
+    background: var(--surface); border: 1px solid var(--edge-soft);
+    color: var(--content-muted); font-size: 11px; font-weight: 500;
+  }
+
+  /* ── 画布 ── */
+  .stage {
+    flex: 1; width: 100%;
+    padding: 16px 20px 28px;
+    display: flex; justify-content: safe center; align-items: flex-start;
+    gap: 20px; flex-wrap: wrap;
+  }
+  .column {
+    width: var(--sidebar-w);
+    max-width: calc(100vw - 24px);
+    flex: none;
+    display: flex; flex-direction: column; gap: 8px;
+    transition: width 0.18s ease;
+  }
+  .col-meta { display: flex; flex-direction: column; gap: 4px; padding: 0 2px; }
+  .col-meta-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .col-tag {
+    font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 5px;
+    background: var(--surface); border: 1px solid var(--edge); color: var(--content-muted);
+    white-space: nowrap;
+  }
+  .col-tag.pick {
+    background: var(--accent-soft); border-color: rgba(2,132,199,0.3); color: var(--accent-strong);
+  }
+  .col-stat { font-size: 10.5px; color: var(--content-subtle); font-family: var(--mono); white-space: nowrap; }
+  .col-title { font-size: 13.5px; font-weight: 700; color: var(--content); }
+  .col-desc { font-size: 11px; color: var(--content-subtle); line-height: 1.45; min-height: 32px; }
+
+  /* ── 侧栏壳体 ── */
+  .sidebar-shell {
+    height: 615px;
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    border-radius: 12px;
+    box-shadow: var(--panel-shadow);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+
+  .sb-header {
+    height: 40px; flex: none;
+    display: flex; align-items: center; gap: 6px; padding: 0 8px;
+    border-bottom: 1px solid var(--edge-soft);
+  }
+  .sb-tabs {
+    flex: 1; display: flex; background: var(--surface-muted);
+    border-radius: 8px; padding: 2px; font-size: 12px;
+  }
+  .sb-tab {
+    flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px;
+    padding: 4px 6px; border-radius: 6px; border: 0; background: transparent;
+    color: var(--content-subtle); font: inherit; font-weight: 500; cursor: pointer;
+  }
+  .sb-tab.active {
+    background: var(--surface); color: var(--content); font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+  }
+  .sb-tab .cnt {
+    font-size: 10px; padding: 0 5px; border-radius: 99px;
+    background: var(--accent-soft); color: var(--accent-strong); font-weight: 700;
+  }
+  .icon-btn {
+    width: 26px; height: 26px; border: 0; border-radius: 6px;
+    background: transparent; color: var(--content-muted);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; flex: none;
+  }
+  .icon-btn:hover { background: var(--surface-hover); color: var(--content); }
+  .icon-btn.sm { width: 20px; height: 20px; border-radius: 5px; }
+
+  .sb-toolbar {
+    flex: none; display: flex; align-items: center; justify-content: space-between;
+    gap: 6px; padding: 5px 8px;
+    border-bottom: 1px solid var(--edge-soft);
+    font-size: 11px; color: var(--content-subtle);
+  }
+  .sum-dots {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-family: var(--mono); font-size: 10.5px;
+  }
+  .sum-item {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 1px 4px; border-radius: 4px; cursor: pointer;
+  }
+  .sum-item:hover { background: var(--surface-hover); }
+  .sum-item.warn { color: var(--warning); font-weight: 700; }
+  .sum-item.run { color: var(--accent-strong); font-weight: 600; }
+  .sum-item.done { color: var(--success); font-weight: 600; }
+
+  .sb-body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; }
+
+  .sb-footer {
+    flex: none; display: flex; align-items: center; gap: 2px;
+    padding: 5px 8px; border-top: 1px solid var(--edge-soft); font-size: 12px;
+  }
+  .sb-footer-set {
+    flex: 1; display: flex; align-items: center; gap: 6px;
+    border: 0; background: transparent; color: var(--content-muted);
+    padding: 4px 6px; border-radius: 6px; font: inherit; cursor: pointer;
+  }
+  .sb-footer-set:hover { background: var(--surface-hover); color: var(--content); }
+
+  /* ── 方案 3 项目组与极密单行 ── */
+  .p-dot { width: 6px; height: 6px; border-radius: 99px; flex: none; }
+
+  .s3-group { margin-bottom: 6px; }
+  .s3-ghead {
+    height: 22px; display: flex; align-items: center; gap: 5px;
+    padding: 0 4px; border-radius: 5px; cursor: pointer; user-select: none;
+  }
+  .s3-ghead:hover { background: var(--surface-muted); }
+  .s3-gname {
+    flex: 1; min-width: 0; font-size: 11px; font-weight: 700;
+    color: var(--content-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .s3-gbadges {
+    display: inline-flex; align-items: center; gap: 3px;
+    font-family: var(--mono); font-size: 9.5px; font-weight: 700;
+  }
+  .s3-gb { padding: 1px 4px; border-radius: 4px; line-height: 1.2; }
+  .s3-gb.warn { background: var(--warning-soft); color: var(--warning); }
+  .s3-gb.run { background: var(--accent-soft); color: var(--accent-strong); }
+  .s3-gb.done { background: var(--success-soft); color: var(--success); }
+  .s3-gacts { display: none; align-items: center; gap: 1px; }
+  .s3-ghead:hover .s3-gacts { display: inline-flex; }
+  .s3-ghead:hover .s3-gbadges.hide-hover { display: none; }
+
+  .s3-list {
+    position: relative;
+    margin-left: 8px; padding-left: 7px;
+    border-left: 1.5px solid var(--edge-soft);
+    display: flex; flex-direction: column; gap: 1px; margin-top: 2px;
+  }
+  .s3-row {
+    position: relative;
+    height: 27px;
+    display: flex; align-items: center; gap: 6px;
+    padding: 0 5px; border-radius: 5px;
+    cursor: pointer; transition: background 0.1s;
+  }
+  .s3-row:hover { background: var(--surface-muted); }
+  .s3-row.active { background: var(--accent-soft); }
+  .s3-row.needs-approval { background: var(--warning-soft); }
+
+  .s3-rail-tick {
+    position: absolute; left: -8.5px; top: 4px; bottom: 4px;
+    width: 2.5px; border-radius: 99px;
+  }
+  .s3-title {
+    flex: 1; min-width: 0; font-size: 12px; color: var(--content-muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .s3-row.active .s3-title,
+  .s3-row.bold .s3-title { color: var(--content); font-weight: 600; }
+
+  .s3-wt {
+    display: inline-flex; align-items: center; gap: 2px;
+    color: var(--accent-strong); opacity: 0.85; flex: none;
+  }
+  .s3-wt-dot { width: 4px; height: 4px; border-radius: 99px; background: var(--warning-vivid); }
+
+  .s3-right {
+    flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px;
+  }
+  .s3-ap-btn {
+    border: 0; background: var(--warning-vivid); color: #fff;
+    font: inherit; font-size: 10px; font-weight: 700;
+    padding: 2px 5px; border-radius: 4px; cursor: pointer; line-height: 1.2;
+  }
+  .s3-ap-btn:hover { filter: brightness(1.08); }
+  .s3-dur { font-family: var(--mono); font-size: 10.5px; font-weight: 600; color: var(--accent-strong); }
+  .s3-done-tag { color: var(--success); font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; gap: 1px; }
+  .s3-fail-tag { color: var(--danger); font-size: 10px; font-weight: 700; }
+  .s3-bg-tag { color: var(--warning); font-size: 10px; font-weight: 600; }
+  .s3-time { font-family: var(--mono); font-size: 10px; color: var(--content-subtle); }
+
+  .s3-close {
+    display: none; width: 16px; height: 16px; border: 0; border-radius: 4px;
+    background: transparent; color: var(--content-subtle);
+    align-items: center; justify-content: center; cursor: pointer;
+  }
+  .s3-close:hover { background: var(--surface-hover); color: var(--content); }
+  .s3-row:hover .s3-hide-hover { display: none; }
+  .s3-row:hover .s3-close { display: inline-flex; }
+  .s3-row.needs-approval:hover .s3-hide-hover { display: inline-flex; }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     Agent 图标的两种核心融合方式
+     ══════════════════════════════════════════════════════════════════════ */
+
+  /* ── 方式 A（3A & 3C）：18×18 Agent 图标 + 旋转状态环 / 右下角微角标 ── */
+  .agent-slot {
+    position: relative;
+    width: 18px; height: 18px;
+    flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 5px;
+  }
+  .agent-slot svg.brand { width: 12.5px; height: 12.5px; display: block; }
+
+  /* 运行中：围绕 Agent 图标旋转的 1.5px 天蓝细环 */
+  .agent-ring {
+    position: absolute;
+    inset: -1px;
+    border-radius: 99px;
+    border: 1.5px solid transparent;
+    border-top-color: var(--accent);
+    border-right-color: var(--accent);
+    animation: spin 0.95s linear infinite;
+    pointer-events: none;
+  }
+
+  /* 右下角状态微角标（带 1.5px 表面描边，与品牌图标清晰分离） */
+  .agent-pip {
+    position: absolute;
+    right: -2px; bottom: -2px;
+    width: 7px; height: 7px;
+    border-radius: 99px;
+    border: 1.5px solid var(--surface);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .s3-row.active .agent-pip { border-color: var(--surface); }
+  .s3-row.needs-approval .agent-pip { border-color: var(--surface); }
+  .agent-pip.approval { background: var(--warning-vivid); }
+  .agent-pip.done { background: var(--success); }
+  .agent-pip.failed { background: var(--danger); }
+  .agent-pip.bg { background: var(--warning-vivid); }
+
+  /* ── 方式 B（3B）：独立 10px 极简状态位 + 干净的 13px Agent 图标 ── */
+  .status-mini {
+    width: 11px; height: 14px;
+    flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .brand-clean {
+    width: 13px; height: 13px;
+    flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .brand-clean svg.brand { width: 12.5px; height: 12.5px; display: block; }
+  .s3-row.is-idle .brand-clean { opacity: 0.78; }
+  .s3-row.is-idle:hover .brand-clean { opacity: 1; }
+
+  /* ── 变体 3C：顶部待审批置顶抽屉（0 滚动零漏审） ── */
+  .s3c-pinned-approvals {
+    flex: none;
+    padding: 5px 6px;
+    background: var(--warning-soft);
+    border-bottom: 1px solid rgba(217, 119, 6, 0.28);
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .s3c-pa-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10px; font-weight: 700; color: var(--warning);
+    padding: 0 3px;
+  }
+  .s3c-pa-row {
+    height: 25px;
+    display: flex; align-items: center; gap: 5px;
+    padding: 0 5px; border-radius: 5px;
+    background: var(--surface);
+    border: 1px solid rgba(217, 119, 6, 0.28);
+    cursor: pointer;
+  }
+  .s3c-pa-row:hover { border-color: var(--warning-vivid); }
+  .s3c-pa-row.active { box-shadow: 0 0 0 1px var(--warning-vivid); }
+  .s3c-pa-title {
+    flex: 1; min-width: 0; font-size: 11.5px; font-weight: 600;
+    color: var(--content); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .s3c-pa-proj {
+    font-size: 9.5px; color: var(--content-subtle); flex: none;
+  }
+
+  /* 历史折叠迷你行 */
+  .s3-hist-wrap {
+    margin-top: 3px; padding-top: 3px; border-top: 1px dashed var(--edge-soft);
+  }
+  .s3-hist-row {
+    height: 22px; display: flex; align-items: center; gap: 5px;
+    padding: 0 5px; border-radius: 4px; font-size: 11px; color: var(--content-subtle); cursor: pointer;
+  }
+  .s3-hist-row:hover { background: var(--surface-muted); color: var(--content); }
+
+  /* 底部全局共享 28px 透视条 */
+  .s3-inspector {
+    flex: none; min-height: 28px; padding: 4px 8px;
+    border-top: 1px solid var(--edge-soft);
+    background: var(--surface-card);
+    display: flex; align-items: center; gap: 6px;
+    font-size: 10.5px; color: var(--content-subtle); overflow: hidden;
+  }
+  .s3-ins-text {
+    flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .s3-ins-text strong { color: var(--content); font-weight: 600; }
+  .s3-ins-branch {
+    font-family: var(--mono); font-size: 10px;
+    padding: 1px 5px; border-radius: 4px;
+    background: var(--accent-soft); color: var(--accent-strong); flex: none;
+  }
+
+  .col-notes {
+    background: var(--surface); border: 1px solid var(--edge-soft);
+    border-radius: 10px; padding: 9px 11px; font-size: 11px; line-height: 1.5; color: var(--content-muted);
+  }
+  .col-notes ul { padding-left: 15px; display: flex; flex-direction: column; gap: 3px; }
+  .col-notes strong { color: var(--content); }
+
+  /* 真实品牌色 */
+  .c-claude { color: #D97757; }
+  .c-codex { color: #10A37F; }
+  .c-pi { color: #111318; }
+  body.dark .c-pi { color: #f4f6fa; }
+  .c-opencode { color: #3f3f46; }
+  body.dark .c-opencode { color: #d4d4d8; }
+  .c-term { color: var(--content-subtle); }
+  .ag-disc { fill: #ffffff; }
+  body.dark .ag-disc { fill: #181a20; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-brand">
+    <h1>
+      方案 3 深化 · 补齐真实 Agent 品牌图标
+      <span class="pill-badge">3 种行内图标融合方式对比</span>
+    </h1>
+    <p>接入 Mcode 全部真实 Agent 图标（Claude / Codex / Pi / Antigravity / OpenCode / Terminal），在不撑高 27px 单行的前提下解决「状态 vs 品牌图标」的视觉平衡</p>
+  </div>
+  <div class="topbar-controls">
+    <button class="ctrl-btn" id="btnTriggerApproval">⚡ 模拟来审批</button>
+    <div class="seg">
+      <span class="seg-lbl">宽度</span>
+      <button data-w="250">250</button>
+      <button data-w="280" class="active">280</button>
+      <button data-w="320">320</button>
+    </div>
+    <div class="seg">
+      <button data-theme="light" class="active">浅色</button>
+      <button data-theme="dark">深色</button>
+    </div>
+  </div>
+</header>
+
+<div class="legend-bar" id="legendBar"></div>
+
+<main class="stage">
+
+  <!-- ══ 变体 3A：图标 + 状态环/角标合一（最紧凑） ══ -->
+  <section class="column">
+    <div class="col-meta">
+      <div class="col-meta-top">
+        <span class="col-tag pick">变体 3A · 推荐（极简合一）</span>
+        <span class="col-stat">单图标位 · 标题最宽</span>
+      </div>
+      <div class="col-title">Agent 图标承载状态环 / 角标</div>
+      <div class="col-desc">行首只占 1 个 18px 图标位：空闲显示原品牌图标；运行中围绕图标转天蓝细环；待审批/完成/失败叠右下角微角标。</div>
+    </div>
+    <div class="sidebar-shell" id="shell3A"></div>
+    <div class="col-notes">
+      <ul>
+        <li><strong>最省横向空间</strong>：250px 窄侧栏下标题也能多露出 2–3 个中文字。</li>
+        <li><strong>视觉极干净</strong>：空闲行去掉无意义的空心圆点，直接由 Claude/Codex/Pi 等品牌图标对齐成列。</li>
+        <li><strong>运行态灵动</strong>：品牌图标外圈套 1.5px 旋转弧环，一眼分辨「哪个 Agent 正在跑」。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ══ 变体 3B：微状态列 + 干净 Agent 图标（双位分离） ══ -->
+  <section class="column">
+    <div class="col-meta">
+      <div class="col-meta-top">
+        <span class="col-tag">变体 3B · 双位分离</span>
+        <span class="col-stat">状态与品牌完全解耦</span>
+      </div>
+      <div class="col-title">极简状态位 + 独立品牌图标</div>
+      <div class="col-desc">左侧固定 11px 状态列（仅活跃/审批/完成/失败时显形，空闲留白），紧跟完全无遮挡的 13px Agent 品牌图标。</div>
+    </div>
+    <div class="sidebar-shell" id="shell3B"></div>
+    <div class="col-notes">
+      <ul>
+        <li><strong>品牌图标零遮挡</strong>：Antigravity 彩色拱门、OpenCode 方框等精细图形保持 100% 完整。</li>
+        <li><strong>直觉扫描快</strong>：所有运行中/待审批图标垂直对齐在最左一列，状态一眼扫穿。</li>
+        <li><strong>权衡</strong>：比 3A 多占约 16px 横向宽度（280px 下完全充裕）。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ══ 变体 3C：3A 合一图标 + 顶部「待审批置顶预警条」 ══ -->
+  <section class="column">
+    <div class="col-meta">
+      <div class="col-meta-top">
+        <span class="col-tag pick">变体 3C · 强审批工作流</span>
+        <span class="col-stat">合一位 + 审批零漏看</span>
+      </div>
+      <div class="col-title">3A 融合图标 + 审批强制置顶</div>
+      <div class="col-desc">在 3A 基础上增加「有审批才出现」的顶部微型待批区（无审批时 0 像素占用），解决最底部项目弹审批被卷出视口的问题。</div>
+    </div>
+    <div class="sidebar-shell" id="shell3C"></div>
+    <div class="col-notes">
+      <ul>
+        <li><strong>零漏审保障</strong>：哪怕某个项目被折叠或滚在最下方，审批一到立刻在顶部浮出对应 Agent 与标题。</li>
+        <li><strong>无审批零占地</strong>：点击「审批」全部放行后，顶部预警区自动收起消失，回归纯净账本。</li>
+        <li><strong>共享透视条联动</strong>：悬停任意行，底部 28px 透视条实时展示引擎名、待批工具或 Git 分支。</li>
+      </ul>
+    </div>
+  </section>
+
+</main>
+
+<script>
+/* ════════════════════════════════════════════════════════════════════════
+   真实 Mcode Brand SVG（摘自 apps/desktop/src/renderer/lib/icons.tsx 等）
+   ════════════════════════════════════════════════════════════════════════ */
+function brandSvg(provider, size = 13) {
+  if (provider === "claude") {
+    return `<svg class="brand c-claude" width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></svg>`;
+  }
+  if (provider === "codex") {
+    return `<svg class="brand c-codex" width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365 2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z"/></svg>`;
+  }
+  if (provider === "pi") {
+    return `<svg class="brand c-pi" width="${size}" height="${size}" viewBox="0 0 800 800" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M165.29 165.29 H517.36 V400 H400 V517.36 H282.65 V634.72 H165.29 Z M282.65 282.65 V400 H400 V282.65 Z"/><path d="M517.36 400 H634.72 V634.72 H517.36 Z"/></svg>`;
+  }
+  if (provider === "antigravity") {
+    const g = "ag" + Math.random().toString(36).slice(2, 7);
+    return `<svg class="brand" width="${size}" height="${size}" viewBox="3 3 130 130" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="${g}" x1="15" y1="20" x2="100" y2="96" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#00B95C"/>
+          <stop offset="35%" stop-color="#FBBC04"/>
+          <stop offset="68%" stop-color="#FC413D"/>
+          <stop offset="100%" stop-color="#3186FF"/>
+        </linearGradient>
+      </defs>
+      <circle cx="68" cy="68" r="64" class="ag-disc"/>
+      <g transform="translate(12 10)">
+        <path d="M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z" fill="url(#${g})"/>
+      </g>
+    </svg>`;
+  }
+  if (provider === "opencode") {
+    return `<svg class="brand c-opencode" width="${size}" height="${size}" viewBox="0 0 256 320" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M256 320H0V0H256V320ZM192 64H64V256H192V64ZM64 128H192V256H64V128Z"/></svg>`;
+  }
+  return `<svg class="brand c-term" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
+}
+
+const PROVIDER_LABELS = {
+  claude: "Claude",
+  codex: "Codex",
+  pi: "Pi",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+  term: "终端",
+};
+
+const ICONS = {
+  inbox: `<svg class="ic xs" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>`,
+  tree: `<svg class="ic xs" viewBox="0 0 24 24"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>`,
+  plus: `<svg class="ic sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>`,
+  x: `<svg class="ic xxs" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+  loader: `<svg class="ic xxs spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`,
+  check: `<svg class="ic xxs" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>`,
+  alert: `<svg class="ic xxs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
+  bolt: `<svg class="ic xxs" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
+  fork: `<svg class="ic xxs" viewBox="0 0 24 24"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>`,
+  chevR: `<svg class="ic xxs" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>`,
+  chevD: `<svg class="ic xxs" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>`,
+  clock: `<svg class="ic xxs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
+  pin: `<svg class="ic xxs" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`,
+  settings: `<svg class="ic sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+  archive: `<svg class="ic sm" viewBox="0 0 24 24"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>`,
+  phone: `<svg class="ic sm" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>`,
+};
+
+/* ── 渲染顶部图例 ── */
+document.getElementById("legendBar").innerHTML =
+  `<span style="font-weight:600;color:var(--content-muted)">真实 Agent 图标：</span>` +
+  ["claude", "codex", "pi", "antigravity", "opencode", "term"].map((p) =>
+    `<span class="legend-item">${brandSvg(p, 13)}<span>${PROVIDER_LABELS[p]}</span></span>`
+  ).join("");
+
+/* ── 演示数据 ── */
+const PROJECTS = [
+  { id: "p1", name: "my-claude-gui", color: "#0284c7" },
+  { id: "p2", name: "edge-gateway", color: "#7c3aed" },
+  { id: "p3", name: "design-tokens", color: "#059669" },
+  { id: "p4", name: "ops-scripts", color: "#d97706" },
+];
+
+const HISTORY_BY_PROJECT = {
+  p1: [
+    { id: "h1", title: "修复 Monaco 光标深色反差", ago: "昨天", provider: "claude" },
+    { id: "h2", title: "SQLite 迁移回归验证", ago: "2天前", provider: "antigravity" },
+  ],
+  p2: [{ id: "h3", title: "gRPC 超时熔断策略压测", ago: "昨天", provider: "codex" }],
+  p3: [{ id: "h4", title: "同步深色通透雾灰变量", ago: "3天前", provider: "pi" }],
+  p4: [],
+};
+
+const now = Date.now();
+let SESSIONS = [
+  { id: "s1", projectId: "p1", title: "重构左侧动态栏高密度布局", status: "approval", approvalTool: "Edit · StreamSidebar.tsx", startedAt: now - 142000, updatedAt: "刚刚", provider: "antigravity", pinned: true, branch: "feat/compact-stream", unmerged: true },
+  { id: "s2", projectId: "p1", title: "排查直连 CLI 控制帧偶发超时", status: "working", startedAt: now - 98000, updatedAt: "运行中", provider: "claude", pinned: false, branch: null, unmerged: false },
+  { id: "s3", projectId: "p1", title: "补充宿主 MCP HTTP 冒烟测试", status: "done", updatedAt: "2m", provider: "codex", pinned: false, branch: "fix/mcp-smoke", unmerged: true },
+  { id: "s4", projectId: "p1", title: "pnpm dev 本地开发服务器", status: "background", updatedAt: "14m", provider: "term", pinned: false, branch: null, unmerged: false },
+  { id: "s5", projectId: "p1", title: "检查 i18n 中英文词条缺失键", status: "idle", updatedAt: "28m", provider: "opencode", pinned: false, branch: null, unmerged: false },
+
+  { id: "s6", projectId: "p2", title: "升级 Envoy 路由权重灰度脚本", status: "approval", approvalTool: "Bash · kubectl apply -f canary.yaml", startedAt: now - 315000, updatedAt: "刚刚", provider: "claude", pinned: false, branch: "release/v2.4", unmerged: true },
+  { id: "s7", projectId: "p2", title: "压测 WebSocket 长连接泄漏", status: "working", startedAt: now - 41000, updatedAt: "运行中", provider: "codex", pinned: false, branch: null, unmerged: false },
+  { id: "s8", projectId: "p2", title: "修复 TLS 证书热重载竞态报错", status: "failed", updatedAt: "6m", provider: "pi", pinned: false, branch: "hotfix/tls", unmerged: false },
+  { id: "s9", projectId: "p2", title: "整理限流器 Redis Lua 注释", status: "idle", updatedAt: "1h", provider: "claude", pinned: false, branch: null, unmerged: false },
+
+  { id: "s10", projectId: "p3", title: "生成 Tailwind v4 变量映射表", status: "working", startedAt: now - 213000, updatedAt: "运行中", provider: "antigravity", pinned: false, branch: "feat/tw4", unmerged: true },
+  { id: "s11", projectId: "p3", title: "对比度自动校验 WCAG 报告", status: "done", updatedAt: "5m", provider: "pi", pinned: false, branch: null, unmerged: false },
+  { id: "s12", projectId: "p3", title: "导出 Figma 图标 SVG Sprite", status: "idle", updatedAt: "2h", provider: "opencode", pinned: false, branch: null, unmerged: false },
+
+  { id: "s13", projectId: "p4", title: "自动清理 CI 过期构建缓存", status: "done", updatedAt: "9m", provider: "codex", pinned: false, branch: null, unmerged: false },
+  { id: "s14", projectId: "p4", title: "夜间数据库增量备份巡检", status: "idle", updatedAt: "3h", provider: "claude", pinned: false, branch: null, unmerged: false },
+];
+
+const state = {
+  activeId: "s2",
+  collapsed: {},
+  histOpen: {},
+  hoverId: null,
+};
+
+const projOf = (id) => PROJECTS.find((p) => p.id === id) || PROJECTS[0];
+function fmtDur(startedAt) {
+  const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+}
+
+/* ── 融合式图标（3A & 3C） ── */
+function renderMergedAgentIcon(s) {
+  const ring = s.status === "working" ? `<span class="agent-ring"></span>` : "";
+  let pip = "";
+  if (s.status === "approval") pip = `<span class="agent-pip approval pulse-dot"></span>`;
+  else if (s.status === "done") pip = `<span class="agent-pip done"></span>`;
+  else if (s.status === "failed") pip = `<span class="agent-pip failed"></span>`;
+  else if (s.status === "background") pip = `<span class="agent-pip bg pulse-dot"></span>`;
+
+  return `
+    <span class="agent-slot" title="${PROVIDER_LABELS[s.provider]}">
+      ${brandSvg(s.provider, 12.5)}
+      ${ring}
+      ${pip}
+    </span>
+  `;
+}
+
+/* ── 分离式双位（3B）：迷你状态列 + 独立品牌图标 ── */
+function renderSplitAgentIcon(s) {
+  let st = "";
+  if (s.status === "approval") st = `<span style="color:var(--warning-vivid);display:inline-flex">${ICONS.bolt}</span>`;
+  else if (s.status === "working") st = `<span style="color:var(--accent-strong);display:inline-flex">${ICONS.loader}</span>`;
+  else if (s.status === "done") st = `<span style="color:var(--success);display:inline-flex">${ICONS.check}</span>`;
+  else if (s.status === "failed") st = `<span style="color:var(--danger);display:inline-flex">${ICONS.alert}</span>`;
+  else if (s.status === "background") st = `<span class="p-dot pulse-dot" style="background:var(--warning-vivid);width:5px;height:5px"></span>`;
+  else st = `<span style="width:4px;height:4px;border-radius:99px;background:var(--edge);opacity:.7"></span>`;
+
+  return `
+    <span class="status-mini">${st}</span>
+    <span class="brand-clean" title="${PROVIDER_LABELS[s.provider]}">${brandSvg(s.provider, 12.5)}</span>
+  `;
+}
+
+function renderVariant(mountId, mode) {
+  const el = document.getElementById(mountId);
+  const cntAp = SESSIONS.filter((s) => s.status === "approval").length;
+  const cntRun = SESSIONS.filter((s) => s.status === "working").length;
+  const cntDone = SESSIONS.filter((s) => s.status === "done").length;
+
+  const header = `
+    <div class="sb-header">
+      <div class="sb-tabs">
+        <button class="sb-tab active">${ICONS.inbox} 动态 <span class="cnt">${SESSIONS.length}</span></button>
+        <button class="sb-tab">${ICONS.tree} 项目</button>
+      </div>
+      <button class="icon-btn" title="添加项目">${ICONS.plus}</button>
+    </div>
+    <div class="sb-toolbar">
+      <span>按项目分组 · 全部</span>
+      <div class="sum-dots">
+        ${cntAp ? `<span class="sum-item warn" onclick="jumpFirstApproval()" title="跳转第一条待审批">⚡${cntAp}</span>` : ''}
+        <span class="sum-item run" title="运行中">●${cntRun}</span>
+        <span class="sum-item done" title="已完成未读">✓${cntDone}</span>
+      </div>
+    </div>
+  `;
+
+  // 3C 专属：顶部待审批强制置顶条（仅当存在审批时占用高度）
+  let topApprovals = "";
+  if (mode === "3C") {
+    const aps = SESSIONS.filter((s) => s.status === "approval");
+    if (aps.length) {
+      topApprovals = `
+        <div class="s3c-pinned-approvals">
+          <div class="s3c-pa-head">
+            <span>⚡ 待你审批（跨项目置顶）</span>
+            <span class="mono">${aps.length}</span>
+          </div>
+          ${aps.map((s) => {
+            const p = projOf(s.projectId);
+            return `
+              <div class="s3c-pa-row ${s.id === state.activeId ? 'active' : ''}"
+                   onclick="selectSession('${s.id}')"
+                   onmouseenter="setHover('${s.id}')"
+                   onmouseleave="setHover(null)"
+                   title="${p.name} · ${s.approvalTool}">
+                <span class="p-dot" style="background:${p.color}"></span>
+                ${brandSvg(s.provider, 12)}
+                <span class="s3c-pa-title">${s.title}</span>
+                <button class="s3-ap-btn" onclick="approveSession('${s.id}', event)">批准</button>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      `;
+    }
+  }
+
+  let body = "";
+  for (const p of PROJECTS) {
+    const list = SESSIONS.filter((s) => s.projectId === p.id);
+    if (!list.length) continue;
+    const collapsed = !!state.collapsed[p.id];
+    const histOpen = !!state.histOpen[p.id];
+    const hist = HISTORY_BY_PROJECT[p.id] || [];
+
+    const pAp = list.filter((s) => s.status === "approval").length;
+    const pRun = list.filter((s) => s.status === "working").length;
+    const pDone = list.filter((s) => s.status === "done").length;
+
+    body += `
+      <div class="s3-group">
+        <div class="s3-ghead" onclick="toggleGroup('${p.id}')">
+          <span style="color:var(--content-subtle);display:inline-flex">${collapsed ? ICONS.chevR : ICONS.chevD}</span>
+          <span class="p-dot" style="background:${p.color}"></span>
+          <span class="s3-gname">${p.name}</span>
+          <span class="s3-gbadges ${collapsed ? '' : 'hide-hover'}">
+            ${pAp ? `<span class="s3-gb warn">⚡${pAp}</span>` : ''}
+            ${pRun ? `<span class="s3-gb run">●${pRun}</span>` : ''}
+            ${pDone ? `<span class="s3-gb done">✓${pDone}</span>` : ''}
+          </span>
+          <span class="s3-gacts" onclick="event.stopPropagation()">
+            ${hist.length ? `<button class="icon-btn sm" onclick="toggleHist('${p.id}')" title="展开历史">${ICONS.clock}</button>` : ''}
+            <button class="icon-btn sm" onclick="newSession('${p.id}')" title="新建会话">${ICONS.plus}</button>
+          </span>
+        </div>
+        ${!collapsed ? `
+          <div class="s3-list" style="border-left-color:${p.color}33">
+            ${list.map((s) => {
+              const active = s.id === state.activeId;
+              const isAp = s.status === "approval";
+              const isWork = s.status === "working";
+              const isDone = s.status === "done";
+              const isFail = s.status === "failed";
+              const isBg = s.status === "background";
+              const isIdle = s.status === "idle";
+
+              let railColor = "transparent";
+              if (isAp) railColor = "var(--warning-vivid)";
+              else if (active || isWork) railColor = "var(--accent)";
+              else if (isDone) railColor = "var(--success)";
+              else if (isFail) railColor = "var(--danger)";
+
+              let rightHtml = `<span class="s3-time s3-hide-hover">${s.updatedAt}</span>`;
+              if (isAp) rightHtml = `<button class="s3-ap-btn s3-hide-hover" onclick="approveSession('${s.id}', event)" title="${s.approvalTool}">审批</button>`;
+              else if (isWork) rightHtml = `<span class="s3-dur s3-hide-hover" data-dur="${s.id}">${fmtDur(s.startedAt)}</span>`;
+              else if (isDone) rightHtml = `<span class="s3-done-tag s3-hide-hover">✓完成</span>`;
+              else if (isFail) rightHtml = `<span class="s3-fail-tag s3-hide-hover">失败</span>`;
+              else if (isBg) rightHtml = `<span class="s3-bg-tag s3-hide-hover">后台</span>`;
+
+              const leadingIcon = mode === "3B" ? renderSplitAgentIcon(s) : renderMergedAgentIcon(s);
+
+              return `
+                <div class="s3-row ${active ? 'active' : ''} ${isAp ? 'needs-approval' : ''} ${isIdle ? 'is-idle' : ''} ${(isAp || isWork || isDone) ? 'bold' : ''}"
+                     onclick="selectSession('${s.id}')"
+                     onmouseenter="setHover('${s.id}')"
+                     onmouseleave="setHover(null)">
+                  ${railColor !== 'transparent' ? `<span class="s3-rail-tick ${isWork ? 'pulse-dot' : ''}" style="background:${railColor}"></span>` : ''}
+                  ${leadingIcon}
+                  <span class="s3-title">${s.title}</span>
+                  ${s.pinned ? `<span style="color:var(--accent);opacity:.75;display:inline-flex">${ICONS.pin}</span>` : ''}
+                  ${s.branch ? `<span class="s3-wt" title="${s.branch}">${ICONS.fork}${s.unmerged ? '<span class="s3-wt-dot"></span>' : ''}</span>` : ''}
+                  <span class="s3-right">
+                    ${rightHtml}
+                    <button class="s3-close" onclick="closeSession('${s.id}', event)" title="关闭">${ICONS.x}</button>
+                  </span>
+                </div>
+              `;
+            }).join("")}
+
+            ${histOpen && hist.length ? `
+              <div class="s3-hist-wrap">
+                ${hist.map((h) => `
+                  <div class="s3-hist-row">
+                    ${brandSvg(h.provider, 11.5)}
+                    <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${h.title}</span>
+                    <span class="mono" style="font-size:9.5px">${h.ago}</span>
+                  </div>
+                `).join("")}
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  const peek = SESSIONS.find((x) => x.id === (state.hoverId || state.activeId)) || SESSIONS[0];
+  const inspector = peek ? `
+    <div class="s3-inspector" data-inspector>
+      ${brandSvg(peek.provider, 12.5)}
+      <span class="s3-ins-text">
+        ${peek.status === "approval"
+          ? `<strong style="color:var(--warning)">待批：</strong>${peek.approvalTool}`
+          : `<strong>${PROVIDER_LABELS[peek.provider]}</strong> · ${peek.updatedAt}`
+        }
+      </span>
+      ${peek.branch ? `<span class="s3-ins-branch">⎇ ${peek.branch}${peek.unmerged ? ' •' : ''}</span>` : ''}
+    </div>
+  ` : '';
+
+  const footer = `
+    <div class="sb-footer">
+      <button class="sb-footer-set">${ICONS.settings} 设置</button>
+      <button class="icon-btn" title="定时任务">${ICONS.clock}</button>
+      <button class="icon-btn" title="已归档">${ICONS.archive}</button>
+      <button class="icon-btn" title="连接设备">${ICONS.phone}</button>
+    </div>
+  `;
+
+  el.innerHTML = header + topApprovals + `<div class="sb-body">${body}</div>` + inspector + footer;
+}
+
+function renderAll() {
+  renderVariant("shell3A", "3A");
+  renderVariant("shell3B", "3B");
+  renderVariant("shell3C", "3C");
+}
+
+window.selectSession = (id) => { state.activeId = id; renderAll(); };
+window.toggleGroup = (pid) => { state.collapsed[pid] = !state.collapsed[pid]; renderAll(); };
+window.toggleHist = (pid) => { state.histOpen[pid] = !state.histOpen[pid]; renderAll(); };
+window.approveSession = (id, ev) => {
+  if (ev) ev.stopPropagation();
+  const s = SESSIONS.find((x) => x.id === id);
+  if (!s) return;
+  s.status = "working";
+  s.startedAt = Date.now() - 2000;
+  delete s.approvalTool;
+  state.activeId = id;
+  renderAll();
+};
+window.closeSession = (id, ev) => {
+  if (ev) ev.stopPropagation();
+  SESSIONS = SESSIONS.filter((x) => x.id !== id);
+  if (state.activeId === id && SESSIONS.length) state.activeId = SESSIONS[0].id;
+  renderAll();
+};
+window.jumpFirstApproval = () => {
+  const ap = SESSIONS.find((s) => s.status === "approval");
+  if (ap) { state.collapsed[ap.projectId] = false; selectSession(ap.id); }
+};
+window.newSession = (pid) => {
+  const provs = ["claude", "codex", "antigravity", "pi", "opencode"];
+  const id = "s" + Date.now();
+  SESSIONS.unshift({
+    id, projectId: pid, title: "新建会话 · 未命名任务",
+    status: "working", startedAt: Date.now(), updatedAt: "刚刚",
+    provider: provs[Math.floor(Math.random() * provs.length)],
+    pinned: false, branch: null, unmerged: false,
+  });
+  state.collapsed[pid] = false;
+  selectSession(id);
+};
+window.setHover = (id) => {
+  state.hoverId = id;
+  const peek = SESSIONS.find((x) => x.id === (state.hoverId || state.activeId)) || SESSIONS[0];
+  if (!peek) return;
+  document.querySelectorAll("[data-inspector]").forEach((ins) => {
+    ins.innerHTML = `
+      ${brandSvg(peek.provider, 12.5)}
+      <span class="s3-ins-text">
+        ${peek.status === "approval"
+          ? `<strong style="color:var(--warning)">待批：</strong>${peek.approvalTool}`
+          : `<strong>${PROVIDER_LABELS[peek.provider]}</strong> · ${peek.updatedAt}`
+        }
+      </span>
+      ${peek.branch ? `<span class="s3-ins-branch">⎇ ${peek.branch}${peek.unmerged ? ' •' : ''}</span>` : ''}
+    `;
+  });
+};
+
+setInterval(() => {
+  document.querySelectorAll("[data-dur]").forEach((node) => {
+    const s = SESSIONS.find((x) => x.id === node.getAttribute("data-dur"));
+    if (s && s.startedAt) node.textContent = fmtDur(s.startedAt);
+  });
+}, 1000);
+
+document.querySelectorAll("[data-theme]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-theme]").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.body.classList.toggle("dark", btn.dataset.theme === "dark");
+  });
+});
+
+document.querySelectorAll("[data-w]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-w]").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.documentElement.style.setProperty("--sidebar-w", btn.dataset.w + "px");
+  });
+});
+
+const SAMPLE_TOOLS = [
+  "Bash · pnpm test --filter desktop",
+  "Edit · RuntimeManager.ts",
+  "Plan · 退出计划模式待审批",
+  "Bash · git merge --no-ff feat/ui",
+];
+document.getElementById("btnTriggerApproval").addEventListener("click", () => {
+  const cand = SESSIONS.find((s) => s.status === "working") || SESSIONS.find((s) => s.status === "idle");
+  if (!cand) return;
+  cand.status = "approval";
+  cand.approvalTool = SAMPLE_TOOLS[Math.floor(Math.random() * SAMPLE_TOOLS.length)];
+  state.collapsed[cand.projectId] = false;
+  renderAll();
+});
+
+renderAll();
+</script>
+</body>
+</html>

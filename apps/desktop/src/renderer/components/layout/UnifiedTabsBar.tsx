@@ -39,6 +39,7 @@ import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
+import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
 import {
   useSessionStore,
   orchRunningAnchors,
@@ -1222,7 +1223,7 @@ export function CenterFileSubbar() {
   const widePanelOpen = useSessionStore((s) => s.widePanelOpen);
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
   const pid = useSessionStore((s) => s.activeProjectId);
-  const projects = useSessionStore((s) => s.projects);
+  const { path: projectRoot } = useActiveFileWorkspace();
   const activeId = useSessionStore((s) => s.activeSessionId);
   const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
   const activePluginPanelTab = useSessionStore((s) => s.activePluginPanelTab);
@@ -1251,11 +1252,6 @@ export function CenterFileSubbar() {
   );
   const setPlanTabActive = useSessionStore((s) => s.setPlanTabActive);
   const closePlanDrawer = useSessionStore((s) => s.closePlanDrawer);
-
-  const projectRoot = useMemo(
-    () => (pid ? projects.find((p) => p.id === pid)?.path ?? null : null),
-    [pid, projects],
-  );
 
   const dirtySet = useDirtyFiles();
   const closeGuard = useIdeCloseGuard();

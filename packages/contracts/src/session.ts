@@ -98,8 +98,8 @@ export interface Session {
    *  the transcript lives inside the terminal; only a serialized scrollback
    *  snapshot is persisted for restart restore. claudeSessionId holds the
    *  pre-generated CLI session UUID so a restart can `claude --resume` it. */
-  kind: "chat" | "side" | "orch-worker" | "automation" | "terminal";
-  /** For side/orch-worker sessions: the id of the main session this
+  kind: "chat" | "side" | "orch-worker" | "automation" | "terminal" | "bot" | "bot-worker";
+  /** For side/orch-worker/bot-worker sessions: the id of the parent session this
    *  subordinate thread belongs to. Null for main sessions; set back to null
    *  when the parent is deleted (the subordinate itself is kept). */
   parentSessionId: string | null;
@@ -111,6 +111,17 @@ export interface Session {
    *  denormalized on the session row so the automation page can list a
    *  task's runs with one indexed query. */
   automationId?: string | null;
+  /** Owning Bot id for `kind="bot"` coordinator chats and `kind="bot-worker"`
+   *  dispatched worktree sessions. Null/undefined for regular sessions. */
+  botId?: string | null;
+  /** Role of a Bot-owned session ("home" | "chat" | "channel" | "worker" | "delegated" | "tidy" | "look-around"). */
+  botRole?: "home" | "chat" | "channel" | "worker" | "delegated" | "tidy" | "look-around" | null;
+  /** Optional BotItem id linked to this worker/chat session. */
+  botItemId?: string | null;
+  /** External IM channel source when woken by a connector (e.g. "dingtalk"). */
+  channelSource?: string | null;
+  /** External IM conversation/thread id for channel-linked bot sessions. */
+  channelExternalId?: string | null;
   title: string;
   status: SessionStatus;
   /** Model alias or full name ("default" = let claude pick). → --model. */

@@ -39,7 +39,7 @@ export type { SkillSource } from "@contracts/ipc";
  *    prompt is inserted; the composer is left empty). Available even while a
  *    turn is running, which is the feature's core scenario: ask about the
  *    streaming output without interrupting it. */
-export type BuiltInCommandKind = "compact" | "init" | "browser" | "sidechat" | "schedule" | "orch" | "plugin";
+export type BuiltInCommandKind = "compact" | "new-topic" | "init" | "browser" | "sidechat" | "schedule" | "orch" | "plugin";
 
 export interface BuiltInCommand {
   /** Command name without the leading slash, e.g. "compact". */
@@ -61,6 +61,11 @@ const BUILT_IN_COMMAND_DEFS: Array<
     name: "compact",
     descriptionKey: "lib.slash.compact",
     kind: "compact",
+  },
+  {
+    name: "new",
+    descriptionKey: "bots.contact.slashNewDesc",
+    kind: "new-topic",
   },
   {
     name: "init",

@@ -1,0 +1,631 @@
+/**
+ * Zustand store for Bot coordinators, their per-bot sessions, work items,
+ * Needs You counts, and home files.
+ *
+ * Strictly follows Mcode's Zustand selector stability rules: all fallback empty
+ * collections use module-level constants so selectors never return fresh refs.
+ */
+import { create } from "zustand";
+import type {
+  Bot,
+  BotCreateInput,
+  BotHomeFiles,
+  BotItem,
+  BotItemStatus,
+  BotTemplateInfo,
+  BotUpdateInput,
+} from "@contracts/bot";
+import type { Session } from "@contracts/session";
+import { api, isWebTransport } from "@renderer/lib/api.js";
+import { useSessionStore } from "./sessionStore.js";
+
+export const EMPTY_BOTS: Bot[] = [];
+export const EMPTY_BOT_SESSIONS: Session[] = [];
+export const EMPTY_BOT_TEMPLATES: BotTemplateInfo[] = [];
+export const EMPTY_BOT_ITEMS: BotItem[] = [];
+export const EMPTY_BOT_GROUPS: string[] = [];
+
+const BOT_GROUPS_KEY = "mcode.bots.customGroups.v1";
+const BOT_COLLAPSED_GROUPS_KEY = "mcode.bots.collapsedGroups.v1";
+
+function readStringArray(key: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function readRecordBool(key: string): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "boolean") out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeJson(key: string, value: unknown): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/** Return a Bot's user-facing chat windows (`home`, `chat`, `channel`, and `delegated`)
+ *  in stable tab order: Home chat pinned first, followed by other chats sorted by creation time.
+ *  Overlays fresh rows from `sessionStore.orchWorkersById` so live title/status
+ *  updates appear immediately without waiting for a `loadBotSessions` refetch. */
+export function getBotChatSessions(
+  bot: Pick<Bot, "id" | "homeSessionId"> | null | undefined,
+  sessions: ReadonlyArray<Session> | undefined,
+  orchWorkersById: Record<string, Session>,
+): Session[] {
+  if (!bot) return EMPTY_BOT_SESSIONS;
+  const byId = new Map<string, Session>();
+  for (const s of sessions ?? []) {
+    if (s.kind !== "bot" || s.botId !== bot.id || s.archived) continue;
+    if (
+      s.botRole !== "home" &&
+      s.botRole !== "chat" &&
+      s.botRole !== "channel" &&
+      s.botRole !== "delegated"
+    ) {
+      continue;
+    }
+    byId.set(s.id, orchWorkersById[s.id] ?? s);
+  }
+  // Ensure the Bot's home session appears even before `sessionsByBot` hydrates
+  // (e.g. cold-start tab restore) if `orchWorkersById` already holds it.
+  if (bot.homeSessionId && !byId.has(bot.homeSessionId)) {
+    const homeLive = orchWorkersById[bot.homeSessionId];
+    if (homeLive && homeLive.kind === "bot" && !homeLive.archived) {
+      byId.set(homeLive.id, homeLive);
+    }
+  }
+  if (byId.size === 0) return EMPTY_BOT_SESSIONS;
+  const list = Array.from(byId.values());
+  list.sort((a, b) => {
+    const aHome = a.botRole === "home" || a.id === bot.homeSessionId ? 0 : 1;
+    const bHome = b.botRole === "home" || b.id === bot.homeSessionId ? 0 : 1;
+    if (aHome !== bHome) return aHome - bHome;
+    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+    return a.id.localeCompare(b.id);
+  });
+  return list;
+}
+
+/** Build `<botsRoot>/<slug>` using `botsRoot`'s native separator so it matches
+ *  Node's `path.join` output returned by `file:listDir`. */
+export function resolveBotHomePath(botsRoot: string, slug: string): string | null {
+  if (!botsRoot || !slug) return null;
+  const trimmed = botsRoot.replace(/[\\/]+$/, "");
+  if (!trimmed) return null;
+  const sep = trimmed.includes("\\") ? "\\" : "/";
+  return `${trimmed}${sep}${slug}`;
+}
+
+export type BotDetailTab =
+  | "items"
+  | "workers"
+  | "channels"
+  | "routines"
+  | "soul"
+  | "memory"
+  | "inspect"
+  | "settings";
+
+interface BotState {
+  bots: Bot[];
+  botsRoot: string;
+  loaded: boolean;
+  templates: BotTemplateInfo[];
+  sessionsByBot: Record<string, Session[]>;
+  itemsByBot: Record<string, BotItem[]>;
+  needsYouCounts: Record<string, number>;
+  homeFilesByBot: Record<string, BotHomeFiles>;
+  /** Monotonic counter bumped per bot whenever `IPC.BOT_EVENT(kind="files")` arrives,
+   *  so the right-hand FilesPanel can auto-refresh the bot's directory tree. */
+  filesRevisionByBot: Record<string, number>;
+  /** Last opened chat window (`home` or `chat`) per Bot, so clicking a Bot in
+   *  the sidebar returns to the tab the user was last working in. */
+  lastActiveChatByBot: Record<string, string>;
+  expandedBots: Record<string, boolean>;
+  sectionOpen: boolean;
+  /** User-created empty/ordered sidebar groups persisted in localStorage;
+   *  merged with any `bot.folderGroup` values present in SQLite. */
+  customGroups: string[];
+  collapsedGroups: Record<string, boolean>;
+  createDialogOpen: boolean;
+  createInitialGroup: string | null;
+  activeDetailBotId: string | null;
+  detailTab: BotDetailTab;
+
+  loadBots: () => Promise<void>;
+  loadNeedsYouCounts: () => Promise<void>;
+  loadTemplates: () => Promise<void>;
+  loadBotSessions: (botId: string) => Promise<Session[]>;
+  loadBotItems: (botId: string) => Promise<BotItem[]>;
+  toggleSectionOpen: () => void;
+  toggleBotExpanded: (botId: string) => void;
+  addGroup: (name: string) => string | null;
+  renameGroup: (oldName: string, newName: string) => Promise<void>;
+  deleteGroup: (name: string) => Promise<void>;
+  toggleGroupCollapsed: (groupKey: string) => void;
+  moveBotToGroup: (botId: string, group: string | null) => Promise<void>;
+  openCreateDialog: (initialGroup?: string | null) => void;
+  closeCreateDialog: () => void;
+  openBotDetail: (botId: string, tab?: BotDetailTab) => void;
+  closeBotDetail: () => void;
+  setDetailTab: (tab: BotDetailTab) => void;
+
+  createBot: (input: BotCreateInput) => Promise<{ bot: Bot; homeSession: Session }>;
+  updateBot: (input: BotUpdateInput) => Promise<Bot>;
+  deleteBot: (id: string, deleteFolder?: boolean) => Promise<void>;
+  setPinned: (id: string, pinned: boolean) => Promise<void>;
+  openBotHomeChat: (botId: string) => Promise<void>;
+  openBotLastChat: (botId: string) => Promise<void>;
+  openBotChatTab: (
+    botId: string,
+    sessionId: string,
+    opts?: { replaceSessionId?: string | null },
+  ) => Promise<void>;
+  startBotChat: (botId: string, title?: string) => Promise<Session>;
+  renameBotChat: (botId: string, sessionId: string, title: string) => Promise<void>;
+  deleteBotChat: (botId: string, sessionId: string) => Promise<void>;
+  loadHomeFiles: (botId: string) => Promise<BotHomeFiles>;
+  saveHomeFile: (botId: string, file: "soul" | "memory", content: string) => Promise<BotHomeFiles>;
+  restoreMemory: (botId: string, snapshotId: string) => Promise<BotHomeFiles>;
+  answerItem: (
+    botId: string,
+    itemId: string,
+    answers: Record<string, string | string[]>,
+    comment?: string,
+  ) => Promise<BotItem>;
+  setItemStatus: (botId: string, itemId: string, status: BotItemStatus, note?: string) => Promise<BotItem>;
+  deleteItem: (botId: string, itemId: string) => Promise<void>;
+  stopWorker: (botId: string, workerSessionId: string) => Promise<void>;
+  stopDelegation: (botId: string, delegationSessionId: string) => Promise<void>;
+  resetBotContext: (botId: string, sessionId?: string) => Promise<void>;
+  handleBotEvent: (botId: string | null, kind: "updated" | "deleted" | "files" | "items" | "channel") => void;
+}
+
+export const useBotStore = create<BotState>((set, get) => ({
+  bots: EMPTY_BOTS,
+  botsRoot: "",
+  loaded: false,
+  templates: EMPTY_BOT_TEMPLATES,
+  sessionsByBot: {},
+  itemsByBot: {},
+  needsYouCounts: {},
+  homeFilesByBot: {},
+  filesRevisionByBot: {},
+  lastActiveChatByBot: {},
+  expandedBots: {},
+  sectionOpen: true,
+  customGroups: typeof window !== "undefined" ? readStringArray(BOT_GROUPS_KEY) : EMPTY_BOT_GROUPS,
+  collapsedGroups: typeof window !== "undefined" ? readRecordBool(BOT_COLLAPSED_GROUPS_KEY) : {},
+  createDialogOpen: false,
+  createInitialGroup: null,
+  activeDetailBotId: null,
+  detailTab: "items",
+
+  loadBots: async () => {
+    if (isWebTransport) return;
+    try {
+      const [res, countsRes] = await Promise.all([api.bot.list(), api.bot.needsYouCounts()]);
+      set({
+        bots: res.bots,
+        botsRoot: res.botsRoot,
+        needsYouCounts: countsRes.counts,
+        loaded: true,
+      });
+    } catch {
+      set({ loaded: true });
+    }
+  },
+
+  loadNeedsYouCounts: async () => {
+    if (isWebTransport) return;
+    try {
+      const res = await api.bot.needsYouCounts();
+      set({ needsYouCounts: res.counts });
+    } catch {
+      // ignore
+    }
+  },
+
+  loadTemplates: async () => {
+    if (isWebTransport) return;
+    if (get().templates.length > 0) return;
+    try {
+      const res = await api.bot.templates();
+      set({ templates: res.templates });
+    } catch {
+      // ignore
+    }
+  },
+
+  loadBotSessions: async (botId) => {
+    if (isWebTransport) return EMPTY_BOT_SESSIONS;
+    try {
+      const res = await api.bot.listSessions({ id: botId, includeWorkers: true });
+      useSessionStore.getState().cacheExternalSessions(res.sessions);
+      set((s) => ({
+        sessionsByBot: { ...s.sessionsByBot, [botId]: res.sessions },
+      }));
+      return res.sessions;
+    } catch {
+      return EMPTY_BOT_SESSIONS;
+    }
+  },
+
+  loadBotItems: async (botId) => {
+    if (isWebTransport) return EMPTY_BOT_ITEMS;
+    try {
+      const res = await api.bot.listItems({ botId });
+      set((s) => ({
+        itemsByBot: { ...s.itemsByBot, [botId]: res.items },
+      }));
+      return res.items;
+    } catch {
+      return EMPTY_BOT_ITEMS;
+    }
+  },
+
+  toggleSectionOpen: () => set((s) => ({ sectionOpen: !s.sectionOpen })),
+
+  toggleBotExpanded: (botId) => {
+    const next = !get().expandedBots[botId];
+    set((s) => ({ expandedBots: { ...s.expandedBots, [botId]: next } }));
+    if (next) {
+      void get().loadBotSessions(botId);
+    }
+  },
+
+  addGroup: (rawName) => {
+    const name = rawName.trim().slice(0, 64);
+    if (!name) return null;
+    const current = get().customGroups;
+    if (!current.includes(name)) {
+      const next = [...current, name];
+      set({ customGroups: next });
+      writeJson(BOT_GROUPS_KEY, next);
+    }
+    return name;
+  },
+
+  renameGroup: async (oldName, rawNewName) => {
+    const newName = rawNewName.trim().slice(0, 64);
+    if (!newName || newName === oldName) return;
+    const nextCustom = Array.from(
+      new Set(get().customGroups.map((g) => (g === oldName ? newName : g))),
+    );
+    if (!nextCustom.includes(newName)) nextCustom.push(newName);
+    set({ customGroups: nextCustom });
+    writeJson(BOT_GROUPS_KEY, nextCustom);
+
+    const nextCollapsed = { ...get().collapsedGroups };
+    const oldKey = `g:${oldName}`;
+    if (oldKey in nextCollapsed) {
+      nextCollapsed[`g:${newName}`] = nextCollapsed[oldKey]!;
+      delete nextCollapsed[oldKey];
+      set({ collapsedGroups: nextCollapsed });
+      writeJson(BOT_COLLAPSED_GROUPS_KEY, nextCollapsed);
+    }
+
+    const targets = get().bots.filter((b) => b.folderGroup === oldName);
+    for (const bot of targets) {
+      await get().updateBot({ id: bot.id, folderGroup: newName });
+    }
+  },
+
+  deleteGroup: async (name) => {
+    const nextCustom = get().customGroups.filter((g) => g !== name);
+    set({ customGroups: nextCustom });
+    writeJson(BOT_GROUPS_KEY, nextCustom);
+
+    const targets = get().bots.filter((b) => b.folderGroup === name);
+    for (const bot of targets) {
+      await get().updateBot({ id: bot.id, folderGroup: null });
+    }
+  },
+
+  toggleGroupCollapsed: (groupKey) => {
+    const next = { ...get().collapsedGroups, [groupKey]: !get().collapsedGroups[groupKey] };
+    set({ collapsedGroups: next });
+    writeJson(BOT_COLLAPSED_GROUPS_KEY, next);
+  },
+
+  moveBotToGroup: async (botId, group) => {
+    const trimmed = group ? group.trim().slice(0, 64) || null : null;
+    if (trimmed) get().addGroup(trimmed);
+    const bot = get().bots.find((b) => b.id === botId);
+    if (!bot) return;
+    if (bot.pinnedAt != null) {
+      await get().setPinned(botId, false);
+    }
+    if (bot.folderGroup !== trimmed) {
+      await get().updateBot({ id: botId, folderGroup: trimmed });
+    }
+  },
+
+  openCreateDialog: (initialGroup) => {
+    const group = typeof initialGroup === "string" && initialGroup.trim() ? initialGroup.trim() : null;
+    set({ createDialogOpen: true, createInitialGroup: group });
+    void get().loadTemplates();
+  },
+
+  closeCreateDialog: () => set({ createDialogOpen: false, createInitialGroup: null }),
+
+  openBotDetail: (botId, tab) => {
+    const needsCount = get().needsYouCounts[botId] ?? 0;
+    const resolvedTab = tab ?? (needsCount > 0 ? "items" : "soul");
+    set({ activeDetailBotId: botId, detailTab: resolvedTab });
+    void get().loadHomeFiles(botId);
+    void get().loadBotItems(botId);
+    void get().loadBotSessions(botId);
+  },
+
+  closeBotDetail: () => set({ activeDetailBotId: null }),
+
+  setDetailTab: (tab) => set({ detailTab: tab }),
+
+  createBot: async (input) => {
+    const res = await api.bot.create(input);
+    useSessionStore.getState().cacheExternalSessions([res.homeSession]);
+    await get().loadBots();
+    set((s) => ({
+      expandedBots: { ...s.expandedBots, [res.bot.id]: true },
+      sessionsByBot: { ...s.sessionsByBot, [res.bot.id]: [res.homeSession] },
+      createDialogOpen: false,
+    }));
+    await useSessionStore.getState().openTab(res.homeSession.id);
+    return res;
+  },
+
+  updateBot: async (input) => {
+    const res = await api.bot.update(input);
+    set((s) => ({
+      bots: s.bots.map((b) => (b.id === res.bot.id ? res.bot : b)),
+    }));
+    return res.bot;
+  },
+
+  deleteBot: async (id, deleteFolder = false) => {
+    await api.bot.delete({ id, deleteFolder });
+    set((s) => {
+      const nextSessions = { ...s.sessionsByBot };
+      delete nextSessions[id];
+      const nextFiles = { ...s.homeFilesByBot };
+      delete nextFiles[id];
+      const nextItems = { ...s.itemsByBot };
+      delete nextItems[id];
+      const nextCounts = { ...s.needsYouCounts };
+      delete nextCounts[id];
+      const nextLastActive = { ...s.lastActiveChatByBot };
+      delete nextLastActive[id];
+      return {
+        bots: s.bots.filter((b) => b.id !== id),
+        sessionsByBot: nextSessions,
+        homeFilesByBot: nextFiles,
+        itemsByBot: nextItems,
+        needsYouCounts: nextCounts,
+        lastActiveChatByBot: nextLastActive,
+        activeDetailBotId: s.activeDetailBotId === id ? null : s.activeDetailBotId,
+      };
+    });
+  },
+
+  setPinned: async (id, pinned) => {
+    await api.bot.pin({ id, pinned });
+    await get().loadBots();
+  },
+
+  openBotHomeChat: async (botId) => {
+    const res = await api.bot.openHomeChat({ id: botId });
+    useSessionStore.getState().cacheExternalSessions([res.session]);
+    set((s) => ({
+      bots: s.bots.map((b) => (b.id === res.bot.id ? res.bot : b)),
+      lastActiveChatByBot: { ...s.lastActiveChatByBot, [botId]: res.session.id },
+    }));
+    void get().loadBotSessions(botId);
+    await useSessionStore.getState().openBotTab(botId, res.session.id);
+  },
+
+  openBotLastChat: async (botId) => {
+    const bot = get().bots.find((b) => b.id === botId);
+    const lastId = get().lastActiveChatByBot[botId];
+    if (bot && lastId) {
+      const chatList = getBotChatSessions(
+        bot,
+        get().sessionsByBot[botId],
+        useSessionStore.getState().orchWorkersById,
+      );
+      if (chatList.some((s) => s.id === lastId)) {
+        await get().openBotChatTab(botId, lastId);
+        void get().loadBotSessions(botId);
+        return;
+      }
+    }
+    await get().openBotHomeChat(botId);
+  },
+
+  openBotChatTab: async (botId, sessionId, opts) => {
+    set((s) => ({
+      lastActiveChatByBot: { ...s.lastActiveChatByBot, [botId]: sessionId },
+    }));
+    await useSessionStore.getState().openBotTab(botId, sessionId, opts);
+  },
+
+  startBotChat: async (botId, title) => {
+    const res = await api.bot.startChat({ id: botId, title });
+    useSessionStore.getState().cacheExternalSessions([res.session]);
+    set((s) => {
+      const prev = s.sessionsByBot[botId] ?? EMPTY_BOT_SESSIONS;
+      const next = prev.some((x) => x.id === res.session.id)
+        ? prev.map((x) => (x.id === res.session.id ? res.session : x))
+        : [...prev, res.session];
+      return {
+        sessionsByBot: { ...s.sessionsByBot, [botId]: next },
+        lastActiveChatByBot: { ...s.lastActiveChatByBot, [botId]: res.session.id },
+        expandedBots: { ...s.expandedBots, [botId]: true },
+      };
+    });
+    await useSessionStore.getState().openBotTab(botId, res.session.id);
+    void get().loadBotSessions(botId);
+    return res.session;
+  },
+
+  renameBotChat: async (botId, sessionId, title) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    await useSessionStore.getState().renameSession(sessionId, trimmed);
+    set((s) => {
+      const prev = s.sessionsByBot[botId];
+      if (!prev) return {};
+      return {
+        sessionsByBot: {
+          ...s.sessionsByBot,
+          [botId]: prev.map((x) => (x.id === sessionId ? { ...x, title: trimmed } : x)),
+        },
+      };
+    });
+  },
+
+  deleteBotChat: async (botId, sessionId) => {
+    const bot = get().bots.find((b) => b.id === botId);
+    if (!bot || sessionId === bot.homeSessionId) return;
+    const sessionState = useSessionStore.getState();
+    const chats = getBotChatSessions(bot, get().sessionsByBot[botId], sessionState.orchWorkersById);
+    const targetIdx = chats.findIndex((c) => c.id === sessionId);
+    const target = targetIdx >= 0 ? chats[targetIdx] : null;
+    if (target && target.botRole !== "chat") return;
+
+    const wasActive = sessionState.activeSessionId === sessionId;
+    const wasInOpenTabs = sessionState.openTabs.includes(sessionId);
+    const fallback =
+      chats[targetIdx - 1] ??
+      chats[targetIdx + 1] ??
+      (bot.homeSessionId ? { id: bot.homeSessionId } : null);
+
+    if ((wasActive || wasInOpenTabs) && fallback && fallback.id !== sessionId) {
+      await get().openBotChatTab(botId, fallback.id, { replaceSessionId: sessionId });
+    }
+
+    await useSessionStore.getState().deleteSession(sessionId);
+    set((s) => {
+      const prev = s.sessionsByBot[botId];
+      const nextSessionsByBot = prev
+        ? { ...s.sessionsByBot, [botId]: prev.filter((x) => x.id !== sessionId) }
+        : s.sessionsByBot;
+      const nextLastActive = { ...s.lastActiveChatByBot };
+      if (nextLastActive[botId] === sessionId) {
+        if (fallback && fallback.id !== sessionId) nextLastActive[botId] = fallback.id;
+        else delete nextLastActive[botId];
+      }
+      return {
+        sessionsByBot: nextSessionsByBot,
+        lastActiveChatByBot: nextLastActive,
+      };
+    });
+  },
+
+  loadHomeFiles: async (botId) => {
+    const files = await api.bot.readHomeFiles({ id: botId });
+    set((s) => ({
+      homeFilesByBot: { ...s.homeFilesByBot, [botId]: files },
+    }));
+    return files;
+  },
+
+  saveHomeFile: async (botId, file, content) => {
+    const files = await api.bot.saveHomeFile({ id: botId, file, content });
+    set((s) => ({
+      homeFilesByBot: { ...s.homeFilesByBot, [botId]: files },
+    }));
+    return files;
+  },
+
+  restoreMemory: async (botId, snapshotId) => {
+    const files = await api.bot.restoreMemory({ id: botId, snapshotId });
+    set((s) => ({
+      homeFilesByBot: { ...s.homeFilesByBot, [botId]: files },
+    }));
+    return files;
+  },
+
+  answerItem: async (botId, itemId, answers, comment) => {
+    const res = await api.bot.answerItem({ botId, itemId, answers, comment });
+    await Promise.all([get().loadBotItems(botId), get().loadNeedsYouCounts()]);
+    return res.item;
+  },
+
+  setItemStatus: async (botId, itemId, status, note) => {
+    const res = await api.bot.setItemStatus({ botId, itemId, status, note });
+    await Promise.all([get().loadBotItems(botId), get().loadNeedsYouCounts()]);
+    return res.item;
+  },
+
+  deleteItem: async (botId, itemId) => {
+    await api.bot.deleteItem({ botId, itemId });
+    await Promise.all([get().loadBotItems(botId), get().loadNeedsYouCounts()]);
+  },
+
+  stopWorker: async (botId, workerSessionId) => {
+    await api.bot.stopWorker({ botId, workerSessionId });
+    void get().loadBotSessions(botId);
+  },
+
+  stopDelegation: async (botId, delegationSessionId) => {
+    await api.bot.stopDelegation({ botId, delegationSessionId });
+    void get().loadBotSessions(botId);
+  },
+
+  resetBotContext: async (botId, sessionId) => {
+    const res = await api.bot.resetContext({ id: botId, sessionId });
+    useSessionStore.getState().applyContextReset(res.session.id, res.dividerMessage);
+  },
+
+  handleBotEvent: (botId, kind) => {
+    if (kind === "files" && botId) {
+      set((s) => ({
+        filesRevisionByBot: {
+          ...s.filesRevisionByBot,
+          [botId]: (s.filesRevisionByBot[botId] ?? 0) + 1,
+        },
+      }));
+      if (get().activeDetailBotId === botId) {
+        void get().loadHomeFiles(botId);
+      }
+      return;
+    }
+    if (kind === "items") {
+      void get().loadNeedsYouCounts();
+      if (botId && get().activeDetailBotId === botId) {
+        void get().loadBotItems(botId);
+      }
+      return;
+    }
+    void get().loadBots();
+    if (
+      botId &&
+      (get().sessionsByBot[botId] !== undefined ||
+        get().expandedBots[botId] ||
+        get().activeDetailBotId === botId)
+    ) {
+      void get().loadBotSessions(botId);
+    }
+  },
+}));

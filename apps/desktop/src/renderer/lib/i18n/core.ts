@@ -11,6 +11,7 @@ import { zh as zhStore } from "./zh/store.js";
 import { zh as zhOrch } from "./zh/orch.js";
 import { zh as zhAutomation } from "./zh/automation.js";
 import { zh as zhGithub } from "./zh/github.js";
+import { zh as zhBots } from "./zh/bots.js";
 import { en as enCommon } from "./en/common.js";
 import { en as enLayout } from "./en/layout.js";
 import { en as enLib } from "./en/lib.js";
@@ -23,6 +24,7 @@ import { en as enStore } from "./en/store.js";
 import { en as enOrch } from "./en/orch.js";
 import { en as enAutomation } from "./en/automation.js";
 import { en as enGithub } from "./en/github.js";
+import { en as enBots } from "./en/bots.js";
 
 /**
  * Flat message catalogs, merged per locale. The zh catalog is the source of
@@ -47,6 +49,7 @@ const zh = {
   ...zhOrch,
   ...zhAutomation,
   ...zhGithub,
+  ...zhBots,
 };
 
 export type MessageId = keyof typeof zh;
@@ -64,6 +67,7 @@ const en: Record<MessageId, string> = {
   ...enOrch,
   ...enAutomation,
   ...enGithub,
+  ...enBots,
 };
 
 /**

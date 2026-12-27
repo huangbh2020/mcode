@@ -30,6 +30,7 @@ import {
   IconArrowBackUp,
   IconGitFork,
   IconMessages,
+  IconShieldLock,
 } from "@renderer/lib/icons.js";
 import { ConfirmDialog } from "@renderer/components/ui/confirm-dialog.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
@@ -67,6 +68,8 @@ import {
   makeAnnotationTag,
   makePluginMentionTag,
   makeWebhookNotifyTag,
+  makeProjectTag,
+  makeBotTag,
   shouldPromoteToTag,
   FILE_DRAG_MIME,
 } from "@renderer/lib/contentTag.js";
@@ -102,6 +105,16 @@ import { TagPopover } from "./TagPopover.js";
 import { FileMentionPicker, type FileMentionPickerMode } from "./FileMentionPicker.js";
 import { SessionReferencePicker } from "./SessionReferencePicker.js";
 import { EmptyThreadWelcome } from "./EmptyThreadWelcome.js";
+import { BotContactHeader, BotContactWelcome, BotWorkerHeader } from "@renderer/components/bots/BotContactHeader.js";
+import { renderBotGlyph } from "@renderer/components/bots/BotCreateDialog.js";
+import { BotWorkerCard } from "@renderer/components/bots/BotWorkerCard.js";
+import { BotDelegationCard } from "@renderer/components/bots/BotDelegationCard.js";
+import { TurnReplyQuoteBar } from "@renderer/components/bots/TurnReplyQuoteBar.js";
+import { getWorkerPendingPromptsForBot } from "@renderer/components/bots/botPendingAttention.js";
+import type { TurnReplyQuote } from "@contracts/runtime";
+import type { Bot } from "@contracts/bot";
+import type { Project } from "@contracts/session";
+import { useBotStore } from "@renderer/stores/botStore.js";
 import { SlashCommandPicker } from "./SlashCommandPicker.js";
 import { ActivityCluster, ComposerSpeedBadge, type ActivityClusterHandle } from "./ActivityCluster.js";
 import { BackgroundTasksBar } from "./BackgroundTasksBar.js";
@@ -309,12 +322,15 @@ function fmtDuration(ms: number): string {
 function TurnStatRow({
   meta,
   op,
+  leadingAvatar,
 }: {
   meta: TurnMeta;
   /** Newest RUNNING tool of this turn — drives the live current-operation
    *  ticker. Null/undefined shows the equalizer alone (waiting for the model,
    *  or between commands). */
   op?: ToolUseBlock | null;
+  /** Optional leading avatar for Bot contact reply headers. */
+  leadingAvatar?: React.ReactNode;
 }) {
   const { t } = useI18n();
   // Only subscribe to the global ticker while the turn is still running -
@@ -326,6 +342,7 @@ function TurnStatRow({
 
   return (
     <div className="-ml-[7px] flex min-w-0 items-center gap-1.5 rounded-lg px-[7px] py-1 text-content-subtle [font-size:var(--chat-fs-xs)]">
+      {leadingAvatar}
       {/* Which model is running THIS turn — avatar + name on the left, matching
           TurnPanel's header. Absent for turns with no recorded model. */}
       <ModelBadge model={meta.model} />
@@ -472,11 +489,13 @@ function LiveLedgerHead({
   blocks,
   open,
   onToggle,
+  leadingAvatar,
 }: {
   turnMeta?: TurnMeta;
   blocks: Block[];
   open: boolean;
   onToggle: () => void;
+  leadingAvatar?: React.ReactNode;
 }) {
   const { t } = useI18n();
   const now = useNow(true);
@@ -492,6 +511,7 @@ function LiveLedgerHead({
       onClick={onToggle}
       aria-expanded={open}
     >
+      {leadingAvatar}
       <span className="chat-ledger-dot" aria-hidden />
       <span className="chat-ledger-live shimmer-text">
         {stepCount > 0
@@ -728,6 +748,10 @@ type RenderItem =
       turnMeta?: TurnMeta;
       isStreamingTail: boolean;
       isTurnTail: boolean;
+      /** True when this turn starts directly after a prior assistant turn or
+       *  Bot worker card (no intervening user message — e.g. Bot worker-report
+       *  wakeup), so it renders with a clean turn separator above it. */
+      followsAssistant?: boolean;
     }
   | {
       // Synthesized turn-separator pill shown between send and the first
@@ -738,6 +762,7 @@ type RenderItem =
       // real assistant turnMeta appears.
       kind: "pendingTurn";
       turnMeta: TurnMeta;
+      followsAssistant?: boolean;
     }
   | {
       // 方案A live segment bookends. The LIVE partition brackets the turn's
@@ -749,6 +774,7 @@ type RenderItem =
       // consumed by the accumulation pass and never reach a renderer.
       kind: "liveSpineStart";
       turnMeta?: TurnMeta;
+      followsAssistant?: boolean;
     }
   | {
       kind: "liveSpineEnd";
@@ -845,6 +871,10 @@ function groupMessagesForRender(
    *  synthesized pendingTurn row, so the model is visible from the first frame
    *  after send — before any assistant block has landed. */
   runningTurnModel?: string,
+  /** Quote-reply references (runningTurnReplyToBySession[sid]) carried onto
+   *  the synthesized pendingTurn row so the IM-style quote bar appears
+   *  immediately when a Bot wakes up to report a Worker's completion. */
+  runningTurnReplyTo?: TurnReplyQuote[],
 ): RenderItem[] {
   const items: RenderItem[] = [];
 
@@ -861,6 +891,22 @@ function groupMessagesForRender(
    *  — used to derive isStreamingTail / isTurnTail. */
   let lastTurnMsgIndex = -1;
   let hasOpenTurn = false;
+
+  const prevItemIsNonUserTurn = (): boolean => {
+    const prev = items[items.length - 1];
+    if (!prev) return false;
+    if (prev.kind === "turnGroup" || prev.kind === "liveSpineEnd") return true;
+    if (prev.kind === "single") {
+      if (prev.msg.role === "assistant") return true;
+      if (
+        prev.msg.role === "system" &&
+        (prev.msg.blocks[0]?.kind === "bot-worker" || prev.msg.blocks[0]?.kind === "bot-delegation")
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const flush = () => {
     if (!hasOpenTurn) return;
@@ -1206,14 +1252,15 @@ function groupMessagesForRender(
       // + Markdown 重解析）和一次可见的内容跳动。完成后仍由 turnGroup 分支
       // 做过程/回复切分（回复移到面板下方），那次位移与面板折叠动画重合，
       // 一次性且可预期。
+      const liveFollowsAssistant = prevItemIsNonUserTurn();
       for (let k = 0; k < rows.length; k++) {
         const row = rows[k];
-        // 卡内行间距只有一档（2026-09-11）：支架里的每一行——含首行——都是块
-        // 间距。台头就在首行正上方，"首行保留回合级间距以免两个回合粘连"的老
-        // 规则会在同一张卡里留下两种间隔（台头下 12px、其余行 8px）；回合之间
-        // 的分离由 .chat-turn 外层的 assistant 行间距负责，卡内不需要第二套节奏。
         if (k === 0) {
-          items.push({ kind: "liveSpineStart", turnMeta: liveTurnMeta });
+          items.push({
+            kind: "liveSpineStart",
+            turnMeta: liveTurnMeta,
+            ...(liveFollowsAssistant ? { followsAssistant: true } : {}),
+          });
         }
         if (row.kind === "ops") {
           items.push({
@@ -1478,6 +1525,7 @@ function groupMessagesForRender(
       turnMeta,
       isStreamingTail,
       isTurnTail,
+      ...(prevItemIsNonUserTurn() ? { followsAssistant: true } : {}),
     });
     turnBlocks = [];
     turnMeta = undefined;
@@ -1496,6 +1544,13 @@ function groupMessagesForRender(
       continue;
     }
 
+    if (m.role === "system") {
+      // System notices & context dividers break any open turn and render standalone.
+      flush();
+      items.push({ kind: "single", msg: m, isStreamingTail: false, isTurnTail: false });
+      continue;
+    }
+
     // Assistant message. A turn-opener is the FIRST assistant message of a
     // turn — the only one that carries a turnMeta (the store stamps it at
     // turn creation, both for live turns and completed ones). Its presence
@@ -1508,16 +1563,28 @@ function groupMessagesForRender(
       hasOpenTurn = true;
       turnMeta = m.turnMeta;
     } else if (isOpener && hasOpenTurn && m.turnMeta) {
-      // Merge duplicate turnMeta within the same turn (no user prompt in
-      // between) so one turn never splits into multiple task headers.
-      turnMeta = {
-        startedAt: Math.min(turnMeta?.startedAt ?? m.turnMeta.startedAt, m.turnMeta.startedAt),
-        model: turnMeta?.model ?? m.turnMeta.model,
-        endedAt:
-          turnMeta?.endedAt !== undefined && m.turnMeta.endedAt !== undefined
-            ? Math.max(turnMeta.endedAt, m.turnMeta.endedAt)
-            : (m.turnMeta.endedAt ?? turnMeta?.endedAt),
-      };
+      if (turnMeta?.endedAt !== undefined) {
+        // The prior turn already completed (e.g. consecutive Bot wakeup replies
+        // with no user message in between). Flush it so this reply starts a
+        // fresh, clearly separated turn instead of merging onto the old one.
+        flush();
+        hasOpenTurn = true;
+        turnMeta = m.turnMeta;
+      } else {
+        // Merge duplicate turnMeta within the same still-open turn (no user
+        // prompt in between) so one turn never splits into multiple task headers.
+        turnMeta = {
+          startedAt: Math.min(turnMeta?.startedAt ?? m.turnMeta.startedAt, m.turnMeta.startedAt),
+          model: turnMeta?.model ?? m.turnMeta.model,
+          ...(turnMeta?.replyTo ?? m.turnMeta.replyTo
+            ? { replyTo: turnMeta?.replyTo ?? m.turnMeta.replyTo }
+            : {}),
+          endedAt:
+            turnMeta?.endedAt !== undefined && m.turnMeta.endedAt !== undefined
+              ? Math.max(turnMeta.endedAt, m.turnMeta.endedAt)
+              : (m.turnMeta.endedAt ?? turnMeta?.endedAt),
+        };
+      }
     }
 
     if (hasOpenTurn) {
@@ -1564,16 +1631,21 @@ function groupMessagesForRender(
   flush();
 
   // Synthesize a pendingTurn row when a turn is in flight and the current turn
-  // (after the last user prompt) has no assistant output yet. Checking for any
-  // assistant message in the current turn guarantees pendingTurn never coexists
-  // with an already-rendered turnGroup or assistant row.
+  // (after the last user prompt or previous completed turn) has no assistant
+  // output yet. Checking for an open opener or a row created during this turn
+  // guarantees Bot worker-completion wakeups show a fresh pendingTurn below
+  // the prior completed turn instead of being suppressed by it.
   if (isRunning && runningTurnStartedAt != null) {
     let hasAssistantInCurrentTurn = false;
     for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === "user") break;
-      if (messages[i].role === "assistant") {
-        hasAssistantInCurrentTurn = true;
-        break;
+      const m = messages[i];
+      if (m.role === "user") break;
+      if (m.role === "assistant") {
+        if ((m.turnMeta && m.turnMeta.endedAt === undefined) || m.createdAt >= runningTurnStartedAt) {
+          hasAssistantInCurrentTurn = true;
+          break;
+        }
+        if (m.turnMeta && m.turnMeta.endedAt !== undefined) break;
       }
     }
     if (!hasAssistantInCurrentTurn) {
@@ -1581,7 +1653,14 @@ function groupMessagesForRender(
         kind: "pendingTurn",
         // The model anchor is stamped at send time, so the very first frame
         // after sending already shows which model is about to answer.
-        turnMeta: { startedAt: runningTurnStartedAt, model: runningTurnModel },
+        turnMeta: {
+          startedAt: runningTurnStartedAt,
+          model: runningTurnModel,
+          ...(runningTurnReplyTo && runningTurnReplyTo.length > 0
+            ? { replyTo: runningTurnReplyTo }
+            : {}),
+        },
+        ...(prevItemIsNonUserTurn() ? { followsAssistant: true } : {}),
       });
     }
   }
@@ -1635,6 +1714,25 @@ function composeSendAttachments(tags: ReadonlyArray<ContentTag>): SendAttachment
         ...(t.webhookNotifyMeta?.channelName
           ? { webhookNotifyChannelName: t.webhookNotifyMeta.channelName }
           : {}),
+      };
+    }
+    if (t.kind === "project" && t.projectMeta) {
+      return {
+        preview: t.preview,
+        content: t.content,
+        attachmentKind: "project" as const,
+        referencedProjectId: t.projectMeta.projectId,
+        referencedProjectName: t.projectMeta.name,
+      };
+    }
+    if (t.kind === "bot" && t.botMeta) {
+      return {
+        preview: t.preview,
+        content: t.content,
+        attachmentKind: "bot" as const,
+        referencedBotId: t.botMeta.botId,
+        referencedBotName: t.botMeta.name,
+        ...(t.botMeta.slug ? { referencedBotSlug: t.botMeta.slug } : {}),
       };
     }
     return {
@@ -1969,6 +2067,61 @@ function ChatPaneForSession({
     Boolean(automationForSession) ||
     resolvedSession?.kind === "automation" ||
     resolvedSession?.automationId != null;
+  const bots = useBotStore((s) => s.bots);
+  const botsLoaded = useBotStore((s) => s.loaded);
+  const botSessionsByBot = useBotStore((s) => s.sessionsByBot);
+  const fallbackBotSession = useMemo(() => {
+    if (resolvedSession) return undefined;
+    for (const list of Object.values(botSessionsByBot)) {
+      const hit = list.find((x) => x.id === sessionId);
+      if (hit) return hit;
+    }
+    return undefined;
+  }, [resolvedSession, botSessionsByBot, sessionId]);
+  const effectiveBotSession = resolvedSession ?? fallbackBotSession;
+  const activeBotContact = useMemo(() => {
+    if (effectiveBotSession?.kind === "bot" && effectiveBotSession.botId) {
+      return bots.find((b) => b.id === effectiveBotSession.botId) ?? null;
+    }
+    // Cold-start fallback: match directly by homeSessionId before session
+    // metadata hydration lands so Bot UI & @project picker work on frame 0.
+    if (!effectiveBotSession) {
+      return bots.find((b) => b.homeSessionId === sessionId) ?? null;
+    }
+    return null;
+  }, [effectiveBotSession, bots, sessionId]);
+  const isBotContact =
+    (effectiveBotSession?.kind === "bot" && Boolean(effectiveBotSession.botId)) ||
+    Boolean(activeBotContact);
+  const isBotWorkerSession =
+    effectiveBotSession?.kind === "bot-worker" && Boolean(effectiveBotSession.botId);
+  // Bot worker sessions are read-only inspection views controlled by their
+  // parent Bot coordinator — hide the bottom input box so users steer the
+  // worker through the Bot chat instead of typing directly into the worker.
+  const effectiveHideComposer = hideComposer || isBotWorkerSession;
+  // Ensure the Bot roster is loaded even if the sidebar wasn't mounted yet
+  // (e.g. collapsed left bar on a restored Bot tab).
+  useEffect(() => {
+    if (!botsLoaded && (effectiveBotSession?.kind === "bot" || effectiveBotSession?.kind === "bot-worker")) {
+      void useBotStore.getState().loadBots();
+    }
+  }, [botsLoaded, effectiveBotSession?.kind]);
+  const botAvatarColor = activeBotContact?.avatar.color;
+  const botAvatarIcon = activeBotContact?.avatar.icon;
+  const botAvatarName = activeBotContact?.name;
+  const botReplyAvatar = useMemo(() => {
+    if (!botAvatarColor || !botAvatarIcon) return undefined;
+    return (
+      <span
+        className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-white shadow-xs"
+        style={{ backgroundColor: botAvatarColor }}
+        title={botAvatarName}
+        aria-hidden
+      >
+        {renderBotGlyph(botAvatarIcon, 11)}
+      </span>
+    );
+  }, [botAvatarColor, botAvatarIcon, botAvatarName]);
   const sessionModel = useSessionStore((s) => {
     const running = s.runningTurnModelBySession[sessionId];
     if (running && running !== "default") return running;
@@ -2053,11 +2206,20 @@ function ChatPaneForSession({
   const runningTurnModel = useSessionStore((s) =>
     isActive ? s.runningTurnModelBySession[sessionId] : frozenRunningModelRef.current,
   );
+  const runningTurnReplyTo = useSessionStore((s) =>
+    s.runningTurnReplyToBySession[sessionId],
+  );
   const prefixCacheRef = useRef<SettledPrefixCache | null>(null);
   const renderItems = useMemo(() => {
     if (messages.length === 0) {
       prefixCacheRef.current = null;
-      return groupMessagesForRender(messages, isRunning, runningTurnStartedAt, runningTurnModel);
+      return groupMessagesForRender(
+        messages,
+        isRunning,
+        runningTurnStartedAt,
+        runningTurnModel,
+        runningTurnReplyTo,
+      );
     }
 
     // 在流式输出期间，如果存在活跃的尾部回合（从最后一个 user 提问之后开始），
@@ -2099,12 +2261,19 @@ function ChatPaneForSession({
           isRunning,
           runningTurnStartedAt,
           runningTurnModel,
+          runningTurnReplyTo,
         );
         return [...settledItems, ...tailItems];
       }
     }
 
-    const items = groupMessagesForRender(messages, isRunning, runningTurnStartedAt, runningTurnModel);
+    const items = groupMessagesForRender(
+      messages,
+      isRunning,
+      runningTurnStartedAt,
+      runningTurnModel,
+      runningTurnReplyTo,
+    );
     let lastUserIdx = -1;
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i].role === "user") {
@@ -2122,7 +2291,7 @@ function ChatPaneForSession({
       prefixCacheRef.current = null;
     }
     return items;
-  }, [messages, isRunning, runningTurnStartedAt, runningTurnModel]);
+  }, [messages, isRunning, runningTurnStartedAt, runningTurnModel, runningTurnReplyTo]);
   const sendPrompt = useSessionStore((s) => s.sendPrompt);
   const openSideChatPanel = useSessionStore((s) => s.openSideChatPanel);
   const interrupt = useSessionStore((s) => s.interrupt);
@@ -2200,6 +2369,35 @@ function ChatPaneForSession({
   );
   const submitPlanApproval = useSessionStore((s) => s.submitPlanApproval);
   const handoffPlanApproval = useSessionStore((s) => s.handoffPlanApproval);
+  const dismissQuestionFor = useSessionStore((s) => s.dismissQuestionFor);
+  const openTab = useSessionStore((s) => s.openTab);
+  const allProjects = useSessionStore((s) => s.projects);
+  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
+  const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
+  const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
+  // Bot contact chats surface pending tool approvals / plan approvals /
+  // AskUserQuestion prompts from their dispatched Workers right inside the
+  // Bot chat so users can approve in 1 click without hunting down a Worker tab.
+  const workerPendingPrompts = useMemo(() => {
+    if (!isBotContact || !activeBotContact) return [];
+    return getWorkerPendingPromptsForBot(
+      activeBotContact.id,
+      botSessionsByBot,
+      orchWorkersById,
+      pendingApprovals,
+      pendingPlanApprovalBySession,
+      pendingQuestionBySession,
+    );
+  }, [
+    isBotContact,
+    activeBotContact,
+    botSessionsByBot,
+    orchWorkersById,
+    pendingApprovals,
+    pendingPlanApprovalBySession,
+    pendingQuestionBySession,
+  ]);
+  const headWorkerPrompt = workerPendingPrompts[0] ?? null;
   // Pre-turn file contents for the Write-tool diff. Built from the per-turn
   // `kind: "turn-files"` blocks in the message stream — each turn records the
   // `before` of every file it touched, so scanning all of them (later turns
@@ -3178,7 +3376,15 @@ function ChatPaneForSession({
         const ch = v[i - 1];
         const triggerKind = TRIGGER_CHARS[ch];
         if (triggerKind) {
-          const atLineStart = i - 1 === 0 || /\s/.test(v[i - 2]);
+          // In Bot contact chats, allow `@project` right after Chinese characters,
+          // punctuation, or an existing pill (e.g. `修改@x运营官`), while still
+          // ignoring email addresses like `user@example.com`.
+          const atLineStart =
+            i - 1 === 0 ||
+            /\s/.test(v[i - 2]) ||
+            (isBotContact &&
+              triggerKind === "mention" &&
+              (inPill(i - 2) || !/[A-Za-z0-9._+-]/.test(v[i - 2])));
           if (!atLineStart) {
             if (pickerKind !== null) setPickerKind(null);
             return;
@@ -3207,7 +3413,7 @@ function ChatPaneForSession({
       }
       if (pickerKind !== null) setPickerKind(null);
     },
-    [textareaLocked, pickerKind],
+    [textareaLocked, pickerKind, isBotContact],
   );
 
   // ── File pill ↔ file tag sync (inline @-mention mode) ──
@@ -3229,22 +3435,74 @@ function ChatPaneForSession({
   // that DISAPPEARED prune their tags, so setting-off chips (never pillated)
   // are never touched by the prune.
   const filePillPathsRef = useRef<Set<string>>(new Set());
+  const projectPillIdsRef = useRef<Set<string>>(new Set());
+  const peerBotPillIdsRef = useRef<Set<string>>(new Set());
 
   const pruneFileTagsFromPills = useCallback(() => {
     const paths = new Set(editorRef.current?.getFilePillPaths() ?? []);
     const prev = filePillPathsRef.current;
-    if (prev.size === 0 && paths.size === 0) return;
-    const removed = [...prev].filter((p) => !paths.has(p));
-    filePillPathsRef.current = paths;
-    if (removed.length === 0) return;
-    setTags((t) => {
-      const next = t.filter(
-        (tg) => !(tg.kind === "file" && tg.filePath && removed.includes(tg.filePath)),
-      );
-      // Keep the previous array reference when nothing actually changed so
-      // downstream effects keyed on `tags` don't re-run needlessly.
-      return next.length === t.length ? t : next;
-    });
+    if (prev.size > 0 || paths.size > 0) {
+      const removed = [...prev].filter((p) => !paths.has(p));
+      filePillPathsRef.current = paths;
+      if (removed.length > 0) {
+        setTags((t) => {
+          const next = t.filter(
+            (tg) => !(tg.kind === "file" && tg.filePath && removed.includes(tg.filePath)),
+          );
+          return next.length === t.length ? t : next;
+        });
+      }
+    }
+
+    // Mirror Bot-only `@project` and `@PeerBot` inline pill deletions (Backspace) back into `tags`.
+    const pluginPillIds = editorRef.current?.getPluginPillIds() ?? [];
+    const currentProjectPills = new Set(
+      pluginPillIds
+        .filter((id) => id.startsWith("bot-project:"))
+        .map((id) => id.slice("bot-project:".length)),
+    );
+    const prevProjects = projectPillIdsRef.current;
+    if (prevProjects.size > 0 || currentProjectPills.size > 0) {
+      const removedProjects = [...prevProjects].filter((id) => !currentProjectPills.has(id));
+      projectPillIdsRef.current = currentProjectPills;
+      if (removedProjects.length > 0) {
+        setTags((t) => {
+          const next = t.filter(
+            (tg) =>
+              !(
+                tg.kind === "project" &&
+                tg.projectMeta &&
+                removedProjects.includes(tg.projectMeta.projectId)
+              ),
+          );
+          return next.length === t.length ? t : next;
+        });
+      }
+    }
+
+    const currentPeerBotPills = new Set(
+      pluginPillIds
+        .filter((id) => id.startsWith("bot-peer:"))
+        .map((id) => id.slice("bot-peer:".length)),
+    );
+    const prevPeerBots = peerBotPillIdsRef.current;
+    if (prevPeerBots.size > 0 || currentPeerBotPills.size > 0) {
+      const removedPeerBots = [...prevPeerBots].filter((id) => !currentPeerBotPills.has(id));
+      peerBotPillIdsRef.current = currentPeerBotPills;
+      if (removedPeerBots.length > 0) {
+        setTags((t) => {
+          const next = t.filter(
+            (tg) =>
+              !(
+                tg.kind === "bot" &&
+                tg.botMeta &&
+                removedPeerBots.includes(tg.botMeta.botId)
+              ),
+          );
+          return next.length === t.length ? t : next;
+        });
+      }
+    }
   }, []);
 
   /** Content-change handler from the rich-text editor. The editor reports its
@@ -3342,8 +3600,13 @@ function ChatPaneForSession({
   // they have no inline representation). `tags` itself is untouched: it stays
   // the send-path source of truth (`@path` lines + attachment cards).
   const visibleTags = useMemo(
-    () => (inlineFileMention ? tags.filter((tg) => tg.kind !== "file") : tags),
-    [tags, inlineFileMention],
+    () =>
+      tags.filter(
+        (tg) =>
+          !(inlineFileMention && tg.kind === "file") &&
+          !(isBotContact && tg.kind === "project"),
+      ),
+    [tags, inlineFileMention, isBotContact],
   );
 
   // ── Composer draft persistence ──
@@ -3389,6 +3652,17 @@ function ChatPaneForSession({
     if (!editor) return;
     const pillPaths = new Set(editor.getFilePillPaths());
     filePillPathsRef.current = pillPaths;
+    const restoredPluginPills = editor.getPluginPillIds();
+    projectPillIdsRef.current = new Set(
+      restoredPluginPills
+        .filter((id) => id.startsWith("bot-project:"))
+        .map((id) => id.slice("bot-project:".length)),
+    );
+    peerBotPillIdsRef.current = new Set(
+      restoredPluginPills
+        .filter((id) => id.startsWith("bot-peer:"))
+        .map((id) => id.slice("bot-peer:".length)),
+    );
     if (!inlineFileMention) return;
     // Pills without a tag RESTORE the tag (undo after a Backspace brought
     // the pill back; without this the send would silently drop the `@path`
@@ -3566,6 +3840,99 @@ function ChatPaneForSession({
     [addFileTags, clearTriggerToken, inlineFileMention],
   );
 
+  const closeInlinePicker = useCallback(() => {
+    setPickerKind(null);
+  }, []);
+
+  const selectedBotProjectIds = useMemo(
+    () =>
+      tags
+        .filter((tg) => tg.kind === "project" && tg.projectMeta)
+        .map((tg) => tg.projectMeta!.projectId),
+    [tags],
+  );
+
+  const selectedPeerBotIds = useMemo(
+    () =>
+      tags
+        .filter((tg) => tg.kind === "bot" && tg.botMeta)
+        .map((tg) => tg.botMeta!.botId),
+    [tags],
+  );
+
+  /** Bot-only `@PeerBot` mention confirm: replace `@query` with an atomic
+   *  inline pill (`@PeerBotName`) and record a deduplicated `bot` tag so the
+   *  current Bot receives the exact `targetBotId` to delegate to on send. */
+  const handlePickPeerBot = useCallback((peerBot: Bot) => {
+    const pillId = `bot-peer:${peerBot.id}`;
+    const editor = editorRef.current;
+    const start = triggerStartRef.current;
+    const caret = editor?.getCaretOffset() ?? -1;
+    if (editor && start !== null && caret >= start) {
+      editor.insertPluginPill(pillId, peerBot.name, start, caret);
+    } else if (editor && start !== null) {
+      const fullLen = editor.getTextWithSkills().length;
+      editor.insertPluginPill(pillId, peerBot.name, start, Math.max(start, fullLen));
+    } else {
+      editor?.appendPluginPill(pillId, peerBot.name);
+    }
+    peerBotPillIdsRef.current.add(peerBot.id);
+    setTags((prev) => {
+      if (prev.some((tg) => tg.kind === "bot" && tg.botMeta?.botId === peerBot.id)) {
+        return prev;
+      }
+      return [
+        ...prev,
+        makeBotTag({
+          botId: peerBot.id,
+          name: peerBot.name,
+          slug: peerBot.slug,
+          description: peerBot.description,
+          avatarColor: peerBot.avatar.color,
+          avatarIcon: peerBot.avatar.icon,
+        }),
+      ];
+    });
+    if (editor) {
+      setValue(editor.getTextWithSkills());
+    }
+    setPickerKind(null);
+    triggerStartRef.current = null;
+  }, []);
+
+  /** Bot-only `@project` mention confirm: replace `@query` with an atomic
+   *  inline pill (`@ProjectName`) and record a deduplicated `project` tag so
+   *  the Bot receives the exact `projectId` on send. */
+  const handlePickBotProject = useCallback((project: Project) => {
+    const pillId = `bot-project:${project.id}`;
+    const editor = editorRef.current;
+    const start = triggerStartRef.current;
+    const caret = editor?.getCaretOffset() ?? -1;
+    if (editor && start !== null && caret >= start) {
+      editor.insertPluginPill(pillId, project.name, start, caret);
+    } else if (editor && start !== null) {
+      const fullLen = editor.getTextWithSkills().length;
+      editor.insertPluginPill(pillId, project.name, start, Math.max(start, fullLen));
+    } else {
+      editor?.appendPluginPill(pillId, project.name);
+    }
+    projectPillIdsRef.current.add(project.id);
+    setTags((prev) => {
+      if (prev.some((tg) => tg.kind === "project" && tg.projectMeta?.projectId === project.id)) {
+        return prev;
+      }
+      return [
+        ...prev,
+        makeProjectTag({ projectId: project.id, name: project.name, path: project.path }),
+      ];
+    });
+    if (editor) {
+      setValue(editor.getTextWithSkills());
+    }
+    setPickerKind(null);
+    triggerStartRef.current = null;
+  }, []);
+
   /** Switch the `@query` token to `@<prefix>:` so the user immediately searches
    *  that plugin's mention candidates without closing the picker. */
   const handleSelectPluginPrefix = useCallback((desc: PluginMentionDescriptor) => {
@@ -3710,6 +4077,31 @@ function ChatPaneForSession({
         if (sessionBusy) return;
         clearTriggerToken();
         void sendPrompt("/compact", undefined, undefined, undefined, undefined, undefined, sessionId);
+        return;
+      }
+      if (cmd.kind === "new-topic") {
+        setPickerKind(null);
+        if (sessionBusy) return;
+        clearTriggerToken();
+        triggerStartRef.current = null;
+        const sess = useSessionStore.getState().getSessionById(sessionId);
+        if (sess?.kind === "bot" && sess.botId) {
+          void useBotStore
+            .getState()
+            .resetBotContext(sess.botId, sessionId)
+            .then(() => {
+              useToastStore.getState().push({
+                kind: "info",
+                title: t("bots.contact.contextResetToast"),
+              });
+            })
+            .catch((err) => {
+              useToastStore.getState().push({
+                kind: "error",
+                title: t("bots.contact.contextResetFailed", { error: (err as Error).message }),
+              });
+            });
+        }
         return;
       }
       if (cmd.kind === "schedule" && isAutomationSession) {
@@ -4445,6 +4837,29 @@ function ChatPaneForSession({
       useToastStore.getState().push({ kind: "info", title: t("orch.canvas.inputLocked") });
       return;
     }
+    // Bot contact slash command: `/new` or `/clear` resets the underlying
+    // provider context while preserving the scrollable chat stream with a
+    // visual divider.
+    if (tags.length === 0 && pendingImages.length === 0 && (text === "/new" || text === "/clear")) {
+      const sess = useSessionStore.getState().getSessionById(sessionId);
+      if (sess?.kind === "bot" && sess.botId) {
+        editorRef.current?.clear();
+        setValue("");
+        try {
+          await useBotStore.getState().resetBotContext(sess.botId, sessionId);
+          useToastStore.getState().push({
+            kind: "info",
+            title: t("bots.contact.contextResetToast"),
+          });
+        } catch (err) {
+          useToastStore.getState().push({
+            kind: "error",
+            title: t("bots.contact.contextResetFailed", { error: (err as Error).message }),
+          });
+        }
+        return;
+      }
+    }
     // Compose the final prompt: editor text (with `/name` inline) + each tag's
     // content as a delimited block (see composePromptWithTags). An image-only
     // send yields an empty prompt (the images ARE the prompt).
@@ -4736,6 +5151,29 @@ function ChatPaneForSession({
                   content: a.content,
                   pluginMentionMeta: a.pluginMention,
                 }
+              : a.attachmentKind === "project" && a.referencedProjectId
+                ? {
+                    id: `${draft.idPrefix}-${i}`,
+                    kind: "project",
+                    preview: a.preview,
+                    content: a.content,
+                    projectMeta: {
+                      projectId: a.referencedProjectId,
+                      name: a.referencedProjectName || a.preview.replace(/^@/, ""),
+                    },
+                  }
+              : a.attachmentKind === "bot" && a.referencedBotId
+                ? {
+                    id: `${draft.idPrefix}-${i}`,
+                    kind: "bot",
+                    preview: a.preview,
+                    content: a.content,
+                    botMeta: {
+                      botId: a.referencedBotId,
+                      name: a.referencedBotName || a.preview.replace(/^@/, ""),
+                      ...(a.referencedBotSlug ? { slug: a.referencedBotSlug } : {}),
+                    },
+                  }
               : a.attachmentKind === "webhookNotify"
                 ? {
                     id: `${draft.idPrefix}-${i}`,
@@ -4857,6 +5295,29 @@ function ChatPaneForSession({
               content: ab.content,
               pluginMentionMeta: ab.pluginMention,
             }
+          : ab.attachmentKind === "project" && ab.referencedProjectId
+            ? {
+                id: `edit-tag-${i}`,
+                kind: "project",
+                preview: ab.preview,
+                content: ab.content,
+                projectMeta: {
+                  projectId: ab.referencedProjectId,
+                  name: ab.referencedProjectName || ab.preview.replace(/^@/, ""),
+                },
+              }
+          : ab.attachmentKind === "bot" && ab.referencedBotId
+            ? {
+                id: `edit-tag-${i}`,
+                kind: "bot",
+                preview: ab.preview,
+                content: ab.content,
+                botMeta: {
+                  botId: ab.referencedBotId,
+                  name: ab.referencedBotName || ab.preview.replace(/^@/, ""),
+                  ...(ab.referencedBotSlug ? { slug: ab.referencedBotSlug } : {}),
+                },
+              }
           : ab.attachmentKind === "webhookNotify"
             ? {
                 id: `edit-tag-${i}`,
@@ -4991,16 +5452,19 @@ function ChatPaneForSession({
    *  旧注释误改为 false，当天即回滚）。每个新回合（isRunning false→true 边沿）
    *  重置回展开。pane 级状态即可：tabs 模式 pane 常驻保活，单槽模式切会话
    *  重挂载 → 回到默认展开。 */
-  const [liveProcessOpen, setLiveProcessOpen] = useState(true);
+  // Bot contact chats keep thinking & internal tool steps collapsed by default
+  // (like a clean IM teammate chat); ordinary coding sessions & Workers keep
+  // live progress expanded by default.
+  const [liveProcessOpen, setLiveProcessOpen] = useState(!isBotContact);
   const [liveProcessFullHeight, setLiveProcessFullHeight] = useState(false);
   const [liveProcessOverflowing, setLiveProcessOverflowing] = useState(false);
   useEffect(() => {
     if (isRunning) {
-      setLiveProcessOpen(true);
+      setLiveProcessOpen(!isBotContact);
       setLiveProcessFullHeight(false);
       setLiveProcessOverflowing(false);
     }
-  }, [isRunning]);
+  }, [isRunning, isBotContact]);
 
   /** One rendered row of the live segment — the element the list would have
    *  rendered for that item, with the per-row horizontal resolution stripped
@@ -5319,13 +5783,26 @@ function ChatPaneForSession({
       </ProcessViewport>
     );
 
+    const spineFollowsAssistant =
+      spineOpener.kind === "liveSpineStart" && Boolean(spineOpener.followsAssistant);
+    const spineReplyTo = turnMeta?.replyTo;
     return (
       <div key={`${keyPrefix}:live-spine`} className="px-[var(--chat-gutter)]">
         {/* 运行中的过程面与完成态共用同一张台账卡：台头在数步子、底部扫描光带
             表示仍在写入；回合结束后由 TurnPanel 接手同一形态，只把台头翻成回执。
             台头整行是过程明细的展开开关（2026-09-30）——收拢态 data-open=false，
             台头下不发分隔发丝线，与完成态折叠面板同形。 */}
-        <div className="chat-turn mx-auto mt-[var(--chat-row-gap-assistant)] max-w-5xl">
+        <div
+          className={cn(
+            "chat-turn mx-auto max-w-5xl",
+            spineReplyTo?.length || spineFollowsAssistant
+              ? "mt-[var(--chat-row-gap-turn-lead)]"
+              : "mt-[var(--chat-row-gap-assistant)]",
+          )}
+        >
+          {spineReplyTo && spineReplyTo.length > 0 && (
+            <TurnReplyQuoteBar quotes={spineReplyTo} onJumpToCard={jumpToMessage} />
+          )}
           <div className="chat-ledger" data-phase="running" data-open={liveProcessOpen ? "true" : "false"}>
             <div className="chat-ledger-head-row">
               <LiveLedgerHead
@@ -5336,6 +5813,7 @@ function ChatPaneForSession({
                 }
                 blocks={liveLedgerBlocks}
                 open={liveProcessOpen}
+                leadingAvatar={botReplyAvatar}
                 onToggle={() => {
                   // 展开高度剧变，先挂起贴底跟随再翻转（与 TurnPanel 手动折叠同款）。
                   pauseBottomAnchor();
@@ -5364,7 +5842,7 @@ function ChatPaneForSession({
         </div>
       </div>
     );
-  }, [beforeMap, handleOpenPlan, isActive, liveProcessFullHeight, liveProcessOpen, liveProcessOverflowing, pauseBottomAnchor, projectPath, sessionModel, upstreamIssue]);
+  }, [beforeMap, botReplyAvatar, handleOpenPlan, isActive, liveProcessFullHeight, liveProcessOpen, liveProcessOverflowing, pauseBottomAnchor, projectPath, sessionModel, upstreamIssue]);
 
   // Render a single item for LegendList's renderItem.
   const renderListItem = useCallback(
@@ -5395,6 +5873,7 @@ function ChatPaneForSession({
                   tightTop={item.tightTop}
                   beforeMap={beforeMap}
                   hideTurnStat={item.live}
+                  leadingAvatar={botReplyAvatar}
                   turnFooterUsage={
                     !isUser && item.isTurnTail
                       ? turnUsageDetail(
@@ -5412,7 +5891,7 @@ function ChatPaneForSession({
                   onSubmitEdit={handleEditSubmit}
                   onCancelEdit={handleCancelEdit}
                   onRetract={handleRetract}
-                  onFork={handleFork}
+                  onFork={isBotContact ? undefined : handleFork}
                   onScrollToTop={
                     !isUser && item.isTurnTail
                       ? (el) => scrollToTurnTop(el, m.id)
@@ -5440,7 +5919,13 @@ function ChatPaneForSession({
               {/* Turn stat row when this group opens the turn (the opener
                   message's blocks all folded into it). Mirrors MessageRow's
                   stat placement. */}
-              {item.turnMeta && <TurnStatRow meta={item.turnMeta} op={newestRunningTool(item.blocks)} />}
+              {item.turnMeta && (
+                <TurnStatRow
+                  meta={item.turnMeta}
+                  op={newestRunningTool(item.blocks)}
+                  leadingAvatar={botReplyAvatar}
+                />
+              )}
               <div>
                 {item.leading && item.leading.length > 0 && (
                   <RenderErrorBoundary>
@@ -5511,10 +5996,21 @@ function ChatPaneForSession({
         // streaming assistant message's tail so the feedback reads as "the
         // model is about to speak". Disappears once a real assistant turnMeta
         // exists (groupMessagesForRender stops emitting it).
+        const pendingReplyTo = item.turnMeta.replyTo;
         return (
           <div className="px-[var(--chat-gutter)]">
-            <div className="mx-auto mt-1 max-w-5xl">
-              <TurnStatRow meta={item.turnMeta} />
+            <div
+              className={cn(
+                "mx-auto max-w-5xl",
+                pendingReplyTo?.length || item.followsAssistant
+                  ? "mt-[var(--chat-row-gap-turn-lead)]"
+                  : "mt-1",
+              )}
+            >
+              {pendingReplyTo && pendingReplyTo.length > 0 && (
+                <TurnReplyQuoteBar quotes={pendingReplyTo} onJumpToCard={jumpToMessage} />
+              )}
+              <TurnStatRow meta={item.turnMeta} leadingAvatar={botReplyAvatar} />
               <div className="mt-0.5 flex items-center gap-1.5">
                 <span className="chat-caret" aria-hidden />
                 {upstreamIssue && <UpstreamRetryHint issue={upstreamIssue} />}
@@ -5583,14 +6079,18 @@ function ChatPaneForSession({
       );
       const body = (
         <>
-          {/* The process panel renders for EVERY turn — turns with no process
-              data (pure-text replies) keep the compact header line. */}
+          {/* The process panel renders for EVERY turn so the turn header stays
+              consistent across normal sessions and Bot contact chats (with Bot
+              contacts keeping thinking/process steps collapsed by default and
+              displaying the Bot's avatar in the reply header). */}
           <RenderErrorBoundary>
             <TurnPanel
               blocks={item.panelBlocks}
               beforeMap={beforeMap}
               turnActive={turnActive}
               turnEnded={!item.isStreamingTail}
+              defaultCollapsed={isBotContact}
+              leadingAvatar={botReplyAvatar}
               turnMeta={resolvedTurnMeta}
               stats={turnStats}
               onOpenPlan={handleOpenPlan}
@@ -5621,14 +6121,22 @@ function ChatPaneForSession({
                 msg={msg}
                 isStreamingTail={item.isStreamingTail && idx === item.textMsgs.length - 1}
                 isTurnTail={item.isTurnTail && idx === lastTextIdx}
-                turnFooterMeta={item.isTurnTail && idx === lastTextIdx ? resolvedTurnMeta : undefined}
-                turnFooterUsage={item.isTurnTail && idx === lastTextIdx ? turnUsage : undefined}
+                turnFooterMeta={
+                  item.isTurnTail && idx === lastTextIdx
+                    ? resolvedTurnMeta
+                    : undefined
+                }
+                turnFooterUsage={
+                  item.isTurnTail && idx === lastTextIdx
+                    ? turnUsage
+                    : undefined
+                }
                 beforeMap={beforeMap}
                 hideTurnStat
                 tightTop={idx === 0}
                 onOpenPlan={handleOpenPlan}
                 projectPath={projectPath}
-                onFork={handleFork}
+                onFork={isBotContact ? undefined : handleFork}
                 onScrollToTop={
                   item.isTurnTail && idx === lastTextIdx
                     ? (el) => scrollToTurnTop(el, item.textMsgs[0]?.id)
@@ -5672,12 +6180,23 @@ function ChatPaneForSession({
       // 外层的上边距用 assistant 行间距（不是块间距）：运行中的支架用的就是这
       // 一档，完成时若换成块间距，卡片会在回合结束的瞬间往上跳 4px；它也保证
       // 回合卡与前后其它 assistant 内容同节奏。卡内的行间距另算（块间距）。
+      const turnReplyTo = resolvedTurnMeta?.replyTo;
       return (
         <div
           key={item.textMsgs[0]?.id ?? `turn-${item.turnMeta?.startedAt ?? ""}`}
           className="px-[var(--chat-gutter)]"
         >
-          <div className="mx-auto mt-[var(--chat-row-gap-assistant)] max-w-5xl">
+          <div
+            className={cn(
+              "mx-auto max-w-5xl",
+              turnReplyTo?.length || item.followsAssistant
+                ? "mt-[var(--chat-row-gap-turn-lead)]"
+                : "mt-[var(--chat-row-gap-assistant)]",
+            )}
+          >
+            {turnReplyTo && turnReplyTo.length > 0 && (
+              <TurnReplyQuoteBar quotes={turnReplyTo} onJumpToCard={jumpToMessage} />
+            )}
             {/* 生命线竖脊：过程面板与最终回复挂同一根线上（方案A 的识别骨架）。
                 aria-hidden —— 纯装饰，状态语义由摘要行文本承载。 */}
             <div
@@ -5690,7 +6209,7 @@ function ChatPaneForSession({
         </div>
       );
     },
-    [beforeMap, sessionBusy, editingMessageId, lastUserMessageId, handleEditSubmit, sessionId, projectPath, upstreamIssue, pauseBottomAnchor, usageHistory, sessionProviderId],
+    [beforeMap, sessionBusy, editingMessageId, lastUserMessageId, handleEditSubmit, sessionId, projectPath, upstreamIssue, pauseBottomAnchor, usageHistory, sessionProviderId, isBotContact, botReplyAvatar],
   );
 
   // Footer rendered after all message items. The plan card and per-turn
@@ -5711,7 +6230,7 @@ function ChatPaneForSession({
   const showQuickReplies =
     quickRepliesEnabled &&
     !empty &&
-    !hideComposer &&
+    !effectiveHideComposer &&
     !isAutomationSession &&
     !sessionBusy &&
     !orchBlocking &&
@@ -5926,6 +6445,22 @@ function ChatPaneForSession({
     // holdStreamAnchor 挂起底部钉住,点开的栏停在原位、内容向下展开。
     <StreamAnchorPauseContext.Provider value={holdStreamAnchor}>
     <div className="relative flex h-full flex-col" data-chat-root>
+      {activeBotContact && <BotContactHeader botId={activeBotContact.id} sessionId={sessionId} />}
+      {isBotWorkerSession && effectiveBotSession?.botId && (
+        <BotWorkerHeader
+          sessionId={sessionId}
+          botId={effectiveBotSession.botId}
+          parentSessionId={effectiveBotSession.parentSessionId}
+          projectId={effectiveBotSession.projectId}
+          title={effectiveBotSession.title}
+          providerId={effectiveBotSession.providerId}
+          model={effectiveBotSession.model}
+          customModelId={effectiveBotSession.customModelId}
+          antigravityAccountId={effectiveBotSession.antigravityAccountId}
+          contextSnapshotModel={effectiveBotSession.contextSnapshot?.model}
+          worktreePath={effectiveBotSession.worktreePath}
+        />
+      )}
       {/* Message stream area */}
       <div
         ref={streamAreaRef}
@@ -6045,7 +6580,7 @@ function ChatPaneForSession({
           onAddBookmark={handleAddBookmark}
           onAddToChat={handleAddSelectionToChat}
           onAskSideChat={handleAskSideChat}
-          showAddToChat={!hideComposer}
+          showAddToChat={!effectiveHideComposer}
           onClose={() => setSelectionToolbar(null)}
         />
       )}
@@ -6164,6 +6699,8 @@ function ChatPaneForSession({
                 </p>
               </div>
             </div>
+          ) : activeBotContact ? (
+            <BotContactWelcome botId={activeBotContact.id} />
           ) : (
             <EmptyThreadWelcome
               projectName={projectName}
@@ -6192,7 +6729,7 @@ function ChatPaneForSession({
       <div
         className={cn(
           "flex min-h-0 flex-col px-[var(--chat-gutter)]",
-          hasPendingPrompt && "pt-5",
+          (hasPendingPrompt || (isActive && !hasPendingPrompt && headWorkerPrompt)) && "pt-4",
         )}
       >
         <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-col">
@@ -6261,13 +6798,127 @@ function ChatPaneForSession({
               onDismiss={dismissQuestion}
             />
           )}
+
+          {/* Bot Worker pending approval / plan / question surfaced directly
+              inside the Bot contact chat when this tab is active and the Bot
+              itself has no pending prompt (gating on `isActive` keeps a hidden
+              background Bot tab's ApprovalPrompt from stealing Esc keystrokes). */}
+          {isActive && !hasPendingPrompt && headWorkerPrompt && (() => {
+            const wSess = headWorkerPrompt.workerSession;
+            const wProjName = wSess
+              ? (allProjects.find((p) => p.id === wSess.projectId)?.name ?? null)
+              : null;
+            const bannerLabel =
+              headWorkerPrompt.kind === "approval"
+                ? t("bots.approval.workerBannerApproval")
+                : headWorkerPrompt.kind === "plan"
+                  ? t("bots.approval.workerBannerPlan")
+                  : t("bots.approval.workerBannerQuestion");
+            return (
+              <div className="flex flex-col">
+                <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-amber-500/45 bg-amber-500/[0.08] px-3 py-1.5 text-[11px]">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <IconShieldLock size={13} className="shrink-0 animate-pulse text-amber-500" />
+                    <span className="shrink-0 font-semibold text-amber-500">{bannerLabel}</span>
+                    {wSess?.title && (
+                      <span className="truncate font-medium text-content">{wSess.title}</span>
+                    )}
+                    {wProjName && (
+                      <span className="shrink-0 rounded bg-surface-muted/80 px-1.5 py-0.5 text-[10px] text-content-subtle">
+                        {wProjName}
+                      </span>
+                    )}
+                    {workerPendingPrompts.length > 1 && (
+                      <span className="shrink-0 rounded-full bg-amber-500/20 px-1.5 py-0.2 text-[10px] font-semibold tabular-nums text-amber-500">
+                        1 / {workerPendingPrompts.length}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void openTab(headWorkerPrompt.sessionId)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-amber-500 transition-colors hover:bg-amber-500/15"
+                  >
+                    <IconExternalLink size={11} />
+                    <span>{t("bots.approval.workerBannerOpen")}</span>
+                  </button>
+                </div>
+
+                {headWorkerPrompt.kind === "approval" && (
+                  <ApprovalPrompt
+                    key={headWorkerPrompt.approval.requestId}
+                    toolName={headWorkerPrompt.approval.toolName}
+                    input={headWorkerPrompt.approval.input}
+                    description={headWorkerPrompt.approval.description}
+                    domain={headWorkerPrompt.approval.domain}
+                    desktopApp={headWorkerPrompt.approval.desktopApp}
+                    queuePosition={1}
+                    queueTotal={workerPendingPrompts.filter((x) => x.kind === "approval").length}
+                    onDecide={(granted, scope) =>
+                      void decideApproval(headWorkerPrompt.approval.requestId, granted, scope)
+                    }
+                  />
+                )}
+
+                {headWorkerPrompt.kind === "plan" && (
+                  <PlanApprovalPrompt
+                    sessionId={headWorkerPrompt.sessionId}
+                    plan={headWorkerPrompt.planApproval.plan}
+                    onViewPlan={() => {
+                      const draft =
+                        useSessionStore.getState().planApprovalDraftBySession[headWorkerPrompt.sessionId];
+                      openPlanDrawer(
+                        headWorkerPrompt.sessionId,
+                        draft ?? headWorkerPrompt.planApproval.plan,
+                      );
+                    }}
+                    onApprove={(editedPlan, feedback) => {
+                      void submitPlanApproval(
+                        headWorkerPrompt.planApproval.requestId,
+                        true,
+                        editedPlan,
+                        undefined,
+                        feedback,
+                      );
+                    }}
+                    onHandoff={(target, feedback) => {
+                      void handoffPlanApproval(
+                        headWorkerPrompt.sessionId,
+                        headWorkerPrompt.planApproval.requestId,
+                        target,
+                        feedback,
+                      );
+                    }}
+                    onReject={(reason) => {
+                      void submitPlanApproval(
+                        headWorkerPrompt.planApproval.requestId,
+                        false,
+                        undefined,
+                        reason,
+                      );
+                    }}
+                  />
+                )}
+
+                {headWorkerPrompt.kind === "question" && (
+                  <QuestionPrompt
+                    questions={headWorkerPrompt.questions}
+                    onSubmit={(answers) => {
+                      void submitQuestion(answers, headWorkerPrompt.sessionId);
+                    }}
+                    onDismiss={() => dismissQuestionFor(headWorkerPrompt.sessionId)}
+                  />
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 
       {/* Input box — always docked at the bottom (both on empty threads and
           active streams) so sending the first message causes zero layout jump. */}
       <ComposerPortal target={composerPortalTarget}>
-      <div className={cn("relative shrink-0 px-[var(--chat-gutter)]", isElectron ? "pb-3" : "pb-safe-2 pt-1", hideComposer && "hidden")}>
+      <div className={cn("relative shrink-0 px-[var(--chat-gutter)]", isElectron ? "pb-3" : "pb-safe-2 pt-1", effectiveHideComposer && "hidden")}>
         <div
           className={cn(
             "relative mx-auto w-full max-w-5xl",
@@ -6282,12 +6933,12 @@ function ChatPaneForSession({
               working-environment picker. Both are quiet text triggers
               OUTSIDE the composer card; each hides itself once the
               conversation starts. */}
-          <div className={cn("flex items-center gap-1 px-1 pb-1 empty:hidden", hideComposer && "hidden")}>
+          <div className={cn("flex items-center gap-1 px-1 pb-1 empty:hidden", effectiveHideComposer && "hidden")}>
             <SessionDirectoryChip sessionId={sessionId} />
             <WorktreeModeChip sessionId={sessionId} />
           </div>
           <div className="relative">
-            {!empty && !hideComposer && !(hasPendingPrompt && !composerPortalTarget) && (
+            {!empty && !effectiveHideComposer && !(hasPendingPrompt && !composerPortalTarget) && (
               <ComposerSpeedBadge streamRate={streamRate} />
             )}
             <div
@@ -6309,9 +6960,9 @@ function ChatPaneForSession({
               // stays in its cell while the composer stays visible in the bottom shared strip
               // but locked via `textareaLocked`.
               hasPendingPrompt && !composerPortalTarget && "hidden",
-              // View-only hosts (right-panel scheduled-task pane) hide the
-              // whole input box; same mounted-but-display-none semantics.
-              hideComposer && "hidden",
+              // View-only hosts (right-panel scheduled-task pane & read-only
+              // Bot worker inspection panes) hide the whole input box.
+              effectiveHideComposer && "hidden",
             )}
             onDragOver={(e) => {
               // React to OUR file drag (custom MIME) and to external OS file
@@ -6641,7 +7292,7 @@ function ChatPaneForSession({
                 with the draft restored from composerDraftBySession. Tiptap
                 undo history is the only thing lost, and it dies on that
                 remount regardless. */}
-            {!unloadComposer && (
+            {!(unloadComposer || isBotWorkerSession) && (
               <RenderErrorBoundary>
                 <ComposerEditor
                   ref={editorRef}
@@ -6656,7 +7307,9 @@ function ChatPaneForSession({
                         ? t("automation.composerSchedHint")
                         : sessionBusy
                           ? t("chat.placeholderQueued")
-                          : t("chat.placeholderIdle")
+                          : activeBotContact
+                            ? t("bots.contact.placeholder", { name: activeBotContact.name })
+                            : t("chat.placeholderIdle")
                   }
                   onChange={handleChange}
                   onEnter={handleEnter}
@@ -6769,7 +7422,7 @@ function ChatPaneForSession({
             </div>
           </div>
           {sessionProviderId === "antigravity-acp" &&
-            !hideComposer &&
+            !effectiveHideComposer &&
             !(hasPendingPrompt && !composerPortalTarget) && (
               <AntigravityUsageBar sessionId={sessionId} sessionModel={sessionModel} />
             )}
@@ -6795,15 +7448,21 @@ function ChatPaneForSession({
                 />
               ) : null;
             })()}
-          {/* Inline @-mention picker (project file fuzzy search). Anchored
-              above the textarea; selecting adds a file tag and removes the
-              `@query` token from the input. */}
+          {/* Inline @-mention picker:
+              - Bot chats: authorized @projects + @plugins + @notify
+              - Regular chats: project @files + @plugins + @notify */}
           <FileMentionPicker
             open={pickerKind === "mention"}
             projectPath={projectPath}
             query={pickerQuery}
             anchorRect={pickerAnchor}
             mode="mention"
+            botMode={isBotContact}
+            bot={isBotContact ? activeBotContact : null}
+            selectedBotProjectIds={selectedBotProjectIds}
+            onPickBotProject={handlePickBotProject}
+            selectedPeerBotIds={selectedPeerBotIds}
+            onPickPeerBot={handlePickPeerBot}
             excludePaths={tags
               .filter((t) => t.kind === "file" && t.filePath)
               .map((t) => t.filePath as string)}
@@ -6812,7 +7471,7 @@ function ChatPaneForSession({
             onPickPluginMention={handlePickPluginMention}
             onSelectWebhookNotifyPrefix={handleSelectWebhookNotifyPrefix}
             onPickWebhookNotify={handlePickWebhookNotify}
-            onClose={() => setPickerKind(null)}
+            onClose={closeInlinePicker}
           />
           {/* Inline /-slash skill picker. Anchored above the textarea;
               selecting inserts `/name ` so the user can add arguments. */}
@@ -6822,6 +7481,7 @@ function ChatPaneForSession({
             skills={skills}
             anchorRect={pickerAnchor}
             busy={sessionBusy}
+            isBotSession={Boolean(activeBotContact)}
             onPickSkill={handleSlashPick}
             onPickCommand={handleBuiltInPick}
             onClose={() => setPickerKind(null)}
@@ -6986,6 +7646,7 @@ const MessageRow = memo(function MessageRow({
   onCancelEdit,
   onOpenPlan,
   hideTurnStat,
+  leadingAvatar,
   tightTop,
   turnFooterMeta,
   turnFooterUsage,
@@ -7028,6 +7689,8 @@ const MessageRow = memo(function MessageRow({
   onOpenPlan?: (plan: string) => void;
   /** Suppress the per-turn "开始 · 用时" stat row. */
   hideTurnStat?: boolean;
+  /** Optional leading avatar rendered inside TurnStatRow (Bot contact chats). */
+  leadingAvatar?: React.ReactNode;
   /** Tighten the row's top margin to the block-gap tier. */
   tightTop?: boolean;
   /** Turn-level model + timing metadata rendered in the completed turn footer. */
@@ -7233,6 +7896,50 @@ const MessageRow = memo(function MessageRow({
     );
   }
 
+  if (
+    msg.role === "system" &&
+    msg.blocks.length === 1 &&
+    msg.blocks[0]?.kind === "context-divider"
+  ) {
+    return (
+      <div
+        data-message-id={msg.id}
+        className="my-5 flex select-none items-center gap-3 px-2"
+      >
+        <div className="h-px flex-1 bg-edge/70" />
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-edge/70 bg-surface-muted/60 px-3 py-1 text-[11px] text-content-muted">
+          <IconSparkles size={11} className="shrink-0 text-content-subtle" />
+          {t("bots.contact.contextDivider")}
+        </span>
+        <div className="h-px flex-1 bg-edge/70" />
+      </div>
+    );
+  }
+
+  if (
+    msg.role === "system" &&
+    msg.blocks.length === 1 &&
+    msg.blocks[0]?.kind === "bot-worker"
+  ) {
+    return (
+      <div data-message-id={msg.id}>
+        <BotWorkerCard card={msg.blocks[0]} />
+      </div>
+    );
+  }
+
+  if (
+    msg.role === "system" &&
+    msg.blocks.length === 1 &&
+    msg.blocks[0]?.kind === "bot-delegation"
+  ) {
+    return (
+      <div data-message-id={msg.id}>
+        <BotDelegationCard card={msg.blocks[0]} />
+      </div>
+    );
+  }
+
   return (
     <div
       // Bookmark anchor: the selection toolbar resolves the message a text
@@ -7259,7 +7966,9 @@ const MessageRow = memo(function MessageRow({
         {/* Per-turn stat row - only on the first assistant message of a
             turn (the one carrying turnMeta), and not suppressed by a parent
             TurnPanel (hideTurnStat). Sits above the content. */}
-        {!isUser && msg.turnMeta && !hideTurnStat && <TurnStatRow meta={msg.turnMeta} />}
+        {!isUser && msg.turnMeta && !hideTurnStat && (
+          <TurnStatRow meta={msg.turnMeta} leadingAvatar={leadingAvatar} />
+        )}
         <div
           // User messages get a native tooltip showing the full send date-time
           // on hover (assistant messages have no createdAt tooltip - the

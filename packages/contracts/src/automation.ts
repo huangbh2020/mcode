@@ -173,6 +173,10 @@ export interface Automation {
   /** Soft-delete marker (ms epoch). Null when active; populated when moved
    *  to the trash. Soft-deleted tasks auto-disable and hide from active lists. */
   deletedAt: number | null;
+  /** Optional owning Bot id when this automation is a Bot routine or built-in loop (Phase 4). */
+  botId?: string | null;
+  /** Trigger category for Bot-linked automations (`schedule` | `look-around` | `tidy`). */
+  triggerKind?: "schedule" | "look-around" | "tidy";
   createdAt: number;
   updatedAt: number;
 }

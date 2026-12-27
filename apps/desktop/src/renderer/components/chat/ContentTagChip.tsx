@@ -1,7 +1,7 @@
 import { forwardRef } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { IconBell, IconClipboard, IconDatabase, IconFile, IconCode, IconMessage, IconMessages, IconPhoto, IconVideo, IconX } from "@renderer/lib/icons.js";
+import { IconBell, IconClipboard, IconDatabase, IconFile, IconFolder, IconCode, IconMessage, IconMessages, IconPhoto, IconRobot, IconVideo, IconX } from "@renderer/lib/icons.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { isImageFile, isVideoFile, type ContentTag } from "@renderer/lib/contentTag.js";
 
@@ -36,6 +36,8 @@ export const ContentTagChip = forwardRef<
   const isSession = tag.kind === "session";
   const isPluginMention = tag.kind === "pluginMention";
   const isWebhookNotify = tag.kind === "webhookNotify";
+  const isProject = tag.kind === "project";
+  const isBot = tag.kind === "bot";
   const sessionProviderIcon = isSession && tag.sessionMeta?.providerId
     ? getProviderIcon(tag.sessionMeta.providerId)
     : null;
@@ -80,9 +82,13 @@ export const ContentTagChip = forwardRef<
     >
       <button
         type="button"
-        onClick={isWebhookNotify ? undefined : onToggle}
+        onClick={isWebhookNotify || isProject || isBot ? undefined : onToggle}
         title={
-          isWebhookNotify
+          isBot
+            ? (tag.botMeta?.description || tag.botMeta?.name || tag.preview)
+            : isProject
+            ? (tag.projectMeta?.path ?? tag.projectMeta?.name ?? tag.preview)
+            : isWebhookNotify
             ? t("chatStream.webhook.mentionChipTitle")
             : isSession
             ? (open ? t("chat.tag.hidePreview") : t("chat.tag.viewSession"))
@@ -96,7 +102,15 @@ export const ContentTagChip = forwardRef<
         }
         className="flex items-center gap-1.5"
       >
-        {isWebhookNotify ? (
+        {isBot ? (
+          <IconRobot
+            size={12}
+            className="shrink-0 opacity-90"
+            style={tag.botMeta?.avatarColor ? { color: tag.botMeta.avatarColor } : undefined}
+          />
+        ) : isProject ? (
+          <IconFolder size={12} className="shrink-0 text-accent opacity-90" />
+        ) : isWebhookNotify ? (
           <IconBell size={12} className="shrink-0 text-amber-500 opacity-90" />
         ) : isSession ? (
           sessionProviderIcon ? (

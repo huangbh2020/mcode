@@ -9,7 +9,8 @@
     ".": "./src/index.ts",
     "./runtime": "./src/runtime.ts",
     "./ipc": "./src/ipc.ts",
-    "./session": "./src/session.ts"
+    "./session": "./src/session.ts",
+    "./bot": "./src/bot.ts"
   },
   "scripts": {
     "build": "tsc -b",

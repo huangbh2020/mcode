@@ -6,6 +6,9 @@ import { IconArrowBackUp, IconX, SpinnerIcon } from "@renderer/lib/icons.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { useBotStore } from "@renderer/stores/botStore.js";
+import { renderBotGlyph } from "@renderer/components/bots/BotCreateDialog.js";
+import { getBotAttentionSummary } from "@renderer/components/bots/botPendingAttention.js";
 import type { Session } from "@contracts/session";
 import { ProjectAvatar } from "./ProjectAvatar.js";
 import { TabInverseCorners } from "./TabBarChrome.js";
@@ -110,6 +113,29 @@ export function SortableSessionTab({
   // plumbing. Unknown project (worker rows / init race) renders no avatar.
   const projects = useSessionStore((s) => s.projects);
   const projectColors = useSessionStore((s) => s.projectColors);
+  const bots = useBotStore((s) => s.bots);
+  const botSessionsByBot = useBotStore((s) => s.sessionsByBot);
+  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
+  const runningBySession = useSessionStore((s) => s.runningBySession);
+  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
+  const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
+  const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
+  const botContact =
+    session?.kind === "bot" && session.botId
+      ? bots.find((b) => b.id === session.botId)
+      : undefined;
+  const botPendingCount = botContact
+    ? getBotAttentionSummary(
+        botContact.id,
+        botContact.homeSessionId,
+        botSessionsByBot,
+        orchWorkersById,
+        runningBySession,
+        pendingApprovals,
+        pendingPlanApprovalBySession,
+        pendingQuestionBySession,
+      ).totalPending
+    : 0;
   const project = session
     ? projects.find((p) => p.id === session.projectId)
     : undefined;
@@ -294,7 +320,27 @@ export function SortableSessionTab({
       {/* Provider / running slot — running spinner replaces the provider icon
           in-place so starting a turn never shrinks the title by another 18px.
           Background-only work adds a tiny corner dot over the provider icon. */}
-      {running ? (
+      {botContact ? (
+        <span className="relative inline-flex shrink-0 items-center justify-center">
+          <span
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-white"
+            style={{ backgroundColor: botContact.avatar.color }}
+          >
+            {renderBotGlyph(botContact.avatar.icon, 10)}
+          </span>
+          {botPendingCount > 0 ? (
+            <span
+              aria-hidden
+              className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500 ring-1 ring-surface animate-pulse"
+            />
+          ) : running ? (
+            <span
+              aria-hidden
+              className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-sky-400 ring-1 ring-surface"
+            />
+          ) : null}
+        </span>
+      ) : running ? (
         <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
       ) : (
         <span className="relative inline-flex shrink-0 items-center justify-center">
@@ -316,7 +362,11 @@ export function SortableSessionTab({
           isFloating ? titleOverflow && "tab-title-fade" : "truncate",
         )}
       >
-        {title}
+        {botContact
+          ? session?.botRole === "chat" && title && title !== "New session"
+            ? `${botContact.name} · ${title}`
+            : botContact.name
+          : title}
       </span>
       {showReturnAffordance && (
         <span className="shrink-0 rounded-full bg-accent/18 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-accent-strong dark:text-accent">
@@ -330,10 +380,20 @@ export function SortableSessionTab({
           {sessionCount}
         </span>
       )}
+      {/* Bot pending approval badge — always visible on non-active Bot tabs
+          when the Bot or any of its Workers is awaiting approval. */}
+      {botPendingCount > 0 && (
+        <span
+          className="shrink-0 rounded-full bg-amber-500/20 px-1 text-center text-[9px] font-semibold leading-[14px] text-amber-500 ring-1 ring-amber-500/40 min-w-[14px] group-hover:hidden"
+          title={t("bots.approval.sidebarTooltip", { n: botPendingCount })}
+        >
+          {botPendingCount}
+        </span>
+      )}
       {/* Unread badge - shown on non-active tabs with pending unread events.
           Leaves the layout on hover so the appearing close button gets the
           room (the badge clears when the tab is activated — selectSession). */}
-      {!isActive && unreadCount > 0 && (
+      {!isActive && unreadCount > 0 && botPendingCount === 0 && (
         <span
           className={cn(
             "shrink-0 rounded-full bg-accent px-1 text-center text-[9px] font-medium leading-[14px] text-white",

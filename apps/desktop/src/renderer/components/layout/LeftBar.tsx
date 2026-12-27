@@ -60,6 +60,7 @@ import { describeSchedule, taskNextLine } from "@renderer/components/automation/
 import { HoverIconButton, RenameDialog, SessionContextMenu, ArchivedRow } from "./SidebarShared.js";
 import { ForkSessionDialog } from "@renderer/components/chat/ForkSessionDialog.js";
 import { LeftBarTopHeader } from "./StreamSidebar.js";
+import { BotsSidebarSection } from "@renderer/components/bots/BotsSidebarSection.js";
 import { ProjectAvatar } from "./ProjectAvatar.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { api } from "@renderer/lib/api.js";
@@ -118,10 +119,13 @@ function LeftBarBase() {
   const worktreeNames = useSessionStore((s) => s.worktreeNames);
   const archivedViewOpen = useSessionStore((s) => s.archivedViewOpen);
   const pinnedSessions = useSessionStore((s) => s.pinnedSessions);
-  // Scheduled-task sessions (kind="automation") render only in the right
-  // panel's「定时任务」tab — every left-bar row list filters them out.
+  // Scheduled-task sessions (kind="automation") and Bot sessions render in
+  // their own dedicated surfaces — filter them out of project/pinned lists.
   const pinnedChatSessions = useMemo(
-    () => pinnedSessions.filter((s) => s.kind !== "automation"),
+    () =>
+      pinnedSessions.filter(
+        (s) => s.kind !== "automation" && s.kind !== "bot" && s.kind !== "bot-worker",
+      ),
     [pinnedSessions],
   );
 
@@ -530,7 +534,9 @@ function LeftBarBase() {
   const archivedGroups = activeProjects
     .map((p) => ({
       project: p,
-      sessions: (archivedSessionsByProject[p.id] ?? []).filter((s) => s.kind !== "automation"),
+      sessions: (archivedSessionsByProject[p.id] ?? []).filter(
+        (s) => s.kind !== "automation" && s.kind !== "bot" && s.kind !== "bot-worker",
+      ),
     }))
     .filter((g) => g.sessions.length > 0);
   const archivedCount = archivedProjects.length + archivedGroups.reduce((n, g) => n + g.sessions.length, 0);
@@ -868,6 +874,7 @@ function LeftBarBase() {
           (handled live in onDragOver). Group headers are droppable targets
           (not draggable) so dropping a project on a header moves it there. */}
       <div className="min-h-0 flex-1 overflow-y-auto">
+        <BotsSidebarSection />
         {/* Pinned projects — the project-level counterpart of the pinned
             sessions section below: pinned projects leave the flat list /
             their group and live here until unpinned. Rows are full

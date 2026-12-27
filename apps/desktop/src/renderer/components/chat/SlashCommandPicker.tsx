@@ -43,6 +43,9 @@ export interface SlashCommandPickerProps {
    *  chat-composer behaviors; hosts without them (the automation task
    *  editor) pass false to list skills only. Default true. */
   showBuiltIns?: boolean;
+  /** True when the active session is a Bot contact chat — exposes `/new` to
+   *  rotate the bot's underlying context without opening a separate thread. */
+  isBotSession?: boolean;
   onPickSkill: (skill: SkillInfo) => void;
   onPickCommand: (cmd: BuiltInCommand) => void;
   onClose: () => void;
@@ -55,6 +58,7 @@ export function SlashCommandPicker({
   anchorRect,
   busy,
   showBuiltIns = true,
+  isBotSession = false,
   onPickSkill,
   onPickCommand,
   onClose,
@@ -62,16 +66,20 @@ export function SlashCommandPicker({
   const { t } = useI18n();
   // Compute both tabs' filtered lists up front so we can auto-switch.
   const skillCmds = useMemo(() => filterSkillCommands(query, skills), [query, skills]);
-  const builtinCmds = useMemo(() => filterBuiltInCommands(query), [query]);
-  // `compact` is disabled while a turn is running; filter it out of the
-  // *interactive* list so it can't be arrow-selected or clicked, but keep it
-  // counted in the tab badge so the user sees it exists.
+  const builtinCmds = useMemo(
+    () =>
+      filterBuiltInCommands(query).filter((c) => isBotSession || c.kind !== "new-topic"),
+    [query, isBotSession],
+  );
+  // `compact` and `new-topic` are disabled while a turn is running; filter them
+  // out of the *interactive* list so they can't be arrow-selected or clicked,
+  // but keep them counted in the tab badge so the user sees they exist.
   const activeBuiltinCmds = useMemo(
     () =>
       !showBuiltIns
         ? []
         : busy
-          ? builtinCmds.filter((c) => c.kind !== "compact")
+          ? builtinCmds.filter((c) => c.kind !== "compact" && c.kind !== "new-topic")
           : builtinCmds,
     [builtinCmds, busy, showBuiltIns],
   );

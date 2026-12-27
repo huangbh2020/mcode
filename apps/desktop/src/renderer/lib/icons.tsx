@@ -58,6 +58,7 @@ export {
   IconArrowsMinimize,
   IconMenu2,
   IconLayoutGrid,
+  IconHome,
   IconDots,
   IconDotsVertical,
   // Status / feedback
@@ -174,6 +175,8 @@ export {
   IconStackFilled,
   IconCategoryFilled,
   IconChartBar,
+  IconBug,
+  IconSpeakerphone,
   IconCalendarStats,
   // Editing / actions
   IconPencil,

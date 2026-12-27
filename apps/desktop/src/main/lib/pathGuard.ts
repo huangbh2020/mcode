@@ -11,6 +11,9 @@ import { app } from "electron";
 import { join, resolve, sep } from "node:path";
 import { platform } from "node:os";
 import { ProjectRepo, SessionRepo } from "@main/store/repositories.js";
+import { BotRepo } from "@main/store/botRepositories.js";
+import { getBotHomeDir, resolveBotsRootDir } from "@main/bots/botHome.js";
+import { is } from "@main/utils.js";
 
 /** True on case-insensitive filesystems (Windows, macOS). Linux is
  *  case-sensitive. Used to normalize path comparisons. */
@@ -52,27 +55,53 @@ export function isKnownProjectPath(projectPath: string): boolean {
   return ProjectRepo.listPaths().some((p) => samePath(p, projectPath));
 }
 
-/* ── Workspace roots: projects ∪ materialized session worktrees ──
- *  A worktree session's isolated checkout lives OUTSIDE every project root
- *  by design, yet the session legitimately operates there (its cwd, its
- *  file tree, its git panel). These guards admit those directories as a
- *  SECOND class of legal root: project roots keep priority, worktree roots
- *  (the distinct sessions.worktree_path values) form the fallback tier. */
+/* ── Workspace roots: projects ∪ materialized session worktrees ∪ registered bot homes ──
+ *  A worktree session's isolated checkout and a Bot coordinator's home dir
+ *  (`~/.mcode/bots/<slug>/`) live OUTSIDE every project root by design, yet
+ *  the session legitimately operates there (its cwd, its file tree, its
+ *  editor). These guards admit those directories as legal workspace roots:
+ *  project roots keep priority, followed by worktree roots and registered
+ *  bot home directories. */
 
-/** True if `path` is a registered project root OR some session's
- *  materialized worktree root. */
+/** Resolved home directories (`<botsRoot>/<slug>`) of all registered bots. */
+function listBotHomeRoots(): string[] {
+  let slugs: string[];
+  try {
+    slugs = BotRepo.listSlugs();
+  } catch {
+    return [];
+  }
+  if (slugs.length === 0) return [];
+  const root = resolveBotsRootDir({ isDev: is.dev });
+  const out: string[] = [];
+  for (const slug of slugs) {
+    try {
+      out.push(getBotHomeDir(root, slug));
+    } catch {
+      // Skip malformed slug rows defensively.
+    }
+  }
+  return out;
+}
+
+/** True if `path` is a registered project root, some session's materialized
+ *  worktree root, or a registered bot's home directory. */
 export function isKnownWorkspaceRoot(path: string): boolean {
   if (isKnownProjectPath(path)) return true;
-  return SessionRepo.listWorktreeRoots().some((r) => samePath(r, path));
+  if (SessionRepo.listWorktreeRoots().some((r) => samePath(r, path))) return true;
+  return listBotHomeRoots().some((r) => samePath(r, path));
 }
 
 /** The workspace root containing `absPath` — the matching project root if
- *  any, otherwise the first worktree root that contains it, else null. */
+ *  any, otherwise the first worktree root or bot home directory that
+ *  contains it, else null. */
 export function findContainingWorkspaceRoot(absPath: string): string | null {
   const project = findContainingProject(absPath);
   if (project) return project;
   const wt = SessionRepo.listWorktreeRoots().find((r) => pathWithin(r, absPath));
-  return wt ?? null;
+  if (wt) return wt;
+  const botHome = listBotHomeRoots().find((r) => pathWithin(r, absPath));
+  return botHome ?? null;
 }
 
 /** True if `abs` lives under the app-owned paste-temp dir (temp/mcode-pastes,

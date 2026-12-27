@@ -21,6 +21,7 @@
  */
 import { api } from "@renderer/lib/api.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { resolveBotHomePath, useBotStore } from "@renderer/stores/botStore.js";
 import { basename, joinPath } from "@renderer/lib/path.js";
 
 /** Maximum candidates returned from the ambiguous-path search fallback. */
@@ -183,6 +184,13 @@ function knownWorkspaceRoots(): string[] {
   for (const info of Object.values(s.worktreeInfoByRepo)) {
     for (const wt of info.worktrees) {
       if (wt.path) roots.push(wt.path);
+    }
+  }
+  const botState = useBotStore.getState();
+  if (botState.botsRoot) {
+    for (const bot of botState.bots) {
+      const home = resolveBotHomePath(botState.botsRoot, bot.slug);
+      if (home) roots.push(home);
     }
   }
   return roots;

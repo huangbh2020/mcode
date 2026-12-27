@@ -34,6 +34,8 @@ import {
 import { isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 import { isPluginToolsMcpTool } from "@main/pluginApp/pluginToolsMcpNames.js";
 import { isAutomationMcpTool } from "@main/automation/automationMcpNames.js";
+import { isBotAutoApprovedMcpTool } from "@main/bots/botMcpNames.js";
+import { botManager } from "@main/bots/BotManager.js";
 import { shouldAutoApproveNotifyMcpTool } from "@main/notifications/notifyMcpNames.js";
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -167,6 +169,19 @@ export async function startPiHostBridge(
     let mutated = false;
     const { ctx, cwd, strict, isolated, sessionId, snapshots } = turnState;
 
+    // 0. Strict Bot coordinator allowlist guard (runs before all mode auto-approvals).
+    const coordPath = typeof rawInput.path === "string" ? rawInput.path : undefined;
+    const coordCmd =
+      toolName === "bash" && typeof rawInput.command === "string" ? rawInput.command : undefined;
+    const coordGuard = botManager.guardCoordinatorToolCall(sessionId, {
+      toolName,
+      filePath: coordPath,
+      command: coordCmd,
+    });
+    if (coordGuard.blocked) {
+      return { block: true, reason: coordGuard.reason! };
+    }
+
     // 1. Write / edit path guard + file snapshot pre-read.
     if (toolName === "write" || toolName === "edit") {
       const raw = rawInput.path;
@@ -233,6 +248,7 @@ export async function startPiHostBridge(
       // approval inside PluginToolsMcpHost (no double-prompting here).
       isPluginToolsMcpTool(toolName) ||
       isAutomationMcpTool(toolName) ||
+      isBotAutoApprovedMcpTool(toolName) ||
       shouldAutoApproveNotifyMcpTool(toolName, rawInput)
     ) {
       return mutated ? { updatedInput: rawInput } : {};

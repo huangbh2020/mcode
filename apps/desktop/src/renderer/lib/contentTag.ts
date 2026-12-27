@@ -97,7 +97,9 @@ export type ContentTagKind =
   | "annotation"
   | "session"
   | "pluginMention"
-  | "webhookNotify";
+  | "webhookNotify"
+  | "project"
+  | "bot";
 
 /** One content tag. `id` is the React key + removal handle. `content` is the
  *  full pasted text (for paste) or the `@path` reference string (for file),
@@ -110,6 +112,21 @@ export interface ContentTag {
   content: string;
   /** Absolute path of the dragged file. Only set when kind === "file". */
   filePath?: string;
+  /** Structured metadata when kind === "project" (Bot-only `@project` mention). */
+  projectMeta?: {
+    projectId: string;
+    name: string;
+    path?: string;
+  };
+  /** Structured metadata when kind === "bot" (Bot-only `@PeerBot` delegation mention). */
+  botMeta?: {
+    botId: string;
+    name: string;
+    slug?: string;
+    description?: string;
+    avatarColor?: string;
+    avatarIcon?: string;
+  };
   /** Structured metadata when kind === "session". */
   sessionMeta?: {
     sessionId: string;
@@ -317,11 +334,34 @@ export function composePromptWithTags(
   // We preserve the original tag order by walking the array and emitting
   // each tag's contribution in sequence, joined by blank lines.
   const parts: string[] = [];
+  const referencedProjects: Array<{ projectId: string; name: string }> = [];
+  const seenProjectIds = new Set<string>();
+  const referencedBots: Array<{ botId: string; name: string; slug?: string }> = [];
+  const seenBotIds = new Set<string>();
   let pasteIdx = 0;
   for (const tag of tags) {
     if (tag.kind === "session" || tag.kind === "pluginMention" || tag.kind === "webhookNotify") {
       // Historical session references, plugin mentions, and `@notify` webhook
       // reminders are handled out-of-band — never inlined raw into prompt text.
+      continue;
+    } else if (tag.kind === "project") {
+      if (tag.projectMeta && !seenProjectIds.has(tag.projectMeta.projectId)) {
+        seenProjectIds.add(tag.projectMeta.projectId);
+        referencedProjects.push({
+          projectId: tag.projectMeta.projectId,
+          name: tag.projectMeta.name,
+        });
+      }
+      continue;
+    } else if (tag.kind === "bot") {
+      if (tag.botMeta && !seenBotIds.has(tag.botMeta.botId)) {
+        seenBotIds.add(tag.botMeta.botId);
+        referencedBots.push({
+          botId: tag.botMeta.botId,
+          name: tag.botMeta.name,
+          ...(tag.botMeta.slug ? { slug: tag.botMeta.slug } : {}),
+        });
+      }
       continue;
     } else if (tag.kind === "file") {
       parts.push(tag.content); // already "@path"
@@ -334,6 +374,26 @@ export function composePromptWithTags(
         `--- pasted content ${pasteIdx} (${tag.content.length} chars) ---\n${tag.content}\n--- end ---`,
       );
     }
+  }
+  if (referencedBots.length > 0) {
+    const botList = referencedBots
+      .map((b) =>
+        b.slug
+          ? `${b.name} (botId: "${b.botId}", slug: "${b.slug}")`
+          : `${b.name} (botId: "${b.botId}")`,
+      )
+      .join(", ");
+    parts.push(
+      `[Mcode Peer Bot Mention(s) — delegate the requested task(s) to these exact peer Bot(s) via bot_delegate_start: ${botList}]`,
+    );
+  }
+  if (referencedProjects.length > 0) {
+    const projectList = referencedProjects
+      .map((p) => `${p.name} (projectId: "${p.projectId}")`)
+      .join(", ");
+    parts.push(
+      `[Mcode Bot Target Project(s) — dispatch isolated Worker(s) directly to these exact projectId(s) via bot_worker_start: ${projectList}]`,
+    );
   }
   if (parts.length === 0) return textTrimmed;
   const tagBlock = parts.join("\n\n");
@@ -428,6 +488,56 @@ export function makeWebhookNotifyTag(meta?: {
           channelKind: meta.channelKind,
         }
       : {},
+  };
+}
+
+/** Build a ContentTag referencing an authorized Mcode project in a Bot chat (`@project`). */
+export function makeProjectTag(src: {
+  projectId: string;
+  name: string;
+  path?: string;
+}): ContentTag {
+  const full = `@${src.name}`;
+  const preview =
+    full.length > TAG_PREVIEW_CHARS ? full.slice(0, TAG_PREVIEW_CHARS) + "…" : full;
+  return {
+    id: cryptoRandomId(),
+    kind: "project",
+    preview,
+    content: full,
+    projectMeta: {
+      projectId: src.projectId,
+      name: src.name,
+      ...(src.path ? { path: src.path } : {}),
+    },
+  };
+}
+
+/** Build a ContentTag referencing a peer Bot in a Bot chat (`@PeerBot`). */
+export function makeBotTag(src: {
+  botId: string;
+  name: string;
+  slug?: string;
+  description?: string;
+  avatarColor?: string;
+  avatarIcon?: string;
+}): ContentTag {
+  const full = `@${src.name}`;
+  const preview =
+    full.length > TAG_PREVIEW_CHARS ? full.slice(0, TAG_PREVIEW_CHARS) + "…" : full;
+  return {
+    id: cryptoRandomId(),
+    kind: "bot",
+    preview,
+    content: full,
+    botMeta: {
+      botId: src.botId,
+      name: src.name,
+      ...(src.slug ? { slug: src.slug } : {}),
+      ...(src.description ? { description: src.description } : {}),
+      ...(src.avatarColor ? { avatarColor: src.avatarColor } : {}),
+      ...(src.avatarIcon ? { avatarIcon: src.avatarIcon } : {}),
+    },
   };
 }
 

@@ -58,6 +58,7 @@ import { normWorktreeKey, worktreeDisplayName } from "@renderer/lib/worktree.js"
 import { useTheme, applyThemeClass } from "@renderer/lib/theme.js";
 import { ConfirmDialog } from "@renderer/components/ui/index.js";
 import { api } from "@renderer/lib/api.js";
+import { BotsSidebarSection } from "@renderer/components/bots/BotsSidebarSection.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
 import { useSessionStore, orchRunningAnchors, backgroundActivityKey } from "@renderer/stores/sessionStore.js";
 import { WorktreeMergeBackDialog, WorktreeRemoveDialog } from "@renderer/components/chat/WorktreeMergeBack.js";
@@ -517,8 +518,10 @@ function StreamSidebarBase() {
   // bucket plus an on-demand `session.get` fallback so an open tab beyond
   // page 1 of a project cache never silently disappears.
   // Scheduled-task sessions (kind="automation") stay excluded — they render
-  // only in the right panel's「定时任务」tab.
-  const isChat = (s: { kind: string }): boolean => s.kind !== "automation";
+  // only in the right panel's「定时任务」tab; Bot contact chats & workers live
+  // in the dedicated Bots contact section above instead of duplicating here.
+  const isChat = (s: { kind: string }): boolean =>
+    s.kind !== "automation" && s.kind !== "bot" && s.kind !== "bot-worker";
   const [fetchedSessionsById, setFetchedSessionsById] = useState<Record<string, Session>>({});
   const requestedOpenIdsRef = useRef<Set<string>>(new Set());
 
@@ -1321,6 +1324,7 @@ function StreamSidebarBase() {
       {/* Route 1 Refined A: cross-project status dispatch sections
           (urgent → running → done → collapsible idle), compact ~39px 2-line cards. */}
       <div className="min-h-0 flex-1 overflow-y-auto pb-1.5">
+        <BotsSidebarSection />
         {inProgressSessions.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-content-subtle [font-size:var(--rp-fs-sm)]">
             <span>

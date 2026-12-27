@@ -185,6 +185,81 @@ function migrate(database: Database.Database): void {
       PRIMARY KEY (session_id, path)
     );
     CREATE INDEX IF NOT EXISTS idx_external_artifacts_updated ON external_artifacts(updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS bots (
+      id                      TEXT PRIMARY KEY,
+      slug                    TEXT NOT NULL UNIQUE,
+      name                    TEXT NOT NULL,
+      avatar                  TEXT NOT NULL DEFAULT '{"icon":"robot","color":"#6366f1"}',
+      description             TEXT NOT NULL DEFAULT '',
+      provider_id             TEXT NOT NULL DEFAULT 'claude-sdk',
+      model                   TEXT NOT NULL DEFAULT 'default',
+      custom_model_id         TEXT,
+      antigravity_account_id  TEXT,
+      effort                  TEXT NOT NULL DEFAULT 'default',
+      permission_mode         TEXT NOT NULL DEFAULT 'default',
+      default_project_id      TEXT REFERENCES projects(id) ON DELETE SET NULL,
+      allowed_project_ids     TEXT NOT NULL DEFAULT '[]',
+      project_scope           TEXT NOT NULL DEFAULT 'bound',
+      home_session_id         TEXT,
+      paused                  INTEGER NOT NULL DEFAULT 0,
+      sort_order              INTEGER NOT NULL DEFAULT 0,
+      pinned_at               INTEGER,
+      folder_group            TEXT,
+      first_run_completed     INTEGER NOT NULL DEFAULT 0,
+      members_json            TEXT NOT NULL DEFAULT '[]',
+      channels_json           TEXT NOT NULL DEFAULT '[]',
+      prefs_json              TEXT NOT NULL DEFAULT '{}',
+      created_at              INTEGER NOT NULL,
+      updated_at              INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS bot_items (
+      id                TEXT PRIMARY KEY,
+      bot_id            TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      number            INTEGER NOT NULL,
+      title             TEXT NOT NULL,
+      description       TEXT,
+      done_means        TEXT,
+      status            TEXT NOT NULL DEFAULT 'in_progress',
+      source_session_id TEXT NOT NULL,
+      question_json     TEXT,
+      wait_note         TEXT,
+      close_note        TEXT,
+      links_json        TEXT NOT NULL DEFAULT '[]',
+      comments_json     TEXT NOT NULL DEFAULT '[]',
+      version           INTEGER NOT NULL DEFAULT 1,
+      snoozed_until     INTEGER,
+      last_activity_at  INTEGER NOT NULL,
+      created_at        INTEGER NOT NULL,
+      updated_at        INTEGER NOT NULL,
+      closed_at         INTEGER,
+      UNIQUE(bot_id, number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_bot_items_bot_status ON bot_items(bot_id, status, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS bot_channel_links (
+      id           TEXT PRIMARY KEY,
+      bot_id       TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+      channel_id   TEXT NOT NULL,
+      source       TEXT NOT NULL,
+      external_id  TEXT NOT NULL,
+      session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      place_label  TEXT,
+      meta_json    TEXT NOT NULL DEFAULT '{}',
+      created_at   INTEGER NOT NULL,
+      updated_at   INTEGER NOT NULL,
+      UNIQUE(channel_id, source, external_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_bot_channel_links_session ON bot_channel_links(session_id);
+
+    CREATE TABLE IF NOT EXISTS bot_delivery_receipts (
+      source       TEXT NOT NULL,
+      delivery_id  TEXT NOT NULL,
+      action       TEXT NOT NULL,
+      created_at   INTEGER NOT NULL,
+      PRIMARY KEY (source, delivery_id, action)
+    );
   `);
   // Backward-compatible column adds for dbs created before these columns
   // existed (CREATE TABLE IF NOT EXISTS won't alter an existing table).
@@ -285,6 +360,19 @@ function migrate(database: Database.Database): void {
   // unpinning returns the project to its drag-order position. Mirrors
   // sessions.pinned_at above.
   addColumnIfMissing(database, "projects", "pinned_at", "INTEGER");
+  // Hidden internal system project rows (e.g. __mcode_bots_home__ for Bot
+  // coordinator sessions). Filtered out of ProjectRepo.list() so users never
+  // see them in the project explorer or archived bin.
+  addColumnIfMissing(database, "projects", "hidden", "INTEGER NOT NULL DEFAULT 0");
+  // Bot-owned session metadata (kind = 'bot' | 'bot-worker').
+  addColumnIfMissing(database, "sessions", "bot_id", "TEXT");
+  addColumnIfMissing(database, "sessions", "bot_role", "TEXT");
+  addColumnIfMissing(database, "sessions", "bot_item_id", "TEXT");
+  addColumnIfMissing(database, "sessions", "channel_source", "TEXT");
+  addColumnIfMissing(database, "sessions", "channel_external_id", "TEXT");
+  // Automation linkage to Bots (Phase 4).
+  addColumnIfMissing(database, "automations", "bot_id", "TEXT");
+  addColumnIfMissing(database, "automations", "trigger_kind", "TEXT NOT NULL DEFAULT 'schedule'");
 
   // Composite index for paginated message reads (cursor on created_at). The
   // single-column idx_messages_session above serves the same queries but
@@ -299,6 +387,11 @@ function migrate(database: Database.Database): void {
   // query ORDER BY created_at LIMIT ? run without a filesort.
   database.exec(
     "CREATE INDEX IF NOT EXISTS idx_sessions_automation ON sessions(automation_id, created_at)",
+  );
+
+  // Bot session listing (Home chat + separate chats + channel chats + workers).
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS idx_sessions_bot ON sessions(bot_id, updated_at DESC)",
   );
 
   // One-time legacy hygiene (2026-09-14 migration): sql.js never actually

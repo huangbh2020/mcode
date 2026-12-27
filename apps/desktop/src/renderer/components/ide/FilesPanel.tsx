@@ -1,5 +1,7 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { EMPTY_TURN_FILES, useSessionStore } from "@renderer/stores/sessionStore.js";
+import { useBotStore } from "@renderer/stores/botStore.js";
+import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
 import type { TurnFileEntry } from "@renderer/lib/turnFiles.js";
 import { FileTree } from "./FileTree.js";
 import { cn } from "@renderer/lib/cn.js";
@@ -46,7 +48,8 @@ const FileEditor = lazy(() =>
 export function FilesPanel() {
   const { t } = useI18n();
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const projects = useSessionStore((s) => s.projects);
+  const { path: projectPath, name: projectName, botId } = useActiveFileWorkspace();
+  const botFilesRevision = useBotStore((s) => (botId ? (s.filesRevisionByBot[botId] ?? 0) : 0));
   const setSearchDialogOpen = useSessionStore((s) => s.setSearchDialogOpen);
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
   const fileTreeHidden = useSessionStore((s) => s.fileTreeHidden);
@@ -82,16 +85,17 @@ export function FilesPanel() {
     if (turnFiles !== prev.files) setRefreshNonce((n) => n + 1);
   }, [activeSessionId, turnFiles]);
 
-  const activeProject = useMemo(() => {
-    if (!activeProjectId) return null;
-    return projects.find((p) => p.id === activeProjectId) ?? null;
-  }, [activeProjectId, projects]);
-
-  // Scoped to the active project's root path so all sessions in the same
-  // project view the exact same directory tree.
-  const envPath = activeProject?.path ?? null;
-  const projectPath = envPath;
-  const projectName = activeProject?.name ?? null;
+  const prevBotRev = useRef<{ botId: string | null; rev: number }>({
+    botId: null,
+    rev: 0,
+  });
+  useEffect(() => {
+    const prev = prevBotRev.current;
+    prevBotRev.current = { botId, rev: botFilesRevision };
+    if (prev.botId !== null && prev.botId === botId && botFilesRevision !== prev.rev) {
+      setRefreshNonce((n) => n + 1);
+    }
+  }, [botId, botFilesRevision]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const handleSplitResize = (deltaPx: number) => {

@@ -15,8 +15,11 @@ import type {
   SubagentSnapshot,
   SubagentTranscriptBlock,
   BashTaskSnapshot,
+  BotWorkerCardPayload,
+  BotDelegationCardPayload,
   ServiceSnapshot,
   ContextSnapshot,
+  TurnReplyQuote,
   TurnUsageRecord,
   SessionListEntry,
   RevisionScope,
@@ -718,7 +721,7 @@ export type Block =
       kind: "attachment";
       preview: string;
       content: string;
-      attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention" | "webhookNotify";
+      attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention" | "webhookNotify" | "project" | "bot";
       filePath?: string;
       referencedSessionId?: string;
       referencedProviderId?: string;
@@ -726,6 +729,11 @@ export type Block =
       pluginMention?: PluginMentionRef;
       webhookNotifyChannelId?: string;
       webhookNotifyChannelName?: string;
+      referencedProjectId?: string;
+      referencedProjectName?: string;
+      referencedBotId?: string;
+      referencedBotName?: string;
+      referencedBotSlug?: string;
     }
   | {
       kind: "plan";
@@ -784,6 +792,24 @@ export type Block =
       /** How long the compaction took, in ms (may be absent). */
       durationMs?: number;
     }
+  | {
+      /** Persistent visual separator inserted when a Bot contact resets its
+       *  underlying provider context ("New topic" / `/new` / `/clear`) while
+       *  keeping the scrollable chat transcript intact. */
+      kind: "context-divider";
+      reason: "manual" | "auto";
+      createdAt: number;
+    }
+  | ({
+      /** Inline Bot Worker card showing live loading status while running and
+       *  the worker's markdown report once settled. */
+      kind: "bot-worker";
+    } & BotWorkerCardPayload)
+  | ({
+      /** Inline peer-Bot delegation card showing live delegation status while
+       *  running and the peer Bot's final markdown report once settled. */
+      kind: "bot-delegation";
+    } & BotDelegationCardPayload)
   | {
       kind: "image";
       /** The tool_use whose screenshot produced this image. Present on
@@ -849,6 +875,9 @@ export interface TurnMeta {
    *  Undefined for turns that predate this field (they render without it) and
    *  for turns opened by something other than a send (resumed/legacy). */
   model?: string;
+  /** Optional quote-reply references attached to this turn (e.g. a Bot
+   *  worker-completion wakeup turn quoting the finished Worker card). */
+  replyTo?: TurnReplyQuote[];
 }
 
 /**
@@ -1001,7 +1030,7 @@ export interface QueuedPrompt {
 export interface PromptAttachment {
   preview: string;
   content: string;
-  attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention" | "webhookNotify";
+  attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention" | "webhookNotify" | "project" | "bot";
   filePath?: string;
   referencedSessionId?: string;
   referencedProviderId?: string;
@@ -1009,6 +1038,11 @@ export interface PromptAttachment {
   pluginMention?: PluginMentionRef;
   webhookNotifyChannelId?: string;
   webhookNotifyChannelName?: string;
+  referencedProjectId?: string;
+  referencedProjectName?: string;
+  referencedBotId?: string;
+  referencedBotName?: string;
+  referencedBotSlug?: string;
 }
 
 /** One-shot hand-off item for queuing a historical session reference into a
@@ -1530,6 +1564,9 @@ export interface SessionState {
    *  config it can't be retroactively changed by a later model switch.
    *  NOT persisted — transient, same lifetime as runningTurnStartedAt. */
   runningTurnModelBySession: Record<string, string>;
+  /** Transient quote-reply references for the currently running wakeup turn
+   *  (stamped onto the opener's `turnMeta.replyTo` and shown on `pendingTurn`). */
+  runningTurnReplyToBySession: Record<string, TurnReplyQuote[]>;
   /** Per-session "用户已手动停止"哨兵。interrupt() 置位,下一个真正启动的
    *  turn (sendPrompt / editAndResendMessage) 清除。存活期间,迟到的
    *  subagent.update / turn.done 不得复活 running 子代理或保留 running roster
@@ -2420,6 +2457,14 @@ export interface SessionState {
    *  to the end of the list. This is the LeftBar's "click a thread"
    *  entry point. */
   openTab: (sessionId: string) => Promise<void>;
+  /** Open a Bot chat window while keeping a single global tab slot per Bot:
+   *  replaces an existing `home`/`chat` tab belonging to `botId` (or
+   *  `opts.replaceSessionId`) in-place instead of flooding the titlebar. */
+  openBotTab: (
+    botId: string,
+    sessionId: string,
+    opts?: { replaceSessionId?: string | null },
+  ) => Promise<void>;
   /** Split-open gesture — see `splitGroupsBySession` for the membership
    *  model. Guards: unknown session → no-op; a 4-pane grid → silent
    *  reject; dropping a session already in the target grid → focus its
@@ -3216,6 +3261,13 @@ export interface SessionState {
   schedHintVisibleBySession: Record<string, boolean>;
   showSchedPromptHint: (sessionId: string) => void;
   hideSchedPromptHint: (sessionId: string) => void;
+  /** Append a persisted context-divider message into the live chat stream and
+   *  clear the session's cached context usage snapshot (Bot "New topic"). */
+  applyContextReset: (sessionId: string, dividerMessage: MessageRecord) => void;
+  /** Upsert listless external session rows (Bot contacts, Bot workers,
+   *  automation runs, orch workers) into `orchWorkersById` so `getSessionById`
+   *  and `findSession` resolve them immediately before/without project lists. */
+  cacheExternalSessions: (sessions: Session[]) => void;
   createScheduledTask: (input: AutomationSaveInput) => Promise<Automation | null>;
   getSessionById: (sessionId: string) => Session | undefined;
 
@@ -3595,6 +3647,11 @@ export function repairTurnBoundaries(sessionId: string, messages: ChatMessage[])
       prevRole = "user";
       continue;
     }
+    if (m.role === "system") {
+      // System cards (e.g. bot-worker cards, context dividers) sit outside turn
+      // opener tracking and must not corrupt assistant turn repair.
+      continue;
+    }
     // Assistant row.
     if (!turnHasOpener) {
       if (m.turnMeta) {
@@ -3611,14 +3668,20 @@ export function repairTurnBoundaries(sessionId: string, messages: ChatMessage[])
         changed = true;
       }
     } else if (m.turnMeta) {
-      // Duplicate opener within the same turn (e.g. mid-turn error or
-      // cross-client merge): strip the extra turnMeta so the turn renders
-      // with a single header, and propagate its timestamps onto the turn.
-      const dupMeta = m.turnMeta;
-      const { turnMeta: _drop, ...rest } = m;
-      next[i] = rest;
-      changed = true;
-      if (openIdx >= 0) {
+      if (openIdx < 0) {
+        // Previous turn already closed cleanly (e.g. Bot dispatched a worker in
+        // Turn 1 and later woke up in Turn 2 with no intervening user row).
+        // Preserve this opener as a distinct new assistant turn.
+        openIdx = m.turnMeta.endedAt === undefined ? i : -1;
+        openLastAt = m.createdAt;
+      } else {
+        // Duplicate opener within the same still-open turn (e.g. mid-turn error
+        // or cross-client merge): strip the extra turnMeta so the turn renders
+        // with a single header, and propagate its timestamps onto the turn.
+        const dupMeta = m.turnMeta;
+        const { turnMeta: _drop, ...rest } = m;
+        next[i] = rest;
+        changed = true;
         openLastAt = Math.max(openLastAt, dupMeta.endedAt ?? m.createdAt);
       }
     } else if (openIdx >= 0) {
@@ -4738,6 +4801,21 @@ function patchSessionRowBuckets(
         touched = true;
       }
     }
+    // Listless sessions (Bot contacts, Bot workers, orch workers, automation
+    // runs) never live in sessionsByProject / streamSessions; when fetched on
+    // demand via session:get (e.g. openTab / cold-start restore), upsert them
+    // into orchWorkersById so getSessionById / ChatPane / SessionTabs resolve
+    // their kind, botId, title, and config immediately.
+    if (
+      !touched &&
+      (row.kind === "bot" ||
+        row.kind === "bot-worker" ||
+        row.kind === "orch-worker" ||
+        row.kind === "automation")
+    ) {
+      orchNext[row.id] = row;
+      touched = true;
+    }
 
     if (!touched) return {};
     const patch: Partial<SessionState> = {};
@@ -4781,6 +4859,8 @@ function dropSessionBuckets(s: SessionState, id: string) {
   delete runningTurnStartedAt[id];
   const runningTurnModelBySession = { ...s.runningTurnModelBySession };
   delete runningTurnModelBySession[id];
+  const runningTurnReplyToBySession = { ...s.runningTurnReplyToBySession };
+  delete runningTurnReplyToBySession[id];
   const turnErrorBySession = { ...s.turnErrorBySession };
   delete turnErrorBySession[id];
   const streamDismissedBySession = { ...s.streamDismissedBySession };
@@ -4871,6 +4951,7 @@ function dropSessionBuckets(s: SessionState, id: string) {
     runningBySession,
     runningTurnStartedAt,
     runningTurnModelBySession,
+    runningTurnReplyToBySession,
     turnErrorBySession,
     streamDismissedBySession,
     interruptedBySession,
@@ -4975,6 +5056,43 @@ function applySessionDeletedState(s: SessionState, id: string): Partial<SessionS
       s.sideChatsByParent[key]?.some((x) => x.id === id),
     );
     if (!parent) {
+      if (s.orchWorkersById[id]) {
+        const dropped = dropSessionBuckets(s, id);
+        const idx = s.openTabs.indexOf(id);
+        const openTabs = idx === -1 ? s.openTabs : s.openTabs.filter((sid) => sid !== id);
+        const wasActive = s.activeSessionId === id;
+        const nextActive = wasActive
+          ? openTabs.length > 0
+            ? idx > 0
+              ? openTabs[idx - 1]
+              : openTabs[0]
+            : null
+          : s.activeSessionId;
+        if (nextActive) delete dropped.unreadBySession[nextActive];
+        const nextActiveRow = nextActive
+          ? findSession(
+              s.sessionsByProject,
+              s.archivedSessionsByProject,
+              s.pinnedSessions,
+              nextStream,
+              nextActive,
+              dropped.orchWorkersById,
+            )
+          : undefined;
+        return {
+          ...dropped,
+          openTabs,
+          ...(wasActive
+            ? {
+                activeSessionId: nextActive,
+                activeSplitRootId:
+                  nextActive && s.splitGroupsBySession[nextActive] ? nextActive : null,
+                ...(nextActiveRow ? buildSessionConfigPatch(s, nextActiveRow) : {}),
+              }
+            : {}),
+          ...(nextStream !== s.streamSessions ? { streamSessions: nextStream } : {}),
+        };
+      }
       return nextStream === s.streamSessions
         ? {}
         : { streamSessions: nextStream, streamDirty: true };
@@ -6219,7 +6337,11 @@ function currentTurnHasOpener(messages: readonly ChatMessage[]): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m.role === "user") return false;
-    if (m.role === "assistant" && m.turnMeta) return true;
+    // Only an OPEN (not-yet-ended) opener counts as the current turn's opener.
+    // Once a prior turn finishes (`endedAt !== undefined`), a subsequent
+    // system-triggered turn (e.g. Bot worker-completion wakeup with no user row
+    // in between) must open a brand-new turn with its own fresh `turnMeta`.
+    if (m.role === "assistant" && m.turnMeta) return m.turnMeta.endedAt === undefined;
   }
   return false;
 }
@@ -7084,6 +7206,9 @@ function flushDeltas(drainAll = false, onlySessionId?: string): void {
                   turnMeta: {
                     startedAt,
                     model: resolveTurnModel(s, sid),
+                    ...(s.runningTurnReplyToBySession[sid]?.length
+                      ? { replyTo: s.runningTurnReplyToBySession[sid] }
+                      : {}),
                   },
                 }
               : {}),
@@ -7314,7 +7439,11 @@ function estimateBlockBytes(b: Block): number {
     case "turn-files":
       return b.files.length * 256 + 64;
     case "compact-summary":
+    case "context-divider":
       return 64;
+    case "bot-worker":
+    case "bot-delegation":
+      return (b.report?.length ?? 0) * 2 + 256;
     case "image":
       return b.data.length * 2 + 64;
     case "video":
@@ -7710,6 +7839,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   runningBySession: {},
   runningTurnStartedAt: {},
   runningTurnModelBySession: {},
+  runningTurnReplyToBySession: {},
   turnErrorBySession: {},
   streamDismissedBySession: {},
   // Stream sidebar cache: empty + dirty so the first mount fetches.
@@ -9888,6 +10018,95 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     hydrateSubagentTranscripts(set, get, sessionId);
   },
 
+  openBotTab: async (botId, sessionId, opts) => {
+    const configSynced = syncConfigFromSession(set, get, sessionId);
+    set((s) => {
+      const unreadBySession = { ...s.unreadBySession };
+      delete unreadBySession[sessionId];
+      const hadDismissed = !!s.streamDismissedBySession[sessionId];
+      const streamDismissedBySession = hadDismissed
+        ? { ...s.streamDismissedBySession }
+        : s.streamDismissedBySession;
+      if (hadDismissed) delete streamDismissedBySession[sessionId];
+
+      let nextOpenTabs: string[];
+      if (s.openTabs.includes(sessionId)) {
+        nextOpenTabs = s.openTabs;
+      } else {
+        const replaceId = opts?.replaceSessionId ?? null;
+        let replaceIdx = replaceId ? s.openTabs.indexOf(replaceId) : -1;
+        if (replaceIdx === -1) {
+          // Prefer replacing the currently active tab if it belongs to this same Bot's chat windows.
+          const activeIdx = s.activeSessionId ? s.openTabs.indexOf(s.activeSessionId) : -1;
+          if (activeIdx !== -1 && s.activeSessionId) {
+            const activeRow = findSession(
+              s.sessionsByProject,
+              s.archivedSessionsByProject,
+              s.pinnedSessions,
+              s.streamSessions,
+              s.activeSessionId,
+              s.orchWorkersById,
+            );
+            if (
+              activeRow?.kind === "bot" &&
+              activeRow.botId === botId &&
+              (activeRow.botRole === "home" || activeRow.botRole === "chat")
+            ) {
+              replaceIdx = activeIdx;
+            }
+          }
+        }
+        if (replaceIdx === -1) {
+          replaceIdx = s.openTabs.findIndex((tid) => {
+            const row = findSession(
+              s.sessionsByProject,
+              s.archivedSessionsByProject,
+              s.pinnedSessions,
+              s.streamSessions,
+              tid,
+              s.orchWorkersById,
+            );
+            return (
+              row?.kind === "bot" &&
+              row.botId === botId &&
+              (row.botRole === "home" || row.botRole === "chat")
+            );
+          });
+        }
+        if (replaceIdx !== -1) {
+          nextOpenTabs = [...s.openTabs];
+          nextOpenTabs[replaceIdx] = sessionId;
+        } else {
+          nextOpenTabs = insertTabGroupedByProject(s, sessionId);
+        }
+      }
+
+      return {
+        activeSessionId: sessionId,
+        activeSplitRootId: s.splitGroupsBySession[sessionId] ? sessionId : null,
+        openTabs: nextOpenTabs,
+        unreadBySession,
+        ...(hadDismissed ? { streamDismissedBySession } : {}),
+        centerTabFocus: "chat" as const,
+      };
+    });
+    if (!get().historyLoadedBySession[sessionId]) {
+      if (isWebTransport) await get().prefetchSessionMessages(sessionId);
+      else void get().prefetchSessionMessages(sessionId);
+    }
+    if (!configSynced) {
+      await syncMissingSessionConfig(set, get, sessionId);
+    }
+    await get().ensureSessionDetail(sessionId);
+    if (get().activeSessionId !== sessionId) return;
+    hydrateContextSnapshot(set, get, sessionId);
+    hydrateCapsule(set, get, sessionId);
+    hydrateTurnFiles(set, get, sessionId);
+    hydrateUsageHistory(set, get, sessionId);
+    hydrateBookmarks(set, get, sessionId);
+    hydrateSubagentTranscripts(set, get, sessionId);
+  },
+
   addToSplit: async (sessionId) => {
     const s = get();
     const row = findSession(
@@ -11003,6 +11222,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         if (next) archivedSessionsByProject[projectId] = next;
       }
       const pinnedSessions = patchRow(s.pinnedSessions) ?? s.pinnedSessions;
+      const orchWorkersById = s.orchWorkersById[id]
+        ? { ...s.orchWorkersById, [id]: session }
+        : s.orchWorkersById;
       // The stream aggregate holds the same row — merge the fresh copy over
       // its (heavier) cached twin so the title updates without a refetch.
       const streamSessions = s.streamSessions.some((x) => x.id === id)
@@ -11014,7 +11236,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const sessions = s.activeProjectId === projectId
         ? (sessionsByProject[projectId] ?? s.sessions)
         : s.sessions;
-      return { sessionsByProject, archivedSessionsByProject, pinnedSessions, sessions, streamSessions, streamDirty: true };
+      return {
+        sessionsByProject,
+        archivedSessionsByProject,
+        pinnedSessions,
+        orchWorkersById,
+        sessions,
+        streamSessions,
+        streamDirty: true,
+      };
     });
   },
 
@@ -11140,7 +11370,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           }
         }
       }
-      if (!projectId) return {}; // session not loaded anywhere yet
+      if (!projectId) {
+        if (s.orchWorkersById[sessionId]) {
+          return {
+            orchWorkersById: {
+              ...s.orchWorkersById,
+              [sessionId]: { ...s.orchWorkersById[sessionId], title },
+            },
+          };
+        }
+        return {}; // session not loaded anywhere yet
+      }
 
       // Patch the title in whichever cache(s) hold the row.
       const patchRow = (list: Session[] | undefined) =>
@@ -11159,10 +11399,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         if (next) archivedSessionsByProject[projectId] = next;
       }
       const pinnedSessions = patchRow(s.pinnedSessions) ?? s.pinnedSessions;
+      const orchWorkersById = s.orchWorkersById[sessionId]
+        ? {
+            ...s.orchWorkersById,
+            [sessionId]: { ...s.orchWorkersById[sessionId], title },
+          }
+        : s.orchWorkersById;
       const sessions = s.activeProjectId === projectId
         ? (sessionsByProject[projectId] ?? s.sessions)
         : s.sessions;
-      return { sessionsByProject, archivedSessionsByProject, pinnedSessions, sessions };
+      return { sessionsByProject, archivedSessionsByProject, pinnedSessions, orchWorkersById, sessions };
     });
   },
 
@@ -11297,6 +11543,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         ...s.runningTurnModelBySession,
         [sessionId]: resolvedModel.model,
       },
+      runningTurnReplyToBySession: (() => {
+        if (!s.runningTurnReplyToBySession[sessionId]) return s.runningTurnReplyToBySession;
+        const m = { ...s.runningTurnReplyToBySession };
+        delete m[sessionId];
+        return m;
+      })(),
       // A new turn supersedes any prior manual interrupt: clear the sentinel
       // so subagent.update / turn.done events for THIS turn aren't filtered.
       interruptedBySession: { ...s.interruptedBySession, [sessionId]: false },
@@ -11402,17 +11654,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         // IS in the stream, so the send is still treated as accepted (the
         // caller already cleared the composer).
         console.error("sendTurn IPC failed:", err);
+        const stillRunning =
+          err instanceof Error && err.message.includes("is currently running");
         set((s) => {
-          const runningBySession = { ...s.runningBySession, [sessionId]: false };
+          const runningBySession = { ...s.runningBySession, [sessionId]: stillRunning };
           const runningTurnStartedAt = { ...s.runningTurnStartedAt };
-          delete runningTurnStartedAt[sessionId];
+          if (!stillRunning) delete runningTurnStartedAt[sessionId];
           const runningTurnModelBySession = { ...s.runningTurnModelBySession };
-          delete runningTurnModelBySession[sessionId];
+          if (!stillRunning) delete runningTurnModelBySession[sessionId];
           return { runningBySession, runningTurnStartedAt, runningTurnModelBySession };
         });
-        // IPC rejected → no terminal event will arrive to clear the turn, so
-        // also try draining the queue here (the session is now idle).
-        get().drainPromptQueueIfIdle(sessionId);
+        if (!stillRunning) {
+          // IPC rejected → no terminal event will arrive to clear the turn, so
+          // also try draining the queue here (the session is now idle).
+          get().drainPromptQueueIfIdle(sessionId);
+        }
         return;
       }
       set((s) => {
@@ -11593,6 +11849,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         ...s.runningTurnModelBySession,
         [sessionId]: resolvedModel.model,
       },
+      runningTurnReplyToBySession: (() => {
+        if (!s.runningTurnReplyToBySession[sessionId]) return s.runningTurnReplyToBySession;
+        const m = { ...s.runningTurnReplyToBySession };
+        delete m[sessionId];
+        return m;
+      })(),
       // A new turn supersedes any prior manual interrupt: clear the sentinel
       // so subagent.update / turn.done events for THIS turn aren't filtered.
       interruptedBySession: { ...s.interruptedBySession, [sessionId]: false },
@@ -12097,6 +12359,89 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // all fall back to Date.now(), so a snapshot-discovered running turn
     // persists correctly when its (possibly missed-then-resynced) turn.done
     // lands.
+    if (e.type === "turn.started") {
+      set((s) => {
+        if (s.runningBySession[sid]) return {};
+        const resolvedModel = s.runningTurnModelBySession[sid] ?? resolveTurnModel(s, sid);
+        const nextReplyTo = (() => {
+          if (e.replyTo && e.replyTo.length > 0) {
+            return { ...s.runningTurnReplyToBySession, [sid]: e.replyTo };
+          }
+          if (!s.runningTurnReplyToBySession[sid]) return s.runningTurnReplyToBySession;
+          const m = { ...s.runningTurnReplyToBySession };
+          delete m[sid];
+          return m;
+        })();
+        return {
+          runningBySession: { ...s.runningBySession, [sid]: true },
+          runningTurnStartedAt: {
+            ...s.runningTurnStartedAt,
+            [sid]: s.runningTurnStartedAt[sid] ?? e.startedAt,
+          },
+          runningTurnReplyToBySession: nextReplyTo,
+          ...(resolvedModel
+            ? {
+                runningTurnModelBySession: {
+                  ...s.runningTurnModelBySession,
+                  [sid]: resolvedModel,
+                },
+              }
+            : {}),
+        };
+      });
+      return;
+    }
+
+    if (e.type === "bot.worker.update") {
+      const cardMsg: ChatMessage = {
+        id: e.card.messageId,
+        sessionId: sid,
+        role: "system",
+        blocks: [{ kind: "bot-worker", ...e.card }],
+        createdAt: e.card.startedAt,
+      };
+      set((s) => {
+        const list = s.messagesBySession[sid] ?? EMPTY_MESSAGES;
+        const idx = list.findIndex((m) => m.id === cardMsg.id);
+        const nextList =
+          idx >= 0
+            ? list.map((m, i) => (i === idx ? cardMsg : m))
+            : [...list, cardMsg];
+        return {
+          messagesBySession: {
+            ...s.messagesBySession,
+            [sid]: nextList,
+          },
+        };
+      });
+      return;
+    }
+
+    if (e.type === "bot.delegation.update") {
+      const cardMsg: ChatMessage = {
+        id: e.card.messageId,
+        sessionId: sid,
+        role: "system",
+        blocks: [{ kind: "bot-delegation", ...e.card }],
+        createdAt: e.card.startedAt,
+      };
+      set((s) => {
+        const list = s.messagesBySession[sid] ?? EMPTY_MESSAGES;
+        const idx = list.findIndex((m) => m.id === cardMsg.id);
+        const nextList =
+          idx >= 0
+            ? list.map((m, i) => (i === idx ? cardMsg : m))
+            : [...list, cardMsg];
+        return {
+          messagesBySession: {
+            ...s.messagesBySession,
+            [sid]: nextList,
+          },
+        };
+      });
+      return;
+    }
+
     if (e.type === "session.runningSnapshot") {
       const running = new Set(e.running);
       set((s) => {
@@ -12293,6 +12638,28 @@ export const useSessionStore = create<SessionState>((set, get) => ({
                 : [materializeSessionEntry(entry), ...list],
             },
           };
+        });
+        return;
+      }
+      // Bot contact & Bot worker sessions live outside normal project lists
+      // (their home project is hidden and SessionRepo list queries exclude
+      // them). Route their session.changed patches into orchWorkersById so
+      // ChatPane, SessionTabs, and composer config sync always see fresh rows.
+      if (entry.kind === "bot" || entry.kind === "bot-worker") {
+        set((s) => {
+          const prev = s.orchWorkersById[entry.id];
+          const merged = prev ? { ...prev, ...entry } : materializeSessionEntry(entry);
+          const patch: Partial<SessionState> = {
+            orchWorkersById: { ...s.orchWorkersById, [entry.id]: merged },
+          };
+          if (entry.id === s.activeSessionId) {
+            patch.model = merged.model;
+            patch.effort = merged.effort;
+            patch.permissionMode = merged.permissionMode;
+            patch.customModelId = merged.customModelId;
+            patch.providerId = merged.providerId;
+          }
+          return patch;
         });
         return;
       }
@@ -13161,7 +13528,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               blocks: [],
               createdAt: Date.now(),
               ...(isNewTurn
-                ? { turnMeta: { startedAt, model: resolveTurnModel(s, sid) } }
+                ? {
+                    turnMeta: {
+                      startedAt,
+                      model: resolveTurnModel(s, sid),
+                      ...(s.runningTurnReplyToBySession[sid]?.length
+                        ? { replyTo: s.runningTurnReplyToBySession[sid] }
+                        : {}),
+                    },
+                  }
                 : {}),
             };
             next = [...next, lastAssistant];
@@ -13481,6 +13856,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
                 delete m[sid];
                 return m;
               })(),
+              runningTurnReplyToBySession: (() => {
+                if (!s.runningTurnReplyToBySession[sid]) return s.runningTurnReplyToBySession;
+                const m = { ...s.runningTurnReplyToBySession };
+                delete m[sid];
+                return m;
+              })(),
               pendingApprovals: s.pendingApprovals.filter((p) => p.sessionId !== sid),
               pendingPlanApprovalBySession: restPlanApprovals,
               // Keep the plan card visible when the plan was APPROVED (phase
@@ -13772,6 +14153,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       get().orchWorkersById,
     ),
 
+  cacheExternalSessions: (sessions) => {
+    if (sessions.length === 0) return;
+    set((s) => {
+      let next: Record<string, Session> | null = null;
+      for (const sess of sessions) {
+        const prev = s.orchWorkersById[sess.id];
+        if (prev === sess) continue;
+        if (!next) next = { ...s.orchWorkersById };
+        next[sess.id] = prev ? { ...prev, ...sess } : sess;
+      }
+      return next ? { orchWorkersById: next } : {};
+    });
+  },
+
   ingestAutomationEvent: (automationId) => {
     void get().loadAutomations();
   },
@@ -13797,6 +14192,26 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (!s.schedHintVisibleBySession[sessionId]) return s;
       return {
         schedHintVisibleBySession: { ...s.schedHintVisibleBySession, [sessionId]: false },
+      };
+    });
+  },
+
+  applyContextReset: (sessionId, dividerMessage) => {
+    const parsed = fromRecords([dividerMessage]);
+    const divider = parsed[0];
+    set((s) => {
+      const existing = s.messagesBySession[sessionId] ?? EMPTY_MESSAGES;
+      const alreadyPresent = divider ? existing.some((m) => m.id === divider.id) : true;
+      const nextMessages =
+        divider && !alreadyPresent ? [...existing, divider] : existing;
+      const nextContext = { ...s.contextSnapshotBySession };
+      delete nextContext[sessionId];
+      return {
+        messagesBySession:
+          nextMessages === existing
+            ? s.messagesBySession
+            : { ...s.messagesBySession, [sessionId]: nextMessages },
+        contextSnapshotBySession: nextContext,
       };
     });
   },

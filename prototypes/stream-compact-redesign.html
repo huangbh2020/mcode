@@ -1,0 +1,2023 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mcode 左侧动态栏 · 空间重构设计稿（3 套破局方案）</title>
+<style>
+  /* ══════════════════════════════════════════════════════════════════════
+     对齐 Mcode 浅色（默认）与深色（通透雾灰 #2a2e37）设计变量
+     ══════════════════════════════════════════════════════════════════════ */
+  :root {
+    --surface: #ffffff;
+    --surface-muted: #f0f2f6;
+    --surface-hover: #e2e5eb;
+    --surface-card: #f9fafc;
+    --surface-card-header: #f3f5f9;
+    --surface-card-well: #f4f6fa;
+    --content: #09090b;
+    --content-muted: #3f3f46;
+    --content-subtle: #5c616c;
+    --edge: #d0d4dc;
+    --edge-soft: #e3e6ed;
+    --accent: #0284c7;
+    --accent-strong: #0369a1;
+    --accent-soft: rgba(2, 132, 199, 0.11);
+    --success: #047857;
+    --success-soft: rgba(4, 120, 87, 0.12);
+    --warning: #b45309;
+    --warning-vivid: #d97706;
+    --warning-soft: rgba(217, 119, 6, 0.13);
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.11);
+    --info: #7c3aed;
+    --page-bg: #e7ebf2;
+    --panel-shadow: 0 14px 38px rgba(15, 23, 42, 0.09), 0 1px 3px rgba(15, 23, 42, 0.06);
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sidebar-w: 280px;
+  }
+
+  body.dark {
+    --surface: #2a2e37;
+    --surface-muted: #20232a;
+    --surface-hover: #3f4552;
+    --surface-card: #333843;
+    --surface-card-header: #393f4b;
+    --surface-card-well: #242830;
+    --content: #f4f6fa;
+    --content-muted: #ccd1db;
+    --content-subtle: #9ca3b2;
+    --edge: #4b5262;
+    --edge-soft: #3a404e;
+    --accent: #38bdf8;
+    --accent-strong: #38bdf8;
+    --accent-soft: rgba(56, 189, 248, 0.15);
+    --success: #10b981;
+    --success-soft: rgba(16, 185, 129, 0.16);
+    --warning: #fbbf24;
+    --warning-vivid: #f59e0b;
+    --warning-soft: rgba(251, 191, 36, 0.15);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.16);
+    --info: #a78bfa;
+    --page-bg: #15181e;
+    --panel-shadow: 0 20px 50px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { min-height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    background: var(--page-bg);
+    color: var(--content);
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+    overflow-y: auto;
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+    transition: background 0.18s ease, color 0.18s ease;
+  }
+
+  /* 滚动条 */
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-thumb { background: var(--edge); border-radius: 99px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  .ic {
+    width: 13px; height: 13px; flex: none;
+    stroke: currentColor; fill: none;
+    stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round;
+  }
+  .ic.xxs { width: 10px; height: 10px; }
+  .ic.xs { width: 11px; height: 11px; }
+  .ic.sm { width: 12px; height: 12px; }
+  .ic.md { width: 14px; height: 14px; }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .spin { animation: spin 1s linear infinite; }
+
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.82); }
+  }
+  .pulse-dot { animation: pulse-dot 1.5s ease-in-out infinite; }
+
+  @keyframes approval-glow {
+    0%, 100% { box-shadow: inset 2px 0 0 var(--warning-vivid), 0 0 0 0 rgba(217, 119, 6, 0); }
+    50% { box-shadow: inset 2px 0 0 var(--warning-vivid), 0 0 0 2px rgba(217, 119, 6, 0.16); }
+  }
+
+  @keyframes rail-flow {
+    0% { background-position: 0% 50%; }
+    100% { background-position: 200% 50%; }
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     顶部控制台（演示控制条 + 空间对比指标）
+     ══════════════════════════════════════════════════════════════════════ */
+  .topbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--edge);
+    flex-wrap: wrap;
+    z-index: 20;
+  }
+  .topbar-brand h1 {
+    font-size: 14.5px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    letter-spacing: -0.01em;
+  }
+  .topbar-brand p {
+    font-size: 11.5px;
+    color: var(--content-subtle);
+    margin-top: 2px;
+  }
+  .pill-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .topbar-controls {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .seg {
+    display: inline-flex;
+    align-items: center;
+    background: var(--surface-muted);
+    border: 1px solid var(--edge-soft);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-lbl {
+    font-size: 11px;
+    color: var(--content-subtle);
+    padding: 0 7px;
+    user-select: none;
+  }
+  .seg button {
+    border: 0;
+    background: transparent;
+    color: var(--content-muted);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .seg button:hover { color: var(--content); }
+  .seg button.active {
+    background: var(--surface);
+    color: var(--accent-strong);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+  }
+  .ctrl-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 29px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--edge);
+    background: var(--surface);
+    color: var(--content-muted);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .ctrl-btn:hover { background: var(--surface-hover); color: var(--content); }
+  .ctrl-btn.amber {
+    border-color: rgba(217, 119, 6, 0.4);
+    background: var(--warning-soft);
+    color: var(--warning);
+    font-weight: 600;
+  }
+  .ctrl-btn.amber:hover { filter: brightness(1.04); }
+  .ctrl-btn.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    font-weight: 600;
+  }
+
+  /* ── 联动状态提示条 ── */
+  .status-banner {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px 16px;
+    padding: 7px 20px;
+    background: var(--surface-muted);
+    border-bottom: 1px solid var(--edge-soft);
+    font-size: 11.5px;
+    color: var(--content-subtle);
+    flex-wrap: wrap;
+    line-height: 1.5;
+  }
+  .sb-current {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 10px;
+    border-radius: 99px;
+    background: var(--surface);
+    border: 1px solid var(--edge-soft);
+    color: var(--content);
+    font-weight: 600;
+    max-width: 100%;
+  }
+  .sb-current #abText {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sb-metric {
+    display: inline;
+  }
+  .sb-metric strong { color: var(--accent-strong); font-weight: 700; }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     主画布：现状基准(可选) + 3 套破局方案横向对比
+     ══════════════════════════════════════════════════════════════════════ */
+  .stage {
+    flex: 1;
+    width: 100%;
+    padding: 16px 20px 28px;
+    display: flex;
+    justify-content: safe center;
+    align-items: flex-start;
+    gap: 20px;
+    flex-wrap: wrap;
+  }
+
+  .column {
+    width: var(--sidebar-w);
+    max-width: calc(100vw - 24px);
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: width 0.18s ease;
+  }
+  .column.hidden { display: none; }
+
+  .col-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 0 2px;
+  }
+  .col-meta-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .col-tag {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    color: var(--content-muted);
+    white-space: nowrap;
+  }
+  .col-tag.pick {
+    background: var(--accent-soft);
+    border-color: rgba(2, 132, 199, 0.3);
+    color: var(--accent-strong);
+  }
+  .col-tag.old {
+    background: var(--danger-soft);
+    border-color: rgba(220, 38, 38, 0.25);
+    color: var(--danger);
+  }
+  .col-stat {
+    font-size: 10.5px;
+    color: var(--content-subtle);
+    font-family: var(--mono);
+  }
+  .col-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--content);
+    line-height: 1.3;
+  }
+  .col-desc {
+    font-size: 11px;
+    color: var(--content-subtle);
+    line-height: 1.45;
+    min-height: 32px;
+  }
+
+  /* ── 真实左侧栏仿真壳（固定 610px 高，同屏容量一目了然） ── */
+  .sidebar-shell {
+    height: 610px;
+    background: var(--surface);
+    border: 1px solid var(--edge);
+    border-radius: 12px;
+    box-shadow: var(--panel-shadow);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* 共用顶部 40px 切换头（与 Mcode 现状一致） */
+  .sb-header {
+    height: 40px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--edge-soft);
+    background: var(--surface);
+  }
+  .sb-tabs {
+    flex: 1;
+    display: flex;
+    background: var(--surface-muted);
+    border-radius: 8px;
+    padding: 2px;
+    font-size: 12px;
+  }
+  .sb-tab {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 4px 6px;
+    border-radius: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--content-subtle);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .sb-tab.active {
+    background: var(--surface);
+    color: var(--content);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+  }
+  .sb-tab .cnt {
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 99px;
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    font-weight: 700;
+  }
+  .icon-btn {
+    width: 26px; height: 26px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--content-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+    flex: none;
+  }
+  .icon-btn:hover { background: var(--surface-hover); color: var(--content); }
+  .icon-btn.sm { width: 20px; height: 20px; border-radius: 5px; }
+
+  /* 共用底部工具坞 */
+  .sb-footer {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 5px 8px;
+    border-top: 1px solid var(--edge-soft);
+    background: var(--surface);
+    font-size: 12px;
+  }
+  .sb-footer-set {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--content-muted);
+    padding: 4px 6px;
+    border-radius: 6px;
+    font: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+  .sb-footer-set:hover { background: var(--surface-hover); color: var(--content); }
+
+  /* 滚动内容区 */
+  .sb-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 6px;
+  }
+
+  /* ── 通用微组件 ── */
+  .p-dot {
+    width: 6px; height: 6px;
+    border-radius: 99px;
+    flex: none;
+  }
+  .prov-badge {
+    width: 13px; height: 13px;
+    border-radius: 3.5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 8.5px;
+    font-weight: 800;
+    flex: none;
+    letter-spacing: -0.02em;
+  }
+  .prov-claude { background: rgba(217, 119, 6, 0.14); color: #d97706; }
+  body.dark .prov-claude { background: rgba(251, 146, 60, 0.18); color: #fb923c; }
+  .prov-codex { background: rgba(16, 185, 129, 0.14); color: #059669; }
+  body.dark .prov-codex { background: rgba(52, 211, 153, 0.18); color: #34d399; }
+  .prov-pi { background: rgba(124, 58, 237, 0.14); color: #7c3aed; }
+  body.dark .prov-pi { background: rgba(167, 139, 250, 0.18); color: #a78bfa; }
+  .prov-term { background: rgba(100, 116, 139, 0.16); color: var(--content-muted); }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     现状对照 (Before): 还原目前 ~50px 高双行卡片 + 项目嵌套盒子
+     ══════════════════════════════════════════════════════════════════════ */
+  .old-card-group {
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    background: var(--surface-card);
+    overflow: hidden;
+    margin-bottom: 10px;
+  }
+  .old-group-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    background: var(--surface-card-header);
+    border-bottom: 1px solid var(--edge-soft);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .old-group-list { padding: 4px; display: flex; flex-direction: column; gap: 2px; }
+  .old-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    min-height: 48px;
+  }
+  .old-row:hover { background: var(--surface-hover); }
+  .old-row.active {
+    background: var(--surface);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+    outline: 1px solid var(--edge-soft);
+  }
+  .old-row-mid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .old-row-title { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .old-row-sub { font-size: 11px; color: var(--content-subtle); display: flex; align-items: center; gap: 5px; }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     方案 1 · 状态雷达 + 28px 极密单行轨（Triage Rail）
+     去嵌套卡片，按紧急度置顶 + 状态筛选胶囊 + 1.5px 底部进度光轨
+     ══════════════════════════════════════════════════════════════════════ */
+  .s1-radar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--edge-soft);
+    background: var(--surface-card);
+    overflow-x: auto;
+  }
+  .s1-radar::-webkit-scrollbar { height: 0; }
+  .s1-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 99px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--content-subtle);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.13s;
+  }
+  .s1-pill:hover { background: var(--surface-hover); color: var(--content); }
+  .s1-pill.active {
+    background: var(--surface);
+    border-color: var(--edge);
+    color: var(--content);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+  }
+  .s1-pill.warn { color: var(--warning); background: var(--warning-soft); border-color: rgba(217, 119, 6, 0.25); }
+  .s1-pill.warn.active { background: var(--warning-vivid); color: #fff; border-color: transparent; }
+  .s1-pill.run.active { background: var(--accent-soft); color: var(--accent-strong); border-color: rgba(2,132,199,0.3); }
+  .s1-pill.done.active { background: var(--success-soft); color: var(--success); border-color: rgba(4,120,87,0.3); }
+  .s1-pill .n { font-family: var(--mono); font-size: 10px; opacity: 0.9; }
+
+  .s1-sec-lbl {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 6px 3px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--content-subtle);
+  }
+  .s1-sec-lbl.urgent { color: var(--warning); }
+
+  .s1-row {
+    position: relative;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 6px 0 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.12s;
+    overflow: hidden;
+    margin-bottom: 1px;
+  }
+  .s1-row:hover { background: var(--surface-hover); }
+  .s1-row.active {
+    background: var(--accent-soft);
+    color: var(--content);
+  }
+  .s1-row.needs-approval {
+    background: var(--warning-soft);
+    animation: approval-glow 2.2s ease-in-out infinite;
+  }
+  .s1-row.needs-approval:hover { filter: brightness(0.97); }
+  body.dark .s1-row.needs-approval:hover { filter: brightness(1.08); }
+
+  /* 左侧 3px 项目色条（替代沉重的项目标题卡片） */
+  .s1-proj-bar {
+    position: absolute;
+    left: 2px;
+    top: 5px;
+    bottom: 5px;
+    width: 2.5px;
+    border-radius: 99px;
+    opacity: 0.85;
+  }
+  .s1-row.active .s1-proj-bar { opacity: 1; width: 3px; }
+
+  /* 运行中行底部的 1.5px 极细流动光轨（零额外高度占用！） */
+  .s1-live-rail {
+    position: absolute;
+    left: 8px;
+    right: 6px;
+    bottom: 0;
+    height: 1.5px;
+    border-radius: 99px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    background-size: 200% 100%;
+    animation: rail-flow 1.8s linear infinite;
+    opacity: 0.75;
+  }
+
+  .s1-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--content-muted);
+  }
+  .s1-row.active .s1-title,
+  .s1-row.is-live .s1-title,
+  .s1-row.needs-approval .s1-title,
+  .s1-row.is-done .s1-title {
+    color: var(--content);
+    font-weight: 600;
+  }
+
+  .s1-wt {
+    font-size: 10px;
+    color: var(--accent-strong);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    opacity: 0.85;
+    flex: none;
+  }
+  .s1-wt-dot {
+    width: 4px; height: 4px; border-radius: 99px; background: var(--warning-vivid);
+  }
+
+  .s1-right {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .s1-chip {
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    padding: 3px 5px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .s1-chip.approval {
+    background: var(--warning-vivid);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+    border: 0;
+  }
+  .s1-chip.approval:hover { filter: brightness(1.08); }
+  .s1-chip.working {
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    font-family: var(--mono);
+  }
+  .s1-chip.done {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+  .s1-chip.failed {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .s1-chip.bg {
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+  .s1-chip.time {
+    background: transparent;
+    color: var(--content-subtle);
+    font-family: var(--mono);
+    font-weight: 500;
+    padding: 2px 2px;
+  }
+
+  .s1-close {
+    display: none;
+    width: 18px; height: 18px;
+    border: 0; border-radius: 4px;
+    background: transparent;
+    color: var(--content-subtle);
+    align-items: center; justify-content: center;
+    cursor: pointer;
+  }
+  .s1-close:hover { background: var(--surface); color: var(--content); }
+  .s1-row:hover .s1-hide-on-hover { display: none; }
+  .s1-row:hover .s1-close { display: inline-flex; }
+  /* 审批按钮即使 hover 也不被关闭按钮盖掉，保留双显 */
+  .s1-row.needs-approval:hover .s1-hide-on-hover { display: inline-flex; }
+
+  /* 方案 1 底部项目色点快速过滤条 + 新建 */
+  .s1-proj-bar-strip {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 8px;
+    border-top: 1px solid var(--edge-soft);
+    background: var(--surface-card);
+    overflow-x: auto;
+  }
+  .s1-proj-bar-strip::-webkit-scrollbar { height: 0; }
+  .s1-proj-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 21px;
+    padding: 0 6px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--content-subtle);
+    font: inherit;
+    font-size: 10.5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .s1-proj-chip:hover { background: var(--surface-hover); color: var(--content); }
+  .s1-proj-chip.active {
+    background: var(--surface);
+    border-color: var(--edge);
+    color: var(--content);
+    font-weight: 600;
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     方案 2 · 焦距矩阵（待办横幅 + 运行全宽轨 + 已完成/空闲 双列微磁贴）
+     跳出“1列长列表”定式，按信息优先级分配不同几何面积！
+     ══════════════════════════════════════════════════════════════════════ */
+  .s2-proj-strip {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--edge-soft);
+    overflow-x: auto;
+  }
+  .s2-proj-strip::-webkit-scrollbar { height: 0; }
+  .s2-pchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 6px;
+    border: 1px solid var(--edge-soft);
+    background: var(--surface-card);
+    color: var(--content-muted);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .s2-pchip:hover { background: var(--surface-hover); }
+  .s2-pchip.active {
+    background: var(--content);
+    color: var(--surface);
+    border-color: transparent;
+    font-weight: 600;
+  }
+
+  /* 审批高优横幅（38px，带工具名预览 + 一键模拟审批） */
+  .s2-approval-card {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: var(--warning-soft);
+    border: 1px solid rgba(217, 119, 6, 0.34);
+    margin-bottom: 5px;
+    cursor: pointer;
+    transition: transform 0.1s, filter 0.12s;
+  }
+  .s2-approval-card:hover { filter: brightness(0.98); }
+  body.dark .s2-approval-card:hover { filter: brightness(1.07); }
+  .s2-approval-card.active { outline: 2px solid var(--warning-vivid); outline-offset: -1px; }
+  .s2-ap-mid { flex: 1; min-width: 0; }
+  .s2-ap-title {
+    font-size: 11.5px; font-weight: 700; color: var(--content);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .s2-ap-sub {
+    font-size: 10px; color: var(--warning); font-family: var(--mono);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    margin-top: 1px;
+  }
+  .s2-ap-act {
+    flex: none;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 0;
+    background: var(--warning-vivid);
+    color: #fff;
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .s2-ap-act:hover { filter: brightness(1.08); }
+
+  /* 运行中：紧凑全宽 30px 胶囊条 */
+  .s2-run-row {
+    position: relative;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px;
+    border-radius: 7px;
+    background: linear-gradient(90deg, var(--accent-soft) 0%, var(--surface-card) 75%);
+    border: 1px solid rgba(2, 132, 199, 0.22);
+    margin-bottom: 4px;
+    cursor: pointer;
+    overflow: hidden;
+  }
+  .s2-run-row.active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .s2-run-row.failed {
+    background: linear-gradient(90deg, var(--danger-soft) 0%, var(--surface-card) 75%);
+    border-color: rgba(220, 38, 38, 0.28);
+  }
+  .s2-run-title {
+    flex: 1; min-width: 0;
+    font-size: 12px; font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .s2-run-dur {
+    font-family: var(--mono); font-size: 10.5px; font-weight: 700;
+    color: var(--accent-strong);
+  }
+
+  /* 创新：双列微磁贴网格（已完成/后台/空闲）—— 1行高度装 2 个会话！ */
+  .s2-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 2px 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--content-subtle);
+  }
+  .s2-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .s2-tile {
+    position: relative;
+    height: 40px;
+    padding: 5px 7px 5px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--edge-soft);
+    background: var(--surface-card);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    cursor: pointer;
+    transition: all 0.13s;
+    overflow: hidden;
+  }
+  .s2-tile:hover {
+    border-color: var(--edge);
+    background: var(--surface-hover);
+  }
+  .s2-tile.active {
+    background: var(--surface);
+    border-color: var(--accent);
+    box-shadow: 0 1px 4px rgba(2, 132, 199, 0.18);
+  }
+  .s2-tile.done {
+    border-color: rgba(4, 120, 87, 0.32);
+    background: var(--success-soft);
+  }
+  .s2-tile-bar {
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 3px;
+  }
+  .s2-tile-top {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .s2-tile-title {
+    flex: 1; min-width: 0;
+    font-size: 11.5px; font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    color: var(--content);
+  }
+  .s2-tile-bot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-size: 9.5px;
+    color: var(--content-subtle);
+  }
+  .s2-tile-meta {
+    display: inline-flex; align-items: center; gap: 3px;
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .s2-tile-close {
+    position: absolute;
+    top: 3px; right: 3px;
+    width: 16px; height: 16px;
+    border: 0; border-radius: 4px;
+    background: var(--surface);
+    color: var(--content-subtle);
+    display: none; align-items: center; justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.12);
+  }
+  .s2-tile:hover .s2-tile-close { display: inline-flex; }
+  .s2-tile-close:hover { color: var(--danger); }
+
+  /* ══════════════════════════════════════════════════════════════════════
+     方案 3 · 极密项目账本 + 全局共享底部「悬浮透视条」(Command Ledger)
+     保留按项目分组的心智，但零嵌套盒子 + 26px 单行 + 把所有行重复的元信息
+     压缩到底部 1 条 26px 共享透视条，瞬间省下 200px+！
+     ══════════════════════════════════════════════════════════════════════ */
+  .s3-toolbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--edge-soft);
+    font-size: 11px;
+    color: var(--content-subtle);
+  }
+  .s3-summary-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+  }
+  .s3-sum-item {
+    display: inline-flex; align-items: center; gap: 3px;
+    cursor: pointer; padding: 1px 4px; border-radius: 4px;
+  }
+  .s3-sum-item:hover { background: var(--surface-hover); }
+  .s3-sum-item.warn { color: var(--warning); font-weight: 700; }
+  .s3-sum-item.run { color: var(--accent-strong); font-weight: 600; }
+  .s3-sum-item.done { color: var(--success); font-weight: 600; }
+
+  .s3-group { margin-bottom: 6px; }
+  .s3-ghead {
+    height: 22px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 4px;
+    border-radius: 5px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .s3-ghead:hover { background: var(--surface-muted); }
+  .s3-gname {
+    flex: 1; min-width: 0;
+    font-size: 11px; font-weight: 700;
+    color: var(--content-muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .s3-gbadges {
+    display: inline-flex; align-items: center; gap: 3px;
+    font-family: var(--mono); font-size: 9.5px; font-weight: 700;
+  }
+  .s3-gb {
+    padding: 1px 4px; border-radius: 4px; line-height: 1.2;
+  }
+  .s3-gb.warn { background: var(--warning-soft); color: var(--warning); }
+  .s3-gb.run { background: var(--accent-soft); color: var(--accent-strong); }
+  .s3-gb.done { background: var(--success-soft); color: var(--success); }
+  .s3-gacts {
+    display: none; align-items: center; gap: 1px;
+  }
+  .s3-ghead:hover .s3-gacts { display: inline-flex; }
+  .s3-ghead:hover .s3-gbadges.hide-hover { display: none; }
+
+  .s3-list {
+    position: relative;
+    margin-left: 8px;
+    padding-left: 7px;
+    border-left: 1.5px solid var(--edge-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin-top: 2px;
+  }
+  .s3-row {
+    position: relative;
+    height: 26px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 5px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: background 0.1s;
+  }
+  .s3-row:hover { background: var(--surface-muted); }
+  .s3-row.active {
+    background: var(--accent-soft);
+  }
+  .s3-row.needs-approval {
+    background: var(--warning-soft);
+  }
+  /* 左侧树轨上的高亮状态游标（挂在 border-left 正上方！） */
+  .s3-rail-tick {
+    position: absolute;
+    left: -8.5px;
+    top: 4px;
+    bottom: 4px;
+    width: 2.5px;
+    border-radius: 99px;
+  }
+  .s3-title {
+    flex: 1; min-width: 0;
+    font-size: 12px;
+    color: var(--content-muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .s3-row.active .s3-title,
+  .s3-row.bold .s3-title { color: var(--content); font-weight: 600; }
+
+  .s3-right {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+  }
+  .s3-ap-btn {
+    border: 0;
+    background: var(--warning-vivid);
+    color: #fff;
+    font: inherit;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 5px;
+    border-radius: 4px;
+    cursor: pointer;
+    line-height: 1.2;
+  }
+  .s3-dur {
+    font-family: var(--mono); font-size: 10.5px; font-weight: 600; color: var(--accent-strong);
+  }
+  .s3-done-tag {
+    color: var(--success); font-size: 10px; font-weight: 700;
+    display: inline-flex; align-items: center; gap: 2px;
+  }
+  .s3-fail-tag { color: var(--danger); font-size: 10px; font-weight: 700; }
+  .s3-bg-tag { color: var(--warning); font-size: 10px; font-weight: 600; }
+  .s3-time { font-family: var(--mono); font-size: 10px; color: var(--content-subtle); }
+
+  .s3-close {
+    display: none;
+    width: 16px; height: 16px;
+    border: 0; border-radius: 4px;
+    background: transparent;
+    color: var(--content-subtle);
+    align-items: center; justify-content: center;
+    cursor: pointer;
+  }
+  .s3-close:hover { background: var(--surface-hover); color: var(--content); }
+  .s3-row:hover .s3-hide-hover { display: none; }
+  .s3-row:hover .s3-close { display: inline-flex; }
+  .s3-row.needs-approval:hover .s3-hide-hover { display: inline-flex; }
+
+  /* 方案 3 历史内嵌迷你行 */
+  .s3-hist-wrap {
+    margin-top: 3px;
+    padding-top: 3px;
+    border-top: 1px dashed var(--edge-soft);
+  }
+  .s3-hist-row {
+    height: 22px;
+    display: flex; align-items: center; gap: 5px;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-size: 11px;
+    color: var(--content-subtle);
+    cursor: pointer;
+  }
+  .s3-hist-row:hover { background: var(--surface-muted); color: var(--content); }
+
+  /* 方案 3 核心创意：全局共享 28px 底部「悬浮透视条」(Inspector Peek) */
+  .s3-inspector {
+    flex: none;
+    min-height: 28px;
+    padding: 4px 8px;
+    border-top: 1px solid var(--edge-soft);
+    background: var(--surface-card);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10.5px;
+    color: var(--content-subtle);
+    overflow: hidden;
+  }
+  .s3-ins-text {
+    flex: 1; min-width: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .s3-ins-text strong { color: var(--content); font-weight: 600; }
+  .s3-ins-branch {
+    font-family: var(--mono);
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    flex: none;
+  }
+
+  /* 底部设计要点卡 */
+  .col-notes {
+    background: var(--surface);
+    border: 1px solid var(--edge-soft);
+    border-radius: 10px;
+    padding: 9px 11px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--content-muted);
+  }
+  .col-notes ul { padding-left: 15px; display: flex; flex-direction: column; gap: 3px; }
+  .col-notes strong { color: var(--content); }
+</style>
+</head>
+<body>
+
+<!-- ══════════════════════════════════════════════════════════════════════
+     顶部交互控制台
+     ══════════════════════════════════════════════════════════════════════ -->
+<header class="topbar">
+  <div class="topbar-brand">
+    <h1>
+      Mcode 左侧动态栏 · 高密度破局重构
+      <span class="pill-badge">3 套完全不同范式 · 可交互</span>
+    </h1>
+    <p>解决现状「50px 双行卡片 + 嵌套项目盒」空间膨胀问题，同屏容量提升 2×，同时强化审批提醒、运行计时与完成态感知</p>
+  </div>
+
+  <div class="topbar-controls">
+    <button class="ctrl-btn amber" id="btnTriggerApproval" title="随机让一条运行中会话弹出审批提醒">
+      ⚡ 模拟来审批
+    </button>
+
+    <button class="ctrl-btn" id="btnToggleBefore" title="显示或隐藏现状 50px 卡片作为参照">
+      对比现状
+    </button>
+
+    <div class="seg" aria-label="侧栏宽度">
+      <span class="seg-lbl">宽度</span>
+      <button data-w="250">250</button>
+      <button data-w="280" class="active">280</button>
+      <button data-w="320">320</button>
+    </div>
+
+    <div class="seg" aria-label="主题">
+      <button data-theme="light" class="active">浅色</button>
+      <button data-theme="dark">深色</button>
+    </div>
+  </div>
+</header>
+
+<div class="status-banner">
+  <span class="sb-current" id="activeBanner">
+    <span class="p-dot" id="abDot" style="background:#0284c7"></span>
+    <span id="abText">当前选中：重构直连 CLI 控制帧路由</span>
+  </span>
+  <span class="sb-metric">当前场景：<strong>14 个并发会话</strong> / 4 个项目</span>
+  <span class="sb-metric">提示：点击任意方案的会话可实时联动；点击 <strong>「审批」</strong> 按钮可模拟放行；悬停方案 3 查看底部共享透视条</span>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════════════════
+     主对比画布
+     ══════════════════════════════════════════════════════════════════════ -->
+<main class="stage">
+
+  <!-- ══ 现状参照 (默认隐藏，点击「对比现状」展开) ══ -->
+  <section class="column hidden" id="colBefore">
+    <div class="col-meta">
+      <div class="col-meta-top">
+        <span class="col-tag old">现状 · 痛点参照</span>
+        <span class="col-stat">~50px/行 · 仅露 ~7 条</span>
+      </div>
+      <div class="col-title">当前方案（嵌套盒 + 固定双行）</div>
+      <div class="col-desc">每条会话重复显示第 2 行 Provider 名称 + 项目卡片套边距，14 条会话需要大幅滚动，且审批提醒容易被折叠在下方。</div>
+    </div>
+    <div class="sidebar-shell" id="shellBefore"></div>
+    <div class="col-notes">
+      <ul>
+        <li><strong>空间浪费点 1</strong>：第 2 行几乎全是重复的 <code>Claude Code</code>，每行白占 18px。</li>
+        <li><strong>空间浪费点 2</strong>：项目外壳 border + header + gap 叠加，4 个项目白耗 ~170px。</li>
+        <li><strong>审批痛点</strong>：若第 3 个项目有待审批，当前视口完全看不到。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ══ 方案 1：状态雷达 + 28px 极密单行轨 ══ -->
+  <section class="column">
+    <div class="col-meta">
+      <div class="col-meta-top">
+        <span class="col-tag pick">方案 1 · 调度台思维</span>
+        <span class="col-stat">28px/行 · 同屏 15+ 条</span>
+      </div>
+      <div class="col-title">状态雷达 · 极密单行轨</div>
+      <div class="col-desc">彻底打破「按项目套盒子」，动态栏回归并发调度台：顶部状态雷达筛选 + 审批自动置顶 + 3px 项目色条 + 1.5px 运行光轨。</div>
+    </div>
+    <div class="sidebar-shell" id="shell1"></div>
+    <div class="col-notes">
+      <ul>
+        <li><strong>审批绝对置顶</strong>：任何会话触发审批立刻浮至「需你介入」区并呼吸高亮，零漏审。</li>
+        <li><strong>零高度进度表达</strong>：运行中行底缘贴 1.5px 流动光轨 + 右侧等宽走字计时。</li>
+        <li><strong>色条替代容器</strong>：左侧 2.5px 项目色条 + 底部极简项目过滤条，释放全部纵向空间。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ══ 方案 2：焦距矩阵（待办横幅 + 双列微磁贴） ══ -->
+  <section class="column">
+    <div class="col-meta">
+      <div class="col-meta-top">
+        <span class="col-tag">方案 2 · 几何破局</span>
+        <span class="col-stat">双列网格 · 同屏 18+ 条</span>
+      </div>
+      <div class="col-title">焦距矩阵 · 双列微磁贴</div>
+      <div class="col-desc">打破「单列长列表」定式！高优态（审批/运行）占全宽展示细节，低优态（完成/空闲）自动排布为双列微磁贴，空间利用率翻倍。</div>
+    </div>
+    <div class="sidebar-shell" id="shell2"></div>
+    <div class="col-notes">
+      <ul>
+        <li><strong>按优先级分配面积</strong>：审批条带工具名预览；运行中全宽；完成/空闲缩为双列磁贴。</li>
+        <li><strong>一屏扫完 14+ 会话</strong>：14 个并发会话几乎零滚动，一眼区分绿(完成)/蓝(运行)/琥珀(审批)。</li>
+        <li><strong>顶置项目胶囊条</strong>：一键按项目过滤，不占多余菜单层级。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ══ 方案 3：极密项目账本 + 全局共享透视条 ══ -->
+  <section class="column">
+    <div class="col-meta">
+      <div class="col-meta-top">
+        <span class="col-tag pick">方案 3 · 平衡推荐</span>
+        <span class="col-stat">26px/行 · 16+ 条</span>
+      </div>
+      <div class="col-title">极密项目账本 + 共享透视条</div>
+      <div class="col-desc">保留按项目分组的熟悉心智，但彻底去卡片化（22px 极薄项目头 + 26px 单行树轨），把重复的第 2 行全部合并到底部 1 条 28px 共享透视条。</div>
+    </div>
+    <div class="sidebar-shell" id="shell3"></div>
+    <div class="col-notes">
+      <ul>
+        <li><strong>N×20px → 1×28px</strong>：悬停任意行，底部共享透视条实时展示 Provider、Git 分支与未合并状态。</li>
+        <li><strong>折叠也不漏动态</strong>：项目头右侧直接带 <code>⚡1 ●2 ✓1</code> 微计数，收起项目也能盯紧审批。</li>
+        <li><strong>树轨即状态灯</strong>：左侧 1.5px 导轨线高亮标记当前选中 / 审批 / 运行中会话。</li>
+      </ul>
+    </div>
+  </section>
+
+</main>
+
+<script>
+/* ════════════════════════════════════════════════════════════════════════
+   模拟数据：14 个并发会话 × 4 个项目，覆盖所有真实状态
+   status: "approval" | "working" | "background" | "done" | "failed" | "idle"
+   ════════════════════════════════════════════════════════════════════════ */
+const PROJECTS = [
+  { id: "p1", name: "my-claude-gui", color: "#0284c7" },
+  { id: "p2", name: "edge-gateway", color: "#7c3aed" },
+  { id: "p3", name: "design-tokens", color: "#059669" },
+  { id: "p4", name: "ops-scripts", color: "#d97706" },
+];
+
+const HISTORY_BY_PROJECT = {
+  p1: [
+    { id: "h1", title: "修复 Monaco 光标深色反差", ago: "昨天", provider: "claude" },
+    { id: "h2", title: "SQLite 迁移回归验证", ago: "2天前", provider: "claude" },
+  ],
+  p2: [
+    { id: "h3", title: "gRPC 超时熔断策略压测", ago: "昨天", provider: "codex" },
+  ],
+  p3: [
+    { id: "h4", title: "同步深色通透雾灰变量", ago: "3天前", provider: "pi" },
+  ],
+  p4: [],
+};
+
+const now = Date.now();
+let SESSIONS = [
+  // p1: my-claude-gui (5 条)
+  {
+    id: "s1", projectId: "p1", title: "重构左侧动态栏高密度布局",
+    status: "approval", approvalTool: "Edit · StreamSidebar.tsx",
+    startedAt: now - 142000, updatedAt: "刚刚", provider: "claude",
+    pinned: true, branch: "feat/compact-stream", unmerged: true, kind: "chat"
+  },
+  {
+    id: "s2", projectId: "p1", title: "排查直连 CLI 控制帧偶发超时",
+    status: "working", startedAt: now - 98000, updatedAt: "运行中",
+    provider: "claude", pinned: false, branch: null, unmerged: false, kind: "chat"
+  },
+  {
+    id: "s3", projectId: "p1", title: "补充宿主 MCP HTTP 34 条冒烟测试",
+    status: "done", updatedAt: "2m", provider: "codex",
+    pinned: false, branch: "fix/mcp-smoke", unmerged: true, kind: "chat"
+  },
+  {
+    id: "s4", projectId: "p1", title: "pnpm dev 本地开发服务器",
+    status: "background", updatedAt: "14m", provider: "term",
+    pinned: false, branch: null, unmerged: false, kind: "terminal"
+  },
+  {
+    id: "s5", projectId: "p1", title: "检查 i18n 中英文词条缺失键",
+    status: "idle", updatedAt: "28m", provider: "claude",
+    pinned: false, branch: null, unmerged: false, kind: "chat"
+  },
+
+  // p2: edge-gateway (4 条)
+  {
+    id: "s6", projectId: "p2", title: "升级 Envoy 路由权重灰度发布脚本",
+    status: "approval", approvalTool: "Bash · kubectl apply -f canary.yaml",
+    startedAt: now - 315000, updatedAt: "刚刚", provider: "codex",
+    pinned: false, branch: "release/v2.4", unmerged: true, kind: "chat"
+  },
+  {
+    id: "s7", projectId: "p2", title: "压测 WebSocket 长连接内存泄漏",
+    status: "working", startedAt: now - 41000, updatedAt: "运行中",
+    provider: "claude", pinned: false, branch: null, unmerged: false, kind: "chat"
+  },
+  {
+    id: "s8", projectId: "p2", title: "修复 TLS 证书热重载竞态报错",
+    status: "failed", updatedAt: "6m", provider: "pi",
+    pinned: false, branch: "hotfix/tls", unmerged: false, kind: "chat"
+  },
+  {
+    id: "s9", projectId: "p2", title: "整理限流器 Redis Lua 脚本注释",
+    status: "idle", updatedAt: "1h", provider: "claude",
+    pinned: false, branch: null, unmerged: false, kind: "chat"
+  },
+
+  // p3: design-tokens (3 条)
+  {
+    id: "s10", projectId: "p3", title: "生成 Tailwind v4 CSS 变量映射表",
+    status: "working", startedAt: now - 213000, updatedAt: "运行中",
+    provider: "pi", pinned: false, branch: "feat/tw4", unmerged: true, kind: "chat"
+  },
+  {
+    id: "s11", projectId: "p3", title: "对比度自动校验 WCAG AA 报告",
+    status: "done", updatedAt: "5m", provider: "claude",
+    pinned: false, branch: null, unmerged: false, kind: "chat"
+  },
+  {
+    id: "s12", projectId: "p3", title: "导出 Figma 图标 SVG Sprite",
+    status: "idle", updatedAt: "2h", provider: "claude",
+    pinned: false, branch: null, unmerged: false, kind: "chat"
+  },
+
+  // p4: ops-scripts (2 条)
+  {
+    id: "s13", projectId: "p4", title: "自动清理 CI 过期构建缓存",
+    status: "done", updatedAt: "9m", provider: "codex",
+    pinned: false, branch: null, unmerged: false, kind: "chat"
+  },
+  {
+    id: "s14", projectId: "p4", title: "夜间数据库增量备份巡检",
+    status: "idle", updatedAt: "3h", provider: "claude",
+    pinned: false, branch: null, unmerged: false, kind: "chat"
+  },
+];
+
+// 全局交互状态
+const state = {
+  activeId: "s2",
+  s1Filter: "all",       // all | approval | working | done | failed
+  s1Project: "all",
+  s2Project: "all",
+  s3Collapsed: { p4: false },
+  s3HistOpen: {},
+  s3HoverId: null,
+};
+
+/* ── 工具函数与 SVG 图标 ── */
+const projOf = (id) => PROJECTS.find((p) => p.id === id) || PROJECTS[0];
+
+function fmtDur(startedAt) {
+  const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+const ICONS = {
+  inbox: `<svg class="ic xs" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>`,
+  tree: `<svg class="ic xs" viewBox="0 0 24 24"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>`,
+  plus: `<svg class="ic sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>`,
+  x: `<svg class="ic xxs" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+  loader: `<svg class="ic xs spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`,
+  check: `<svg class="ic xs" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>`,
+  alert: `<svg class="ic xs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
+  bolt: `<svg class="ic xxs" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
+  fork: `<svg class="ic xxs" viewBox="0 0 24 24"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>`,
+  chevR: `<svg class="ic xxs" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>`,
+  chevD: `<svg class="ic xxs" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>`,
+  clock: `<svg class="ic xxs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
+  pin: `<svg class="ic xxs" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`,
+  settings: `<svg class="ic sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+  archive: `<svg class="ic sm" viewBox="0 0 24 24"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>`,
+  phone: `<svg class="ic sm" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>`,
+  term: `<svg class="ic xxs" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
+};
+
+function provBadge(p) {
+  if (p === "claude") return `<span class="prov-badge prov-claude" title="Claude Code">C</span>`;
+  if (p === "codex") return `<span class="prov-badge prov-codex" title="Codex">X</span>`;
+  if (p === "pi") return `<span class="prov-badge prov-pi" title="Pi">π</span>`;
+  return `<span class="prov-badge prov-term" title="终端">${ICONS.term}</span>`;
+}
+function provName(p) {
+  return p === "claude" ? "Claude Code" : p === "codex" ? "Codex" : p === "pi" ? "Pi Agent" : "终端会话";
+}
+
+function statusGlyph(s) {
+  if (s.status === "approval") return `<span style="color:var(--warning-vivid);display:inline-flex" title="待审批：${s.approvalTool || ''}">${ICONS.bolt}</span>`;
+  if (s.status === "working") return `<span style="color:var(--accent-strong);display:inline-flex" title="运行中">${ICONS.loader}</span>`;
+  if (s.status === "done") return `<span style="color:var(--success);display:inline-flex" title="已完成（未读）">${ICONS.check}</span>`;
+  if (s.status === "failed") return `<span style="color:var(--danger);display:inline-flex" title="失败">${ICONS.alert}</span>`;
+  if (s.status === "background") return `<span class="p-dot pulse-dot" style="background:var(--warning-vivid)" title="后台服务运行中"></span>`;
+  return `<span class="p-dot" style="background:transparent;border:1.5px solid var(--content-subtle);opacity:.55"></span>`;
+}
+
+function shellHeader(count) {
+  return `
+    <div class="sb-header">
+      <div class="sb-tabs">
+        <button class="sb-tab active">${ICONS.inbox} 动态 <span class="cnt">${count}</span></button>
+        <button class="sb-tab">${ICONS.tree} 项目</button>
+      </div>
+      <button class="icon-btn" title="添加项目">${ICONS.plus}</button>
+    </div>
+  `;
+}
+
+function shellFooter() {
+  return `
+    <div class="sb-footer">
+      <button class="sb-footer-set">${ICONS.settings} 设置</button>
+      <button class="icon-btn" title="定时任务">${ICONS.clock}</button>
+      <button class="icon-btn" title="已归档">${ICONS.archive}</button>
+      <button class="icon-btn" title="连接设备">${ICONS.phone}</button>
+    </div>
+  `;
+}
+
+/* ── 交互动作 ── */
+function selectSession(id) {
+  state.activeId = id;
+  const s = SESSIONS.find((x) => x.id === id);
+  // 点击已完成未读会话后，模拟已读消标（保留演示感知：仅第二次或点完延迟？直接保留或变已读均可，这里保留完成态以便对比，提示文案说明）
+  updateBanner();
+  renderAll();
+}
+
+function approveSession(id, ev) {
+  if (ev) ev.stopPropagation();
+  const s = SESSIONS.find((x) => x.id === id);
+  if (!s) return;
+  s.status = "working";
+  s.startedAt = Date.now() - 3000;
+  delete s.approvalTool;
+  state.activeId = id;
+  updateBanner("已放行审批，恢复运行：" + s.title);
+  renderAll();
+}
+
+function closeSession(id, ev) {
+  if (ev) ev.stopPropagation();
+  SESSIONS = SESSIONS.filter((x) => x.id !== id);
+  if (state.activeId === id && SESSIONS.length) state.activeId = SESSIONS[0].id;
+  updateBanner();
+  renderAll();
+}
+
+function updateBanner(customMsg) {
+  const s = SESSIONS.find((x) => x.id === state.activeId);
+  const dot = document.getElementById("abDot");
+  const txt = document.getElementById("abText");
+  if (customMsg) {
+    txt.textContent = customMsg;
+    dot.style.background = "#059669";
+    return;
+  }
+  if (!s) return;
+  const p = projOf(s.projectId);
+  dot.style.background = p.color;
+  txt.textContent = `当前选中：${p.name} / ${s.title}`;
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   渲染 0：现状对照（Before）
+   ════════════════════════════════════════════════════════════════════════ */
+function renderBefore() {
+  const el = document.getElementById("shellBefore");
+  let body = "";
+  for (const p of PROJECTS) {
+    const list = SESSIONS.filter((s) => s.projectId === p.id);
+    if (!list.length) continue;
+    body += `
+      <div class="old-card-group">
+        <div class="old-group-head">
+          ${ICONS.chevD}
+          <span class="p-dot" style="background:${p.color}"></span>
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${p.name}</span>
+          <span style="font-size:10px;color:var(--content-subtle)">${ICONS.plus}</span>
+        </div>
+        <div class="old-group-list">
+          ${list.map((s) => {
+            let chip = `<span class="s1-chip time">${s.updatedAt}</span>`;
+            if (s.status === "working") chip = `<span class="s1-chip working" data-dur="${s.id}">${fmtDur(s.startedAt)}</span>`;
+            else if (s.status === "approval") chip = `<span class="s1-chip bg">等待输入</span>`;
+            else if (s.status === "done") chip = `<span class="s1-chip done">完成</span>`;
+            else if (s.status === "failed") chip = `<span class="s1-chip failed">失败</span>`;
+            else if (s.status === "background") chip = `<span class="s1-chip bg">后台运行</span>`;
+            return `
+              <div class="old-row ${s.id === state.activeId ? 'active' : ''}" onclick="selectSession('${s.id}')">
+                ${statusGlyph(s)}
+                <div class="old-row-mid">
+                  <div class="old-row-title">${s.title}</div>
+                  <div class="old-row-sub">
+                    ${provBadge(s.provider)}
+                    <span>${s.branch ? `⎇ ${s.branch}` : provName(s.provider)}</span>
+                  </div>
+                </div>
+                ${chip}
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `;
+  }
+  el.innerHTML = shellHeader(SESSIONS.length) + `<div class="sb-body">${body}</div>` + shellFooter();
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   渲染 1：方案 1 · 状态雷达 + 28px 极密单行轨
+   ════════════════════════════════════════════════════════════════════════ */
+function renderScheme1() {
+  const el = document.getElementById("shell1");
+  const pool = state.s1Project === "all"
+    ? SESSIONS
+    : SESSIONS.filter((s) => s.projectId === state.s1Project);
+
+  const cntApproval = pool.filter((s) => s.status === "approval").length;
+  const cntWorking = pool.filter((s) => s.status === "working" || s.status === "background").length;
+  const cntDone = pool.filter((s) => s.status === "done").length;
+  const cntFailed = pool.filter((s) => s.status === "failed").length;
+
+  const filtered = pool.filter((s) => {
+    if (state.s1Filter === "all") return true;
+    if (state.s1Filter === "approval") return s.status === "approval";
+    if (state.s1Filter === "working") return s.status === "working" || s.status === "background";
+    if (state.s1Filter === "done") return s.status === "done";
+    if (state.s1Filter === "failed") return s.status === "failed";
+    return true;
+  });
+
+  const urgent = filtered.filter((s) => s.status === "approval" || s.status === "failed");
+  const live = filtered.filter((s) => s.status === "working" || s.status === "background" || s.status === "done");
+  const rest = filtered.filter((s) => s.status === "idle");
+
+  const renderRow = (s) => {
+    const p = projOf(s.projectId);
+    const active = s.id === state.activeId;
+    const isAp = s.status === "approval";
+    const isWork = s.status === "working";
+    const isDone = s.status === "done";
+
+    let rightChip = `<span class="s1-chip time s1-hide-on-hover">${s.updatedAt}</span>`;
+    if (isAp) {
+      rightChip = `<button class="s1-chip approval s1-hide-on-hover" onclick="approveSession('${s.id}', event)" title="待审批：${s.approvalTool}（点击模拟放行）">${ICONS.bolt} 审批</button>`;
+    } else if (isWork) {
+      rightChip = `<span class="s1-chip working s1-hide-on-hover" data-dur="${s.id}">${fmtDur(s.startedAt)}</span>`;
+    } else if (isDone) {
+      rightChip = `<span class="s1-chip done s1-hide-on-hover">✓ 完成</span>`;
+    } else if (s.status === "failed") {
+      rightChip = `<span class="s1-chip failed s1-hide-on-hover">失败</span>`;
+    } else if (s.status === "background") {
+      rightChip = `<span class="s1-chip bg s1-hide-on-hover">后台</span>`;
+    }
+
+    const tooltip = `${p.name} · ${s.title}\n引擎：${provName(s.provider)}${s.branch ? `\n分支：${s.branch}${s.unmerged ? '（未合并）' : ''}` : ''}${s.approvalTool ? `\n待审批：${s.approvalTool}` : ''}`;
+
+    return `
+      <div class="s1-row ${active ? 'active' : ''} ${isAp ? 'needs-approval' : ''} ${isWork ? 'is-live' : ''} ${isDone ? 'is-done' : ''}"
+           onclick="selectSession('${s.id}')" title="${tooltip}">
+        <span class="s1-proj-bar" style="background:${p.color}"></span>
+        ${statusGlyph(s)}
+        <span class="s1-title">${s.title}</span>
+        ${s.branch ? `<span class="s1-wt" title="Worktree: ${s.branch}">${ICONS.fork}${s.unmerged ? '<span class="s1-wt-dot"></span>' : ''}</span>` : ''}
+        <span class="s1-right">
+          ${rightChip}
+          <button class="s1-close" onclick="closeSession('${s.id}', event)" title="关闭会话">${ICONS.x}</button>
+        </span>
+        ${isWork ? '<span class="s1-live-rail"></span>' : ''}
+      </div>
+    `;
+  };
+
+  const radar = `
+    <div class="s1-radar">
+      <button class="s1-pill ${state.s1Filter === 'all' ? 'active' : ''}" onclick="setS1Filter('all')">全部 <span class="n">${pool.length}</span></button>
+      ${cntApproval ? `<button class="s1-pill warn ${state.s1Filter === 'approval' ? 'active' : ''}" onclick="setS1Filter('approval')">${ICONS.bolt} 审批 <span class="n">${cntApproval}</span></button>` : ''}
+      <button class="s1-pill run ${state.s1Filter === 'working' ? 'active' : ''}" onclick="setS1Filter('working')">运行 <span class="n">${cntWorking}</span></button>
+      <button class="s1-pill done ${state.s1Filter === 'done' ? 'active' : ''}" onclick="setS1Filter('done')">完成 <span class="n">${cntDone}</span></button>
+      ${cntFailed ? `<button class="s1-pill ${state.s1Filter === 'failed' ? 'active' : ''}" style="color:var(--danger)" onclick="setS1Filter('failed')">错 <span class="n">${cntFailed}</span></button>` : ''}
+    </div>
+  `;
+
+  let listHtml = "";
+  if (urgent.length) {
+    listHtml += `<div class="s1-sec-lbl urgent"><span>⚡ 需你介入</span><span class="mono">${urgent.length}</span></div>`;
+    listHtml += urgent.map(renderRow).join("");
+  }
+  if (live.length) {
+    listHtml += `<div class="s1-sec-lbl"><span>进行中 / 待验收</span><span class="mono">${live.length}</span></div>`;
+    listHtml += live.map(renderRow).join("");
+  }
+  if (rest.length) {
+    listHtml += `<div class="s1-sec-lbl"><span>已静默</span><span class="mono">${rest.length}</span></div>`;
+    listHtml += rest.map(renderRow).join("");
+  }
+  if (!filtered.length) {
+    listHtml = `<div style="padding:28px 12px;text-align:center;color:var(--content-subtle);font-size:12px">当前筛选下暂无会话</div>`;
+  }
+
+  const projStrip = `
+    <div class="s1-proj-bar-strip">
+      <button class="s1-proj-chip ${state.s1Project === 'all' ? 'active' : ''}" onclick="setS1Proj('all')">全部项目</button>
+      ${PROJECTS.map((p) => {
+        const c = SESSIONS.filter((s) => s.projectId === p.id).length;
+        return `<button class="s1-proj-chip ${state.s1Project === p.id ? 'active' : ''}" onclick="setS1Proj('${p.id}')">
+          <span class="p-dot" style="background:${p.color}"></span>${p.name.split('-')[0]} <span class="mono" style="opacity:.65">${c}</span>
+        </button>`;
+      }).join("")}
+    </div>
+  `;
+
+  el.innerHTML = shellHeader(SESSIONS.length) + radar + `<div class="sb-body">${listHtml}</div>` + projStrip + shellFooter();
+}
+
+window.setS1Filter = (f) => { state.s1Filter = f; renderScheme1(); };
+window.setS1Proj = (p) => { state.s1Project = p; renderScheme1(); };
+
+/* ════════════════════════════════════════════════════════════════════════
+   渲染 2：方案 2 · 焦距矩阵（待办横幅 + 运行条 + 双列微磁贴）
+   ════════════════════════════════════════════════════════════════════════ */
+function renderScheme2() {
+  const el = document.getElementById("shell2");
+  const pool = state.s2Project === "all"
+    ? SESSIONS
+    : SESSIONS.filter((s) => s.projectId === state.s2Project);
+
+  const approvals = pool.filter((s) => s.status === "approval");
+  const running = pool.filter((s) => s.status === "working" || s.status === "failed");
+  const tiles = pool.filter((s) => s.status === "done" || s.status === "background" || s.status === "idle");
+
+  const projStrip = `
+    <div class="s2-proj-strip">
+      <button class="s2-pchip ${state.s2Project === 'all' ? 'active' : ''}" onclick="setS2Proj('all')">全部 ${SESSIONS.length}</button>
+      ${PROJECTS.map((p) => {
+        const cnt = SESSIONS.filter((s) => s.projectId === p.id).length;
+        return `<button class="s2-pchip ${state.s2Project === p.id ? 'active' : ''}" onclick="setS2Proj('${p.id}')">
+          <span class="p-dot" style="background:${p.color}"></span>${p.name.split('-')[0]}
+          <span class="mono" style="opacity:.7">${cnt}</span>
+        </button>`;
+      }).join("")}
+    </div>
+  `;
+
+  let body = "";
+
+  // 1. 审批高优横幅
+  if (approvals.length) {
+    body += `<div class="s2-sec-head" style="color:var(--warning)"><span>⚡ 待你审批</span><span class="mono">${approvals.length}</span></div>`;
+    body += approvals.map((s) => {
+      const p = projOf(s.projectId);
+      return `
+        <div class="s2-approval-card ${s.id === state.activeId ? 'active' : ''}" onclick="selectSession('${s.id}')">
+          <span class="p-dot" style="background:${p.color};height:22px;width:3px;border-radius:99px"></span>
+          <div class="s2-ap-mid">
+            <div class="s2-ap-title">${s.title}</div>
+            <div class="s2-ap-sub">${s.approvalTool || "等待用户确认"}</div>
+          </div>
+          <button class="s2-ap-act" onclick="approveSession('${s.id}', event)">批准</button>
+        </div>
+      `;
+    }).join("");
+  }
+
+  // 2. 运行中 / 失败：紧凑全宽条
+  if (running.length) {
+    body += `<div class="s2-sec-head"><span>实时运行 / 异常</span><span class="mono">${running.length}</span></div>`;
+    body += running.map((s) => {
+      const p = projOf(s.projectId);
+      const isFail = s.status === "failed";
+      return `
+        <div class="s2-run-row ${isFail ? 'failed' : ''} ${s.id === state.activeId ? 'active' : ''}"
+             onclick="selectSession('${s.id}')" title="${p.name} · ${s.title}">
+          <span class="p-dot" style="background:${p.color}"></span>
+          ${statusGlyph(s)}
+          <span class="s2-run-title">${s.title}</span>
+          ${isFail
+            ? `<span class="s1-chip failed">失败</span>`
+            : `<span class="s2-run-dur" data-dur="${s.id}">${fmtDur(s.startedAt)}</span>`
+          }
+          ${!isFail ? '<span class="s1-live-rail"></span>' : ''}
+        </div>
+      `;
+    }).join("");
+  }
+
+  // 3. 已完成 / 后台 / 空闲：双列微磁贴网格（一屏装下大量会话）
+  if (tiles.length) {
+    body += `<div class="s2-sec-head"><span>已完成 & 就绪（双列磁贴）</span><span class="mono">${tiles.length}</span></div>`;
+    body += `<div class="s2-grid">`;
+    body += tiles.map((s) => {
+      const p = projOf(s.projectId);
+      const isDone = s.status === "done";
+      const isBg = s.status === "background";
+      const statusText = isDone
+        ? `<span style="color:var(--success);font-weight:700">✓ 完成</span>`
+        : isBg
+          ? `<span style="color:var(--warning);font-weight:700">● 后台</span>`
+          : `<span class="mono">${s.updatedAt}</span>`;
+      const tip = `${p.name} / ${s.title}\n引擎：${provName(s.provider)}${s.branch ? `\n分支：${s.branch}` : ''}`;
+      return `
+        <div class="s2-tile ${isDone ? 'done' : ''} ${s.id === state.activeId ? 'active' : ''}"
+             onclick="selectSession('${s.id}')" title="${tip}">
+          <span class="s2-tile-bar" style="background:${p.color}"></span>
+          <div class="s2-tile-top">
+            <span class="s2-tile-title">${s.title}</span>
+          </div>
+          <div class="s2-tile-bot">
+            <span class="s2-tile-meta">
+              ${provBadge(s.provider)}
+              ${s.branch ? `<span style="color:var(--accent-strong)">⎇</span>` : `<span>${p.name.split('-')[0]}</span>`}
+            </span>
+            ${statusText}
+          </div>
+          <button class="s2-tile-close" onclick="closeSession('${s.id}', event)" title="关闭">${ICONS.x}</button>
+        </div>
+      `;
+    }).join("");
+    body += `</div>`;
+  }
+
+  el.innerHTML = shellHeader(SESSIONS.length) + projStrip + `<div class="sb-body">${body}</div>` + shellFooter();
+}
+
+window.setS2Proj = (p) => { state.s2Project = p; renderScheme2(); };
+
+/* ════════════════════════════════════════════════════════════════════════
+   渲染 3：方案 3 · 极密项目账本 + 全局共享 28px 底部透视条
+   ════════════════════════════════════════════════════════════════════════ */
+function renderScheme3() {
+  const el = document.getElementById("shell3");
+
+  const cntAp = SESSIONS.filter((s) => s.status === "approval").length;
+  const cntRun = SESSIONS.filter((s) => s.status === "working").length;
+  const cntDone = SESSIONS.filter((s) => s.status === "done").length;
+
+  const toolbar = `
+    <div class="s3-toolbar">
+      <span>按项目分组 · 全部</span>
+      <div class="s3-summary-dots">
+        ${cntAp ? `<span class="s3-sum-item warn" onclick="jumpFirstApproval()" title="跳到第一条待审批">⚡${cntAp}</span>` : ''}
+        <span class="s3-sum-item run" title="运行中">●${cntRun}</span>
+        <span class="s3-sum-item done" title="已完成未读">✓${cntDone}</span>
+      </div>
+    </div>
+  `;
+
+  let body = "";
+  for (const p of PROJECTS) {
+    const list = SESSIONS.filter((s) => s.projectId === p.id);
+    if (!list.length) continue;
+    const collapsed = !!state.s3Collapsed[p.id];
+    const histOpen = !!state.s3HistOpen[p.id];
+    const hist = HISTORY_BY_PROJECT[p.id] || [];
+
+    const pAp = list.filter((s) => s.status === "approval").length;
+    const pRun = list.filter((s) => s.status === "working").length;
+    const pDone = list.filter((s) => s.status === "done").length;
+
+    body += `
+      <div class="s3-group">
+        <div class="s3-ghead" onclick="toggleS3Group('${p.id}')">
+          <span style="color:var(--content-subtle);display:inline-flex">${collapsed ? ICONS.chevR : ICONS.chevD}</span>
+          <span class="p-dot" style="background:${p.color}"></span>
+          <span class="s3-gname">${p.name}</span>
+          <span class="s3-gbadges ${collapsed ? '' : 'hide-hover'}">
+            ${pAp ? `<span class="s3-gb warn">⚡${pAp}</span>` : ''}
+            ${pRun ? `<span class="s3-gb run">●${pRun}</span>` : ''}
+            ${pDone ? `<span class="s3-gb done">✓${pDone}</span>` : ''}
+          </span>
+          <span class="s3-gacts" onclick="event.stopPropagation()">
+            ${hist.length ? `<button class="icon-btn sm" onclick="toggleS3Hist('${p.id}')" title="展开历史会话 (${hist.length})">${ICONS.clock}</button>` : ''}
+            <button class="icon-btn sm" onclick="newSessionIn('${p.id}')" title="在 ${p.name} 新建会话">${ICONS.plus}</button>
+          </span>
+        </div>
+        ${!collapsed ? `
+          <div class="s3-list" style="border-left-color:${p.color}33">
+            ${list.map((s) => {
+              const active = s.id === state.activeId;
+              const isAp = s.status === "approval";
+              const isWork = s.status === "working";
+              const isDone = s.status === "done";
+              const isFail = s.status === "failed";
+              const isBg = s.status === "background";
+
+              let railColor = "transparent";
+              if (isAp) railColor = "var(--warning-vivid)";
+              else if (active) railColor = "var(--accent)";
+              else if (isWork) railColor = "var(--accent)";
+              else if (isDone) railColor = "var(--success)";
+              else if (isFail) railColor = "var(--danger)";
+
+              let rightHtml = `<span class="s3-time s3-hide-hover">${s.updatedAt}</span>`;
+              if (isAp) rightHtml = `<button class="s3-ap-btn s3-hide-hover" onclick="approveSession('${s.id}', event)" title="待审批：${s.approvalTool}">审批</button>`;
+              else if (isWork) rightHtml = `<span class="s3-dur s3-hide-hover" data-dur="${s.id}">${fmtDur(s.startedAt)}</span>`;
+              else if (isDone) rightHtml = `<span class="s3-done-tag s3-hide-hover">✓完成</span>`;
+              else if (isFail) rightHtml = `<span class="s3-fail-tag s3-hide-hover">失败</span>`;
+              else if (isBg) rightHtml = `<span class="s3-bg-tag s3-hide-hover">后台</span>`;
+
+              return `
+                <div class="s3-row ${active ? 'active' : ''} ${isAp ? 'needs-approval' : ''} ${(isAp || isWork || isDone) ? 'bold' : ''}"
+                     onclick="selectSession('${s.id}')"
+                     onmouseenter="setS3Hover('${s.id}')"
+                     onmouseleave="setS3Hover(null)">
+                  ${railColor !== 'transparent' ? `<span class="s3-rail-tick ${isWork ? 'pulse-dot' : ''}" style="background:${railColor}"></span>` : ''}
+                  ${statusGlyph(s)}
+                  <span class="s3-title">${s.title}</span>
+                  ${s.pinned ? `<span style="color:var(--accent);opacity:.75;display:inline-flex">${ICONS.pin}</span>` : ''}
+                  ${s.branch ? `<span class="s1-wt" title="${s.branch}">${ICONS.fork}${s.unmerged ? '<span class="s1-wt-dot"></span>' : ''}</span>` : ''}
+                  <span class="s3-right">
+                    ${rightHtml}
+                    <button class="s3-close" onclick="closeSession('${s.id}', event)" title="关闭">${ICONS.x}</button>
+                  </span>
+                </div>
+              `;
+            }).join("")}
+
+            ${histOpen && hist.length ? `
+              <div class="s3-hist-wrap">
+                ${hist.map((h) => `
+                  <div class="s3-hist-row" title="点击打开历史会话：${h.title}">
+                    ${provBadge(h.provider)}
+                    <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${h.title}</span>
+                    <span class="mono" style="font-size:9.5px">${h.ago}</span>
+                  </div>
+                `).join("")}
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  // 全局共享底部透视条（展示 hover 会话，否则展示当前 active 会话的元信息）
+  const peek = SESSIONS.find((x) => x.id === (state.s3HoverId || state.activeId)) || SESSIONS[0];
+  const inspector = peek ? `
+    <div class="s3-inspector" id="s3Inspector">
+      ${provBadge(peek.provider)}
+      <span class="s3-ins-text">
+        ${peek.status === "approval"
+          ? `<strong style="color:var(--warning)">待批：</strong>${peek.approvalTool}`
+          : `<strong>${provName(peek.provider)}</strong> · ${peek.updatedAt}`
+        }
+      </span>
+      ${peek.branch ? `<span class="s3-ins-branch">⎇ ${peek.branch}${peek.unmerged ? ' •' : ''}</span>` : ''}
+    </div>
+  ` : '';
+
+  el.innerHTML = shellHeader(SESSIONS.length) + toolbar + `<div class="sb-body">${body}</div>` + inspector + shellFooter();
+}
+
+window.toggleS3Group = (pid) => { state.s3Collapsed[pid] = !state.s3Collapsed[pid]; renderScheme3(); };
+window.toggleS3Hist = (pid) => { state.s3HistOpen[pid] = !state.s3HistOpen[pid]; renderScheme3(); };
+window.setS3Hover = (id) => {
+  state.s3HoverId = id;
+  const peek = SESSIONS.find((x) => x.id === (state.s3HoverId || state.activeId)) || SESSIONS[0];
+  const ins = document.getElementById("s3Inspector");
+  if (!ins || !peek) return;
+  ins.innerHTML = `
+    ${provBadge(peek.provider)}
+    <span class="s3-ins-text">
+      ${peek.status === "approval"
+        ? `<strong style="color:var(--warning)">待批：</strong>${peek.approvalTool}`
+        : `<strong>${provName(peek.provider)}</strong> · ${peek.updatedAt}`
+      }
+    </span>
+    ${peek.branch ? `<span class="s3-ins-branch">⎇ ${peek.branch}${peek.unmerged ? ' •' : ''}</span>` : ''}
+  `;
+};
+window.jumpFirstApproval = () => {
+  const ap = SESSIONS.find((s) => s.status === "approval");
+  if (ap) {
+    state.s3Collapsed[ap.projectId] = false;
+    selectSession(ap.id);
+  }
+};
+window.newSessionIn = (pid) => {
+  const id = "s" + Date.now();
+  SESSIONS.unshift({
+    id, projectId: pid, title: "新建会话 · 未命名任务",
+    status: "working", startedAt: Date.now(), updatedAt: "刚刚",
+    provider: "claude", pinned: false, branch: null, unmerged: false, kind: "chat"
+  });
+  state.s3Collapsed[pid] = false;
+  selectSession(id);
+};
+
+/* ── 统一渲染 & 实时走字计时 ── */
+function renderAll() {
+  renderBefore();
+  renderScheme1();
+  renderScheme2();
+  renderScheme3();
+}
+
+setInterval(() => {
+  document.querySelectorAll("[data-dur]").forEach((node) => {
+    const s = SESSIONS.find((x) => x.id === node.getAttribute("data-dur"));
+    if (s && s.startedAt) node.textContent = fmtDur(s.startedAt);
+  });
+}, 1000);
+
+/* ── 顶部控件绑定 ── */
+document.querySelectorAll("[data-theme]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-theme]").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.body.classList.toggle("dark", btn.dataset.theme === "dark");
+  });
+});
+
+document.querySelectorAll("[data-w]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-w]").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.documentElement.style.setProperty("--sidebar-w", btn.dataset.w + "px");
+  });
+});
+
+document.getElementById("btnToggleBefore").addEventListener("click", (e) => {
+  const col = document.getElementById("colBefore");
+  const isHidden = col.classList.toggle("hidden");
+  e.currentTarget.classList.toggle("active", !isHidden);
+});
+
+const SAMPLE_TOOLS = [
+  "Bash · pnpm test --filter desktop",
+  "Edit · RuntimeManager.ts",
+  "Plan · 退出计划模式待审批",
+  "Bash · git merge --no-ff feat/ui",
+];
+document.getElementById("btnTriggerApproval").addEventListener("click", () => {
+  const cand = SESSIONS.find((s) => s.status === "working") || SESSIONS.find((s) => s.status === "idle");
+  if (!cand) return;
+  cand.status = "approval";
+  cand.approvalTool = SAMPLE_TOOLS[Math.floor(Math.random() * SAMPLE_TOOLS.length)];
+  state.s3Collapsed[cand.projectId] = false;
+  updateBanner("⚡ 新审批提醒：" + cand.title + "（" + cand.approvalTool + "）");
+  renderAll();
+});
+
+// 初次渲染
+updateBanner();
+renderAll();
+</script>
+</body>
+</html>

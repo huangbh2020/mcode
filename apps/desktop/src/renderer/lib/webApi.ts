@@ -1295,6 +1295,8 @@ const on: Api["on"] = {
   antigravityLoginEvent: () => () => {},
   // Plugin Apps v2 is desktop-only.
   pluginAppsEvent: () => () => {},
+  // Bot management events are desktop-only for Phase 1.
+  botEvent: () => () => {},
 };
 
 /* ────────────────────────── assembly ────────────────────────── */

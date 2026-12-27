@@ -976,6 +976,135 @@ export interface SessionTurnReplayEvent {
   events: RuntimeEvent[];
 }
 
+/** Emitted by RuntimeManager when a turn starts (including main-process-driven
+ *  turns like Bot worker wakeups, Worker runs, and automations) so every client
+ *  keeps `runningBySession` in sync with the host runtime. */
+/** Quote-reply reference attached to a Bot wakeup turn when a Worker or a
+ *  delegated peer Bot finishes and wakes the parent Bot to summarize results.
+ *  Renders an IM-style quote bar above the Bot's new reply and lets the user
+ *  jump back to the original card or inspect the child session. */
+export type TurnReplyQuote =
+  | {
+      kind: "bot-worker";
+      /** System message id (`bw_<runId>`) of the quoted inline Worker card. */
+      cardMessageId: string;
+      workerSessionId: string;
+      title: string;
+      projectName: string;
+      providerId?: string;
+      providerName?: string;
+      modelLabel?: string;
+      outcome: "completed" | "failed" | "interrupted";
+      /** Elapsed runtime in ms, when known. */
+      durationMs?: number;
+      /** Short 1-line preview excerpt from the worker's output or error. */
+      excerpt?: string;
+    }
+  | {
+      kind: "bot-delegation";
+      /** System message id (`bd_<runId>`) of the quoted inline Delegation card. */
+      cardMessageId: string;
+      delegationSessionId: string;
+      targetBotId: string;
+      targetBotName: string;
+      targetBotAvatar?: { icon: string; color: string };
+      title: string;
+      outcome: "completed" | "failed" | "interrupted";
+      /** Elapsed runtime in ms, when known. */
+      durationMs?: number;
+      /** Short 1-line preview excerpt from the peer bot's report or error. */
+      excerpt?: string;
+    };
+
+export interface TurnStartedEvent {
+  type: "turn.started";
+  sessionId: string;
+  startedAt: number;
+  /** Optional quote-reply references for system-triggered wakeup turns (e.g.
+   *  Bot worker-completion report turns). */
+  replyTo?: TurnReplyQuote[];
+}
+
+/** Inline Worker execution card rendered inside a Bot contact's chat reply
+ *  stream. Persisted on start & completion (`bw_<runId>`) and updated live with
+ *  throttled tool activity while running. */
+export interface BotWorkerCardPayload {
+  /** Unique id for this execution round (initial start or follow-up turn). */
+  runId: string;
+  /** Deterministic system message id (`bw_${runId}`) in the parent Bot session. */
+  messageId: string;
+  botId: string;
+  workerSessionId: string;
+  projectId: string;
+  projectName: string;
+  title: string;
+  /** Provider/engine backing this worker session (e.g. "claude-sdk", "codex-sdk"). */
+  providerId?: string;
+  /** Human-readable provider name (e.g. "Claude", "Codex"). */
+  providerName?: string;
+  /** Explicit or runtime-reported model id for this worker. */
+  model?: string;
+  /** Human-readable model label (e.g. "Gemini 3 Pro", "Claude Sonnet 4.6"). */
+  modelLabel?: string;
+  status: "running" | "completed" | "failed" | "interrupted";
+  /** True when triggered via `bot_worker_send` on an existing worker. */
+  isFollowUp?: boolean;
+  startedAt: number;
+  finishedAt?: number;
+  /** Latest tool / phase label while running. */
+  liveActivity?: string;
+  /** Final markdown report produced by the worker once settled. */
+  report?: string;
+  /** Execution isolation mode actually used by this worker ("worktree" vs "local" fallback). */
+  executionMode?: "worktree" | "local";
+  errorMessage?: string;
+  modifiedFiles?: string[];
+  worktreePath?: string | null;
+}
+
+export interface BotWorkerUpdateEvent {
+  type: "bot.worker.update";
+  /** Parent Bot coordinator session id where the inline card lives. */
+  sessionId: string;
+  card: BotWorkerCardPayload;
+}
+
+/** Inline peer-Bot delegation card rendered inside a caller Bot's chat reply
+ *  stream. Persisted on start & completion (`bd_${runId}`) and updated live
+ *  with throttled progress (including nested Worker activity) while running. */
+export interface BotDelegationCardPayload {
+  /** Unique id for this delegation round (initial start or follow-up turn). */
+  runId: string;
+  /** Deterministic system message id (`bd_${runId}`) in the caller Bot session. */
+  messageId: string;
+  /** Caller Bot id whose chat stream renders this card. */
+  botId: string;
+  /** Peer Bot id executing the delegated task. */
+  targetBotId: string;
+  targetBotName: string;
+  targetBotAvatar?: { icon: string; color: string };
+  /** Independent `kind="bot", botRole="delegated"` session owned by `targetBotId`. */
+  delegationSessionId: string;
+  title: string;
+  status: "running" | "completed" | "failed" | "interrupted";
+  /** True when triggered via `bot_delegate_send` on an existing delegation. */
+  isFollowUp?: boolean;
+  startedAt: number;
+  finishedAt?: number;
+  /** Latest tool / nested-Worker / phase label while running. */
+  liveActivity?: string;
+  /** Final markdown report produced by the target Bot once settled. */
+  report?: string;
+  errorMessage?: string;
+}
+
+export interface BotDelegationUpdateEvent {
+  type: "bot.delegation.update";
+  /** Caller Bot coordinator session id where the inline card lives. */
+  sessionId: string;
+  card: BotDelegationCardPayload;
+}
+
 /** The union of all runtime events. */
 export type RuntimeEvent =
   | TextDeltaEvent
@@ -997,6 +1126,7 @@ export type RuntimeEvent =
   | ServicesEvent
   | ContextUsageEvent
   | ErrorEvent
+  | TurnStartedEvent
   | TurnDoneEvent
   | TurnIncompleteEvent
   | TurnFilePreEvent
@@ -1013,4 +1143,6 @@ export type RuntimeEvent =
   | SessionTurnReplayEvent
   | UserMessageEvent
   | UpstreamIssueEvent
-  | GitChangedEvent;
+  | GitChangedEvent
+  | BotWorkerUpdateEvent
+  | BotDelegationUpdateEvent;

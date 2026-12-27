@@ -3,6 +3,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { api } from "@renderer/lib/api.js";
 import { Dialog } from "@renderer/components/ui/index.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
 import type { FileSearchEntry, FileGrepEntry } from "@contracts/ipc";
 import { SEARCH_FILE_TYPES_SETTING_KEY } from "@contracts/ipc";
 import {
@@ -79,15 +80,8 @@ export function SearchDialog() {
   const { t } = useI18n();
   const open = useSessionStore((s) => s.searchDialogOpen);
   const setOpen = useSessionStore((s) => s.setSearchDialogOpen);
-  const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const projects = useSessionStore((s) => s.projects);
+  const { path: projectPath } = useActiveFileWorkspace();
   const openFileInIde = useSessionStore((s) => s.openFileInIde);
-
-  const projectPath = useMemo(() => {
-    if (!activeProjectId) return null;
-    const proj = projects.find((p) => p.id === activeProjectId);
-    return proj?.path ?? null;
-  }, [activeProjectId, projects]);
 
   // Search state. The query / case sensitivity / file-type filter survive a
   // close so reopening resumes the last search; the MODE always resets to

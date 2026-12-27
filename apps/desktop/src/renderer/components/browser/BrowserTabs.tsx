@@ -60,17 +60,21 @@ function TabFavicon({ favicon, loading }: { favicon?: string; loading: boolean }
 }
 
 /**
- * Tab strip for the embedded browser panel. Supports horizontal scroll with
- * automatic scroll-into-view for the active tab (including when the panel
- * transitions from hidden to visible), mouse-wheel horizontal scrolling,
- * paging chevrons, an all-tabs quick-jump popover, and wider title space on
- * the active tab so selected tab names stay legible when many tabs are open.
+ * Tab strip for the embedded browser panel. Tabs shrink dynamically down to
+ * compact minimum widths so several stay visible in a narrow sidebar before
+ * horizontal scrolling kicks in, with automatic scroll-into-view for the
+ * active tab (including when the panel transitions from hidden to visible),
+ * mouse-wheel horizontal scrolling, paging chevrons, an all-tabs quick-jump
+ * popover, and slightly wider title space on the active tab.
  *
  * Middle-click on a tab closes it (browser convention).
  */
 export interface BrowserTabsProps {
   tabs: BrowserTabDisplay[];
   activeTabId: string | null;
+  /** Layout mode of the parent BrowserPanel. Sidebar uses tighter tab widths
+   *  so more tabs fit cleanly without overflowing into the dropdown. */
+  mode?: "overlay" | "sidebar";
   /** Whether the parent BrowserPanel is currently visible (sidebar active or
    *  overlay open). Needed because the sidebar BrowserPanel stays mounted
    *  with `display: none` when another right-panel tab is selected. */
@@ -83,11 +87,13 @@ export interface BrowserTabsProps {
 export function BrowserTabs({
   tabs,
   activeTabId,
+  mode = "sidebar",
   isActive = true,
   onSelect,
   onClose,
   onNew,
 }: BrowserTabsProps) {
+  const isSidebar = mode === "sidebar";
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const tabNodes = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -112,7 +118,7 @@ export function BrowserTabs({
     const ro = new ResizeObserver(() => recomputeScrollState());
     ro.observe(el);
     return () => ro.disconnect();
-  }, [tabs.length, activeTabId, isActive, recomputeScrollState]);
+  }, [tabs.length, activeTabId, isActive, mode, recomputeScrollState]);
 
   // Keep the active tab scrolled fully into view whenever it changes, tabs
   // are added/removed, or the panel becomes visible again. Double-rAF waits
@@ -177,7 +183,7 @@ export function BrowserTabs({
     <div
       role="tablist"
       aria-label={t("browser.allTabs")}
-      className="flex h-9 shrink-0 items-end gap-0.5 border-b border-edge bg-surface/40 px-2 pt-1.5"
+      className="flex h-9 shrink-0 items-end gap-0.5 border-b border-edge bg-surface/40 px-1.5 pt-1.5"
     >
       {canScrollLeft && (
         <div className="mb-0.5 flex shrink-0 items-center">
@@ -217,10 +223,20 @@ export function BrowserTabs({
                   }
                 }}
                 className={cn(
-                  "group relative flex min-w-0 shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-t-md border-b-2 py-1.5 text-[11px] transition-colors",
+                  "group relative flex flex-[0_1_auto] cursor-pointer select-none items-center rounded-t-md border-b-2 py-1.5 text-[11px] transition-colors",
                   isTabActive
-                    ? "max-w-[min(280px,78%)] border-accent bg-surface pl-2.5 pr-2 font-medium text-content shadow-[0_1px_2px_rgb(15_23_42/0.06)] dark:shadow-[0_1px_2px_rgb(0_0_0/0.25)]"
-                    : "max-w-[180px] border-transparent px-2.5 text-content-muted hover:bg-surface-muted/70 hover:text-content",
+                    ? cn(
+                        "gap-1.5 border-accent bg-surface pl-2 pr-1.5 font-medium text-content shadow-[0_1px_2px_rgb(15_23_42/0.06)] dark:shadow-[0_1px_2px_rgb(0_0_0/0.25)]",
+                        isSidebar
+                          ? "min-w-[92px] max-w-[152px]"
+                          : "min-w-[96px] max-w-[220px]",
+                      )
+                    : cn(
+                        "gap-1 border-transparent px-2 text-content-muted hover:bg-surface-muted/70 hover:text-content",
+                        isSidebar
+                          ? "min-w-[60px] max-w-[112px]"
+                          : "min-w-[64px] max-w-[160px]",
+                      ),
                 )}
                 title={tooltip}
               >

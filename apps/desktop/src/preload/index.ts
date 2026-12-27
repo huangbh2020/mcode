@@ -930,6 +930,98 @@ const api = {
       ipcRenderer.invoke(IPC.PLUGIN_APPS_RESOLVE_MENTION, input)) as RpcMap["pluginApps.resolveMention"],
   },
 
+  /** Persistent local AI coordinators (Bots). */
+  bot: {
+    list: (() => ipcRenderer.invoke(IPC.BOT_LIST)) as RpcMap["bot.list"],
+    get: ((input) => ipcRenderer.invoke(IPC.BOT_GET, input)) as RpcMap["bot.get"],
+    templates: (() => ipcRenderer.invoke(IPC.BOT_TEMPLATES)) as RpcMap["bot.templates"],
+    create: ((input) => ipcRenderer.invoke(IPC.BOT_CREATE, input)) as RpcMap["bot.create"],
+    update: ((input) => ipcRenderer.invoke(IPC.BOT_UPDATE, input)) as RpcMap["bot.update"],
+    delete: ((input) => ipcRenderer.invoke(IPC.BOT_DELETE, input)) as RpcMap["bot.delete"],
+    pin: ((input) => ipcRenderer.invoke(IPC.BOT_PIN, input)) as RpcMap["bot.pin"],
+    reorder: ((input) => ipcRenderer.invoke(IPC.BOT_REORDER, input)) as RpcMap["bot.reorder"],
+    readHomeFiles: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_READ_HOME_FILES, input)) as RpcMap["bot.readHomeFiles"],
+    saveHomeFile: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_SAVE_HOME_FILE, input)) as RpcMap["bot.saveHomeFile"],
+    restoreMemory: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_RESTORE_MEMORY, input)) as RpcMap["bot.restoreMemory"],
+    openHomeChat: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_OPEN_HOME_CHAT, input)) as RpcMap["bot.openHomeChat"],
+    startChat: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_START_CHAT, input)) as RpcMap["bot.startChat"],
+    listSessions: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_LIST_SESSIONS, input)) as RpcMap["bot.listSessions"],
+    listItems: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_ITEMS_LIST, input)) as RpcMap["bot.listItems"],
+    needsYouCounts: (() =>
+      ipcRenderer.invoke(IPC.BOT_ITEMS_COUNTS)) as RpcMap["bot.needsYouCounts"],
+    answerItem: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_ITEM_ANSWER, input)) as RpcMap["bot.answerItem"],
+    setItemStatus: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_ITEM_SET_STATUS, input)) as RpcMap["bot.setItemStatus"],
+    deleteItem: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_ITEM_DELETE, input)) as RpcMap["bot.deleteItem"],
+    stopWorker: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_WORKER_STOP, input)) as RpcMap["bot.stopWorker"],
+    stopDelegation: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_DELEGATION_STOP, input)) as RpcMap["bot.stopDelegation"],
+    resetContext: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_RESET_CONTEXT, input)) as RpcMap["bot.resetContext"],
+    getMemorySnapshot: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_GET_MEMORY_SNAPSHOT, input)) as RpcMap["bot.getMemorySnapshot"],
+    readMemoryTopic: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_READ_MEMORY_TOPIC, input)) as RpcMap["bot.readMemoryTopic"],
+    saveMemoryTopic: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_SAVE_MEMORY_TOPIC, input)) as RpcMap["bot.saveMemoryTopic"],
+    listBlocklist: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_LIST_BLOCKLIST, input)) as RpcMap["bot.listBlocklist"],
+    removeBlocklist: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_REMOVE_BLOCKLIST, input)) as RpcMap["bot.removeBlocklist"],
+    listSkills: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_LIST_SKILLS, input)) as RpcMap["bot.listSkills"],
+    listGuardAudit: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_LIST_GUARD_AUDIT, input)) as RpcMap["bot.listGuardAudit"],
+    previewContext: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_PREVIEW_CONTEXT, input)) as RpcMap["bot.previewContext"],
+    listDelegations: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_LIST_DELEGATIONS, input)) as RpcMap["bot.listDelegations"],
+    // Phase 3: External IM Channels
+    listChannels: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_LIST_CHANNELS, input)) as RpcMap["bot.listChannels"],
+    saveChannel: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_SAVE_CHANNEL, input)) as RpcMap["bot.saveChannel"],
+    deleteChannel: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_DELETE_CHANNEL, input)) as RpcMap["bot.deleteChannel"],
+    toggleChannel: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_TOGGLE_CHANNEL, input)) as RpcMap["bot.toggleChannel"],
+    reconnectChannel: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_RECONNECT_CHANNEL, input)) as RpcMap["bot.reconnectChannel"],
+    testChannel: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_TEST_CHANNEL, input)) as RpcMap["bot.testChannel"],
+    createChannelPairCode: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_CREATE_CHANNEL_PAIR_CODE, input)) as RpcMap["bot.createChannelPairCode"],
+    addMember: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_ADD_MEMBER, input)) as RpcMap["bot.addMember"],
+    removeMember: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_REMOVE_MEMBER, input)) as RpcMap["bot.removeMember"],
+    // Phase 4: Proactive Bot Routines & Loops
+    listRoutines: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_LIST_ROUTINES, input)) as RpcMap["bot.listRoutines"],
+    upsertRoutine: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_UPSERT_ROUTINE, input)) as RpcMap["bot.upsertRoutine"],
+    toggleRoutine: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_TOGGLE_ROUTINE, input)) as RpcMap["bot.toggleRoutine"],
+    runRoutineNow: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_RUN_ROUTINE_NOW, input)) as RpcMap["bot.runRoutineNow"],
+    deleteRoutine: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_DELETE_ROUTINE, input)) as RpcMap["bot.deleteRoutine"],
+    configureBuiltinLoop: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_CONFIGURE_BUILTIN_LOOP, input)) as RpcMap["bot.configureBuiltinLoop"],
+    runBuiltinLoopNow: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_RUN_BUILTIN_LOOP_NOW, input)) as RpcMap["bot.runBuiltinLoopNow"],
+  },
+
   // ── Push events (main → renderer) ──
   on: {
     pluginAppsEvent(handler: (msg: Extract<MainToRendererMessage, { channel: "pluginApps:event" }>) => void): () => void {
@@ -1125,6 +1217,16 @@ const api = {
       ipcRenderer.on(IPC.ANTIGRAVITY_LOGIN_EVENT, listener);
       return () => {
         ipcRenderer.off(IPC.ANTIGRAVITY_LOGIN_EVENT, listener);
+      };
+    },
+    /** Bot lifecycle / files / items / channel status push events. */
+    botEvent(handler: (msg: Extract<MainToRendererMessage, { channel: "bot:event" }>) => void): () => void {
+      const listener = (_e: unknown, msg: MainToRendererMessage) => {
+        if (msg.channel === IPC.BOT_EVENT) handler(msg);
+      };
+      ipcRenderer.on(IPC.BOT_EVENT, listener);
+      return () => {
+        ipcRenderer.off(IPC.BOT_EVENT, listener);
       };
     },
   },

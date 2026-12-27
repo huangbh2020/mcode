@@ -25,6 +25,51 @@ import type { PairingStartResult, PairedDevice } from "./mobile.js";
 import type { RelayStatus, RelayVpsConfig, RelayVpsConfigInput } from "./relay.js";
 import { AutomationPluginRefSchema, AutomationScheduleSchema } from "./automation.js";
 import type { Automation, AutomationPluginRef, AutomationSchedule } from "./automation.js";
+import type {
+  Bot,
+  BotContextPreview,
+  BotDelegationSummaryItem,
+  BotForgottenFact,
+  BotGuardAuditEntry,
+  BotItem,
+  BotMemorySnapshotDetail,
+  BotSkillSummary,
+  BotCreateInput,
+  BotUpdateInput,
+  BotIdInput,
+  BotDeleteInput,
+  BotPinInput,
+  BotReorderInput,
+  BotSaveHomeFileInput,
+  BotRestoreMemoryInput,
+  BotStartChatInput,
+  BotListSessionsInput,
+  BotItemsListInput,
+  BotItemAnswerInput,
+  BotItemSetStatusInput,
+  BotItemDeleteInput,
+  BotWorkerStopInput,
+  BotDelegationStopInput,
+  BotResetContextInput,
+  BotHomeFiles,
+  BotTemplateInfo,
+  BotChannelLink,
+  BotChannelSaveInput,
+  BotChannelDeleteInput,
+  BotChannelToggleInput,
+  BotChannelActionInput,
+  BotChannelPairCodeCreateInput,
+  BotChannelStatusView,
+  BotChannelTestResult,
+  BotMemberAddInput,
+  BotMemberRemoveInput,
+  BotRoutineSummary,
+  BotRoutineUpsertInput,
+  BotRoutineToggleInput,
+  BotRoutineActionInput,
+  BotBuiltinLoopConfigureInput,
+  BotBuiltinLoopRunNowInput,
+} from "./bot.js";
 import {
   AutomationWebhookConfigSchema,
   WebhookChannelSaveSchema,
@@ -4858,6 +4903,13 @@ export interface PluginAppsEventMessage {
   event: PluginAppPushEvent;
 }
 
+export interface BotEventMessage {
+  channel: "bot:event";
+  /** Affected bot id, or null for list-level refreshes. */
+  botId: string | null;
+  kind: "updated" | "deleted" | "files" | "items" | "channel";
+}
+
 export type MainToRendererMessage =
   | ClaudeEventMessage
   | SessionTitleUpdatedMessage
@@ -4876,7 +4928,8 @@ export type MainToRendererMessage =
   | AutomationEventMessage
   | AntigravityLoginEventMessage
   | AppQuitRequestMessage
-  | PluginAppsEventMessage;
+  | PluginAppsEventMessage
+  | BotEventMessage;
 
 /* ── Integrated terminal (xterm.js + node-pty) ──
  *  PTY processes live in main. Renderer only sees opaque terminalIds and
@@ -6569,6 +6622,59 @@ export interface RpcMap {
   "desktop.emergencyStop": () => Promise<{ ok: boolean }>;
   "desktop.resume": () => Promise<{ ok: boolean }>;
 
+  // Bots (persistent local AI coordinators)
+  "bot.list": () => Promise<{ bots: Bot[]; botsRoot: string }>;
+  "bot.get": (input: BotIdInput) => Promise<{ bot: Bot | null }>;
+  "bot.templates": () => Promise<{ templates: BotTemplateInfo[] }>;
+  "bot.create": (input: BotCreateInput) => Promise<{ bot: Bot; homeSession: Session }>;
+  "bot.update": (input: BotUpdateInput) => Promise<{ bot: Bot }>;
+  "bot.delete": (input: BotDeleteInput) => Promise<{ ok: true }>;
+  "bot.pin": (input: BotPinInput) => Promise<{ bot: Bot }>;
+  "bot.reorder": (input: BotReorderInput) => Promise<{ ok: true }>;
+  "bot.readHomeFiles": (input: BotIdInput) => Promise<BotHomeFiles>;
+  "bot.saveHomeFile": (input: BotSaveHomeFileInput) => Promise<BotHomeFiles>;
+  "bot.restoreMemory": (input: BotRestoreMemoryInput) => Promise<BotHomeFiles>;
+  "bot.openHomeChat": (input: BotIdInput) => Promise<{ bot: Bot; session: Session }>;
+  "bot.startChat": (input: BotStartChatInput) => Promise<{ session: Session }>;
+  "bot.listSessions": (input: BotListSessionsInput) => Promise<{ sessions: Session[] }>;
+  "bot.listItems": (input: BotItemsListInput) => Promise<{ items: BotItem[] }>;
+  "bot.needsYouCounts": () => Promise<{ counts: Record<string, number> }>;
+  "bot.answerItem": (input: BotItemAnswerInput) => Promise<{ item: BotItem }>;
+  "bot.setItemStatus": (input: BotItemSetStatusInput) => Promise<{ item: BotItem }>;
+  "bot.deleteItem": (input: BotItemDeleteInput) => Promise<{ ok: true }>;
+  "bot.stopWorker": (input: BotWorkerStopInput) => Promise<{ ok: true }>;
+  "bot.stopDelegation": (input: BotDelegationStopInput) => Promise<{ ok: true }>;
+  "bot.resetContext": (
+    input: BotResetContextInput,
+  ) => Promise<{ session: Session; dividerMessage: MessageRecord }>;
+  "bot.getMemorySnapshot": (input: { id: string; snapshotId: string }) => Promise<BotMemorySnapshotDetail>;
+  "bot.readMemoryTopic": (input: { id: string; fileName: string }) => Promise<{ fileName: string; content: string }>;
+  "bot.saveMemoryTopic": (input: { id: string; fileName: string; content: string }) => Promise<{ fileName: string; content: string }>;
+  "bot.listBlocklist": (input: BotIdInput) => Promise<{ facts: BotForgottenFact[] }>;
+  "bot.removeBlocklist": (input: { id: string; hash: string }) => Promise<{ removed: boolean; facts: BotForgottenFact[] }>;
+  "bot.listSkills": (input: BotIdInput) => Promise<{ skills: BotSkillSummary[] }>;
+  "bot.listGuardAudit": (input: BotIdInput) => Promise<{ entries: BotGuardAuditEntry[] }>;
+  "bot.previewContext": (input: { id: string; sessionId?: string }) => Promise<BotContextPreview>;
+  "bot.listDelegations": (input: BotIdInput) => Promise<{ delegations: BotDelegationSummaryItem[] }>;
+  // Phase 3: External IM Channels & Allowlist
+  "bot.listChannels": (input: BotIdInput) => Promise<{ channels: BotChannelStatusView[]; links: BotChannelLink[] }>;
+  "bot.saveChannel": (input: BotChannelSaveInput) => Promise<{ channel: BotChannelStatusView; bot: Bot }>;
+  "bot.deleteChannel": (input: BotChannelDeleteInput) => Promise<{ ok: true; bot: Bot }>;
+  "bot.toggleChannel": (input: BotChannelToggleInput) => Promise<{ channel: BotChannelStatusView; bot: Bot }>;
+  "bot.reconnectChannel": (input: BotChannelActionInput) => Promise<{ ok: boolean; error?: string }>;
+  "bot.testChannel": (input: BotChannelActionInput) => Promise<BotChannelTestResult>;
+  "bot.createChannelPairCode": (input: BotChannelPairCodeCreateInput) => Promise<{ code: string; expiresAt: number }>;
+  "bot.addMember": (input: BotMemberAddInput) => Promise<{ bot: Bot }>;
+  "bot.removeMember": (input: BotMemberRemoveInput) => Promise<{ bot: Bot }>;
+  // Phase 4: Proactive Bot Routines & Loops
+  "bot.listRoutines": (input: BotIdInput) => Promise<{ routines: BotRoutineSummary[] }>;
+  "bot.upsertRoutine": (input: BotRoutineUpsertInput) => Promise<{ routine: BotRoutineSummary }>;
+  "bot.toggleRoutine": (input: BotRoutineToggleInput) => Promise<{ routine: BotRoutineSummary }>;
+  "bot.runRoutineNow": (input: BotRoutineActionInput) => Promise<{ ok: boolean; sessionId?: string; error?: string }>;
+  "bot.deleteRoutine": (input: BotRoutineActionInput) => Promise<{ ok: true }>;
+  "bot.configureBuiltinLoop": (input: BotBuiltinLoopConfigureInput) => Promise<{ routine: BotRoutineSummary; bot: Bot }>;
+  "bot.runBuiltinLoopNow": (input: BotBuiltinLoopRunNowInput) => Promise<{ ok: boolean; sessionId?: string; error?: string }>;
+
   /** List orchestration templates (builtin pipeline/competition + user). */
 }
 
@@ -6996,6 +7102,55 @@ export const IPC = {
   DESKTOP_EMERGENCY_STOP: "desktop:emergencyStop",
   DESKTOP_RESUME: "desktop:resume",
   DESKTOP_EVENT: "desktop:event",
+  // Bots (persistent local AI coordinators)
+  BOT_LIST: "bot:list",
+  BOT_GET: "bot:get",
+  BOT_TEMPLATES: "bot:templates",
+  BOT_CREATE: "bot:create",
+  BOT_UPDATE: "bot:update",
+  BOT_DELETE: "bot:delete",
+  BOT_PIN: "bot:pin",
+  BOT_REORDER: "bot:reorder",
+  BOT_READ_HOME_FILES: "bot:readHomeFiles",
+  BOT_SAVE_HOME_FILE: "bot:saveHomeFile",
+  BOT_RESTORE_MEMORY: "bot:restoreMemory",
+  BOT_OPEN_HOME_CHAT: "bot:openHomeChat",
+  BOT_START_CHAT: "bot:startChat",
+  BOT_LIST_SESSIONS: "bot:listSessions",
+  BOT_ITEMS_LIST: "bot:itemsList",
+  BOT_ITEMS_COUNTS: "bot:itemsCounts",
+  BOT_ITEM_ANSWER: "bot:itemAnswer",
+  BOT_ITEM_SET_STATUS: "bot:itemSetStatus",
+  BOT_ITEM_DELETE: "bot:itemDelete",
+  BOT_WORKER_STOP: "bot:workerStop",
+  BOT_DELEGATION_STOP: "bot:delegationStop",
+  BOT_RESET_CONTEXT: "bot:resetContext",
+  BOT_GET_MEMORY_SNAPSHOT: "bot:getMemorySnapshot",
+  BOT_READ_MEMORY_TOPIC: "bot:readMemoryTopic",
+  BOT_SAVE_MEMORY_TOPIC: "bot:saveMemoryTopic",
+  BOT_LIST_BLOCKLIST: "bot:listBlocklist",
+  BOT_REMOVE_BLOCKLIST: "bot:removeBlocklist",
+  BOT_LIST_SKILLS: "bot:listSkills",
+  BOT_LIST_GUARD_AUDIT: "bot:listGuardAudit",
+  BOT_PREVIEW_CONTEXT: "bot:previewContext",
+  BOT_LIST_DELEGATIONS: "bot:listDelegations",
+  BOT_LIST_CHANNELS: "bot:listChannels",
+  BOT_SAVE_CHANNEL: "bot:saveChannel",
+  BOT_DELETE_CHANNEL: "bot:deleteChannel",
+  BOT_TOGGLE_CHANNEL: "bot:toggleChannel",
+  BOT_RECONNECT_CHANNEL: "bot:reconnectChannel",
+  BOT_TEST_CHANNEL: "bot:testChannel",
+  BOT_CREATE_CHANNEL_PAIR_CODE: "bot:createChannelPairCode",
+  BOT_ADD_MEMBER: "bot:addMember",
+  BOT_REMOVE_MEMBER: "bot:removeMember",
+  BOT_LIST_ROUTINES: "bot:listRoutines",
+  BOT_UPSERT_ROUTINE: "bot:upsertRoutine",
+  BOT_TOGGLE_ROUTINE: "bot:toggleRoutine",
+  BOT_RUN_ROUTINE_NOW: "bot:runRoutineNow",
+  BOT_DELETE_ROUTINE: "bot:deleteRoutine",
+  BOT_CONFIGURE_BUILTIN_LOOP: "bot:configureBuiltinLoop",
+  BOT_RUN_BUILTIN_LOOP_NOW: "bot:runBuiltinLoopNow",
+  BOT_EVENT: "bot:event",
   // send/on (push events)
   CLAUDE_EVENT: "claude:event",
   SESSION_TITLE_UPDATED: "session:titleUpdated",

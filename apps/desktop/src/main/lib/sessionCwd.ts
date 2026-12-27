@@ -1,5 +1,6 @@
 import type { Project, Session } from "@contracts/session";
 import { SessionRepo } from "@main/store/repositories.js";
+import { botManager } from "@main/bots/BotManager.js";
 import { log } from "@main/lib/logger.js";
 import { broadcastSessionChanged } from "@main/lib/sessionSync.js";
 import { createBranchedWorktree, createDetachedWorktree, nextWorktreeDir } from "@main/lib/worktreeOps.js";
@@ -32,6 +33,14 @@ const materializing = new Map<string, Promise<string>>();
  *  file snapshot) keys off this cwd, so isolation between parallel worktree
  *  sessions — and from the local checkout — rides on this single value. */
 export async function resolveSessionCwd(session: Session, project: Project): Promise<string> {
+  // Bot coordinator sessions always run in their own home directory
+  // (`~/.mcode/bots/<slug>`), isolated from any repository checkout.
+  if (session.kind === "bot" && session.botId) {
+    const bot = botManager.get(session.botId);
+    if (bot) {
+      return botManager.getBotHomeDir(bot);
+    }
+  }
   if (session.envMode !== "worktree") return project.path;
 
   if (!session.worktreePath) {

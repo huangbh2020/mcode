@@ -4320,3 +4320,70 @@ html.sketch.dark body::after {
   background-color: rgb(251 146 60 / 0.46);
 }
 
+/* ───────────── Bot Contact Header (Scheme C · floating pill bar) ─────────────
+ * Uses container queries so responsiveness tracks the center pane's actual
+ * width (resizable three-pane IDE) instead of the whole window viewport. */
+.bot-contact-hdr {
+  container-type: inline-size;
+  container-name: bot-hdr;
+}
+.bot-contact-hdr-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.bot-contact-pill-track {
+  box-shadow: inset 0 1px 2px rgb(15 23 42 / 0.06);
+}
+.dark .bot-contact-pill-track {
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.22);
+}
+.bot-contact-pill-active {
+  box-shadow:
+    0 1px 2px rgb(15 23 42 / 0.08),
+    0 0 0 1px rgb(var(--edge) / 0.55);
+}
+.dark .bot-contact-pill-active {
+  box-shadow:
+    0 1px 3px rgb(0 0 0 / 0.30),
+    inset 0 1px 0 rgb(255 255 255 / 0.06);
+}
+.bot-contact-center-tabs {
+  max-width: min(460px, 46cqi);
+}
+@container bot-hdr (max-width: 780px) {
+  .bot-contact-hdr-grid {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .bot-contact-center-tabs {
+    max-width: 100%;
+    justify-self: center;
+  }
+  .bot-contact-hide-compact {
+    display: none;
+  }
+}
+@container bot-hdr (max-width: 560px) {
+  .bot-contact-hdr-grid {
+    gap: 6px;
+  }
+  .bot-contact-meta {
+    display: none;
+  }
+}
+
+/* ───────────── Bot Inline Card (Scheme B · refined single-line fusion) ───────────── */
+.bot-inline-card {
+  container-type: inline-size;
+  container-name: bot-card;
+}
+@container bot-card (max-width: 520px) {
+  .bot-card-hide-sm {
+    display: none;
+  }
+}
+
+
+

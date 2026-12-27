@@ -98,6 +98,8 @@ import { gateBrowserNavigation } from "@main/browser/domainGate.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 import { prepareDesktopMcpForSession } from "@main/desktop/desktopService.js";
 import { AUTOMATION_MCP_SERVER, isAutomationMcpTool } from "@main/automation/automationMcpNames.js";
+import { isBotAutoApprovedMcpTool } from "@main/bots/botMcpNames.js";
+import { botManager } from "@main/bots/BotManager.js";
 import { getAutomationMcpUrl } from "@main/automation/automationMcpHost.js";
 import { NOTIFY_MCP_SERVER, shouldAutoApproveNotifyMcpTool } from "@main/notifications/notifyMcpNames.js";
 import { getNotifyMcpUrl } from "@main/notifications/notifyMcpHost.js";
@@ -338,6 +340,7 @@ function shouldAutoApprove(mode: PermissionMode | undefined, toolName: string): 
   if (isPluginToolsMcpTool(toolName)) return true;
   // mcode-automation tools are read-only or proposal-only (never mutate DB directly).
   if (isAutomationMcpTool(toolName)) return true;
+  if (isBotAutoApprovedMcpTool(toolName)) return true;
   if (!mode) return false;
   if (mode === "bypassPermissions" || mode === "dontAsk") return true;
   // Read-only browser tools never need approval — they can't change anything.
@@ -610,7 +613,14 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       // the boundary itself is enforced host-side in canUseTool (reads
       // confined, writes/bash write-targets denied outside cwd), which the
       // CLI's mode knows nothing about.
-      permissionMode: req.permissionMode === "isolated" ? "acceptEdits" : req.permissionMode,
+      // Keep Claude CLI's canUseTool channel active for Bot coordinator sessions
+      // even when the Bot's permissionMode is `bypassPermissions` so the
+      // Coordinator boundary guard can block direct project access while
+      // legitimate calls still auto-approve silently in `shouldAutoApprove`.
+      permissionMode:
+        req.permissionMode === "isolated" || (req.botMcpUrl && req.permissionMode === "bypassPermissions")
+          ? "acceptEdits"
+          : req.permissionMode,
       resume: req.resumeProviderSessionId ?? undefined,
       includePartialMessages: true,
       // Forward the subagents' full conversation (text/thinking included, not
@@ -886,6 +896,34 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
           behavior: "deny",
           message: decision.reason ?? "Plan rejected by user",
         };
+      }
+
+      // --- Strict Bot coordinator allowlist guard ---
+      // A Bot coordinator (`req.botMcpUrl` present) is strictly a task
+      // dispatcher: ONLY `mcode-bot` MCP, owner questions, and Read/Edit/Write
+      // inside `~/.mcode/bots/<slug>` are permitted. Runs BEFORE bypass/mode
+      // auto-approvals so even permissive bots never execute hands-on work.
+      if (req.botMcpUrl) {
+        const candidatePath =
+          getToolFilePath(toolName, input) ?? getToolReadPath(toolName, input) ?? undefined;
+        const candidateCmd =
+          toolName === "Bash" && typeof (input as { command?: unknown }).command === "string"
+            ? (input as { command: string }).command
+            : undefined;
+        const coordGuard = botManager.guardCoordinatorToolCall(req.sessionId, {
+          toolName,
+          filePath: candidatePath,
+          command: candidateCmd,
+        });
+        if (coordGuard.blocked) {
+          ctx.log.info(
+            `bot-coordinator guard denied ${toolName} (project="${coordGuard.matchedProject?.name ?? ""}", session=${req.sessionId})`,
+          );
+          return {
+            behavior: "deny",
+            message: coordGuard.reason!,
+          };
+        }
       }
 
       // --- File-write path guard (strict in-project policy) ---
@@ -1177,45 +1215,60 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
         getCustomPromptSetting(),
       ]);
 
-    if (!mcpState.browserDisabled) {
+    const isBotCoordinator = Boolean(req.botMcpUrl);
+    if (isBotCoordinator) {
+      // Bot Coordinators strictly dispatch via `mcode-bot` and maintain only
+      // their own SOUL.md / MEMORY.md files — strip Bash/Glob/Grep/Web/Agent
+      // and all execution MCP servers (browser, desktop, plugins, etc.).
+      options.tools = ["Read", "Edit", "Write"];
+      options.mcpServers = {
+        ...(options.mcpServers ?? {}),
+        "mcode-bot": { type: "http", url: req.botMcpUrl! },
+      };
+    }
+
+    if (!isBotCoordinator && !mcpState.browserDisabled) {
       options.hostMcpServers = {
         [BROWSER_MCP_SERVER]: buildBrowserMcpTools(req.cwd, req.sessionId, () => turnNumberBox.n),
       };
     }
-    const desktopMcp = await prepareDesktopMcpForSession({
-      sessionId: req.sessionId,
-      providerId: this.id,
-      cwd: req.cwd,
-      getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
-      getTurnNumber: () => turnNumberBox.n,
-      requestApproval: ctx.requestApproval,
-    });
+    const desktopMcp = !isBotCoordinator
+      ? await prepareDesktopMcpForSession({
+          sessionId: req.sessionId,
+          providerId: this.id,
+          cwd: req.cwd,
+          getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+          getTurnNumber: () => turnNumberBox.n,
+          requestApproval: ctx.requestApproval,
+        })
+      : null;
     if (desktopMcp) {
       options.mcpServers = {
         ...(options.mcpServers ?? {}),
         [DESKTOP_MCP_SERVER]: { type: "http", url: desktopMcp.url },
       };
     }
-    const pluginToolsMcp = !mcpState.pluginsDisabled
-      ? await preparePluginToolsMcpForSession(
-          {
-            sessionId: req.sessionId,
-            providerId: this.id,
-            getActivePluginToolKeys: () => req.activePluginToolKeys ?? [],
-            getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
-            isToolAlwaysAllowed: ctx.isToolAlwaysAllowed,
-            requestApproval: ctx.requestApproval,
-          },
-          { signal: ac.signal },
-        )
-      : null;
+    const pluginToolsMcp =
+      !isBotCoordinator && !mcpState.pluginsDisabled
+        ? await preparePluginToolsMcpForSession(
+            {
+              sessionId: req.sessionId,
+              providerId: this.id,
+              getActivePluginToolKeys: () => req.activePluginToolKeys ?? [],
+              getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+              isToolAlwaysAllowed: ctx.isToolAlwaysAllowed,
+              requestApproval: ctx.requestApproval,
+            },
+            { signal: ac.signal },
+          )
+        : null;
     if (pluginToolsMcp) {
       options.mcpServers = {
         ...(options.mcpServers ?? {}),
         [PLUGIN_TOOLS_MCP_SERVER]: { type: "http", url: pluginToolsMcp.url },
       };
     }
-    if (!mcpState.automationDisabled) {
+    if (!isBotCoordinator && !mcpState.automationDisabled) {
       try {
         const automationMcpUrl = await getAutomationMcpUrl();
         options.mcpServers = {
@@ -1226,7 +1279,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
         ctx.log.warn(`claude: mcode-automation MCP init failed: ${(err as Error).message}`);
       }
     }
-    if (!mcpState.notifyDisabled) {
+    if (!isBotCoordinator && !mcpState.notifyDisabled) {
       try {
         const notifyMcpUrl = await getNotifyMcpUrl();
         options.mcpServers = {
@@ -1237,7 +1290,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
         ctx.log.warn(`claude: mcode-notify MCP init failed: ${(err as Error).message}`);
       }
     }
-    const projectMcpNames = Object.keys(projectMcpRecord);
+    const projectMcpNames = isBotCoordinator ? [] : Object.keys(projectMcpRecord);
     if (projectMcpNames.length > 0) {
       const enabledSet = new Set(
         (mcpState.projectEnabled ?? [])
@@ -1265,20 +1318,19 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       };
     }
 
-    // User's custom prompt (settings → 编排): the user's own words, appended as
-    // the LAST section so it reads as the highest-priority instruction, after
-    // the feature fragments above. The appends array + systemPrompt assignment
-    // above run before the parallel read batch, so merge onto
-    // options.systemPrompt here rather than pushing onto `appends`.
-    if (customPrompt) {
+    // Bot coordinator preamble (strictly populated ONLY for `kind === "bot"`
+    // sessions; regular Claude sessions remain completely untouched). Placed
+    // before the user's custom prompt so custom prompt stays highest priority.
+    const mergedAppend = joinPromptSections(req.botSystemAppend ?? "", customPrompt ?? "");
+    if (mergedAppend) {
       const sp = options.systemPrompt;
       if (sp && sp.type === "preset") {
-        sp.append = joinPromptSections(sp.append ?? "", customPrompt);
+        sp.append = joinPromptSections(sp.append ?? "", mergedAppend);
       } else {
         options.systemPrompt = {
           type: "preset",
           preset: "claude_code",
-          append: joinPromptSections(customPrompt),
+          append: mergedAppend,
         };
       }
     }

@@ -295,23 +295,26 @@ export class OpencodeProvider implements AgentProvider {
     try {
       // MCP bridge: Mcode's MCP config rides OPENCODE_CONFIG_CONTENT (part of
       // the server fingerprint — settings edits restart the server cleanly).
-      const mcp = await collectOpenCodeMcpConfig(req.cwd);
+      // Bot coordinator sessions (`req.botMcpUrl`) mount ONLY `mcode-bot`.
+      const mcp = await collectOpenCodeMcpConfig(req.cwd, req.botMcpUrl);
       server = await ensureOpenCodeServer(mcp);
     } catch (err) {
       return failTurn(ctx, req.sessionId, "OPENCODE_SERVER_START", `OpenCode server 启动失败:${(err as Error).message}`);
     }
-    registerDesktopSession({
-      sessionId: req.sessionId,
-      providerId: this.id,
-      cwd: req.cwd,
-      getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
-      getTurnNumber: () => req.turnNumber,
-      requestApproval: ctx.requestApproval,
-    });
-    // The provider-scoped browser MCP server was started by collectOpenCodeMcpConfig
-    // above; point its tool handlers at this turn so screenshots/PDFs land in
-    // the right session and the browser tools see the right project root.
-    bindOpenCodeBrowserTurn(req.cwd, req.sessionId, () => req.turnNumber);
+    if (!req.botMcpUrl) {
+      registerDesktopSession({
+        sessionId: req.sessionId,
+        providerId: this.id,
+        cwd: req.cwd,
+        getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+        getTurnNumber: () => req.turnNumber,
+        requestApproval: ctx.requestApproval,
+      });
+      // The provider-scoped browser MCP server was started by collectOpenCodeMcpConfig
+      // above; point its tool handlers at this turn so screenshots/PDFs land in
+      // the right session and the browser tools see the right project root.
+      bindOpenCodeBrowserTurn(req.cwd, req.sessionId, () => req.turnNumber);
+    }
     const client = server.client;
 
     /* ── 2. Session identity: resume the persisted id or create ── */
@@ -522,6 +525,7 @@ export class OpencodeProvider implements AgentProvider {
         /* ── 4. Prompt (fire-and-admit; the event bus drives the turn). ── */
         const promptBody: Record<string, unknown> = {
           text: req.prompt,
+          ...(req.botSystemAppend ? { system: req.botSystemAppend } : {}),
           ...(req.images?.length
             ? {
                 files: req.images.map((img, i) => ({

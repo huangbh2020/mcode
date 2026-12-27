@@ -1547,6 +1547,7 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
   return (
     <div className={rootClass}>
       <BrowserTabs
+        mode={mode}
         tabs={displayTabs}
         activeTabId={activeTabId}
         isActive={isActive}
