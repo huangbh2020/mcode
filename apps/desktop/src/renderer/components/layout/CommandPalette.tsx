@@ -38,6 +38,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { api } from "@renderer/lib/api.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
+import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
 import {
   collectCommands,
   commandMatches,
@@ -141,13 +142,7 @@ export function CommandPalette() {
   useSuppressBrowserView(open);
   // Subscribe to overrides so <kbd> hints update live when the user rebinds.
   const overrides = useSessionStore((s) => s.shortcutOverrides);
-  const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const projects = useSessionStore((s) => s.projects);
-
-  const projectPath = useMemo(() => {
-    if (!activeProjectId) return null;
-    return projects.find((p) => p.id === activeProjectId)?.path ?? null;
-  }, [activeProjectId, projects]);
+  const { path: projectPath } = useActiveFileWorkspace();
 
   // ripgrep availability for the install banner — the file/content searches
   // run the same optimized main path as SearchDialog (rg + cache), which

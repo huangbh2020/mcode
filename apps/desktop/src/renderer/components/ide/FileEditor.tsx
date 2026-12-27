@@ -123,7 +123,7 @@ export function FileEditor({
   const video = isVideo(filePath);
   const unsupported = isUnsupported(filePath);
   const html = isHtml(filePath);
-  const isExternal = !isUnderKnownProject(filePath);
+  const isExternal = !isUnderKnownProject(filePath, projectPath);
   const pluginApps = useSessionStore((s) => s.pluginApps);
   const matchedCustomEditor = (() => {
     // Built-in viewers (.md/image/video) always take priority over plugin customEditors (§7).
@@ -1050,7 +1050,7 @@ function EditPane({
       path: readyPath,
       projectPath,
       pid: useSessionStore.getState().activeProjectId,
-      external: !isUnderKnownProject(readyPath),
+      external: !isUnderKnownProject(readyPath, projectPath),
     };
     setDisplayedPath(readyPath);
   }
@@ -1240,7 +1240,7 @@ function EditPane({
       path,
       projectPath: forProjectPath,
       pid: useSessionStore.getState().activeProjectId,
-      external: !isUnderKnownProject(path),
+      external: !isUnderKnownProject(path, forProjectPath),
     };
     setDisplayedPath(path);
     setExternalChange(false);

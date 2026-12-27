@@ -42,6 +42,7 @@ import { PickedElementsBar } from "./PickedElementsBar.js";
 import { DownloadBar } from "./DownloadBar.js";
 import { AuthPromptDialog } from "./AuthPromptDialog.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
 
 export type BrowserMode = "overlay" | "sidebar";
 
@@ -81,7 +82,7 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
   const setRightOpen = useSessionStore((s) => s.setRightOpen);
   const setRightPanelTab = useSessionStore((s) => s.setRightPanelTab);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const projects = useSessionStore((s) => s.projects);
+  const { path: projectPath } = useActiveFileWorkspace();
   const enqueueChatElement = useSessionStore((s) => s.enqueueChatElement);
   const pickedItems = useSessionStore((s) => s.browserPickedElements);
   const activePickedId = useSessionStore((s) => s.activeBrowserPickedId);
@@ -140,9 +141,6 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
   const pendingBrowserUrl = useSessionStore((s) => s.pendingBrowserUrl);
-  const projectPath = activeProjectId
-    ? (projects.find((p) => p.id === activeProjectId)?.path ?? null)
-    : null;
 
   const isStartPage = !!activeTab && isBlankBrowserUrl(activeTab.url) && !activeTab.loading;
   const isErrorPage = !!activeTab && (Boolean(activeTab.loadError) || Boolean(activeTab.crashed));
@@ -1547,6 +1545,7 @@ export function BrowserPanel({ mode }: BrowserPanelProps) {
   return (
     <div className={rootClass}>
       <BrowserTabs
+        mode={mode}
         tabs={displayTabs}
         activeTabId={activeTabId}
         isActive={isActive}

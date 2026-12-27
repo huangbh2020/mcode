@@ -35,6 +35,8 @@ import { isReadOnlyBrowserTool } from "@main/providers/browserMcpNames.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 import { isPluginToolsMcpTool } from "@main/pluginApp/pluginToolsMcpNames.js";
 import { isAutomationMcpTool } from "@main/automation/automationMcpNames.js";
+import { isBotAutoApprovedMcpTool } from "@main/bots/botMcpNames.js";
+import { botManager } from "@main/bots/BotManager.js";
 import { shouldAutoApproveNotifyMcpTool } from "@main/notifications/notifyMcpNames.js";
 import {
   AcpElicitationFormSchema,
@@ -135,6 +137,8 @@ export interface AntigravityAdapterDeps {
   /** Last known context window ceiling from an earlier turn on the same host. */
   contextWindow?: number;
   permissionMode?: PermissionMode;
+  /** True when this session is a Bot coordinator (`kind === "bot"`). */
+  isBotCoordinator?: boolean;
   ctx: ProviderContext;
   snapshot: FileSnapshot;
   abortSignal: AbortSignal;
@@ -1007,6 +1011,33 @@ export class AntigravityMessageAdapter {
       await this.deps.snapshot.recordPre(this.deps.cwd, norm.filePath);
     }
 
+    // 1b. Strict Bot coordinator allowlist guard: Coordinators ONLY coordinate
+    // via `mcode-bot` MCP and their own home folder (SOUL.md / MEMORY.md).
+    // All shell, external file, browser, desktop, web search, and subagent work
+    // is blocked and redirected to `bot_worker_start` / `bot_worker_send`.
+    if (this.deps.isBotCoordinator) {
+      const rawName =
+        typeof (toolCall as { name?: unknown }).name === "string"
+          ? ((toolCall as { name?: string }).name)
+          : undefined;
+      const cmd =
+        norm.toolName === "Bash"
+          ? (norm.input as { command?: string } | undefined)?.command
+          : undefined;
+      const coordGuard = botManager.guardCoordinatorToolCall(this.deps.sessionId, {
+        toolName: norm.toolName,
+        rawToolName: rawName ?? toolCall.title,
+        filePath: norm.filePath,
+        command: cmd,
+      });
+      if (coordGuard.blocked) {
+        this.deps.ctx.log.info(
+          `antigravity-acp: bot-coordinator guard denied ${norm.toolName} (${rawName ?? toolCall.title ?? ""}) (session=${this.deps.sessionId})`,
+        );
+        return pickRejectOption(options);
+      }
+    }
+
     const mode = this.deps.permissionMode ?? "default";
     const strict = mode !== "bypassPermissions" && mode !== "dontAsk";
     const isolated = mode === "isolated";
@@ -1043,6 +1074,8 @@ export class AntigravityMessageAdapter {
       isPluginToolsMcpTool(rawToolCandidate) ||
       isAutomationMcpTool(norm.toolName) ||
       isAutomationMcpTool(rawToolCandidate) ||
+      isBotAutoApprovedMcpTool(norm.toolName) ||
+      isBotAutoApprovedMcpTool(rawToolCandidate) ||
       shouldAutoApproveNotifyMcpTool(norm.toolName, toolCall.rawInput) ||
       shouldAutoApproveNotifyMcpTool(rawToolCandidate, toolCall.rawInput)
     ) {

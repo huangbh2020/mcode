@@ -52,6 +52,13 @@ import type { ServerRequestFrame } from "./CodexAppServerClient.js";
 import { CodexAppServerClient } from "./CodexAppServerClient.js";
 import { CodexMessageAdapter } from "./CodexMessageAdapter.js";
 import { alignCodexTurns, positionalCodexTurn, type CodexTurnLike } from "./codexRevise.js";
+import {
+  deleteCodexBotContextEntry,
+  loadCodexBotContextEntry,
+  planCodexBotContext,
+  saveCodexBotContextEntry,
+  type CodexBotContextPlan,
+} from "./codexBotContext.js";
 import type { ProviderReviseInput } from "@contracts/provider";
 import { CodexFileSnapshot } from "./CodexFileSnapshot.js";
 import {
@@ -76,6 +83,9 @@ import {
   unregisterDesktopSession,
 } from "@main/desktop/desktopService.js";
 import { getCustomPromptSetting } from "@main/lib/customPrompt.js";
+import { botManager } from "@main/bots/BotManager.js";
+import { BOT_MCP_TOOL_DESCRIPTORS } from "@main/bots/botMcpHost.js";
+import { BOT_AUTO_APPROVED_TOOLS, isBotAutoApprovedMcpTool, isBotMcpTool } from "@main/bots/botMcpNames.js";
 import { CODEX_IDENTITY_PROMPT, SCHEDULED_TASK_PROPOSAL_NUDGE, joinPromptSections } from "@main/lib/systemPrompt.js";
 import { ASK_NATIVE_TOOL_PROMPT } from "@main/lib/askQuestion.js";
 import {
@@ -294,6 +304,7 @@ export class CodexAgentSdkProvider implements AgentProvider {
         throw new Error("cannot locate the message's turn in the codex thread");
       }
       await client.request("thread/revert", { threadId, beforeTurnId: targetTurnId });
+      await deleteCodexBotContextEntry(codexHomePath(), threadId).catch(() => {});
       input.log.info(`codex revise: reverted thread to before turn ${targetTurnId}`);
       return {};
     } finally {
@@ -328,16 +339,19 @@ export class CodexAgentSdkProvider implements AgentProvider {
     }
     await CodexModelsStore.ensureConfigMaterialized(req.cwd);
     await ensureCodexHomeIdentity();
+    const isBotCoordinator = Boolean(req.botMcpUrl);
     const mcpManagement = await getMcpManagement();
-    const browserToolsEnabled = !mcpManagement.browserDisabled;
-    registerDesktopSession({
-      sessionId: req.sessionId,
-      providerId: this.id,
-      cwd: req.cwd,
-      getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
-      getTurnNumber: () => req.turnNumber,
-      requestApproval: ctx.requestApproval,
-    });
+    const browserToolsEnabled = !isBotCoordinator && !mcpManagement.browserDisabled;
+    if (!isBotCoordinator) {
+      registerDesktopSession({
+        sessionId: req.sessionId,
+        providerId: this.id,
+        cwd: req.cwd,
+        getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+        getTurnNumber: () => req.turnNumber,
+        requestApproval: ctx.requestApproval,
+      });
+    }
 
     /* ── 2. Model resolution ("providerId/modelId", Pi-style) ── */
     const configured = new Set(providers.map((p) => p.id));
@@ -368,7 +382,11 @@ export class CodexAgentSdkProvider implements AgentProvider {
 
     /* ── 3. Permission mode → sandbox/approvalPolicy ── */
     const mode = normalizeCodexMode(req.permissionMode);
-    const { sandbox, approvalPolicy } = codexModeToPolicy(mode);
+    const basePolicy = codexModeToPolicy(mode);
+    // Bot coordinators are strictly read-only at the OS sandbox layer and must
+    // always route command/file requests through the host Coordinator guard.
+    const sandbox = isBotCoordinator ? "read-only" : basePolicy.sandbox;
+    const approvalPolicy = isBotCoordinator ? "on-request" : basePolicy.approvalPolicy;
 
     // Per-model context window (third-party models the codex catalog doesn't
     // know). TWO process-local pieces are needed — both scoped to this turn's
@@ -498,8 +516,9 @@ export class CodexAgentSdkProvider implements AgentProvider {
           model: modelId,
           modelProvider: providerId,
           // Experimental (requires initialize capabilities.experimentalApi):
-          // register Mcode's host-side tools (ask/plan/browser).
-          dynamicTools: buildDynamicTools(browserToolsEnabled),
+          // register Mcode's host-side tools (ask/plan/browser, or mcode-bot
+          // coordinator tools for Bot sessions).
+          dynamicTools: buildDynamicTools(browserToolsEnabled, isBotCoordinator),
         };
         let threadId: string | null = null;
         if (req.resumeProviderSessionId) {
@@ -524,7 +543,21 @@ export class CodexAgentSdkProvider implements AgentProvider {
             ctx.log.warn(`codex: thread/resume failed (${(err as Error).message}), starting a new thread`);
           }
         }
+        const isNewThread = !threadId;
+        const previousBotContext =
+          !isNewThread && req.botSystemAppend && threadId
+            ? await loadCodexBotContextEntry(codexHomePath(), threadId)
+            : null;
+        const botContextPlan: CodexBotContextPlan = planCodexBotContext({
+          botSystemAppend: req.botSystemAppend,
+          prompt: req.prompt,
+          isNewThread,
+          previous: previousBotContext,
+        });
         if (!threadId) {
+          if (botContextPlan.developerInstructions) {
+            threadParams.developerInstructions = botContextPlan.developerInstructions;
+          }
           const started = (await client.request("thread/start", threadParams)) as { thread?: { id?: string } } | undefined;
           threadId = started?.thread?.id ?? null;
         }
@@ -547,9 +580,13 @@ export class CodexAgentSdkProvider implements AgentProvider {
         }
 
         // Turn input: text + images (local files — codex takes paths, not
-        // inline base64).
+        // inline base64). For Bot coordinator sessions (kind === "bot"),
+        // new threads receive `botSystemAppend` via `thread/start`'s
+        // `developerInstructions` (written once into rollout); resumed
+        // threads only receive `<mcode-bot-context>` when legacy or changed
+        // (see codexBotContext.ts).
         const input: Array<Record<string, unknown>> = [
-          { type: "text", text: req.prompt },
+          { type: "text", text: botContextPlan.effectivePrompt },
         ];
         if (req.images?.length) {
           for (const img of req.images) {
@@ -568,10 +605,17 @@ export class CodexAgentSdkProvider implements AgentProvider {
           input,
           model: modelId,
           approvalPolicy,
-          sandboxPolicy: { type: sandboxPolicyType(mode) },
+          sandboxPolicy: { type: isBotCoordinator ? "readOnly" : sandboxPolicyType(mode) },
           ...(req.effort && req.effort !== "default" ? { effort: req.effort } : {}),
         })) as { turn?: { id?: string } } | undefined;
         activeTurn.turnId = startedTurn?.turn?.id ?? null;
+        if (botContextPlan.nextState) {
+          await saveCodexBotContextEntry(codexHomePath(), threadId, botContextPlan.nextState).catch(
+            (err) => {
+              ctx.log.warn(`codex: failed to save bot context state: ${(err as Error).message}`);
+            },
+          );
+        }
 
         // turn/start returns immediately; the turn's real completion is
         // notification-driven (adapter resolves waitTurnDone on
@@ -881,6 +925,39 @@ async function decideApproval(
   },
 ): Promise<unknown> {
   const { ctx, req } = deps;
+
+  // Bot coordinator strict boundary check — runs BEFORE full-access auto-accept
+  // so a Coordinator can never bypass its pure-dispatcher rule.
+  if (req.botMcpUrl) {
+    const inp = (args.input && typeof args.input === "object"
+      ? (args.input as Record<string, unknown>)
+      : {}) as Record<string, unknown>;
+    const cmd = typeof inp.command === "string"
+      ? inp.command
+      : Array.isArray(inp.command)
+        ? inp.command.map((s) => String(s)).join(" ")
+        : undefined;
+    const filePath =
+      typeof inp.grantRoot === "string"
+        ? inp.grantRoot
+        : typeof inp.path === "string"
+          ? inp.path
+          : typeof inp.file_path === "string"
+            ? inp.file_path
+            : Array.isArray(inp.changes) && inp.changes[0] && typeof (inp.changes[0] as { path?: unknown }).path === "string"
+              ? String((inp.changes[0] as { path: string }).path)
+              : undefined;
+    const guard = botManager.guardCoordinatorToolCall(req.sessionId, {
+      toolName: args.toolName,
+      filePath,
+      command: cmd,
+    });
+    if (guard.blocked) {
+      ctx.log.warn(`codex: blocked coordinator tool "${args.toolName}": ${guard.reason ?? ""}`);
+      return { decision: "decline" };
+    }
+  }
+
   // Live mode read — a mid-turn mode flip applies to the next approval.
   const mode = normalizeCodexMode(ctx.getPermissionMode?.() ?? req.permissionMode);
 
@@ -958,7 +1035,10 @@ async function answerNativeUserInput(p: Record<string, unknown>, deps: RequestDe
 
 /** JSON-schema function descriptors handed to thread/start. Names use
  *  snake_case (codex tool conventions). */
-function buildDynamicTools(browserToolsEnabled: boolean): Array<Record<string, unknown>> {
+function buildDynamicTools(
+  browserToolsEnabled: boolean,
+  isBotCoordinator = false,
+): Array<Record<string, unknown>> {
   const tools: Array<Record<string, unknown>> = [
     {
       type: "function",
@@ -996,6 +1076,21 @@ function buildDynamicTools(browserToolsEnabled: boolean): Array<Record<string, u
         required: ["questions"],
       },
     },
+  ];
+  if (isBotCoordinator) {
+    // Expose `mcode-bot` coordinator tools directly as Codex dynamicTools;
+    // omit plan-mode and browser tools so a Coordinator cannot act hands-on.
+    for (const desc of BOT_MCP_TOOL_DESCRIPTORS) {
+      tools.push({
+        type: "function",
+        name: desc.name,
+        description: desc.description,
+        inputSchema: desc.inputSchema,
+      });
+    }
+    return tools;
+  }
+  tools.push(
     {
       type: "function",
       name: "enter_plan_mode",
@@ -1016,7 +1111,7 @@ function buildDynamicTools(browserToolsEnabled: boolean): Array<Record<string, u
         required: ["plan"],
       },
     },
-  ];
+  );
   // Browser tools (read-only trio + side-effect ones) — descriptions come
   // from the shared spec so Claude/Pi/Codex stay in sync. Gated by the MCP
   // panel's builtin-browser switch (same flag Claude's in-process MCP server
@@ -1255,6 +1350,66 @@ async function invokeDynamicTool(p: Record<string, unknown>, deps: RequestDeps):
   const { ctx, req, planMode } = deps;
   const text = (t: string): unknown => ({ success: true, contentItems: [{ type: "inputText", text: t }] });
   const fail = (t: string): unknown => ({ success: false, contentItems: [{ type: "inputText", text: t }] });
+
+  // Bot coordinator mode: forward `bot_*` tools directly to the session-bound
+  // `mcode-bot` loopback MCP server and hard-block all browser_* / plan calls
+  // (including on resumed threads whose rollout retains legacy dynamicTools).
+  if (req.botMcpUrl) {
+    if (isBotMcpTool(name) || BOT_MCP_TOOL_DESCRIPTORS.some((d) => d.name === name)) {
+      const autoApproved =
+        BOT_AUTO_APPROVED_TOOLS.has(name) || isBotAutoApprovedMcpTool(name);
+      if (!autoApproved) {
+        const mode = normalizeCodexMode(ctx.getPermissionMode?.() ?? req.permissionMode);
+        const approvalToolName = `mcp__mcode-bot__${name}`;
+        if (
+          mode !== "full-access" &&
+          !(ctx.isToolAlwaysAllowed?.(approvalToolName) ?? false) &&
+          !(ctx.isToolAlwaysAllowed?.(name) ?? false)
+        ) {
+          if (!ctx.requestApproval) {
+            return fail(`Approval required for "${name}", but no approval bridge is available.`);
+          }
+          const decision = await ctx.requestApproval({
+            requestId: randomUUID(),
+            toolName: approvalToolName,
+            input: args,
+            description: `Bot coordinator tool: ${name}`,
+          });
+          if (!decision.allow) {
+            return fail(decision.reason ?? `User denied "${name}".`);
+          }
+        }
+      }
+      try {
+        const res = await fetch(req.botMcpUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: randomUUID(),
+            method: "tools/call",
+            params: { name, arguments: args },
+          }),
+        });
+        const json = (await res.json()) as {
+          result?: { content?: Array<{ type?: string; text?: string }>; isError?: boolean };
+          error?: { message?: string };
+        };
+        if (json.error) return fail(json.error.message ?? "mcode-bot tool call failed");
+        const contentText = (json.result?.content ?? [])
+          .filter((c) => typeof c.text === "string")
+          .map((c) => c.text!)
+          .join("\n");
+        return json.result?.isError ? fail(contentText || "mcode-bot tool error") : text(contentText || "ok");
+      } catch (err) {
+        return fail(`mcode-bot tool error: ${(err as Error).message}`);
+      }
+    }
+    if (name !== "ask_user_question") {
+      const guard = botManager.guardCoordinatorToolCall(req.sessionId, { toolName: name });
+      return fail(guard.reason ?? `Coordinator policy: Tool "${name}" is not allowed in Bot coordinator mode.`);
+    }
+  }
 
   // MCP panel's built-in browser switch. Registration-time filtering can't
   // cover resumed threads (dynamicTools persist in the rollout), so rejected

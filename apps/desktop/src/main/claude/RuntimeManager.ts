@@ -13,7 +13,7 @@ import {
   registerPluginToolsSession,
   unregisterPluginToolsSession,
 } from "@main/pluginApp/aiBridge.js";
-import type { RuntimeEvent, PermissionMode, ContextSnapshot, TurnUsageRecord, TurnFileEntry, UserMessageEvent, UpstreamIssueEvent, SubagentTranscriptBlock, SubagentSnapshot, BashTaskSnapshot, SessionRevisedEvent } from "@contracts/runtime";
+import type { RuntimeEvent, PermissionMode, ContextSnapshot, TurnUsageRecord, TurnFileEntry, TurnReplyQuote, UserMessageEvent, UpstreamIssueEvent, SubagentTranscriptBlock, SubagentSnapshot, BashTaskSnapshot, SessionRevisedEvent } from "@contracts/runtime";
 import type { Session, MessageRecord } from "@contracts/session";
 import type { ProviderContext, TurnHandle, StartTurnRequest, UserInputAnswers, PlanApprovalDecision, RevisionGuiPrompt } from "@contracts/provider";
 import { providerRegistry } from "@main/providers/registry.js";
@@ -40,6 +40,12 @@ import type { BridgeHandle } from "@main/providers/bridge/bridgeServer.js";
 import { mobileEventBus } from "@main/mobile/MobileEventBus.js";
 import { broadcastRuntimeEvent } from "@main/lib/sessionSync.js";
 import { invalidateUsageStats } from "@main/lib/usageStats.js";
+import { botManager } from "@main/bots/BotManager.js";
+import { getBotMcpUrlForSession, unregisterBotMcpSession } from "@main/bots/botMcpHost.js";
+import {
+  buildBotCompactionRefreshBlock,
+  sliceMessagesAfterLastContextDivider,
+} from "@main/bots/botPreamble.js";
 import { log } from "@main/lib/logger.js";
 
 interface SessionRuntime {
@@ -144,6 +150,10 @@ interface SessionRuntime {
   /** Plugin keys mentioned at any point in this session (keeps `on-mention`
    *  tools active across follow-up turns in the same conversation). */
   mentionedPluginKeys: Set<string>;
+  /** Set when a `compact.result` event occurs on a `kind === "bot"` session;
+   *  consumed on the next turn to re-anchor the bot on its latest SOUL.md,
+   *  MEMORY.md, and bound project context across all providers. */
+  needsBotCompactionRefresh: boolean;
 }
 
 const approvalBridge = new ApprovalBridge();
@@ -428,8 +438,18 @@ class RuntimeManager {
           this.settlePendingTurnEnd(session.id, rt);
         }
       } else if (e.type === "turn.done") {
+        try {
+          SessionRepo.updateStatus(session.id, e.reason === "error" ? "errored" : "idle");
+        } catch (err) {
+          log.error(`failed to persist idle status: ${(err as Error).message}`);
+        }
         const rtDone = this.sessions.get(session.id);
         if (rtDone) rtDone.activeUserMessageId = undefined;
+        // Mark a new Bot's first-run onboarding done after its first normal
+        // completed turn so `<mcode-bot-first-run>` stops riding later turns.
+        if (session.kind === "bot" && session.botId && e.reason === "end_turn") {
+          botManager.markFirstRunCompleted(session.botId);
+        }
         // Persist the per-turn token/cost history. The turn's FINAL snapshot
         // (throughput/cost from result.usage) is published asynchronously by
         // the adapter after turn.done — it must never delay turn.done, as
@@ -468,6 +488,16 @@ class RuntimeManager {
               /* settle already logs its own persistence errors */
             }
           }, TURN_END_SETTLE_GRACE_MS).unref();
+        }
+      } else if (e.type === "compact.result") {
+        if (session.kind === "bot") {
+          const rt = this.sessions.get(session.id);
+          if (rt) {
+            rt.needsBotCompactionRefresh = true;
+            log.info(
+              `bot: compaction (${e.trigger}) observed on session ${session.id}; queued SOUL/MEMORY re-anchor for next turn`,
+            );
+          }
         }
       } else if (e.type === "todo.update") {
         try {
@@ -593,7 +623,9 @@ class RuntimeManager {
       getPersistedMessages: () => {
         const rt = this.sessions.get(session.id);
         const excludeId = rt?.activeUserMessageId;
-        const rows = MessageRepo.listBySession(session.id).messages;
+        const rows = sliceMessagesAfterLastContextDivider(
+          MessageRepo.listBySession(session.id).messages,
+        );
         return excludeId ? rows.filter((m) => m.id !== excludeId) : rows;
       },
       log,
@@ -639,6 +671,7 @@ class RuntimeManager {
       turnStartSeq: 0,
       interruptedBeforeStartSeq: 0,
       mentionedPluginKeys: new Set(),
+      needsBotCompactionRefresh: false,
     });
   }
 
@@ -759,6 +792,9 @@ class RuntimeManager {
        *  provider 为该回合注入规划者提示 + orch_submit_plan 工具(见
        *  orchestrator/planTool.ts)。支持该能力的 provider 之外忽略。 */
       orchestration?: boolean;
+      /** Quote-reply references attached to a main-process-triggered wakeup
+       *  turn (e.g. Bot worker completion report). Broadcast on `turn.started`. */
+      replyTo?: TurnReplyQuote[];
     },
   ): Promise<void> {
     const rt = this.sessions.get(session.id);
@@ -1138,9 +1174,28 @@ class RuntimeManager {
       pluginContexts: pluginContextsSection,
     });
 
+    let botSystemAppend: string | undefined;
+    let botMcpUrl: string | undefined;
+    if (session.kind === "bot" && session.botId) {
+      try {
+        botMcpUrl = await getBotMcpUrlForSession(session.botId, session.id);
+      } catch (err) {
+        log.warn(`bot-mcp: init failed for session ${session.id}: ${(err as Error).message}`);
+      }
+      botSystemAppend = await botManager.buildSystemAppendForSession(session, Boolean(botMcpUrl));
+    }
+
+    let finalPrompt = effectivePrompt;
+    let botRefreshApplied = false;
+    if (session.kind === "bot" && rt.needsBotCompactionRefresh && botSystemAppend) {
+      finalPrompt = `${buildBotCompactionRefreshBlock(botSystemAppend)}\n\n${effectivePrompt}`;
+      botRefreshApplied = true;
+      log.info(`bot: injecting post-compaction SOUL/MEMORY re-anchor on session ${session.id}`);
+    }
+
     const req: StartTurnRequest = {
       sessionId: session.id,
-      prompt: effectivePrompt,
+      prompt: finalPrompt,
       cwd: input.cwd,
       model: modelForReq,
       effort: session.effort !== "default" ? session.effort : undefined,
@@ -1163,6 +1218,8 @@ class RuntimeManager {
       historyCarryoverApplied: historyCarryoverApplied || undefined,
       activePluginToolKeys:
         rt.mentionedPluginKeys.size > 0 ? Array.from(rt.mentionedPluginKeys) : undefined,
+      ...(botSystemAppend ? { botSystemAppend } : {}),
+      ...(botMcpUrl ? { botMcpUrl } : {}),
     };
 
     if (rt.interruptedBeforeStartSeq >= seq) {
@@ -1185,8 +1242,20 @@ class RuntimeManager {
     });
 
     const handle = await provider.startTurn(req, rt.ctx);
+    if (botRefreshApplied) {
+      rt.needsBotCompactionRefresh = false;
+    }
     rt.handle = handle;
     rt.handleSettled = false;
+    // Notify every client (desktop + mobile) that this session is now running,
+    // including main-process-driven turns (Bot wakeups, Workers, Automations)
+    // where the renderer never called sendPrompt itself.
+    broadcastRuntimeEvent({
+      type: "turn.started",
+      sessionId: session.id,
+      startedAt: rt.turnStartedAt || Date.now(),
+      ...(input.replyTo && input.replyTo.length > 0 ? { replyTo: input.replyTo } : {}),
+    });
     // Remember the cwd for the rewind path (see rewindTurn below).
     rt.lastCwd = input.cwd;
 
@@ -1344,6 +1413,7 @@ class RuntimeManager {
       }
     }
     unregisterPluginToolsSession(sessionId);
+    unregisterBotMcpSession(sessionId);
     approvalBridge.rejectAll(sessionId);
     // Release any OpenAI bridge this session was holding, so the ref count
     // drops and the shared server can shut down when no session needs it.

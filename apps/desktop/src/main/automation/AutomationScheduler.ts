@@ -30,6 +30,14 @@ import type { Session } from "@contracts/session";
 import type { RuntimeEvent } from "@contracts/runtime";
 import { IPC, type PluginMentionRef } from "@contracts/ipc";
 import { AutomationRepo, MessageRepo, ProjectRepo, SessionRepo } from "@main/store/repositories.js";
+import { BotRepo } from "@main/store/botRepositories.js";
+import { botManager } from "@main/bots/BotManager.js";
+import {
+  buildTidyRunPrompt,
+  buildTidyTranscriptDigest,
+  patchTidyState,
+  readTidyState,
+} from "@main/bots/botTidyService.js";
 import { awaitDb } from "@main/store/db.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { resolveSessionCwd } from "@main/lib/sessionCwd.js";
@@ -72,6 +80,17 @@ interface ActiveRunCapture {
  *  `fireTask`, so manual follow-up chats inside an automation session never
  *  trigger outbound webhook notifications. */
 const activeRuns = new Map<string, ActiveRunCapture>();
+
+interface PendingTidyMeta {
+  homeDir: string;
+  firedAt: number;
+  latestMessageAt: number | null;
+  messageCount: number;
+}
+
+/** Pending tidy-up runs keyed by taskSessionId so the watermark advances only
+ *  when the upkeep turn finishes cleanly (failed/interrupted runs retry). */
+const pendingTidyRuns = new Map<string, PendingTidyMeta>();
 
 function extractFinalResultText(messages: Map<string, string>): string {
   const all = Array.from(messages.values());
@@ -247,6 +266,20 @@ export async function fireTask(
       log.info(`automation ${t.id}: previous run still in flight — trigger skipped`);
       return null;
     }
+    // Phase 4: Respect Bot pause/deletion for Bot-linked routines & loops.
+    const owningBot = t.botId ? BotRepo.get(t.botId) : null;
+    if (t.botId) {
+      if (!owningBot || owningBot.paused) {
+        if (opts.advanceSchedule && owningBot) {
+          const next = computeNextRun(t.schedule, new Date());
+          AutomationRepo.update(t.id, { nextRunAt: next });
+        }
+        log.info(
+          `automation ${t.id}: owning bot ${t.botId} ${!owningBot ? "missing" : "paused"} — trigger skipped`,
+        );
+        return null;
+      }
+    }
     const project = ProjectRepo.get(t.projectId);
     if (!project) {
       AutomationRepo.update(t.id, { lastStatus: "failed" });
@@ -267,6 +300,47 @@ export async function fireTask(
     }
 
     const now = Date.now();
+    let tidyPromptOverride: string | null = null;
+    let pendingTidyMeta: PendingTidyMeta | null = null;
+    if (owningBot && t.triggerKind === "tidy") {
+      const homeDir = botManager.getBotHomeDir(owningBot);
+      const tidyState = await readTidyState(homeDir);
+      const botSessions = SessionRepo.listByBot(owningBot.id, false).filter(
+        (s) => s.botRole !== "tidy" && s.botRole !== "look-around",
+      );
+      const digestSessions = botSessions.map((s) => ({
+        sessionId: s.id,
+        title: s.title,
+        role: s.botRole,
+        messages: MessageRepo.listBySession(s.id).messages,
+      }));
+      const digest = buildTidyTranscriptDigest(digestSessions, {
+        sinceTimestamp: tidyState.lastTidyAt,
+      });
+
+      // Scheduled automatic runs skip silently when no new chats arrived since
+      // the last completed tidy run (zero LLM tokens wasted). Manual "Run now"
+      // still executes a memory-hygiene pass over existing MEMORY.md.
+      if (opts.advanceSchedule && digest.messageCount === 0) {
+        const next = computeNextRun(t.schedule, new Date());
+        AutomationRepo.update(t.id, { nextRunAt: next });
+        void patchTidyState(homeDir, { lastOutcome: "skipped-empty" }).catch(() => undefined);
+        notifyRenderer(t.id);
+        log.info(
+          `automation ${t.id}: bot tidy skipped — no new messages since ${tidyState.lastTidyAt}`,
+        );
+        return null;
+      }
+
+      tidyPromptOverride = buildTidyRunPrompt(owningBot.name, digest);
+      pendingTidyMeta = {
+        homeDir,
+        firedAt: now,
+        latestMessageAt: digest.latestMessageAt,
+        messageCount: digest.messageCount,
+      };
+    }
+
     const runCapture: ActiveRunCapture = {
       automationId: t.id,
       projectName: project.name,
@@ -276,6 +350,9 @@ export async function fireTask(
       dispatched: false,
     };
     activeRuns.set(sess.id, runCapture);
+    if (pendingTidyMeta) {
+      pendingTidyRuns.set(sess.id, pendingTidyMeta);
+    }
     const patch: Partial<Automation> = {
       lastRunAt: now,
       lastStatus: "running",
@@ -300,19 +377,23 @@ export async function fireTask(
     // at creation (they read claude-sdk/default and failed "Not logged in"
     // on custom-endpoint setups).
     SessionRepo.updateSettings(sess.id, {
-      providerId: t.providerId,
-      model: t.model,
-      effort: t.effort,
-      permissionMode: t.permissionMode,
-      customModelId: t.customModelId,
-      antigravityAccountId: t.antigravityAccountId ?? null,
+      providerId: owningBot?.providerId ?? t.providerId,
+      model: owningBot?.model ?? t.model,
+      effort: owningBot?.effort ?? t.effort,
+      permissionMode: owningBot?.permissionMode ?? t.permissionMode,
+      customModelId: owningBot ? owningBot.customModelId : t.customModelId,
+      antigravityAccountId: owningBot
+        ? (owningBot.antigravityAccountId ?? null)
+        : (t.antigravityAccountId ?? null),
     });
     const cwd = await resolveSessionCwd(sess, project);
     const fresh = SessionRepo.get(sess.id) ?? sess;
     runtimeManager.bindSession(fresh);
 
     // 持久化定时任务输出给模型的内容作为 User 消息，对齐普通会话
-    const runPrompt = composeRunPrompt(t, now);
+    const runPrompt = tidyPromptOverride
+      ? composeRunPrompt({ ...t, prompt: tidyPromptOverride }, now)
+      : composeRunPrompt(t, now);
     const pluginPrep = await prepareAutomationPluginContext(t.pluginRefs ?? []);
     if (pluginPrep.pluginCount > 0 || pluginPrep.pluginFailed.length > 0) {
       const latestTask = AutomationRepo.get(t.id);
@@ -376,6 +457,11 @@ export async function fireTask(
       SessionRepo.updateStatus(task.taskSessionId, "errored");
       const run = activeRuns.get(task.taskSessionId);
       activeRuns.delete(task.taskSessionId);
+      const tidyMeta = pendingTidyRuns.get(task.taskSessionId);
+      pendingTidyRuns.delete(task.taskSessionId);
+      if (tidyMeta) {
+        void patchTidyState(tidyMeta.homeDir, { lastOutcome: "error" }).catch(() => undefined);
+      }
       if (run) {
         fireRunWebhook(task.id, run, "failed", message);
       }
@@ -554,6 +640,11 @@ function onRuntimeEvent(e: RuntimeEvent): void {
     notifyRenderer(automationId);
     const run = activeRuns.get(sessionId);
     activeRuns.delete(sessionId);
+    const tidyMeta = pendingTidyRuns.get(sessionId);
+    pendingTidyRuns.delete(sessionId);
+    if (tidyMeta) {
+      void patchTidyState(tidyMeta.homeDir, { lastOutcome: "error" }).catch(() => undefined);
+    }
     if (run) {
       fireRunWebhook(automationId, run, "failed", e.message);
     }
@@ -571,6 +662,19 @@ function onRuntimeEvent(e: RuntimeEvent): void {
     notifyRenderer(automationId);
     const run = activeRuns.get(sessionId);
     activeRuns.delete(sessionId);
+    const tidyMeta = pendingTidyRuns.get(sessionId);
+    pendingTidyRuns.delete(sessionId);
+    if (tidyMeta) {
+      if (ok) {
+        void patchTidyState(tidyMeta.homeDir, {
+          ...(tidyMeta.latestMessageAt != null ? { lastTidyAt: tidyMeta.latestMessageAt } : {}),
+          lastDigestAt: tidyMeta.firedAt,
+          lastRunMessageCount: tidyMeta.messageCount,
+        }).catch(() => undefined);
+      } else {
+        void patchTidyState(tidyMeta.homeDir, { lastOutcome: "error" }).catch(() => undefined);
+      }
+    }
     // User-initiated stop (`interrupted`) does not fire an automated alert.
     if (run && e.reason !== "interrupted") {
       fireRunWebhook(
@@ -631,5 +735,6 @@ export function disposeAutomationScheduler(): void {
   watched.clear();
   dispatching.clear();
   activeRuns.clear();
+  pendingTidyRuns.clear();
   initialized = false;
 }

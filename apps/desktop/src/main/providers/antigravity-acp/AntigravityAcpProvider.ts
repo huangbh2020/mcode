@@ -263,13 +263,19 @@ export class AntigravityAcpProvider implements AgentProvider {
       getMcpManagement(),
       resolveAntigravityLaunchContext(req.antigravityAccountId),
     ]);
+    const isBotCoordinator = Boolean(req.botMcpUrl);
     const customPrompt = customPromptRaw?.trim() || "";
-    const browserMcpEnabled = !mcpState.browserDisabled;
-    const desktopMcpEnabled = Boolean(mcpState.desktopEnabled);
-    const pluginsMcpEnabled = !mcpState.pluginsDisabled;
-    const automationMcpEnabled = !mcpState.automationDisabled;
-    const notifyMcpEnabled = !mcpState.notifyDisabled;
-    const combinedPrompt = customPrompt;
+    // Bot Coordinators strictly dispatch to Workers via `mcode-bot` and NEVER
+    // receive execution MCP servers (browser, desktop, plugins, automation, notify).
+    // Workers (`kind === "bot-worker"`) have `botMcpUrl === undefined` and get the full toolset.
+    const browserMcpEnabled = !isBotCoordinator && !mcpState.browserDisabled;
+    const desktopMcpEnabled = !isBotCoordinator && Boolean(mcpState.desktopEnabled);
+    const pluginsMcpEnabled = !isBotCoordinator && !mcpState.pluginsDisabled;
+    const automationMcpEnabled = !isBotCoordinator && !mcpState.automationDisabled;
+    const notifyMcpEnabled = !isBotCoordinator && !mcpState.notifyDisabled;
+    const combinedPrompt = [req.botSystemAppend?.trim(), customPrompt]
+      .filter((s): s is string => Boolean(s))
+      .join("\n\n");
     const ac = new AbortController();
     const activePluginToolKeys = req.activePluginToolKeys ?? [];
     if (pluginsMcpEnabled) {
@@ -279,7 +285,7 @@ export class AntigravityAcpProvider implements AgentProvider {
       ? getActivePluginToolNames(activePluginToolKeys)
       : [];
     const profileRev = getAntigravityProfileRevision(launchCtx.accountId);
-    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${pluginsMcpEnabled ? "1" : "0"}\0${automationMcpEnabled ? "1" : "0"}\0${notifyMcpEnabled ? "1" : "0"}\0${activePluginToolNames.join(",")}\0${launchCtx.accountId}:${profileRev}\0${combinedPrompt}`;
+    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${pluginsMcpEnabled ? "1" : "0"}\0${automationMcpEnabled ? "1" : "0"}\0${notifyMcpEnabled ? "1" : "0"}\0${req.botMcpUrl ?? ""}\0${activePluginToolNames.join(",")}\0${launchCtx.accountId}:${profileRev}\0${combinedPrompt}`;
 
     let finished = false;
     let host = this.hostPool.get(req.sessionId);
@@ -312,6 +318,7 @@ export class AntigravityAcpProvider implements AgentProvider {
               combinedPrompt,
               {
                 browser: browserMcpEnabled,
+                desktop: desktopMcpEnabled,
                 plugins: pluginsMcpEnabled,
                 automation: automationMcpEnabled,
                 notify: notifyMcpEnabled,
@@ -374,6 +381,7 @@ export class AntigravityAcpProvider implements AgentProvider {
           model: !modelSetFailed && req.model && req.model !== "default" ? req.model : liveHost.currentModel,
           contextWindow: liveHost.lastWindowSize,
           permissionMode: req.permissionMode,
+          isBotCoordinator: Boolean(req.botMcpUrl),
           ctx: liveCtx,
           snapshot: getFileSnapshot(req.sessionId),
           abortSignal: ac.signal,
@@ -501,12 +509,16 @@ export class AntigravityAcpProvider implements AgentProvider {
     ctx: ProviderContext,
     bypass: boolean,
     customPrompt: string,
-    builtinMcpFlags: { browser: boolean; plugins: boolean; automation: boolean; notify: boolean },
+    builtinMcpFlags: { browser: boolean; desktop: boolean; plugins: boolean; automation: boolean; notify: boolean },
     launchCtx: AntigravityLaunchContext,
     fingerprint: string,
     signal: AbortSignal,
   ): Promise<LiveAcpHost> {
-    const args = ["acp", ...launchCtx.cliHomeArgs, ...(bypass ? ["--dangerously-skip-permissions"] : [])];
+    // Keep ACP permission requests active for Bot coordinator sessions even in
+    // bypassPermissions mode so the coordinator path guard can intercept direct
+    // project reads/edits (legitimate calls still auto-approve silently).
+    const skipPerms = bypass && !req.botMcpUrl;
+    const args = ["acp", ...launchCtx.cliHomeArgs, ...(skipPerms ? ["--dangerously-skip-permissions"] : [])];
     const hostRef: { current?: LiveAcpHost } = {};
     const turnNumberBox: { n?: number } = { n: req.turnNumber };
 
@@ -538,21 +550,23 @@ export class AntigravityAcpProvider implements AgentProvider {
           headers: [],
         });
       }
-      const desktopMcp = await prepareDesktopMcpForSession({
-        sessionId: req.sessionId,
-        providerId: this.id,
-        cwd: req.cwd,
-        getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
-        getTurnNumber: () => turnNumberBox.n,
-        requestApproval: ctx.requestApproval,
-      });
-      if (desktopMcp) {
-        mcpServers.push({
-          type: "http",
-          name: DESKTOP_MCP_SERVER,
-          url: desktopMcp.url,
-          headers: [],
+      if (builtinMcpFlags.desktop) {
+        const desktopMcp = await prepareDesktopMcpForSession({
+          sessionId: req.sessionId,
+          providerId: this.id,
+          cwd: req.cwd,
+          getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+          getTurnNumber: () => turnNumberBox.n,
+          requestApproval: ctx.requestApproval,
         });
+        if (desktopMcp) {
+          mcpServers.push({
+            type: "http",
+            name: DESKTOP_MCP_SERVER,
+            url: desktopMcp.url,
+            headers: [],
+          });
+        }
       }
       if (builtinMcpFlags.plugins) {
         const pluginToolsMcp = await preparePluginToolsMcpForSession(
@@ -600,6 +614,14 @@ export class AntigravityAcpProvider implements AgentProvider {
         } catch (err) {
           ctx.log.warn(`antigravity: mcode-notify MCP init failed: ${(err as Error).message}`);
         }
+      }
+      if (req.botMcpUrl) {
+        mcpServers.push({
+          type: "http",
+          name: "mcode-bot",
+          url: req.botMcpUrl,
+          headers: [],
+        });
       }
     } catch (err) {
       closeHostMcpServers(startedMcp);

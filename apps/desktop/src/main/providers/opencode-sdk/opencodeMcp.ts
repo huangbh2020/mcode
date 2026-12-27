@@ -38,12 +38,25 @@ import { NOTIFY_MCP_SERVER } from "@main/notifications/notifyMcpNames.js";
 import { getNotifyMcpUrl } from "@main/notifications/notifyMcpHost.js";
 import { BROWSER_MCP_SERVER } from "@main/providers/browserMcpNames.js";
 import { collectOpenCodeBrowserMcp } from "@main/providers/opencode-sdk/opencodeBrowserMcp.js";
+import { BOT_MCP_SERVER } from "@main/bots/botMcpNames.js";
 
 /**
  * Collect Mcode's MCP servers as an opencode `mcp` config block. Never
  * throws — broken entries degrade to log lines.
+ *
+ * When `botMcpUrl` is provided (Bot coordinator session), strips ALL execution
+ * and third-party MCP servers and exposes ONLY `mcode-bot` so the Coordinator
+ * physically cannot invoke hands-on tools.
  */
-export async function collectOpenCodeMcpConfig(cwd: string): Promise<Record<string, OpenCodeMcpEntry>> {
+export async function collectOpenCodeMcpConfig(
+  cwd: string,
+  botMcpUrl?: string,
+): Promise<Record<string, OpenCodeMcpEntry>> {
+  if (botMcpUrl) {
+    return {
+      [BOT_MCP_SERVER]: { type: "remote", url: botMcpUrl },
+    };
+  }
   const out = new Map<string, OpenCodeMcpEntry>();
   let management: McpManagementState = {};
   try {

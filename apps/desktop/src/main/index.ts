@@ -23,6 +23,13 @@ import { notificationManager } from "@main/notifications/NotificationManager.js"
 import { initAutomationScheduler, disposeAutomationScheduler } from "@main/automation/AutomationScheduler.js";
 import { shutdownAutomationMcp } from "@main/automation/automationMcpHost.js";
 import { shutdownNotifyMcp } from "@main/notifications/notifyMcpHost.js";
+import { shutdownBotMcp } from "@main/bots/botMcpHost.js";
+import { botChannelManager } from "@main/bots/channels/BotChannelManager.js";
+import { initBotRuntimeObservers, disposeBotRuntimeObservers } from "@main/bots/botWorkerDispatcher.js";
+import {
+  initBotDelegationObservers,
+  disposeBotDelegationObservers,
+} from "@main/bots/botDelegationDispatcher.js";
 import { initPiSessionImport } from "@main/lib/piSessionImport.js";
 import { initChromeRelayFromSettings } from "@main/browser/chromeRelay.js";
 import { registerAppResourceScheme, initAppResourceProtocol } from "@main/lib/appResourceProtocol.js";
@@ -158,6 +165,9 @@ app.whenReady().then(async () => {
     initChromeRelayFromSettings();
     // Plugin Platform v2: start dev-folder watchers + worker runtime hooks.
     initPluginAppsRuntime();
+    // Bots: watch dispatched Worktree workers, peer-Bot delegations & memory forget guard.
+    initBotRuntimeObservers();
+    initBotDelegationObservers();
   });
 
   // CSP only in production - in dev, Vite injects inline HMR scripts that a
@@ -271,6 +281,16 @@ app.whenReady().then(async () => {
   // runtime event observer, begin the 30s due-scan tick).
   initAutomationScheduler();
 
+  // Start external Bot IM channel connectors (e.g. DingTalk Stream Mode) once DB is ready.
+  void (async () => {
+    try {
+      await awaitDb();
+      botChannelManager.start();
+    } catch (err) {
+      log.error(`BotChannelManager failed to start: ${(err as Error).message}`);
+    }
+  })();
+
   // Import terminal Pi sessions (~/.pi/agent/sessions) as regular chat
   // sessions so a task started with Pi in the terminal is continuable here.
   // Fire-and-forget: the observer attaches immediately; the first scan waits
@@ -382,6 +402,10 @@ app.on("before-quit", (event) => {
   disposeAutomationScheduler();
   shutdownAutomationMcp();
   shutdownNotifyMcp();
+  disposeBotDelegationObservers();
+  disposeBotRuntimeObservers();
+  botChannelManager.stop();
+  shutdownBotMcp();
   disposePluginAppsRuntime();
   BrowserManager.disposeAll();
   closeAllRemoteWindows();

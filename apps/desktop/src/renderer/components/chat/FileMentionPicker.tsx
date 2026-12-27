@@ -10,9 +10,13 @@ import { cn } from "@renderer/lib/cn.js";
 import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { api } from "@renderer/lib/api.js";
-import { IconBell, IconDatabase, IconLoader2, IconPaperclip, IconPuzzle, IconSearch, IconUpload } from "@renderer/lib/icons.js";
+import { IconBell, IconCheck, IconDatabase, IconFolder, IconLoader2, IconPaperclip, IconPuzzle, IconSearch, IconSettings, IconUpload } from "@renderer/lib/icons.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
+import { useBotStore } from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { renderBotGlyph } from "@renderer/components/bots/BotCreateDialog.js";
+import type { Bot } from "@contracts/bot";
+import type { Project } from "@contracts/session";
 import type {
   FileSearchEntry,
   LocalizedText,
@@ -80,6 +84,20 @@ export interface FileMentionPickerProps {
   onPickWebhookNotify?: (channel: WebhookChannel | null) => void;
   /** Optional mobile upload trigger when `mode === "attach"` and `!isElectron`. */
   onPickMobileUpload?: () => void;
+  /** Bot-contact mode: when true, replaces project-file search with the Bot's
+   *  authorized projects (`@project`) while preserving `@plugin` and `@notify`
+   *  mentions in the same unified picker. */
+  botMode?: boolean;
+  /** Active Bot contact (when `botMode` is true) — determines authorized projects. */
+  bot?: Bot | null;
+  /** Project IDs already attached in the composer (shown with a checkmark). */
+  selectedBotProjectIds?: ReadonlyArray<string>;
+  /** Called when the user picks an authorized Bot project (`@project`). */
+  onPickBotProject?: (project: Project) => void;
+  /** Peer Bot IDs already attached in the composer (shown with a checkmark). */
+  selectedPeerBotIds?: ReadonlyArray<string>;
+  /** Called when the user picks another Bot to delegate work to (`@PeerBot`). */
+  onPickPeerBot?: (peerBot: Bot) => void;
   onClose: () => void;
 }
 
@@ -101,10 +119,19 @@ export function FileMentionPicker({
   onSelectWebhookNotifyPrefix,
   onPickWebhookNotify,
   onPickMobileUpload,
+  botMode = false,
+  bot = null,
+  selectedBotProjectIds = [],
+  onPickBotProject,
+  selectedPeerBotIds = [],
+  onPickPeerBot,
   onClose,
 }: FileMentionPickerProps) {
   const { t, locale } = useI18n();
   const pluginApps = useSessionStore((s) => s.pluginApps);
+  const allProjects = useSessionStore((s) => s.projects);
+  const allBots = useBotStore((s) => s.bots);
+  const openBotDetail = useBotStore((s) => s.openBotDetail);
   const [files, setFiles] = useState<FileSearchEntry[]>([]);
   const [pluginCandidates, setPluginCandidates] = useState<PluginMentionCandidate[]>([]);
   const [pluginError, setPluginError] = useState<string | null>(null);
@@ -259,6 +286,73 @@ export function FileMentionPicker({
 
   const webhookOffset = showWebhookTrigger ? 1 : 0;
 
+  // Bot-only peer Bots eligible for delegation (excludes self and paused bots).
+  const availablePeerBots = useMemo<Bot[]>(() => {
+    if (!botMode || mode !== "mention" || !bot || !onPickPeerBot) return [];
+    return allBots.filter((b) => b.id !== bot.id && !b.paused);
+  }, [botMode, mode, bot, onPickPeerBot, allBots]);
+
+  const matchingPeerBots = useMemo<Bot[]>(() => {
+    if (!botMode || mode !== "mention" || scopedPlugin || scopedWebhookNotify) return [];
+    const q = effectiveQuery.trim().toLowerCase();
+    if (!q) return availablePeerBots;
+    return availablePeerBots.filter(
+      (b) =>
+        b.name.toLowerCase().includes(q) ||
+        b.slug.toLowerCase().includes(q) ||
+        b.description.toLowerCase().includes(q),
+    );
+  }, [botMode, mode, scopedPlugin, scopedWebhookNotify, effectiveQuery, availablePeerBots]);
+
+  const selectedPeerBotSet = useMemo(
+    () => new Set(selectedPeerBotIds),
+    [selectedPeerBotIds],
+  );
+
+  const peerBotsOffset = matchingPeerBots.length;
+
+  // Bot-only authorized projects (pinned with default bound project first).
+  // Completely empty for regular non-Bot chats (`botMode === false`).
+  const authorizedBotProjects = useMemo<Project[]>(() => {
+    if (!botMode || mode !== "mention" || !bot) return [];
+    const active = allProjects.filter((p) => !p.archived);
+    let scoped: Project[];
+    if (bot.projectScope === "all") {
+      scoped = active;
+    } else if (bot.projectScope === "selected") {
+      const allowed = new Set(bot.allowedProjectIds);
+      if (bot.defaultProjectId) allowed.add(bot.defaultProjectId);
+      scoped = active.filter((p) => allowed.has(p.id));
+    } else {
+      scoped = bot.defaultProjectId
+        ? active.filter((p) => p.id === bot.defaultProjectId)
+        : [];
+    }
+    if (bot.defaultProjectId) {
+      const defId = bot.defaultProjectId;
+      return [...scoped].sort((a, b) =>
+        a.id === defId ? -1 : b.id === defId ? 1 : a.name.localeCompare(b.name),
+      );
+    }
+    return scoped;
+  }, [botMode, mode, bot, allProjects]);
+
+  const matchingBotProjects = useMemo<Project[]>(() => {
+    if (!botMode || mode !== "mention" || scopedPlugin || scopedWebhookNotify) return [];
+    const q = effectiveQuery.trim().toLowerCase();
+    if (!q) return authorizedBotProjects;
+    return authorizedBotProjects.filter(
+      (p) => p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q),
+    );
+  }, [botMode, mode, scopedPlugin, scopedWebhookNotify, effectiveQuery, authorizedBotProjects]);
+
+  const selectedBotProjectSet = useMemo(
+    () => new Set(selectedBotProjectIds),
+    [selectedBotProjectIds],
+  );
+
+  const botProjectsOffset = matchingBotProjects.length;
+
   // Matching plugin triggers in top-level `@` / `@db` mode.
   const matchingPluginTriggers = useMemo<Array<PluginMentionDescriptor & { hasItems: boolean }>>(() => {
     if (mode !== "mention" || scopedPlugin || scopedWebhookNotify) return [];
@@ -278,7 +372,11 @@ export function FileMentionPicker({
     ? webhookCandidates.length
     : scopedPlugin
       ? pluginCandidates.length
-      : webhookOffset + matchingPluginTriggers.length + files.length;
+      : peerBotsOffset +
+        botProjectsOffset +
+        webhookOffset +
+        matchingPluginTriggers.length +
+        (botMode && mode === "mention" ? 0 : files.length);
 
   // Reset transient state when reopened.
   useEffect(() => {
@@ -352,7 +450,9 @@ export function FileMentionPicker({
 
     setPluginCandidates([]);
     setPluginError(null);
-    if (!projectPath) {
+    // Bot contact chats list authorized projects + plugins + @notify, never
+    // Bot-home files, so skip `api.file.search` in mention mode.
+    if ((botMode && mode === "mention") || !projectPath) {
       setFiles([]);
       setLoading(false);
       return;
@@ -379,7 +479,7 @@ export function FileMentionPicker({
         });
     }, DEBOUNCE_MS);
     return () => window.clearTimeout(t);
-  }, [open, projectPath, effectiveQuery, scopedPlugin, scopedWebhookNotify]);
+  }, [open, projectPath, effectiveQuery, scopedPlugin, scopedWebhookNotify, botMode, mode]);
 
   // Keep active row in view.
   useEffect(() => {
@@ -388,7 +488,7 @@ export function FileMentionPicker({
     if (!root) return;
     const el = root.querySelector<HTMLElement>(`[data-idx="${activeIdx}"]`);
     el?.scrollIntoView({ block: "nearest" });
-  }, [activeIdx, open, files]);
+  }, [activeIdx, open, files, matchingBotProjects.length, pluginCandidates.length, webhookCandidates.length]);
 
   const confirmMention = useCallback(
     (file: FileSearchEntry) => {
@@ -480,21 +580,44 @@ export function FileMentionPicker({
           return;
         }
         if (mode === "mention") {
-          if (showWebhookTrigger && activeIdx === 0) {
+          if (activeIdx < peerBotsOffset) {
+            const peer = matchingPeerBots[activeIdx];
+            if (peer) onPickPeerBot?.(peer);
+            return;
+          }
+          if (activeIdx < peerBotsOffset + botProjectsOffset) {
+            const proj = matchingBotProjects[activeIdx - peerBotsOffset];
+            if (proj) onPickBotProject?.(proj);
+            return;
+          }
+          if (showWebhookTrigger && activeIdx === peerBotsOffset + botProjectsOffset) {
             if (onSelectWebhookNotifyPrefix) onSelectWebhookNotifyPrefix();
             else onPickWebhookNotify?.(null);
             return;
           }
-          if (activeIdx < webhookOffset + matchingPluginTriggers.length) {
-            const desc = matchingPluginTriggers[activeIdx - webhookOffset];
+          if (
+            activeIdx <
+            peerBotsOffset + botProjectsOffset + webhookOffset + matchingPluginTriggers.length
+          ) {
+            const desc =
+              matchingPluginTriggers[activeIdx - peerBotsOffset - botProjectsOffset - webhookOffset];
             if (desc) {
               if (onSelectWholePlugin) onSelectWholePlugin(desc);
               else if (desc.hasItems && onSelectPluginPrefix) onSelectPluginPrefix(desc);
             }
             return;
           }
-          const f = files[activeIdx - webhookOffset - matchingPluginTriggers.length];
-          if (f) confirmMention(f);
+          if (!botMode) {
+            const f =
+              files[
+                activeIdx -
+                  peerBotsOffset -
+                  botProjectsOffset -
+                  webhookOffset -
+                  matchingPluginTriggers.length
+              ];
+            if (f) confirmMention(f);
+          }
         } else {
           confirmAttach();
         }
@@ -509,6 +632,13 @@ export function FileMentionPicker({
     totalItems,
     activeIdx,
     mode,
+    botMode,
+    peerBotsOffset,
+    matchingPeerBots,
+    onPickPeerBot,
+    botProjectsOffset,
+    matchingBotProjects,
+    onPickBotProject,
     scopedPlugin,
     scopedWebhookNotify,
     webhookCandidates,
@@ -618,6 +748,13 @@ export function FileMentionPicker({
               <span className="truncate text-content-subtle">
                 {resolveLoc(scopedPlugin.descriptor.title, locale)}
                 {scopedPlugin.subQuery ? ` · ${scopedPlugin.subQuery}` : ""}
+              </span>
+            </>
+          ) : botMode ? (
+            <>
+              <IconFolder size={12} className="shrink-0 text-accent" />
+              <span className="truncate">
+                {t("bots.projectMention.header")}{effectiveQuery ? ` · ${effectiveQuery}` : ""}
               </span>
             </>
           ) : (
@@ -775,20 +912,159 @@ export function FileMentionPicker({
           )
         ) : (
           <>
+            {botMode && mode === "mention" && matchingPeerBots.length > 0 && (
+              <div
+                className={cn(
+                  (matchingBotProjects.length > 0 ||
+                    (authorizedBotProjects.length === 0 && !effectiveQuery.trim()) ||
+                    showWebhookTrigger ||
+                    matchingPluginTriggers.length > 0) &&
+                    "mb-1 border-b border-edge/60 pb-1",
+                )}
+              >
+                <div className="px-2 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wide text-content-subtle">
+                  {t("bots.peerMention.sectionPeers")}
+                </div>
+                {matchingPeerBots.map((peer, bIdx) => {
+                  const isActive = bIdx === activeIdx;
+                  const isAlreadyPicked = selectedPeerBotSet.has(peer.id);
+                  const peerDefaultProj = peer.defaultProjectId
+                    ? allProjects.find((p) => p.id === peer.defaultProjectId)?.name
+                    : null;
+                  return (
+                    <button
+                      key={peer.id}
+                      type="button"
+                      data-idx={bIdx}
+                      onMouseEnter={() => setActiveIdx(bIdx)}
+                      onClick={() => onPickPeerBot?.(peer)}
+                      className={cn(
+                        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+                        isActive
+                          ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
+                          : "text-content hover:bg-surface-hover",
+                      )}
+                    >
+                      <span
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white"
+                        style={{ backgroundColor: peer.avatar.color || "#6366f1" }}
+                      >
+                        {renderBotGlyph(peer.avatar.icon, 11)}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate font-medium">@{peer.name}</span>
+                          {peerDefaultProj && (
+                            <span className="shrink-0 rounded bg-surface-muted px-1.5 py-0.2 text-[9.5px] text-content-subtle">
+                              {peerDefaultProj}
+                            </span>
+                          )}
+                        </span>
+                        <span className="block truncate text-[10px] text-content-subtle">
+                          {peer.description.trim() || `@${peer.slug}`}
+                        </span>
+                      </span>
+                      {isAlreadyPicked && (
+                        <IconCheck size={12} className="shrink-0 text-accent" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {botMode && mode === "mention" && (
+              <div
+                className={cn(
+                  (showWebhookTrigger || matchingPluginTriggers.length > 0) &&
+                    "mb-1 border-b border-edge/60 pb-1",
+                )}
+              >
+                {(matchingPeerBots.length > 0 || showWebhookTrigger || matchingPluginTriggers.length > 0) &&
+                  (matchingBotProjects.length > 0 || (authorizedBotProjects.length === 0 && !effectiveQuery.trim())) && (
+                    <div className="px-2 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wide text-content-subtle">
+                      {t("bots.projectMention.sectionProjects")}
+                    </div>
+                  )}
+                {authorizedBotProjects.length === 0 && !effectiveQuery.trim() && bot ? (
+                  <div className="flex items-center justify-between gap-2 rounded-md px-2 py-2 text-[11px] text-content-subtle">
+                    <span className="truncate">{t("bots.projectMention.noAuthorized")}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        openBotDetail(bot.id, "settings");
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-edge bg-surface px-2 py-0.5 text-[10.5px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+                    >
+                      <IconSettings size={11} />
+                      <span>{t("bots.projectMention.configure")}</span>
+                    </button>
+                  </div>
+                ) : (
+                  matchingBotProjects.map((proj, pIdx) => {
+                    const idx = peerBotsOffset + pIdx;
+                    const isActive = idx === activeIdx;
+                    const isDefault = proj.id === bot?.defaultProjectId;
+                    const isAlreadyPicked = selectedBotProjectSet.has(proj.id);
+                    return (
+                      <button
+                        key={proj.id}
+                        type="button"
+                        data-idx={idx}
+                        onMouseEnter={() => setActiveIdx(idx)}
+                        onClick={() => onPickBotProject?.(proj)}
+                        className={cn(
+                          "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+                          isActive
+                            ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
+                            : "text-content hover:bg-surface-hover",
+                        )}
+                      >
+                        <IconFolder
+                          size={14}
+                          className={cn("shrink-0", isActive ? "text-accent" : "text-content-subtle")}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <span className="truncate font-medium">{proj.name}</span>
+                            {isDefault && (
+                              <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.2 text-[9.5px] font-medium text-accent">
+                                {t("bots.projectMention.defaultTag")}
+                              </span>
+                            )}
+                          </span>
+                          <span className="block truncate font-mono text-[10px] text-content-subtle">
+                            {proj.path}
+                          </span>
+                        </span>
+                        {isAlreadyPicked && (
+                          <IconCheck size={12} className="shrink-0 text-accent" />
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
             {(showWebhookTrigger || matchingPluginTriggers.length > 0) && (
-              <div className="mb-1 border-b border-edge/60 pb-1">
+              <div className={cn(!(botMode && mode === "mention") && "mb-1 border-b border-edge/60 pb-1")}>
+                {botMode && mode === "mention" && (
+                  <div className="px-2 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wide text-content-subtle">
+                    {t("bots.projectMention.sectionPlugins")}
+                  </div>
+                )}
                 {showWebhookTrigger && (
                   <div
                     key="__webhook_notify__"
-                    data-idx={0}
-                    onMouseEnter={() => setActiveIdx(0)}
+                    data-idx={peerBotsOffset + botProjectsOffset}
+                    onMouseEnter={() => setActiveIdx(peerBotsOffset + botProjectsOffset)}
                     onClick={() => {
                       if (onSelectWebhookNotifyPrefix) onSelectWebhookNotifyPrefix();
                       else onPickWebhookNotify?.(null);
                     }}
                     className={cn(
                       "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
-                      activeIdx === 0
+                      activeIdx === peerBotsOffset + botProjectsOffset
                         ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
                         : "text-content hover:bg-surface-hover",
                     )}
@@ -813,7 +1089,7 @@ export function FileMentionPicker({
                   </div>
                 )}
                 {matchingPluginTriggers.map((desc, pIdx) => {
-                  const idx = webhookOffset + pIdx;
+                  const idx = peerBotsOffset + botProjectsOffset + webhookOffset + pIdx;
                   const isActive = idx === activeIdx;
                   return (
                     <div
@@ -865,7 +1141,19 @@ export function FileMentionPicker({
                 })}
               </div>
             )}
-            {!projectPath ? (
+            {botMode && mode === "mention" ? (
+              matchingPeerBots.length === 0 &&
+              matchingBotProjects.length === 0 &&
+              !showWebhookTrigger &&
+              matchingPluginTriggers.length === 0 &&
+              (authorizedBotProjects.length > 0 ||
+                availablePeerBots.length > 0 ||
+                effectiveQuery.trim() !== "") && (
+                <div className="px-3 py-6 text-center text-[12px] text-content-subtle">
+                  {t("chat.mention.noMatch")}
+                </div>
+              )
+            ) : !projectPath ? (
               !showWebhookTrigger && matchingPluginTriggers.length === 0 && (
                 <div className="px-3 py-6 text-center text-[12px] text-content-subtle">
                   {t("chat.mention.openProjectFirst")}
@@ -884,7 +1172,12 @@ export function FileMentionPicker({
               )
             ) : (
               files.map((f, fIdx) => {
-                const idx = webhookOffset + matchingPluginTriggers.length + fIdx;
+                const idx =
+                  peerBotsOffset +
+                  botProjectsOffset +
+                  webhookOffset +
+                  matchingPluginTriggers.length +
+                  fIdx;
                 const already = exclude.has(f.path);
                 const isActive = idx === activeIdx;
                 const isSel = selected.has(f.path);

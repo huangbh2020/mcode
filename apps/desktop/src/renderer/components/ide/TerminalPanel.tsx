@@ -18,6 +18,8 @@ import {
 } from "./TerminalView.js";
 import { TerminalCommandsMenu } from "./TerminalCommandsMenu.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
+import { resolveBotHomePath, useBotStore } from "@renderer/stores/botStore.js";
 
 /** One UI terminal tab. `key` is stable; the underlying PTY id lives in the view.
  *  The tab title is derived at render time from the owning project's name plus
@@ -78,15 +80,16 @@ interface ProjectTermState {
  */
 export function TerminalPanel({ active }: { active: boolean }) {
   const { t } = useI18n();
-  const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const projects = useSessionStore((s) => s.projects);
+  const bots = useBotStore((s) => s.bots);
+  const botsRoot = useBotStore((s) => s.botsRoot);
   const terminalPosition = useSessionStore((s) => s.terminalPosition);
   const setTerminalPosition = useSessionStore((s) => s.setTerminalPosition);
   const setBottomTerminalOpen = useSessionStore((s) => s.setBottomTerminalOpen);
 
-  // Terminals are scoped to the active project's root path so all sessions
-  // within the same project share the exact same terminal tabs and running PTYs.
-  const projectPath = projects.find((p) => p.id === activeProjectId)?.path ?? null;
+  // Terminals are scoped to the active workspace's root path (project root or
+  // active Bot home dir) so all sessions within it share the same tabs & PTYs.
+  const { path: projectPath, name: workspaceName } = useActiveFileWorkspace();
 
   // Terminal state is keyed by project path and kept in refs (NOT React state).
   // The reason: when the user switches projects we must NOT unmount the other
@@ -158,12 +161,16 @@ export function TerminalPanel({ active }: { active: boolean }) {
     forceRender();
   }, [projectPath, active, appendSession]);
 
-  // Clean up terminals for projects that no longer exist (deleted/archived out).
+  // Clean up terminals for projects/bots that no longer exist (deleted/archived out).
   // The store has already switched activeProjectId away by the time this runs,
   // so dropping the bucket is safe. Unmounting the TerminalViews re-kills the
   // PTYs (cleanup), which is harmless.
   useEffect(() => {
     const livePaths = new Set(projects.map((p) => p.path));
+    for (const bot of bots) {
+      const botPath = resolveBotHomePath(botsRoot, bot.slug);
+      if (botPath) livePaths.add(botPath);
+    }
     let changed = false;
     for (const [p, st] of termsRef.current) {
       if (livePaths.has(p)) continue;
@@ -176,7 +183,7 @@ export function TerminalPanel({ active }: { active: boolean }) {
       changed = true;
     }
     if (changed) forceRender();
-  }, [projects]);
+  }, [projects, bots, botsRoot]);
 
   const addSession = useCallback(() => {
     if (!projectPath) return;
@@ -311,6 +318,7 @@ export function TerminalPanel({ active }: { active: boolean }) {
   // for when the project row is (transiently) absent from the store.
   const projectName =
     projects.find((p) => p.path === projectPath)?.name ||
+    workspaceName ||
     projectPath.split(/[\\/]/).filter(Boolean).pop() ||
     projectPath;
 

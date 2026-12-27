@@ -33,6 +33,7 @@ import { registerRemoteHostsHandlers } from "./remoteHosts.js";
 import { registerRelayHandlers } from "./relay.js";
 import { registerAutomationHandlers } from "./automation.js";
 import { registerDesktopHandlers } from "./desktop.js";
+import { registerBotsHandlers } from "./bots.js";
 
 /**
  * Wrap `ipcMain` so every `handle()` registration automatically awaits DB
@@ -92,6 +93,7 @@ export function registerIpcHandlers(): void {
   registerRelayHandlers(ipc);
   registerAutomationHandlers(ipc);
   registerDesktopHandlers(ipc);
+  registerBotsHandlers(ipc);
 }
 
 // Re-export channel constants so handlers stay aligned with the contract.

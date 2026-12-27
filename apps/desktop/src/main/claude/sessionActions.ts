@@ -16,6 +16,7 @@ import {
   UpdateSessionSettingsSchema,
 } from "@contracts/ipc";
 import type { Session } from "@contracts/session";
+import type { TurnReplyQuote } from "@contracts/runtime";
 import type { UserInputAnswers } from "@contracts/provider";
 import { SessionRepo, ProjectRepo, MessageRepo } from "@main/store/repositories.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
@@ -36,6 +37,7 @@ export class SessionActionError extends Error {
 export async function executeSendTurn(
   raw: unknown,
   sourceLabel?: string,
+  extras?: { replyTo?: TurnReplyQuote[] },
 ): Promise<{ session: Session }> {
   const input = SendTurnSchema.parse(raw);
   const session = SessionRepo.get(input.sessionId);
@@ -47,7 +49,14 @@ export async function executeSendTurn(
 
   let updated = session;
   const titlePlaceholder = session.kind === "side" ? "Quick ask" : "New session";
-  const isFirstMessage = session.title === titlePlaceholder && input.prompt.trim().length > 0;
+  // Bot home/delegated/channel contacts keep their contact name as the permanent
+  // conversation title; secondary user-opened Bot chat tabs ("chat") auto-title
+  // like regular sessions on the first message.
+  const isAutoTitleable = session.kind !== "bot" || session.botRole === "chat";
+  const isFirstMessage =
+    isAutoTitleable &&
+    session.title === titlePlaceholder &&
+    input.prompt.trim().length > 0;
   if (isFirstMessage) {
     const trimmed = input.prompt.trim();
     const title = trimmed.slice(0, 40) + (trimmed.length > 40 ? "…" : "");
@@ -82,6 +91,7 @@ export async function executeSendTurn(
     referencedSessions: input.referencedSessions,
     pluginMentions: input.pluginMentions,
     userMessage: input.userMessage,
+    ...(extras?.replyTo && extras.replyTo.length > 0 ? { replyTo: extras.replyTo } : {}),
   });
 
   if (isFirstMessage) {

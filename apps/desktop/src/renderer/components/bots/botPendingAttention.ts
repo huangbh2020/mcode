@@ -1,0 +1,309 @@
+/**
+ * Unified pending-attention resolver for Bots and their dispatched Workers.
+ *
+ * Combines live session rows from both `useBotStore.sessionsByBot` and
+ * `useSessionStore.orchWorkersById` (populated immediately on `session.changed`)
+ * so every surface — left sidebar, Bots header, session tab, Bot contact
+ * header, inline BotWorkerCard, BotDetailDialog, and in-Bot-chat approval
+ * prompts — stays in exact lockstep whenever a Bot or any of its Workers is
+ * blocked waiting for tool approval, plan approval, or AskUserQuestion.
+ */
+import type {
+  ApprovalRequestEvent,
+  AskUserQuestionItem,
+  PlanApprovalRequestEvent,
+} from "@contracts/runtime";
+import type { Session } from "@contracts/session";
+
+export type PendingQuestionMap = Record<
+  string,
+  { questions: AskUserQuestionItem[]; requestId?: string }
+>;
+
+export type PendingPlanMap = Record<string, PlanApprovalRequestEvent>;
+
+export type BotPendingPromptItem =
+  | {
+      kind: "approval";
+      sessionId: string;
+      workerSession: Session | null;
+      approval: ApprovalRequestEvent;
+    }
+  | {
+      kind: "plan";
+      sessionId: string;
+      workerSession: Session | null;
+      planApproval: PlanApprovalRequestEvent;
+    }
+  | {
+      kind: "question";
+      sessionId: string;
+      workerSession: Session | null;
+      questions: AskUserQuestionItem[];
+    };
+
+export type SessionPendingAttention =
+  | { kind: "approval"; toolName: string; count: number }
+  | { kind: "plan"; count: number }
+  | { kind: "question"; count: number }
+  | null;
+
+export interface BotAttentionSummary {
+  totalPending: number;
+  ownPending: number;
+  workerPending: number;
+  runningWorkers: number;
+  firstToolName?: string;
+}
+
+/** Build a unified id→Session index across `sessionsByBot` and `orchWorkersById`. */
+function indexAllKnownSessions(
+  sessionsByBot: Record<string, Session[]>,
+  orchWorkersById: Record<string, Session>,
+): Map<string, Session> {
+  const all = new Map<string, Session>();
+  for (const list of Object.values(sessionsByBot)) {
+    for (const s of list) all.set(s.id, s);
+  }
+  for (const s of Object.values(orchWorkersById)) {
+    all.set(s.id, s);
+  }
+  return all;
+}
+
+/** Walk `parentSessionId` links downward from `seedParentIds` and return every
+ *  descendant session (Workers, delegated peer-Bot sessions, and their nested
+ *  Workers / sub-delegations). */
+function collectDescendantSessions(
+  seedParentIds: Set<string>,
+  allSessions: Map<string, Session>,
+): Map<string, Session> {
+  const childrenByParent = new Map<string, Session[]>();
+  for (const s of allSessions.values()) {
+    if (!s.parentSessionId) continue;
+    const arr = childrenByParent.get(s.parentSessionId);
+    if (arr) arr.push(s);
+    else childrenByParent.set(s.parentSessionId, [s]);
+  }
+  const descendants = new Map<string, Session>();
+  const queue = Array.from(seedParentIds);
+  const visited = new Set<string>(queue);
+  while (queue.length > 0) {
+    const pid = queue.shift()!;
+    const kids = childrenByParent.get(pid);
+    if (!kids) continue;
+    for (const kid of kids) {
+      if (visited.has(kid.id)) continue;
+      visited.add(kid.id);
+      descendants.set(kid.id, kid);
+      queue.push(kid.id);
+    }
+  }
+  return descendants;
+}
+
+/** Merge all known subordinate sessions (`bot-worker` + delegated peer-Bot
+ *  descendants) for `botId`, deduped by session id. */
+export function collectBotWorkerSessions(
+  botId: string,
+  sessionsByBot: Record<string, Session[]>,
+  orchWorkersById: Record<string, Session>,
+): Map<string, Session> {
+  const all = indexAllKnownSessions(sessionsByBot, orchWorkersById);
+  const ownSessionIds = new Set<string>();
+  const map = new Map<string, Session>();
+  for (const s of all.values()) {
+    if (s.botId !== botId) continue;
+    if (s.kind === "bot-worker") {
+      map.set(s.id, s);
+    } else if (s.kind === "bot") {
+      ownSessionIds.add(s.id);
+    }
+  }
+  const descendants = collectDescendantSessions(ownSessionIds, all);
+  for (const [id, s] of descendants.entries()) {
+    if (!ownSessionIds.has(id)) {
+      map.set(id, s);
+    }
+  }
+  return map;
+}
+
+/** Collect all session ids directly owned by `botId` (home chat + any topic
+ *  chats) alongside its subordinate worker and delegated-peer subtree sessions. */
+export function collectBotSessionBuckets(
+  botId: string,
+  homeSessionId: string | null | undefined,
+  sessionsByBot: Record<string, Session[]>,
+  orchWorkersById: Record<string, Session>,
+): { ownSessionIds: Set<string>; workerSessions: Map<string, Session> } {
+  const all = indexAllKnownSessions(sessionsByBot, orchWorkersById);
+  const ownSessionIds = new Set<string>();
+  if (homeSessionId) ownSessionIds.add(homeSessionId);
+  const workerSessions = new Map<string, Session>();
+
+  for (const s of all.values()) {
+    if (s.botId !== botId) continue;
+    if (s.kind === "bot-worker") workerSessions.set(s.id, s);
+    else if (s.kind === "bot") ownSessionIds.add(s.id);
+  }
+  const descendants = collectDescendantSessions(ownSessionIds, all);
+  for (const [id, s] of descendants.entries()) {
+    if (!ownSessionIds.has(id)) {
+      workerSessions.set(id, s);
+    }
+  }
+  return { ownSessionIds, workerSessions };
+}
+
+/** Inspect a session AND its descendant subtree (e.g., a delegated peer-Bot
+ *  session plus any Workers or sub-delegations it spawned) for pending approval,
+ *  plan confirmation, or AskUserQuestion. Returns the first blocked session id. */
+export function getSessionSubtreePendingAttention(
+  rootSessionId: string,
+  sessionsByBot: Record<string, Session[]>,
+  orchWorkersById: Record<string, Session>,
+  pendingApprovals: ReadonlyArray<ApprovalRequestEvent>,
+  pendingPlanApprovalBySession: PendingPlanMap,
+  pendingQuestionBySession: PendingQuestionMap,
+): { sessionId: string; attention: NonNullable<SessionPendingAttention> } | null {
+  const direct = getSessionPendingAttention(
+    rootSessionId,
+    pendingApprovals,
+    pendingPlanApprovalBySession,
+    pendingQuestionBySession,
+  );
+  if (direct) return { sessionId: rootSessionId, attention: direct };
+
+  const all = indexAllKnownSessions(sessionsByBot, orchWorkersById);
+  const descendants = collectDescendantSessions(new Set([rootSessionId]), all);
+  for (const sid of descendants.keys()) {
+    const att = getSessionPendingAttention(
+      sid,
+      pendingApprovals,
+      pendingPlanApprovalBySession,
+      pendingQuestionBySession,
+    );
+    if (att) return { sessionId: sid, attention: att };
+  }
+  return null;
+}
+
+/** Inspect whether one specific session (e.g. a Worker card or row) is blocked
+ *  waiting on tool approval, plan approval, or AskUserQuestion. */
+export function getSessionPendingAttention(
+  sessionId: string,
+  pendingApprovals: ReadonlyArray<ApprovalRequestEvent>,
+  pendingPlanApprovalBySession: PendingPlanMap,
+  pendingQuestionBySession: PendingQuestionMap,
+): SessionPendingAttention {
+  let approvalCount = 0;
+  let firstToolName = "";
+  for (const ap of pendingApprovals) {
+    if (ap.sessionId === sessionId) {
+      if (approvalCount === 0) firstToolName = ap.toolName;
+      approvalCount += 1;
+    }
+  }
+  if (approvalCount > 0) {
+    return { kind: "approval", toolName: firstToolName, count: approvalCount };
+  }
+  if (pendingPlanApprovalBySession[sessionId]) {
+    return { kind: "plan", count: 1 };
+  }
+  if (pendingQuestionBySession[sessionId]) {
+    return { kind: "question", count: 1 };
+  }
+  return null;
+}
+
+/** Ordered queue of pending interactive prompts belonging to `botId`'s
+ *  Workers (tool approvals → plan approvals → questions), rendered directly
+ *  inside the parent Bot chat so users can approve without leaving the chat. */
+export function getWorkerPendingPromptsForBot(
+  botId: string,
+  sessionsByBot: Record<string, Session[]>,
+  orchWorkersById: Record<string, Session>,
+  pendingApprovals: ReadonlyArray<ApprovalRequestEvent>,
+  pendingPlanApprovalBySession: PendingPlanMap,
+  pendingQuestionBySession: PendingQuestionMap,
+): BotPendingPromptItem[] {
+  const workers = collectBotWorkerSessions(botId, sessionsByBot, orchWorkersById);
+  if (workers.size === 0) return [];
+
+  const items: BotPendingPromptItem[] = [];
+  for (const ap of pendingApprovals) {
+    const workerSession = workers.get(ap.sessionId);
+    if (workerSession) {
+      items.push({ kind: "approval", sessionId: ap.sessionId, workerSession, approval: ap });
+    }
+  }
+  for (const [sid, planApproval] of Object.entries(pendingPlanApprovalBySession)) {
+    const workerSession = workers.get(sid);
+    if (workerSession) {
+      items.push({ kind: "plan", sessionId: sid, workerSession, planApproval });
+    }
+  }
+  for (const [sid, q] of Object.entries(pendingQuestionBySession)) {
+    const workerSession = workers.get(sid);
+    if (workerSession) {
+      items.push({ kind: "question", sessionId: sid, workerSession, questions: q.questions });
+    }
+  }
+  return items;
+}
+
+/** Aggregate live pending approvals/plans/questions and running workers for a
+ *  Bot contact (both its own sessions and all of its Workers). */
+export function getBotAttentionSummary(
+  botId: string,
+  homeSessionId: string | null | undefined,
+  sessionsByBot: Record<string, Session[]>,
+  orchWorkersById: Record<string, Session>,
+  runningBySession: Record<string, boolean>,
+  pendingApprovals: ReadonlyArray<ApprovalRequestEvent>,
+  pendingPlanApprovalBySession: PendingPlanMap,
+  pendingQuestionBySession: PendingQuestionMap,
+): BotAttentionSummary {
+  const { ownSessionIds, workerSessions } = collectBotSessionBuckets(
+    botId,
+    homeSessionId,
+    sessionsByBot,
+    orchWorkersById,
+  );
+
+  let ownPending = 0;
+  let workerPending = 0;
+  let firstToolName: string | undefined;
+
+  for (const ap of pendingApprovals) {
+    if (ownSessionIds.has(ap.sessionId)) {
+      ownPending += 1;
+      if (!firstToolName) firstToolName = ap.toolName;
+    } else if (workerSessions.has(ap.sessionId)) {
+      workerPending += 1;
+      if (!firstToolName) firstToolName = ap.toolName;
+    }
+  }
+  for (const sid of Object.keys(pendingPlanApprovalBySession)) {
+    if (ownSessionIds.has(sid)) ownPending += 1;
+    else if (workerSessions.has(sid)) workerPending += 1;
+  }
+  for (const sid of Object.keys(pendingQuestionBySession)) {
+    if (ownSessionIds.has(sid)) ownPending += 1;
+    else if (workerSessions.has(sid)) workerPending += 1;
+  }
+
+  let runningWorkers = 0;
+  for (const sid of workerSessions.keys()) {
+    if (runningBySession[sid]) runningWorkers += 1;
+  }
+
+  return {
+    totalPending: ownPending + workerPending,
+    ownPending,
+    workerPending,
+    runningWorkers,
+    firstToolName,
+  };
+}

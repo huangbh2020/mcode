@@ -54,6 +54,7 @@ import { useClaudeEvents } from "./hooks/useClaudeEvents.js";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts.js";
 import { useMouseGestures } from "./hooks/useMouseGestures.js";
 import { useSuppressBrowserView } from "./hooks/useSuppressBrowserView.js";
+import { useActiveFileWorkspace } from "./lib/activeWorkspace.js";
 import { useSessionStore, selectSessionKind, browserContainerActive, splitColumnsForWidth, resolveProjectIdByPath, activeTabsModeSplitRoot } from "./stores/sessionStore.js";
 import type {
   BrowserConsoleErrorPayload,
@@ -838,7 +839,7 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
   // The active file is scoped to the active project - switching projects
   // swaps to that project's open files (or hides the editor if none).
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const projects = useSessionStore((s) => s.projects);
+  const { path: activeProjectPath } = useActiveFileWorkspace();
   const activeFile = useSessionStore((s) =>
     activeProjectId ? s.ideActiveFileByProject[activeProjectId] ?? null : null,
   );
@@ -881,10 +882,6 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
     splitGroupsBySession,
   });
   const activeGroup = activeTabId ? splitGroupsBySession[activeTabId] : undefined;
-  const activeProjectPath = useMemo(() => {
-    if (!activeProjectId) return null;
-    return projects.find((p) => p.id === activeProjectId)?.path ?? null;
-  }, [activeProjectId, projects]);
   // Center-split placement: chat (left) and editor (right) share the center
   // pane side-by-side whenever a file, plan, or plugin panel tab is active,
   // and collapse back to full-width chat when nothing is open.
@@ -1547,8 +1544,7 @@ function EditorColumn({
 }) {
   const { t } = useI18n();
   const editorMode = useSessionStore((s) => s.ideEditorMode);
-  const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const projects = useSessionStore((s) => s.projects);
+  const { path: liveProjectPath } = useActiveFileWorkspace();
   const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
   const activePluginPanelTab = useSessionStore((s) => s.activePluginPanelTab);
 
@@ -1575,10 +1571,6 @@ function EditorColumn({
   const effectivePlanApprovalPending = frozen ? frozen.planApprovalPending : planApprovalPending;
   const showPlan = effectivePlanTabActive && !!effectivePlanText && !!effectivePlanSessionId;
 
-  const liveProjectPath = useMemo(() => {
-    if (!activeProjectId) return null;
-    return projects.find((p) => p.id === activeProjectId)?.path ?? null;
-  }, [activeProjectId, projects]);
   const projectPath = frozen ? frozen.projectPath : liveProjectPath;
 
   return (

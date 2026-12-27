@@ -111,10 +111,44 @@ export const ProjectRepo = {
     // Pinned projects float to the top (most recent pin first); unpinned rows
     // keep their drag order. `(pinned_at IS NULL)` yields 0/1 so pinned rows
     // (0) sort ahead — same trick as the sessions pinned_at ordering.
+    // Hidden system rows (e.g. __mcode_bots_home__) are excluded from user lists.
     const rows = getDb()
-      .prepare("SELECT * FROM projects ORDER BY (pinned_at IS NULL) ASC, pinned_at DESC, sort_order ASC, created_at ASC")
+      .prepare(
+        "SELECT * FROM projects WHERE COALESCE(hidden, 0) = 0 ORDER BY (pinned_at IS NULL) ASC, pinned_at DESC, sort_order ASC, created_at ASC",
+      )
       .all() as unknown as ProjectRow[];
     return rows.map(rowToProject);
+  },
+
+  /** Idempotently create or update a hidden internal project row (e.g. for Bot
+   *  coordinator sessions) so sessions.project_id FK is always satisfied
+   *  without exposing a fake project in the UI explorer. */
+  ensureHiddenSystemProject(id: string, name: string, path: string): Project {
+    const existing = ProjectRepo.get(id);
+    const now = Date.now();
+    if (existing) {
+      if (existing.path !== path || existing.name !== name) {
+        run(
+          "UPDATE projects SET name = ?, path = ?, hidden = 1, archived = 0, updated_at = ? WHERE id = ?",
+          v(name),
+          v(path),
+          v(now),
+          v(id),
+        );
+        persist();
+      }
+      return ProjectRepo.get(id) ?? { ...existing, name, path };
+    }
+    run(
+      "INSERT INTO projects (id, name, path, archived, `group`, sort_order, hidden, created_at, updated_at) VALUES (?, ?, ?, 0, NULL, -1, 1, ?, ?)",
+      v(id),
+      v(name),
+      v(path),
+      v(now),
+      v(now),
+    );
+    persist();
+    return ProjectRepo.get(id)!;
   },
 
   /** Root paths of all persisted projects, served from an in-memory cache.
@@ -247,9 +281,16 @@ interface SessionRow {
   worktree_path: string | null;
   wt_style: string | null;
   automation_id: string | null;
+  bot_id?: string | null;
+  bot_role?: string | null;
+  bot_item_id?: string | null;
+  channel_source?: string | null;
+  channel_external_id?: string | null;
   created_at: number;
   updated_at: number;
 }
+
+const BOT_ROLES = new Set(["home", "chat", "channel", "worker", "delegated", "tidy", "look-around"]);
 
 function rowToSession(r: SessionRow): Session {
   return {
@@ -268,10 +309,22 @@ function rowToSession(r: SessionRow): Session {
           ? "automation"
           : r.kind === "terminal"
             ? "terminal"
-            : "chat",
+            : r.kind === "bot"
+              ? "bot"
+              : r.kind === "bot-worker"
+                ? "bot-worker"
+                : "chat",
     parentSessionId: r.parent_session_id ?? null,
     hasParentContext: !!r.has_parent_context,
     automationId: r.automation_id ?? null,
+    botId: r.bot_id ?? null,
+    botRole:
+      r.bot_role && BOT_ROLES.has(r.bot_role)
+        ? (r.bot_role as Session["botRole"])
+        : null,
+    botItemId: r.bot_item_id ?? null,
+    channelSource: r.channel_source ?? null,
+    channelExternalId: r.channel_external_id ?? null,
     title: r.title,
     status: r.status as Session["status"],
     model: r.model,
@@ -303,8 +356,8 @@ export const SessionRepo = {
   create(s: Session): void {
     run(
       `INSERT INTO sessions
-       (id, project_id, provider_id, claude_session_id, kind, parent_session_id, has_parent_context, title, status, model, effort, permission_mode, custom_model_id, antigravity_account_id, archived, pinned_at, context_snapshot, todos, subagents, plan_draft, turn_files, usage_history, bookmarks, subagent_transcripts, orch_meta, env_mode, worktree_path, wt_style, automation_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, project_id, provider_id, claude_session_id, kind, parent_session_id, has_parent_context, title, status, model, effort, permission_mode, custom_model_id, antigravity_account_id, archived, pinned_at, context_snapshot, todos, subagents, plan_draft, turn_files, usage_history, bookmarks, subagent_transcripts, orch_meta, env_mode, worktree_path, wt_style, automation_id, bot_id, bot_role, bot_item_id, channel_source, channel_external_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       v(s.id),
       v(s.projectId),
       v(s.providerId),
@@ -334,10 +387,54 @@ export const SessionRepo = {
       v(s.worktreePath ?? null),
       v(s.wtStyle ?? null),
       v(s.automationId ?? null),
+      v(s.botId ?? null),
+      v(s.botRole ?? null),
+      v(s.botItemId ?? null),
+      v(s.channelSource ?? null),
+      v(s.channelExternalId ?? null),
       v(s.createdAt),
       v(s.updatedAt),
     );
     persist();
+  },
+
+  /** List sessions owned by a Bot (Home chat, separate chats, channel threads,
+   *  and optionally dispatched worktree workers), newest active first. */
+  listByBot(botId: string, includeWorkers = true, includeArchived = false): Session[] {
+    const kindClause = includeWorkers ? "kind IN ('bot', 'bot-worker')" : "kind = 'bot'";
+    const archiveClause = includeArchived ? "" : "AND archived = 0 ";
+    const rows = getDb()
+      .prepare(
+        `SELECT * FROM sessions WHERE bot_id = ? ${archiveClause}AND ${kindClause} ORDER BY (bot_role = 'home') DESC, updated_at DESC, created_at DESC`,
+      )
+      .all(v(botId)) as unknown as SessionRow[];
+    return rows.map(rowToSession);
+  },
+
+  /** List non-archived child sessions whose `parent_session_id` points to `parentSessionId`
+   *  (e.g., bot-workers or delegated peer-bot sessions). */
+  listByParentSession(parentSessionId: string): Session[] {
+    const rows = getDb()
+      .prepare(
+        `SELECT * FROM sessions WHERE parent_session_id = ? AND archived = 0 ORDER BY updated_at DESC, created_at DESC`,
+      )
+      .all(v(parentSessionId)) as unknown as SessionRow[];
+    return rows.map(rowToSession);
+  },
+
+  /** List all active delegated peer-bot sessions (`kind='bot', bot_role='delegated'`)
+   *  whose parent session belongs to `callerBotId`. */
+  listDelegationsByCallerBot(callerBotId: string): Session[] {
+    const rows = getDb()
+      .prepare(
+        `SELECT child.* FROM sessions child
+         INNER JOIN sessions parent ON child.parent_session_id = parent.id
+         WHERE child.kind = 'bot' AND child.bot_role = 'delegated' AND child.archived = 0
+           AND parent.bot_id = ?
+         ORDER BY child.updated_at DESC, child.created_at DESC`,
+      )
+      .all(v(callerBotId)) as unknown as SessionRow[];
+    return rows.map(rowToSession);
   },
 
   /** List sessions for a project, most recently active first.
@@ -864,7 +961,7 @@ export const SessionRepo = {
   /** Persist the latest context-usage snapshot for a session. */
   updateSnapshot(id: string, snapshot: unknown): void {
     run("UPDATE sessions SET context_snapshot = ?, updated_at = ? WHERE id = ?",
-      v(JSON.stringify(snapshot)),
+      v(snapshot == null ? null : JSON.stringify(snapshot)),
       v(Date.now()),
       v(id),
     );
@@ -1459,6 +1556,8 @@ interface AutomationRow {
   run_log: string | null;
   plugin_refs: string | null;
   deleted_at: number | null;
+  bot_id?: string | null;
+  trigger_kind?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -1490,6 +1589,8 @@ function rowToAutomation(r: AutomationRow): Automation {
     runLog: (r.run_log ? safeJson(r.run_log) : null) as Automation["runLog"],
     lastSessionId: r.last_session_id ?? null,
     deletedAt: r.deleted_at ?? null,
+    botId: r.bot_id ?? null,
+    triggerKind: (r.trigger_kind as Automation["triggerKind"]) ?? "schedule",
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -1512,11 +1613,19 @@ export const AutomationRepo = {
     return rows.map(rowToAutomation);
   },
 
+  /** All non-deleted tasks owned by a specific Bot (Phase 4). */
+  listByBot(botId: string): Automation[] {
+    const rows = getDb()
+      .prepare("SELECT * FROM automations WHERE bot_id = ? AND deleted_at IS NULL ORDER BY created_at ASC, rowid ASC")
+      .all(v(botId)) as unknown as AutomationRow[];
+    return rows.map(rowToAutomation);
+  },
+
   create(a: Automation): void {
     run(
       `INSERT INTO automations
-       (id, project_id, title, task_session_id, parent_session_id, prompt, skill_names, file_paths, plugin_refs, provider_id, model, custom_model_id, antigravity_account_id, effort, permission_mode, schedule, enabled, keep_runs, webhook_config, last_run_at, next_run_at, last_status, run_log, last_session_id, deleted_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, project_id, title, task_session_id, parent_session_id, prompt, skill_names, file_paths, plugin_refs, provider_id, model, custom_model_id, antigravity_account_id, effort, permission_mode, schedule, enabled, keep_runs, webhook_config, last_run_at, next_run_at, last_status, run_log, last_session_id, deleted_at, bot_id, trigger_kind, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       v(a.id),
       v(a.projectId),
       v(a.title),
@@ -1542,6 +1651,8 @@ export const AutomationRepo = {
       v(JSON.stringify(a.runLog ?? [])),
       v(a.lastSessionId),
       v(a.deletedAt ?? null),
+      v(a.botId ?? null),
+      v(a.triggerKind ?? "schedule"),
       v(a.createdAt),
       v(a.updatedAt),
     );
@@ -1583,6 +1694,8 @@ export const AutomationRepo = {
     if (patch.runLog !== undefined) set("run_log", patch.runLog, true);
     if (patch.lastSessionId !== undefined) set("last_session_id", patch.lastSessionId);
     if (patch.deletedAt !== undefined) set("deleted_at", patch.deletedAt);
+    if (patch.botId !== undefined) set("bot_id", patch.botId);
+    if (patch.triggerKind !== undefined) set("trigger_kind", patch.triggerKind);
     params.push(v(id));
     run(`UPDATE automations SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`, ...params);
     persist();

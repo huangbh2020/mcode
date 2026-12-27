@@ -61,7 +61,7 @@ import { getNotifyMcpUrl } from "@main/notifications/notifyMcpHost.js";
 import { startHostMcpServer, type HostMcpServer } from "@main/providers/claude-sdk/hostMcpHttp.js";
 import { PiMessageAdapter } from "./PiMessageAdapter.js";
 import { createPiBashTracker, type PiBashTracker } from "./piBashTracker.js";
-import { collectPiMcpConfig, type PiMcpServerEntry } from "./piMcpBridge.js";
+import { collectPiMcpConfig } from "./piMcpBridge.js";
 import { buildPiCliSkillsPlan, rewriteSkillPrefix } from "./piSkillBridge.js";
 import { buildPiTokenSnapshot } from "./piTokenUsage.js";
 import { ensurePiMcodeExtensionFile } from "./piMcodeExtension.js";
@@ -360,15 +360,21 @@ export class PiAgentSdkProvider implements AgentProvider {
       getCustomPromptSetting(),
     ]);
 
-    const browserEnabled = !mcpManagement.browserDisabled;
-    const desktopEnabled = Boolean(mcpManagement.desktopEnabled);
-    const pluginsMcpEnabled = !mcpManagement.pluginsDisabled;
-    const automationMcpEnabled = !mcpManagement.automationDisabled;
-    const notifyMcpEnabled = !mcpManagement.notifyDisabled;
+    const isBotCoordinator = Boolean(req.botMcpUrl);
+    // Bot Coordinators strictly dispatch to Workers via `mcode-bot` and never
+    // mount execution MCP servers (browser, desktop, plugins, automation, notify).
+    const browserEnabled = !isBotCoordinator && !mcpManagement.browserDisabled;
+    const desktopEnabled = !isBotCoordinator && Boolean(mcpManagement.desktopEnabled);
+    const pluginsMcpEnabled = !isBotCoordinator && !mcpManagement.pluginsDisabled;
+    const automationMcpEnabled = !isBotCoordinator && !mcpManagement.automationDisabled;
+    const notifyMcpEnabled = !isBotCoordinator && !mcpManagement.notifyDisabled;
     const providerEntries = buildProviderEntries(publicProviders, ctx.log);
     const skillPlan = buildPiCliSkillsPlan(req.cwd, skillAllowNames, []);
+    const mergedCustomPrompt = [req.botSystemAppend?.trim(), customPrompt?.trim()]
+      .filter((s): s is string => Boolean(s))
+      .join("\n\n") || null;
     const systemPromptAppend = buildPiSystemPromptAppend({
-      customPrompt,
+      customPrompt: mergedCustomPrompt,
     });
 
     const fingerprint = createHash("sha256")
@@ -386,6 +392,8 @@ export class PiAgentSdkProvider implements AgentProvider {
           pluginsMcpEnabled,
           automationMcpEnabled,
           notifyMcpEnabled,
+          botMcpUrl: req.botMcpUrl ?? null,
+          botSystemAppend: req.botSystemAppend ?? null,
           providers: providerEntries.map((p) => [p.name, p.config]),
           mcpDisabled: mcpManagement.userDisabled,
           mcpProjectEnabled: mcpManagement.projectEnabled,
@@ -419,23 +427,25 @@ export class PiAgentSdkProvider implements AgentProvider {
         extraHttpServers.push({ name: BROWSER_MCP_SERVER, url: srv.config.url });
       }
 
-      const desktopMcp = await prepareDesktopMcpForSession({
-        sessionId: req.sessionId,
-        providerId: this.id,
-        cwd: req.cwd,
-        getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
-        getTurnNumber: () => turnNumberBox.n,
-        requestApproval: ctx.requestApproval,
-        onImage: ({ toolCallId, data, mimeType }) => {
-          ctx.emit({
-            type: "browser.image",
+      const desktopMcp = desktopEnabled
+        ? await prepareDesktopMcpForSession({
             sessionId: req.sessionId,
-            toolCallId,
-            data,
-            mimeType,
-          });
-        },
-      });
+            providerId: this.id,
+            cwd: req.cwd,
+            getPermissionMode: () => ctx.getPermissionMode?.() ?? req.permissionMode,
+            getTurnNumber: () => turnNumberBox.n,
+            requestApproval: ctx.requestApproval,
+            onImage: ({ toolCallId, data, mimeType }) => {
+              ctx.emit({
+                type: "browser.image",
+                sessionId: req.sessionId,
+                toolCallId,
+                data,
+                mimeType,
+              });
+            },
+          })
+        : null;
       if (desktopMcp) {
         extraHttpServers.push({ name: DESKTOP_MCP_SERVER, url: desktopMcp.url });
       }
@@ -473,16 +483,31 @@ export class PiAgentSdkProvider implements AgentProvider {
         }
       }
 
-      const piMcpConfig = await collectPiMcpConfig(req.cwd, extraHttpServers);
-      if (piMcpConfig.errors.length > 0) {
-        for (const e of piMcpConfig.errors) ctx.log.warn(`pi mcp: ${e}`);
+      if (req.botMcpUrl) {
+        extraHttpServers.push({ name: "mcode-bot", url: req.botMcpUrl });
       }
 
-      const mcpEntries: PiMcpServerEntry[] = piMcpConfig.entries;
+      let bridgeMcpServers: Array<{ name: string; config: Record<string, unknown> }>;
+      if (isBotCoordinator) {
+        // Pure Coordinator: expose ONLY `mcode-bot` MCP (no user/project MCP servers).
+        bridgeMcpServers = extraHttpServers.map((s) => ({
+          name: s.name,
+          config: { type: "http", url: s.url },
+        }));
+      } else {
+        const piMcpConfig = await collectPiMcpConfig(req.cwd, extraHttpServers);
+        if (piMcpConfig.errors.length > 0) {
+          for (const e of piMcpConfig.errors) ctx.log.warn(`pi mcp: ${e}`);
+        }
+        bridgeMcpServers = piMcpConfig.entries.map((e) => ({
+          name: e.name,
+          config: e.config as unknown as Record<string, unknown>,
+        }));
+      }
       const bridge = await startPiHostBridge(
         {
           providers: providerEntries,
-          mcpServers: mcpEntries.map((e) => ({ name: e.name, config: e.config as unknown as Record<string, unknown> })),
+          mcpServers: bridgeMcpServers,
           gitBashPath: gitBash,
           isChild: false,
         },

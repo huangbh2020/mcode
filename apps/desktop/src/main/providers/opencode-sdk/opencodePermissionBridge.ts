@@ -42,6 +42,8 @@ import { log } from "@main/lib/logger.js";
 import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNames.js";
 import { isPluginToolsMcpTool } from "@main/pluginApp/pluginToolsMcpNames.js";
 import { isAutomationMcpTool } from "@main/automation/automationMcpNames.js";
+import { isBotAutoApprovedMcpTool } from "@main/bots/botMcpNames.js";
+import { botManager } from "@main/bots/BotManager.js";
 import { shouldAutoApproveNotifyMcpTool } from "@main/notifications/notifyMcpNames.js";
 import {
   isBrowserNavigateTool,
@@ -150,7 +152,7 @@ export function decideOpenCodePermission(input: {
     return { choice: { kind: "approve" }, toolName, approvalInput: toolInput ?? {} };
   }
   /* ⓪b3 mcode-automation tools are read-only or proposal-only */
-  if (isAutomationMcpTool(action)) {
+  if (isAutomationMcpTool(action) || isBotAutoApprovedMcpTool(action)) {
     return { choice: { kind: "approve" }, toolName, approvalInput: toolInput ?? {} };
   }
   /* ⓪b4 mcode-notify: list is readonly; send auto-approves only when all target channels opt in */
@@ -359,6 +361,21 @@ export async function handleOpenCodePermissionAsked(
       log.warn(`opencode permission reply failed (${action} ${r}): ${(err as Error).message}`);
     }
   };
+
+  /* Strict Bot coordinator allowlist guard: Coordinators ONLY dispatch via
+   * `mcode-bot` and maintain their own home files (SOUL.md / MEMORY.md). */
+  const coordFile = action === "bash" || action === "shell" ? undefined : resources[0];
+  const coordCmd = action === "bash" || action === "shell" ? resources[0] : undefined;
+  const coordGuard = botManager.guardCoordinatorToolCall(deps.sessionId, {
+    toolName: openCodeActionToToolName(action),
+    rawToolName: action,
+    filePath: coordFile,
+    command: coordCmd,
+  });
+  if (coordGuard.blocked) {
+    await reply("reject", coordGuard.reason);
+    return;
+  }
 
   /* Browser navigation: per-DOMAIN approval (same as Claude/Pi/Codex). This
    *  REPLACES the generic tool prompt so there is never a double prompt — a

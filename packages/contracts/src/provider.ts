@@ -149,6 +149,13 @@ export interface StartTurnRequest {
    *  turn (union of plugins mentioned in this turn and previously in this
    *  session). */
   activePluginToolKeys?: string[];
+  /** Bot coordinator system prompt supplement (SOUL.md + fenced MEMORY.md +
+   *  Bound Project + delegation rules). Strictly populated ONLY for
+   *  `session.kind === "bot"` turns; regular sessions stay untouched. */
+  botSystemAppend?: string;
+  /** Loopback Streamable-HTTP MCP URL for `mcode-bot` scoped to this bot
+   *  session (Phase 2+). Strictly populated ONLY for `session.kind === "bot"`. */
+  botMcpUrl?: string;
 }
 
 /** Approval request passed from provider → host (for canUseTool-style callbacks). */

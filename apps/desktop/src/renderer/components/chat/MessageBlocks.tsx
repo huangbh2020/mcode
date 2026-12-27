@@ -19,6 +19,7 @@ import {
   IconX,
   IconAlertTriangle,
   IconBell,
+  IconFolder,
   IconRobot,
   IconClipboard,
   IconFile,
@@ -73,6 +74,8 @@ import { basename, formatPathWithMaxDirsText, resolveRelativePath, sameEditPath 
 import { isElectron } from "@renderer/lib/platform.js";
 import { toolDisplayName } from "@renderer/lib/toolNames.js";
 import { BUILT_IN_COMMANDS } from "@renderer/lib/slashCommands.js";
+import { BotWorkerCard } from "@renderer/components/bots/BotWorkerCard.js";
+import { BotDelegationCard } from "@renderer/components/bots/BotDelegationCard.js";
 
 /** Open a file's full Git-style side-by-side diff in the center editor or
  *  floating diff dialog (mirroring TurnFilesCard's review flow). */
@@ -1792,6 +1795,8 @@ export const TurnPanel = memo(function TurnPanel({
   beforeMap,
   turnActive = false,
   turnEnded = false,
+  defaultCollapsed = false,
+  leadingAvatar,
   turnMeta,
   stats,
   onOpenPlan,
@@ -1816,6 +1821,13 @@ export const TurnPanel = memo(function TurnPanel({
    *  from staying in running/scanning state forever if turnMeta.endedAt was
    *  never stamped. */
   turnEnded?: boolean;
+  /** When true (Bot contact chats), never auto-expand thinking/process blocks
+   *  while streaming or on turn completion — stay quietly collapsed unless the
+   *  user explicitly clicks to expand. */
+  defaultCollapsed?: boolean;
+  /** Optional leading avatar rendered at the left of the reply header (e.g.
+   *  Bot contact avatar). Replaces the default static status icon when done. */
+  leadingAvatar?: React.ReactNode;
   /** The turn's timing metadata. `startedAt` feeds the header clock and the
    *  duration baseline; `endedAt` undefined means the turn is still running
    *  (duration ticks live via useNow). */
@@ -1862,17 +1874,13 @@ export const TurnPanel = memo(function TurnPanel({
   // useState initializer — deliberately NOT recomputed on later renders. A
   // re-render during the fold must not flip this back (the initializer's value
   // is the mount-time answer, which is what the one-shot effect keys off).
-  const [justCompleted] = useState(() => isCompletionFoldDue(turnMeta));
+  const [justCompleted] = useState(() => !defaultCollapsed && isCompletionFoldDue(turnMeta));
   // Defaults OPEN while the turn is still running AND the model hasn't moved
-  // into its final reply yet (turnActive) — so the user can watch the model
-  // work. The moment the final reply starts streaming (or the turn ends,
-  // which also flips turnActive to false) the panel auto-collapses so the
-  // user's focus moves to the reply text below; historical (ended) turns
-  // start collapsed. LegendList recycles/remounts items during streaming, so
-  // seeding from BOTH flags (not just `completed`) means a remount mid-reply
-  // lands collapsed instead of re-expanding the already-finished process
-  // surface.
-  const [open, setOpen] = useState(justCompleted || (!completed && turnActive));
+  // into its final reply yet (turnActive) — unless `defaultCollapsed` is set
+  // (Bot contact chats keep internal thinking/tool steps quietly collapsed).
+  const [open, setOpen] = useState(
+    !defaultCollapsed && (justCompleted || (!completed && turnActive)),
+  );
   const [fullHeight, setFullHeight] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
 
@@ -2031,6 +2039,7 @@ export const TurnPanel = memo(function TurnPanel({
           }}
           className="chat-ledger-head"
         >
+          {leadingAvatar}
           {running ? (
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="chat-ledger-dot" aria-hidden />
@@ -2047,11 +2056,12 @@ export const TurnPanel = memo(function TurnPanel({
             </span>
           ) : (
             <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-              {hasProcess ? (
-                <IconListDetails size={13} className="shrink-0 text-content-subtle/80" />
-              ) : (
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-content-subtle/50" aria-hidden />
-              )}
+              {!leadingAvatar &&
+                (hasProcess ? (
+                  <IconListDetails size={13} className="shrink-0 text-content-subtle/80" />
+                ) : (
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-content-subtle/50" aria-hidden />
+                ))}
               <span className="font-medium text-content-muted">{doneSummaryText}</span>
               {!!stats?.files && stats.files > 0 && (
                 <>
@@ -2425,6 +2435,23 @@ const BlockView = memo(function BlockView({
       );
     }
 
+    case "context-divider":
+      return (
+        <div className="my-2 flex select-none items-center gap-3 px-1">
+          <div className="h-px flex-1 bg-edge/70" />
+          <span className="rounded-full border border-edge/70 bg-surface-muted/60 px-3 py-0.5 text-[11px] text-content-muted">
+            {t("bots.contact.contextDivider")}
+          </span>
+          <div className="h-px flex-1 bg-edge/70" />
+        </div>
+      );
+
+    case "bot-worker":
+      return <BotWorkerCard card={block} />;
+
+    case "bot-delegation":
+      return <BotDelegationCard card={block} />;
+
     case "image":
     case "video":
       // Media blocks: either an agent-captured screenshot (browser_screenshot,
@@ -2515,7 +2542,7 @@ function AttachmentCard({
   /** "quote" = a side-chat's reference to its parent session's latest output
    *  — rendered like a paste (inline content block, popover to expand).
    *  "session" = an explicit reference to a historical session. */
-  attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention" | "webhookNotify";
+  attachmentKind?: "paste" | "file" | "quote" | "session" | "pluginMention" | "webhookNotify" | "project" | "bot";
   filePath?: string;
   referencedSessionId?: string;
   referencedProviderId?: string;
@@ -2529,6 +2556,8 @@ function AttachmentCard({
   const isSession = attachmentKind === "session";
   const isPluginMention = attachmentKind === "pluginMention";
   const isWebhookNotify = attachmentKind === "webhookNotify";
+  const isProject = attachmentKind === "project";
+  const isBot = attachmentKind === "bot";
   const isImage = isFile && !!filePath && isImageFilePath(filePath);
   const isVideo = isFile && !!filePath && isVideoFilePath(filePath);
   const sessionProviderIcon =
@@ -2552,7 +2581,7 @@ function AttachmentCard({
   };
 
   const handleClick = () => {
-    if (isWebhookNotify) return;
+    if (isWebhookNotify || isBot || isProject) return;
     if (isFile && filePath && !isImage) {
       void api.file.isViewable({ filePath }).then((res) => {
         if (res.viewable) useSessionStore.getState().openFileInIde(filePath);
@@ -2615,9 +2644,11 @@ function AttachmentCard({
     <div className="[font-size:var(--chat-fs-sm)]">
       <button
         ref={btnRef}
-        onClick={handleClick}
+        onClick={isProject || isBot ? undefined : handleClick}
         title={
-          isWebhookNotify
+          isBot || isProject
+            ? preview
+            : isWebhookNotify
             ? t("chatStream.webhook.mentionChipTitle")
             : isSession
             ? (open ? t("chat.tag.hidePreview") : t("chat.tag.viewSession"))
@@ -2638,7 +2669,11 @@ function AttachmentCard({
             : "border-edge/70 bg-surface-card text-content hover:bg-surface-hover/80 hover:border-edge shadow-2xs",
         )}
       >
-        {isWebhookNotify ? (
+        {isBot ? (
+          <IconRobot size={12} className="shrink-0 text-indigo-400 opacity-90" />
+        ) : isProject ? (
+          <IconFolder size={12} className="shrink-0 text-accent opacity-90" />
+        ) : isWebhookNotify ? (
           <IconBell size={12} className="shrink-0 text-amber-500 opacity-90" />
         ) : isSession ? (
           sessionProviderIcon ? (
@@ -2660,7 +2695,7 @@ function AttachmentCard({
           <IconClipboard size={12} className="shrink-0 text-emerald-500 opacity-90" />
         )}
         <span className="max-w-[220px] truncate font-medium text-content">{preview}</span>
-        {!isWebhookNotify && (!isFile || isImage) && (
+        {!isProject && !isWebhookNotify && (!isFile || isImage) && (
           <IconChevronDown
             size={11}
             className={cn("shrink-0 text-content-muted transition-transform", !open && "-rotate-90")}
@@ -2695,6 +2730,8 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
   const isSession = block.attachmentKind === "session";
   const isPluginMention = block.attachmentKind === "pluginMention";
   const isWebhookNotify = block.attachmentKind === "webhookNotify";
+  const isProject = block.attachmentKind === "project";
+  const isBot = block.attachmentKind === "bot";
   const isImage = isFile && !!block.filePath && isImageFilePath(block.filePath);
   const isVideo = isFile && !!block.filePath && isVideoFilePath(block.filePath);
   const sessionProviderIcon =
@@ -2709,7 +2746,7 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
   };
 
   const handleClick = () => {
-    if (isWebhookNotify) return;
+    if (isWebhookNotify || isBot || isProject) return;
     if (isFile && block.filePath && !isImage) {
       void api.file.isViewable({ filePath: block.filePath }).then((res) => {
         if (res.viewable) useSessionStore.getState().openFileInIde(block.filePath!);
@@ -2762,7 +2799,11 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
           filePath: block.filePath,
         };
 
-  const typeLabel = isWebhookNotify
+  const typeLabel = isBot
+    ? t("bots.peerMention.typeLabel")
+    : isProject
+    ? t("bots.projectMention.typeLabel")
+    : isWebhookNotify
     ? t("chatStream.webhook.mentionTypeLabel")
     : isSession
     ? t("chatStream.attachment.typeSession")
@@ -2801,7 +2842,11 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
           <div
             className={cn(
               "flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[11px]",
-              isWebhookNotify
+              isBot
+                ? "bg-indigo-500/10 text-indigo-400"
+                : isProject
+                ? "bg-accent/10 text-accent"
+                : isWebhookNotify
                 ? "bg-amber-500/10 text-amber-500"
                 : isSession
                 ? "bg-accent/10 text-accent"
@@ -2814,7 +2859,11 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
                 : "bg-emerald-500/10 text-emerald-500",
             )}
           >
-            {isWebhookNotify ? (
+            {isBot ? (
+              <IconRobot size={12} />
+            ) : isProject ? (
+              <IconFolder size={12} />
+            ) : isWebhookNotify ? (
               <IconBell size={12} />
             ) : isSession ? (
               sessionProviderIcon ? (

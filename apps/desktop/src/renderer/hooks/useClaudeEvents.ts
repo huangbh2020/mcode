@@ -5,6 +5,7 @@ import {
   notifyMobileOffline,
 } from "@renderer/lib/webApi.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { useBotStore } from "@renderer/stores/botStore.js";
 
 /** Subscribe to the main->renderer push channels for the app's lifetime.
  * Mount once, at the root. Routes each event into the session store.
@@ -93,4 +94,12 @@ export function useClaudeEvents(): void {
     });
     return off;
   }, [openTab]);
+
+  // Bot lifecycle / files / items / channel updates pushed from main.
+  useEffect(() => {
+    const off = api.on.botEvent((msg) => {
+      useBotStore.getState().handleBotEvent(msg.botId, msg.kind);
+    });
+    return off;
+  }, []);
 }
