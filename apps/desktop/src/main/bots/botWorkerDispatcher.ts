@@ -13,6 +13,7 @@
  *     any `kind="bot"` session finishes a turn.
  */
 import { IPC } from "@contracts/ipc";
+import { BOT_HOME_PROJECT_ID, type Bot } from "@contracts/bot";
 import type { BotWorkerCardPayload, RuntimeEvent, TurnReplyQuote } from "@contracts/runtime";
 import type { MessageRecord, Session } from "@contracts/session";
 import { BotRepo } from "@main/store/botRepositories.js";
@@ -29,6 +30,11 @@ import { botItemService } from "./botItemService.js";
 import { reconcileBotHomeAfterTurn } from "./botMemoryService.js";
 import { patchTidyState } from "./botTidyService.js";
 import { getDb } from "@main/store/db.js";
+import {
+  buildSoulBootstrapFallbackGreeting,
+  buildSoulBootstrapPrompt,
+  buildSoulBootstrapVisibleText,
+} from "./botPreamble.js";
 import {
   formatCompactModelName,
   probeWorkerProviders,
@@ -54,6 +60,7 @@ interface ActiveWorkerTrack {
   model: string;
   modelLabel?: string;
   isFollowUp: boolean;
+  isInit?: boolean;
   startedAt: number;
   lastActivityPushAt: number;
   liveActivity?: string;
@@ -379,7 +386,7 @@ function settleWorker(
   const finalModelLabel = track.modelLabel ?? formatCompactModelName(finalModel);
 
   const finishedAt = Date.now();
-  // Update the inline Worker card inside the Bot's chat reply stream with the
+  // Update the inline Worker/Init card inside the Bot's chat reply stream with the
   // settled status and full report (persisted in SQLite so reload keeps it).
   publishWorkerCard(
     track.parentSessionId,
@@ -397,16 +404,82 @@ function settleWorker(
       ...(finalModelLabel ? { modelLabel: finalModelLabel } : {}),
       status: outcome,
       ...(track.isFollowUp ? { isFollowUp: true } : {}),
+      ...(track.isInit ? { isInit: true } : {}),
       startedAt: track.startedAt,
       finishedAt,
       report: finalText || undefined,
       ...(errorMessage ? { errorMessage } : {}),
-      ...(modifiedFiles.length > 0 ? { modifiedFiles } : {}),
-      worktreePath,
-      executionMode: workerSession?.envMode === "worktree" && worktreePath ? "worktree" : "local",
+      ...(track.isInit
+        ? {}
+        : {
+            ...(modifiedFiles.length > 0 ? { modifiedFiles } : {}),
+            worktreePath,
+            executionMode:
+              workerSession?.envMode === "worktree" && worktreePath ? "worktree" : "local",
+          }),
     },
     true,
   );
+
+  // Isolated first-launch SOUL initialization session: reconcile SOUL.md guards,
+  // do NOT wake a second LLM turn, and post the closing greeting directly into
+  // the Home Chat.
+  if (track.isInit) {
+    const ownerBot = BotRepo.get(track.botId);
+    if (ownerBot) {
+      const homeDir = botManager.getBotHomeDir(ownerBot);
+      const baseline = botManager.consumeTurnBaseline(workerSessionId);
+      void reconcileBotHomeAfterTurn(homeDir, baseline, workerSessionId, { isTidyTurn: false })
+        .then((res) => {
+          if (res.restoredNeverCount > 0) {
+            log.warn(`bot-soul: restored ${res.restoredNeverCount} dropped ## Never rule(s) during init for ${ownerBot.slug}`);
+          }
+        })
+        .catch((err) => {
+          log.warn(`bot-init: post-init SOUL reconcile failed: ${(err as Error).message}`);
+        });
+    }
+    if (outcome === "completed") {
+      botManager.markFirstRunCompleted(track.botId);
+      const greetingText =
+        finalText ||
+        (ownerBot
+          ? buildSoulBootstrapFallbackGreeting(ownerBot)
+          : "你好！我已完成初始化，有什么我可以帮你处理的？");
+      const greetingId = `msg_init_${track.runId}`;
+      const greetingAt = finishedAt + 1;
+      try {
+        MessageRepo.upsertMany([
+          {
+            id: greetingId,
+            sessionId: track.parentSessionId,
+            role: "assistant",
+            content: { blocks: [{ kind: "text", text: greetingText }] },
+            createdAt: greetingAt,
+          },
+        ]);
+      } catch (err) {
+        log.warn(`bot-init: failed to persist greeting message: ${(err as Error).message}`);
+      }
+      broadcastRuntimeEvent({
+        type: "text.delta",
+        sessionId: track.parentSessionId,
+        messageId: greetingId,
+        text: greetingText,
+      });
+      if (!runtimeManager.runningSessionIds().includes(track.parentSessionId)) {
+        broadcastRuntimeEvent({
+          type: "turn.done",
+          sessionId: track.parentSessionId,
+          reason: "end_turn",
+          endedAt: greetingAt,
+        });
+      }
+    }
+    emitBotUpdated(track.botId);
+    workerObserverBridge?.onWorkerSettled?.(track.parentSessionId);
+    return;
+  }
 
   const linkMeta: Record<string, unknown> = {
     projectId: track.projectId,
@@ -523,6 +596,7 @@ function handleRuntimeEvent(e: RuntimeEvent): void {
                 ...(workerTrack.modelLabel ? { modelLabel: workerTrack.modelLabel } : {}),
                 status: "running",
                 ...(workerTrack.isFollowUp ? { isFollowUp: true } : {}),
+                ...(workerTrack.isInit ? { isInit: true } : {}),
                 startedAt: workerTrack.startedAt,
                 ...(workerTrack.liveActivity ? { liveActivity: workerTrack.liveActivity } : {}),
               },
@@ -558,6 +632,7 @@ function handleRuntimeEvent(e: RuntimeEvent): void {
             ...(workerTrack.modelLabel ? { modelLabel: workerTrack.modelLabel } : {}),
             status: "running",
             ...(workerTrack.isFollowUp ? { isFollowUp: true } : {}),
+            ...(workerTrack.isInit ? { isInit: true } : {}),
             startedAt: workerTrack.startedAt,
             liveActivity: activity,
           },
@@ -684,7 +759,7 @@ export function reconcileOrphanedBotWorkers(): { reconciledCards: number; reconc
     }
 
     const stuckSessions = db
-      .prepare("SELECT id FROM sessions WHERE kind = 'bot-worker' AND status = 'running'")
+      .prepare("SELECT id FROM sessions WHERE (kind = 'bot-worker' OR (kind = 'bot' AND bot_role = 'init')) AND status = 'running'")
       .all() as Array<{ id: string }>;
     for (const s of stuckSessions) {
       if (activeWorkers.has(s.id) || runningSet.has(s.id)) continue;
@@ -1164,9 +1239,175 @@ export function listBotWorkers(botId: string): BotWorkerSummary[] {
 
 export function stopBotWorker(botId: string, workerSessionId: string): void {
   const worker = SessionRepo.get(workerSessionId);
-  if (!worker || worker.kind !== "bot-worker" || worker.botId !== botId) {
+  if (
+    !worker ||
+    worker.botId !== botId ||
+    (worker.kind !== "bot-worker" && worker.botRole !== "init")
+  ) {
     throw new Error(`Worker session not found for this bot: ${workerSessionId}`);
   }
   runtimeManager.interrupt(workerSessionId);
   emitBotUpdated(botId);
+}
+
+/** Launch an isolated `kind="bot", botRole="init"` session to analyze the
+ *  owner's role brief and refine `SOUL.md`, attached as a compact inline card
+ *  inside `homeSession`. When it completes, the closing reply is posted
+ *  directly into `homeSession` as the Bot's first greeting. */
+export async function startSoulBootstrapSession(
+  bot: Bot,
+  homeSession: Session,
+  homeDir: string,
+): Promise<Session> {
+  const now = Date.now();
+  const isZh = /[\u4e00-\u9fff]/.test(`${bot.name}${bot.description}`);
+  const title = isZh ? "初始化人设" : "Initial SOUL Setup";
+  const providerName = providerRegistry.get(bot.providerId)?.displayName ?? bot.providerId;
+  const initSession: Session = {
+    id: uid(),
+    projectId: BOT_HOME_PROJECT_ID,
+    providerId: bot.providerId,
+    claudeSessionId: null,
+    kind: "bot",
+    parentSessionId: homeSession.id,
+    botId: bot.id,
+    botRole: "init",
+    botItemId: null,
+    channelSource: null,
+    channelExternalId: null,
+    title,
+    status: "idle",
+    model: bot.model,
+    effort: bot.effort,
+    permissionMode: bot.permissionMode,
+    customModelId: bot.customModelId,
+    antigravityAccountId: bot.antigravityAccountId,
+    archived: false,
+    pinnedAt: null,
+    contextSnapshot: null,
+    todos: null,
+    subagents: null,
+    planDraft: null,
+    turnFiles: null,
+    usageHistory: null,
+    bookmarks: null,
+    subagentTranscripts: null,
+    envMode: "local",
+    worktreePath: null,
+    wtStyle: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  SessionRepo.create(initSession);
+  broadcastSessionChanged(initSession);
+
+  const modelDisplay = await resolveWorkerModelDisplay({
+    providerId: bot.providerId,
+    model: bot.model,
+    customModelId: bot.customModelId,
+    antigravityAccountId: bot.antigravityAccountId,
+  });
+  const runId = uid();
+  const messageId = `bw_${runId}`;
+  const startedAt = Date.now();
+  const track: ActiveWorkerTrack = {
+    runId,
+    messageId,
+    botId: bot.id,
+    parentSessionId: homeSession.id,
+    projectId: BOT_HOME_PROJECT_ID,
+    projectName: "SOUL.md",
+    title,
+    providerId: bot.providerId,
+    providerName,
+    model: modelDisplay.model,
+    modelLabel: modelDisplay.modelLabel,
+    isFollowUp: false,
+    isInit: true,
+    startedAt,
+    lastActivityPushAt: 0,
+    messages: new Map(),
+    settled: false,
+  };
+  activeWorkers.set(initSession.id, track);
+
+  publishWorkerCard(
+    homeSession.id,
+    {
+      runId,
+      messageId,
+      botId: bot.id,
+      workerSessionId: initSession.id,
+      projectId: BOT_HOME_PROJECT_ID,
+      projectName: "SOUL.md",
+      title,
+      providerId: bot.providerId,
+      providerName,
+      ...(modelDisplay.model && modelDisplay.model !== "default" ? { model: modelDisplay.model } : {}),
+      ...(modelDisplay.modelLabel ? { modelLabel: modelDisplay.modelLabel } : {}),
+      status: "running",
+      isInit: true,
+      startedAt,
+    },
+    true,
+  );
+  emitBotUpdated(bot.id);
+
+  const prompt = buildSoulBootstrapPrompt(bot, homeDir);
+  const visibleText = buildSoulBootstrapVisibleText(bot);
+  const promptId = `u_${uid()}`;
+  const promptAt = Date.now();
+  const promptBlocks = [{ kind: "text", text: visibleText }];
+  MessageRepo.upsertMany([
+    {
+      id: promptId,
+      sessionId: initSession.id,
+      role: "user",
+      content: { blocks: promptBlocks },
+      createdAt: promptAt,
+    },
+  ]);
+
+  try {
+    await executeSendTurn(
+      {
+        sessionId: initSession.id,
+        prompt,
+        userMessage: {
+          id: promptId,
+          createdAt: promptAt,
+          blocks: promptBlocks,
+        },
+      },
+      "bot-init",
+    );
+  } catch (err) {
+    activeWorkers.delete(initSession.id);
+    publishWorkerCard(
+      homeSession.id,
+      {
+        runId,
+        messageId,
+        botId: bot.id,
+        workerSessionId: initSession.id,
+        projectId: BOT_HOME_PROJECT_ID,
+        projectName: "SOUL.md",
+        title,
+        providerId: bot.providerId,
+        providerName,
+        ...(modelDisplay.model && modelDisplay.model !== "default" ? { model: modelDisplay.model } : {}),
+        ...(modelDisplay.modelLabel ? { modelLabel: modelDisplay.modelLabel } : {}),
+        status: "failed",
+        isInit: true,
+        startedAt,
+        finishedAt: Date.now(),
+        errorMessage: (err as Error).message,
+      },
+      true,
+    );
+    emitBotUpdated(bot.id);
+    throw err;
+  }
+
+  return initSession;
 }

@@ -2,7 +2,7 @@
  * Bot detail workbench dialog: SOUL.md editor, MEMORY.md editor with snapshot
  * history & Undo restore, and Settings (project bindings, provider, pause, delete).
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   BotDelegationSummaryItem,
   BotForgottenFact,
@@ -11,12 +11,13 @@ import type {
   BotSkillSummary,
 } from "@contracts/bot";
 import { Dialog, Button, Input, ConfirmDialog } from "@renderer/components/ui/index.js";
+import { ComposerToolbar } from "@renderer/components/chat/ComposerToolbar.js";
+import { ProviderDropdown } from "@renderer/components/chat/ProviderDropdown.js";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconArrowRight,
   IconArrowLeft,
   IconBrain,
-  IconCheck,
   IconClock,
   IconEye,
   IconFileText,
@@ -41,12 +42,19 @@ import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { formatFullTime } from "@renderer/lib/time.js";
 import {
-  BOT_COLOR_PRESETS,
-  BOT_ICON_CHOICES,
+  coerceEffortValue,
+  defaultEffortForLevels,
+  resolveEffortLevels,
+} from "@renderer/lib/thinkingLevels.js";
+import {
   BotAvatarView,
   cropAvatarImageFile,
-  renderBotGlyph,
 } from "./BotAvatarView.js";
+import {
+  BotAvatarPresetGrid,
+  presetAvatarToDataUrl,
+  type BotAvatarPreset,
+} from "./botAvatarPresets.js";
 import { BotInspectPanel } from "./BotInspectPanel.js";
 import { BotItemsPanel } from "./BotItemsPanel.js";
 import { BotChannelsPanel } from "./BotChannelsPanel.js";
@@ -138,6 +146,12 @@ export function BotDetailDialog() {
 
   const projects = useSessionStore((s) => s.projects);
   const providers = useSessionStore((s) => s.providers);
+  const customModels = useSessionStore((s) => s.customModels);
+  const piModelMaps = useSessionStore((s) => s.piModelMaps);
+  const opencodeModelVariants = useSessionStore((s) => s.opencodeModelVariants);
+  const antigravityModelVariants = useSessionStore((s) => s.antigravityModelVariants);
+  const antigravityModelsByAccount = useSessionStore((s) => s.antigravityModelsByAccount);
+  const antigravityActiveAccountId = useSessionStore((s) => s.antigravityActiveAccountId);
   const runningBySession = useSessionStore((s) => s.runningBySession);
   const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
   const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
@@ -196,17 +210,22 @@ export function BotDetailDialog() {
   const [avatarIcon, setAvatarIcon] = useState("robot");
   const [avatarColor, setAvatarColor] = useState("#6366f1");
   const [avatarImageUrl, setAvatarImageUrl] = useState("");
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [loadingPresetId, setLoadingPresetId] = useState<string | null>(null);
   const [projectScope, setProjectScope] = useState<BotProjectScope>("bound");
   const [defaultProjectId, setDefaultProjectId] = useState("");
   const [allowedProjectIds, setAllowedProjectIds] = useState<string[]>([]);
   const [providerId, setProviderId] = useState("claude-sdk");
   const [model, setModel] = useState("default");
+  const [customModelId, setCustomModelId] = useState<string | null>(null);
+  const [antigravityAccountId, setAntigravityAccountId] = useState<string | null>(null);
   const [effort, setEffort] = useState("default");
   const [permissionMode, setPermissionMode] = useState("default");
   const [itemsStaleDays, setItemsStaleDays] = useState(5);
   const [paused, setPaused] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  const descInputRef = useRef<HTMLTextAreaElement>(null);
 
   const customGroups = useBotStore((s) => s.customGroups);
   const addGroup = useBotStore((s) => s.addGroup);
@@ -223,8 +242,52 @@ export function BotDetailDialog() {
     () => providers.find((p) => p.id === providerId) ?? null,
     [providers, providerId],
   );
-  const builtinModels = selectedProviderInfo?.capabilities.builtinModels ?? [];
-  const thinkingLevels = selectedProviderInfo?.capabilities.thinkingLevels ?? [];
+  const effectivePermModes = useMemo(
+    () =>
+      (selectedProviderInfo?.capabilities.permissionModes ?? []).filter(
+        (m) => m.value !== "plan",
+      ),
+    [selectedProviderInfo],
+  );
+
+  const switchProvider = useCallback((nextId: string) => {
+    const st = useSessionStore.getState();
+    const nextProv = st.providers.find((p) => p.id === nextId);
+    const nextPerms = (nextProv?.capabilities.permissionModes ?? []).filter(
+      (m) => m.value !== "plan",
+    );
+    const remembered = st.lastModelByProvider[nextId];
+    const nextModel = remembered?.model ?? "default";
+    const nextCustomId = nextId === "claude-sdk" ? (remembered?.customModelId ?? null) : null;
+    const nextAgyAccount =
+      nextId === "antigravity-acp" ? (st.antigravityActiveAccountId ?? null) : null;
+    const agyAccKey = nextAgyAccount ?? st.antigravityActiveAccountId ?? "default";
+    const agyVariants =
+      nextId === "antigravity-acp"
+        ? (st.antigravityModelsByAccount[agyAccKey]?.variants ?? st.antigravityModelVariants)
+        : st.antigravityModelVariants;
+    const levels = resolveEffortLevels({
+      providerLevels: nextProv?.capabilities.thinkingLevels,
+      customModels: st.customModels,
+      customModelId: nextCustomId,
+      model: nextModel,
+      providerId: nextId,
+      piModelMaps: st.piModelMaps,
+      opencodeModelVariants: st.opencodeModelVariants,
+      antigravityModelVariants: agyVariants,
+    });
+    setProviderId(nextId);
+    setModel(nextModel);
+    setCustomModelId(nextCustomId);
+    setAntigravityAccountId(nextAgyAccount);
+    setEffort(coerceEffortValue(remembered?.effort ?? "default", levels));
+    setPermissionMode((cur) => {
+      if (cur !== "plan" && nextPerms.some((m) => m.value === cur)) return cur;
+      if (nextPerms.some((m) => m.value === "bypassPermissions")) return "bypassPermissions";
+      if (nextPerms.some((m) => m.value === "full-access")) return "full-access";
+      return nextPerms[0]?.value ?? "bypassPermissions";
+    });
+  }, []);
 
   const [deleteFolder, setDeleteFolder] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -244,17 +307,30 @@ export function BotDetailDialog() {
     setAvatarIcon(bot.avatar.icon);
     setAvatarColor(bot.avatar.color);
     setAvatarImageUrl(bot.avatar.imageUrl ?? "");
+    setSelectedPresetId(null);
+    setLoadingPresetId(null);
     setProjectScope(bot.projectScope);
     setDefaultProjectId(bot.defaultProjectId ?? "");
     setAllowedProjectIds(bot.allowedProjectIds);
     setProviderId(bot.providerId);
     setModel(bot.model || "default");
+    setCustomModelId(bot.customModelId ?? null);
+    setAntigravityAccountId(bot.antigravityAccountId ?? null);
     setEffort(bot.effort || "default");
     setPermissionMode(bot.permissionMode);
     setItemsStaleDays(bot.prefs.itemsStaleDays ?? 5);
     setPaused(bot.paused);
     setDeleteFolder(false);
   }, [bot]);
+
+  useEffect(() => {
+    if (tab !== "settings") return;
+    const el = descInputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const nextHeight = Math.min(240, Math.max(96, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+  }, [description, tab, botId]);
 
   useEffect(() => {
     if (!botId) {
@@ -329,9 +405,8 @@ export function BotDetailDialog() {
         providerId,
         model,
         effort,
-        ...(providerId !== bot.providerId
-          ? { customModelId: null, antigravityAccountId: null }
-          : {}),
+        customModelId,
+        antigravityAccountId,
         permissionMode,
         paused,
         prefs: { itemsStaleDays: Math.min(60, Math.max(1, Math.round(itemsStaleDays) || 5)) },
@@ -347,6 +422,23 @@ export function BotDetailDialog() {
     }
   };
 
+  const handleSelectPresetAvatar = async (preset: BotAvatarPreset) => {
+    setLoadingPresetId(preset.id);
+    try {
+      const dataUrl = await presetAvatarToDataUrl(preset);
+      setAvatarImageUrl(dataUrl);
+      setAvatarColor(preset.color);
+      setSelectedPresetId(preset.id);
+    } catch (err) {
+      useToastStore.getState().push({
+        kind: "error",
+        title: t("bots.avatar.presetLoadFailed", { error: (err as Error).message }),
+      });
+    } finally {
+      setLoadingPresetId((cur) => (cur === preset.id ? null : cur));
+    }
+  };
+
   const handleUploadAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -354,6 +446,7 @@ export function BotDetailDialog() {
     try {
       const dataUrl = await cropAvatarImageFile(file);
       setAvatarImageUrl(dataUrl);
+      setSelectedPresetId(null);
     } catch (err) {
       useToastStore.getState().push({
         kind: "error",
@@ -981,49 +1074,32 @@ export function BotDetailDialog() {
                               type="button"
                               variant="ghost"
                               size="sm"
-                              onClick={() => setAvatarImageUrl("")}
+                              onClick={() => {
+                                setAvatarImageUrl("");
+                                setSelectedPresetId(null);
+                              }}
                             >
                               {t("bots.avatar.removeImage")}
                             </Button>
                           )}
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {BOT_COLOR_PRESETS.map((c) => (
-                            <button
-                              key={c}
-                              type="button"
-                              onClick={() => setAvatarColor(c)}
-                              className={cn(
-                                "flex h-5 w-5 items-center justify-center rounded-md text-white transition-transform hover:scale-105",
-                                avatarColor === c && "ring-2 ring-accent ring-offset-1 ring-offset-surface",
-                              )}
-                              style={{ backgroundColor: c }}
-                            >
-                              {avatarColor === c && <IconCheck size={10} />}
-                            </button>
-                          ))}
-                        </div>
                       </div>
                     </div>
-                    <div className="mt-2.5 flex flex-wrap gap-1 border-t border-edge/45 pt-2.5">
-                      {BOT_ICON_CHOICES.map((ic) => (
-                        <button
-                          key={ic}
-                          type="button"
-                          onClick={() => {
-                            setAvatarImageUrl("");
-                            setAvatarIcon(ic);
-                          }}
-                          className={cn(
-                            "flex h-7 w-7 items-center justify-center rounded-md border transition-colors",
-                            !avatarImageUrl && avatarIcon === ic
-                              ? "border-accent bg-accent/15 text-accent-strong"
-                              : "border-edge/50 bg-surface text-content-muted hover:text-content",
-                          )}
-                        >
-                          {renderBotGlyph(ic, 14)}
-                        </button>
-                      ))}
+                    <div className="mt-2.5 space-y-1.5 border-t border-edge/45 pt-2.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-content-muted">
+                          {t("bots.avatar.presetsLabel")}
+                        </span>
+                        <span className="text-[10.5px] text-content-subtle">
+                          {t("bots.avatar.presetsHint")}
+                        </span>
+                      </div>
+                      <BotAvatarPresetGrid
+                        selectedPresetId={selectedPresetId}
+                        loadingPresetId={loadingPresetId}
+                        onSelect={(preset) => void handleSelectPresetAvatar(preset)}
+                        columns={6}
+                      />
                     </div>
                   </div>
 
@@ -1053,15 +1129,113 @@ export function BotDetailDialog() {
                     </div>
                   </div>
 
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-content-muted">
-                      {t("bots.create.descLabel")}
+                  {/* Unified ChatPane-style composer box: description + model/effort/permission/provider */}
+                  <div data-chat-root>
+                    <label className="mb-1.5 flex items-center justify-between gap-2 text-xs font-medium text-content-muted">
+                      <span>{t("bots.create.descLabel")}</span>
+                      {description.trim().length > 0 && (
+                        <span className="text-[10.5px] font-normal tabular-nums text-content-subtle">
+                          {description.length}/8000
+                        </span>
+                      )}
                     </label>
-                    <Input
-                      value={description}
-                      onChange={(e) => setDescription(e.target.value)}
-                      maxLength={400}
-                    />
+                    <div
+                      className={cn(
+                        "composer-card relative flex min-w-0 flex-col overflow-hidden rounded-[20px] border border-edge/80 bg-surface-card shadow-[0_6px_24px_-12px_rgba(0,0,0,0.28)] transition-all duration-200",
+                        "focus-within:border-accent/55 focus-within:shadow-[0_8px_28px_-12px_rgba(0,0,0,0.38)]",
+                      )}
+                    >
+                      <textarea
+                        ref={descInputRef}
+                        value={description}
+                        onChange={(e) => setDescription(e.target.value)}
+                        placeholder={t("bots.create.descPlaceholder")}
+                        maxLength={8000}
+                        rows={4}
+                        className="min-h-[96px] w-full resize-none bg-transparent px-4 pb-2 pt-3 text-[13px] leading-relaxed text-content placeholder:text-content-subtle/75 outline-none"
+                      />
+                      <div className="composer-action-row flex flex-nowrap items-center justify-between gap-2 px-3 pb-2.5 pt-1">
+                        <div className="composer-chips flex min-w-0 flex-1 items-center gap-1">
+                          <ComposerToolbar
+                            layout="pill"
+                            controller={{
+                              providerId,
+                              model,
+                              customModelId,
+                              effort,
+                              onEffortChange: setEffort,
+                              antigravityAccountId,
+                              onAccountChange: (nextAccountId) => {
+                                setAntigravityAccountId(nextAccountId);
+                                const accKey =
+                                  nextAccountId ?? antigravityActiveAccountId ?? "default";
+                                const cached = antigravityModelsByAccount[accKey];
+                                const hasModel =
+                                  cached && cached.models.length > 0
+                                    ? cached.models.some((m) => m.id === model)
+                                    : true;
+                                const nextModel = hasModel ? model : "default";
+                                setModel(nextModel);
+                                const levels = resolveEffortLevels({
+                                  providerLevels: selectedProviderInfo?.capabilities.thinkingLevels,
+                                  customModels,
+                                  customModelId,
+                                  model: nextModel,
+                                  providerId,
+                                  piModelMaps,
+                                  opencodeModelVariants,
+                                  antigravityModelVariants:
+                                    cached?.variants ?? antigravityModelVariants,
+                                });
+                                setEffort((cur) => coerceEffortValue(cur, levels));
+                              },
+                              allowManage: true,
+                              onPickModel: (nextCustomId, nextModelId) => {
+                                const accKey =
+                                  antigravityAccountId ?? antigravityActiveAccountId ?? "default";
+                                const agyVariants =
+                                  providerId === "antigravity-acp"
+                                    ? (antigravityModelsByAccount[accKey]?.variants ??
+                                        antigravityModelVariants)
+                                    : antigravityModelVariants;
+                                const levels = resolveEffortLevels({
+                                  providerLevels: selectedProviderInfo?.capabilities.thinkingLevels,
+                                  customModels,
+                                  customModelId: nextCustomId,
+                                  model: nextModelId,
+                                  providerId,
+                                  piModelMaps,
+                                  opencodeModelVariants,
+                                  antigravityModelVariants: agyVariants,
+                                });
+                                const switching =
+                                  model !== nextModelId || customModelId !== nextCustomId;
+                                setCustomModelId(nextCustomId);
+                                setModel(nextModelId);
+                                setEffort((cur) =>
+                                  switching
+                                    ? defaultEffortForLevels(levels)
+                                    : coerceEffortValue(cur, levels),
+                                );
+                              },
+                              permissionMode,
+                              onPermissionChange: setPermissionMode,
+                              permissionModes: effectivePermModes,
+                              disabled: savingSettings,
+                            }}
+                          />
+                        </div>
+                        <div className="ml-auto flex shrink-0 items-center gap-1">
+                          <ProviderDropdown
+                            controller={{
+                              providerId,
+                              onChange: switchProvider,
+                              disabled: savingSettings,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Project scope */}
@@ -1136,90 +1310,7 @@ export function BotDetailDialog() {
                     )}
                   </div>
 
-                  {/* Provider & permission */}
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-content-muted">
-                        {t("bots.create.providerLabel")}
-                      </label>
-                      <select
-                        value={providerId}
-                        onChange={(e) => {
-                          setProviderId(e.target.value);
-                          setModel("default");
-                          setEffort("default");
-                        }}
-                        className="h-8 w-full rounded-md border border-edge bg-surface px-2 text-xs text-content outline-none focus:border-accent"
-                      >
-                        {providers.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.displayName}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-content-muted">
-                        {t("bots.create.permissionLabel")}
-                      </label>
-                      <select
-                        value={permissionMode}
-                        onChange={(e) => setPermissionMode(e.target.value)}
-                        className="h-8 w-full rounded-md border border-edge bg-surface px-2 text-xs text-content outline-none focus:border-accent"
-                      >
-                        <option value="default">{t("bots.create.permDefault")}</option>
-                        <option value="acceptEdits">{t("bots.create.permAcceptEdits")}</option>
-                        <option value="bypassPermissions">{t("bots.create.permBypass")}</option>
-                      </select>
-                    </div>
-                  </div>
-                  {(builtinModels.length > 0 || thinkingLevels.length > 0 || (model && model !== "default")) && (
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="mb-1 block text-xs font-medium text-content-muted">
-                          {t("bots.create.modelLabel")}
-                        </label>
-                        <select
-                          value={model}
-                          onChange={(e) => setModel(e.target.value)}
-                          className="h-8 w-full rounded-md border border-edge bg-surface px-2 text-xs text-content outline-none focus:border-accent"
-                        >
-                          <option value="default">{t("bots.create.modelDefault")}</option>
-                          {model &&
-                            model !== "default" &&
-                            !builtinModels.some((m) => m.id === model) && (
-                              <option value={model}>{model}</option>
-                            )}
-                          {builtinModels.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      {thinkingLevels.length > 0 && (
-                        <div>
-                          <label className="mb-1 block text-xs font-medium text-content-muted">
-                            {t("bots.create.effortLabel")}
-                          </label>
-                          <select
-                            value={effort}
-                            onChange={(e) => setEffort(e.target.value)}
-                            className="h-8 w-full rounded-md border border-edge bg-surface px-2 text-xs text-content outline-none focus:border-accent"
-                          >
-                            <option value="default">{t("bots.create.effortDefault")}</option>
-                            {thinkingLevels
-                              .filter((lv) => lv.value !== "default")
-                              .map((lv) => (
-                                <option key={lv.value} value={lv.value}>
-                                  {lv.label}
-                                </option>
-                              ))}
-                          </select>
-                        </div>
-                      )}
-                    </div>
-                  )}
+
 
                   {/* Stale days & scope note */}
                   <div className="space-y-2.5 rounded-md border border-edge bg-surface-muted/20 p-3">

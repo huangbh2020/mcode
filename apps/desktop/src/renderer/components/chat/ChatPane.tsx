@@ -106,7 +106,7 @@ import { FileMentionPicker, type FileMentionPickerMode } from "./FileMentionPick
 import { SessionReferencePicker } from "./SessionReferencePicker.js";
 import { EmptyThreadWelcome } from "./EmptyThreadWelcome.js";
 import { BotContactHeader, BotContactWelcome, BotWorkerHeader } from "@renderer/components/bots/BotContactHeader.js";
-import { renderBotGlyph } from "@renderer/components/bots/BotCreateDialog.js";
+import { BotAvatarView } from "@renderer/components/bots/BotAvatarView.js";
 import { BotWorkerCard } from "@renderer/components/bots/BotWorkerCard.js";
 import { BotDelegationCard } from "@renderer/components/bots/BotDelegationCard.js";
 import { TurnReplyQuoteBar } from "@renderer/components/bots/TurnReplyQuoteBar.js";
@@ -2080,7 +2080,11 @@ function ChatPaneForSession({
   }, [resolvedSession, botSessionsByBot, sessionId]);
   const effectiveBotSession = resolvedSession ?? fallbackBotSession;
   const activeBotContact = useMemo(() => {
-    if (effectiveBotSession?.kind === "bot" && effectiveBotSession.botId) {
+    if (
+      effectiveBotSession?.kind === "bot" &&
+      effectiveBotSession.botId &&
+      effectiveBotSession.botRole !== "init"
+    ) {
       return bots.find((b) => b.id === effectiveBotSession.botId) ?? null;
     }
     // Cold-start fallback: match directly by homeSessionId before session
@@ -2091,10 +2095,13 @@ function ChatPaneForSession({
     return null;
   }, [effectiveBotSession, bots, sessionId]);
   const isBotContact =
-    (effectiveBotSession?.kind === "bot" && Boolean(effectiveBotSession.botId)) ||
+    (effectiveBotSession?.kind === "bot" &&
+      Boolean(effectiveBotSession.botId) &&
+      effectiveBotSession.botRole !== "init") ||
     Boolean(activeBotContact);
   const isBotWorkerSession =
-    effectiveBotSession?.kind === "bot-worker" && Boolean(effectiveBotSession.botId);
+    (effectiveBotSession?.kind === "bot-worker" || effectiveBotSession?.botRole === "init") &&
+    Boolean(effectiveBotSession.botId);
   // Bot worker sessions are read-only inspection views controlled by their
   // parent Bot coordinator — hide the bottom input box so users steer the
   // worker through the Bot chat instead of typing directly into the worker.
@@ -2108,20 +2115,25 @@ function ChatPaneForSession({
   }, [botsLoaded, effectiveBotSession?.kind]);
   const botAvatarColor = activeBotContact?.avatar.color;
   const botAvatarIcon = activeBotContact?.avatar.icon;
+  const botAvatarImageUrl = activeBotContact?.avatar.imageUrl ?? undefined;
   const botAvatarName = activeBotContact?.name;
   const botReplyAvatar = useMemo(() => {
     if (!botAvatarColor || !botAvatarIcon) return undefined;
     return (
-      <span
-        className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-white shadow-xs"
-        style={{ backgroundColor: botAvatarColor }}
-        title={botAvatarName}
-        aria-hidden
-      >
-        {renderBotGlyph(botAvatarIcon, 11)}
+      <span title={botAvatarName} aria-hidden className="inline-flex shrink-0">
+        <BotAvatarView
+          avatar={{
+            icon: botAvatarIcon,
+            color: botAvatarColor,
+            imageUrl: botAvatarImageUrl,
+          }}
+          name={botAvatarName ?? ""}
+          size={20}
+          radius={6}
+        />
       </span>
     );
-  }, [botAvatarColor, botAvatarIcon, botAvatarName]);
+  }, [botAvatarColor, botAvatarIcon, botAvatarImageUrl, botAvatarName]);
   const sessionModel = useSessionStore((s) => {
     const running = s.runningTurnModelBySession[sessionId];
     if (running && running !== "default") return running;

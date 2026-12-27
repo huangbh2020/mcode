@@ -198,7 +198,7 @@ export const BotWorkerCard = memo(function BotWorkerCard({
             )}
           </span>
 
-          {card.executionMode === "local" && (
+          {!card.isInit && card.executionMode === "local" && (
             <span
               className="bot-card-hide-sm shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500"
               title={t("bots.detail.workerModeLocalTip")}

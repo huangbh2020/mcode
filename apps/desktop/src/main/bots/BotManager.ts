@@ -79,6 +79,8 @@ class BotManager {
   /** Pre-turn snapshots of `SOUL.md` & `MEMORY.md` keyed by sessionId so direct
    *  Bot edits get automatic Undo snapshots and `## Never` rule restoration. */
   private turnBaselines = new Map<string, { soul: string; memory: string }>();
+  /** Tracks Bots whose one-shot first-launch SOUL enrichment was already kicked off. */
+  private soulBootstrapTriggered = new Set<string>();
 
   private serialize<T>(work: () => Promise<T>): Promise<T> {
     const next = this.tail.then(work, work);
@@ -308,9 +310,40 @@ class BotManager {
     emitBotEvent(botId, "updated");
   }
 
+  /** Trigger the one-shot first-launch `SOUL.md` enrichment inside an isolated
+   *  `botRole="init"` session attached as a compact card inside the Home Chat.
+   *  Once it completes, its closing greeting is posted directly into Home Chat. */
+  async bootstrapSoul(
+    botId: string,
+    hooks: {
+      isRunning: (sessionId: string) => boolean;
+      startInitSession: (bot: Bot, homeSession: Session, homeDir: string) => Promise<Session>;
+    },
+  ): Promise<{ started: boolean }> {
+    const bot = BotRepo.get(botId);
+    if (!bot || bot.paused || bot.firstRunCompleted) return { started: false };
+    if (!bot.description.trim()) return { started: false };
+    if (this.soulBootstrapTriggered.has(bot.id)) return { started: false };
+    if (!bot.homeSessionId) return { started: false };
+    const homeSession = SessionRepo.get(bot.homeSessionId);
+    if (!homeSession || homeSession.archived) return { started: false };
+    if (hooks.isRunning(homeSession.id)) return { started: false };
+    const existingCount = MessageRepo.listBySession(homeSession.id).messages.length;
+    if (existingCount > 0) return { started: false };
+
+    this.soulBootstrapTriggered.add(bot.id);
+    const homeDir = this.getBotHomeDir(bot);
+    await initBotHomeFiles(homeDir, { name: bot.name, description: bot.description });
+    log.info(`bot: launching isolated SOUL init session for ${bot.name} (${bot.id}) via ${bot.providerId}`);
+    void hooks.startInitSession(bot, homeSession, homeDir).catch((err) => {
+      log.warn(`bot: first-launch SOUL init session failed for ${bot.id}: ${(err as Error).message}`);
+    });
+    return { started: true };
+  }
+
   private buildBotSession(
     bot: Bot,
-    role: "home" | "chat" | "channel" | "delegated" | "tidy" | "look-around",
+    role: "home" | "chat" | "channel" | "delegated" | "tidy" | "look-around" | "init",
     title?: string,
   ): Session {
     const now = Date.now();
@@ -385,7 +418,9 @@ class BotManager {
           customModelId: input.customModelId ?? null,
           antigravityAccountId: input.antigravityAccountId ?? null,
           effort: input.effort ?? "default",
-          permissionMode: input.permissionMode ?? "default",
+          permissionMode:
+            input.permissionMode ??
+            (input.providerId === "codex-sdk" ? "full-access" : "bypassPermissions"),
           defaultProjectId,
           allowedProjectIds: input.allowedProjectIds ?? [],
           projectScope,

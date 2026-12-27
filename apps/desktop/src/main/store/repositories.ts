@@ -290,7 +290,7 @@ interface SessionRow {
   updated_at: number;
 }
 
-const BOT_ROLES = new Set(["home", "chat", "channel", "worker", "delegated", "tidy", "look-around"]);
+const BOT_ROLES = new Set(["home", "chat", "channel", "worker", "delegated", "tidy", "look-around", "init"]);
 
 function rowToSession(r: SessionRow): Session {
   return {

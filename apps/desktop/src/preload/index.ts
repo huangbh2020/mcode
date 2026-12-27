@@ -948,6 +948,8 @@ const api = {
       ipcRenderer.invoke(IPC.BOT_RESTORE_MEMORY, input)) as RpcMap["bot.restoreMemory"],
     openHomeChat: ((input) =>
       ipcRenderer.invoke(IPC.BOT_OPEN_HOME_CHAT, input)) as RpcMap["bot.openHomeChat"],
+    bootstrapSoul: ((input) =>
+      ipcRenderer.invoke(IPC.BOT_BOOTSTRAP_SOUL, input)) as RpcMap["bot.bootstrapSoul"],
     startChat: ((input) =>
       ipcRenderer.invoke(IPC.BOT_START_CHAT, input)) as RpcMap["bot.startChat"],
     listSessions: ((input) =>

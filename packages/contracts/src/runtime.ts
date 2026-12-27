@@ -1049,6 +1049,8 @@ export interface BotWorkerCardPayload {
   status: "running" | "completed" | "failed" | "interrupted";
   /** True when triggered via `bot_worker_send` on an existing worker. */
   isFollowUp?: boolean;
+  /** True when this card represents a Bot's isolated first-launch SOUL initialization session. */
+  isInit?: boolean;
   startedAt: number;
   finishedAt?: number;
   /** Latest tool / phase label while running. */

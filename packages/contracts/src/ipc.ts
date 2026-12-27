@@ -6635,6 +6635,7 @@ export interface RpcMap {
   "bot.saveHomeFile": (input: BotSaveHomeFileInput) => Promise<BotHomeFiles>;
   "bot.restoreMemory": (input: BotRestoreMemoryInput) => Promise<BotHomeFiles>;
   "bot.openHomeChat": (input: BotIdInput) => Promise<{ bot: Bot; session: Session }>;
+  "bot.bootstrapSoul": (input: BotIdInput) => Promise<{ started: boolean }>;
   "bot.startChat": (input: BotStartChatInput) => Promise<{ session: Session }>;
   "bot.listSessions": (input: BotListSessionsInput) => Promise<{ sessions: Session[] }>;
   "bot.listItems": (input: BotItemsListInput) => Promise<{ items: BotItem[] }>;
@@ -7115,6 +7116,7 @@ export const IPC = {
   BOT_SAVE_HOME_FILE: "bot:saveHomeFile",
   BOT_RESTORE_MEMORY: "bot:restoreMemory",
   BOT_OPEN_HOME_CHAT: "bot:openHomeChat",
+  BOT_BOOTSTRAP_SOUL: "bot:bootstrapSoul",
   BOT_START_CHAT: "bot:startChat",
   BOT_LIST_SESSIONS: "bot:listSessions",
   BOT_ITEMS_LIST: "bot:itemsList",

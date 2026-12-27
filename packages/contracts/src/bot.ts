@@ -281,7 +281,7 @@ const BotNameField = z
 
 export const BotCreateSchema = z.object({
   name: BotNameField,
-  description: z.string().trim().max(400).optional(),
+  description: z.string().trim().max(8000).optional(),
   avatar: BotAvatarSchema.optional(),
   providerId: z.string().min(1).max(64).optional(),
   model: z.string().min(1).max(160).optional(),
@@ -301,7 +301,7 @@ export type BotCreateInput = z.infer<typeof BotCreateSchema>;
 export const BotUpdateSchema = z.object({
   id: z.string().min(1),
   name: BotNameField.optional(),
-  description: z.string().trim().max(400).optional(),
+  description: z.string().trim().max(8000).optional(),
   avatar: BotAvatarSchema.optional(),
   providerId: z.string().min(1).max(64).optional(),
   model: z.string().min(1).max(160).optional(),

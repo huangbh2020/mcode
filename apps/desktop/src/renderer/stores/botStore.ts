@@ -364,7 +364,6 @@ export const useBotStore = create<BotState>((set, get) => ({
   openCreateDialog: (initialGroup) => {
     const group = typeof initialGroup === "string" && initialGroup.trim() ? initialGroup.trim() : null;
     set({ createDialogOpen: true, createInitialGroup: group });
-    void get().loadTemplates();
   },
 
   closeCreateDialog: () => set({ createDialogOpen: false, createInitialGroup: null }),
@@ -392,6 +391,9 @@ export const useBotStore = create<BotState>((set, get) => ({
       createDialogOpen: false,
     }));
     await useSessionStore.getState().openTab(res.homeSession.id);
+    if (res.bot.description.trim().length > 0) {
+      void api.bot.bootstrapSoul({ id: res.bot.id }).catch(() => {});
+    }
     return res;
   },
 
@@ -442,6 +444,9 @@ export const useBotStore = create<BotState>((set, get) => ({
     }));
     void get().loadBotSessions(botId);
     await useSessionStore.getState().openBotTab(botId, res.session.id);
+    if (!res.bot.firstRunCompleted && res.bot.description.trim().length > 0) {
+      void api.bot.bootstrapSoul({ id: res.bot.id }).catch(() => {});
+    }
   },
 
   openBotLastChat: async (botId) => {

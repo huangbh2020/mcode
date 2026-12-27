@@ -155,6 +155,51 @@ function buildFirstRunBlock(botName: string): string {
   ].join("\n");
 }
 
+/** Build the visible user bubble text posted inside the isolated init session. */
+export function buildSoulBootstrapVisibleText(bot: Pick<Bot, "description">): string {
+  const brief = bot.description.trim();
+  return `请根据以下职责简介，按照 Bot 规范分析并完善你的 SOUL.md：\n\n${brief}`;
+}
+
+/** Fallback greeting posted to the Bot's Home Chat if the init session updates
+ *  `SOUL.md` cleanly without emitting a closing text message. */
+export function buildSoulBootstrapFallbackGreeting(bot: Pick<Bot, "name" | "description">): string {
+  const isZh = /[\u4e00-\u9fff]/.test(`${bot.name}${bot.description}`);
+  if (isZh) {
+    return `你好！我是 **${bot.name}**，已根据你的职责简介完成了 \`SOUL.md\` 初始化。有什么我可以先帮你处理的？`;
+  }
+  return `Hi! I'm **${bot.name}**. I've analyzed your role brief and finished setting up my \`SOUL.md\`. What would you like to work on first?`;
+}
+
+/** Build the model prompt for a Bot's automatic first-launch `SOUL.md` enrichment
+ *  session. Strictly scopes work to analyzing the owner's brief and writing the
+ *  Bot's own `SOUL.md` inside `homeDir` — never dispatching project workers. */
+export function buildSoulBootstrapPrompt(
+  bot: Pick<Bot, "name" | "description">,
+  homeDir: string,
+): string {
+  const brief = bot.description.trim();
+  const soulPath = join(homeDir, "SOUL.md");
+  return [
+    `[Mcode First-Launch Initialization · ${bot.name}]`,
+    "The owner just created you with the role brief below. Analyze it thoroughly and refine your `SOUL.md` according to Mcode's Bot specification.",
+    "",
+    "<mcode-bot-role-brief>",
+    brief,
+    "</mcode-bot-role-brief>",
+    "",
+    "Instructions:",
+    `1. Write/update \`${soulPath}\` directly (do NOT dispatch Workers, do NOT run shell commands, and do NOT touch any project files during initialization).`,
+    "2. Structure `SOUL.md` cleanly and concisely (aim for ~40–100 lines) with these sections:",
+    `   - \`# ${bot.name}\` — clear identity, domain, and positioning derived from the brief.`,
+    "   - `## Core Responsibilities` — concrete duties, scope boundaries, and expected deliverables.",
+    "   - `## How I work` — practical workflow, collaboration & reporting style, keeping durable facts in `MEMORY.md`, and delegating hands-on repo/execution work to isolated Workers (`bot_worker_start` / `bot_worker_send`).",
+    "   - `## Never` — strict red lines. **Preserve** existing baseline rules (never store credentials/API keys/secrets in `MEMORY.md` or `memory/`; never perform destructive actions or push/merge code without explicit confirmation), and add any role-specific red lines implied by the brief.",
+    "3. Match the language of the owner's role brief (write `SOUL.md` and your final reply in Chinese if the brief is in Chinese, or English if in English).",
+    "4. **Your final reply will be posted directly as your first greeting in the Home Chat.** Once `SOUL.md` is saved, write a warm, concise greeting (2–4 sentences or a couple of short bullets) introducing yourself by name, briefly summarizing what you're ready to help with, and asking what the owner wants to start on.",
+  ].join("\n");
+}
+
 export async function buildBotSystemAppend(ctx: BotPreambleContext): Promise<string> {
   const { bot, homeDir, defaultProject, authorizedProjects, hasBotMcpTools } = ctx;
   const [soulRaw, memoryRaw] = await Promise.all([

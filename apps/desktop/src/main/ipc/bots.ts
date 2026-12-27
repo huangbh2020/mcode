@@ -52,7 +52,11 @@ import {
   toggleBotRoutine,
   upsertBotRoutine,
 } from "@main/bots/botRoutineService.js";
-import { stopBotWorker, wakeBotSession } from "@main/bots/botWorkerDispatcher.js";
+import {
+  startSoulBootstrapSession,
+  stopBotWorker,
+  wakeBotSession,
+} from "@main/bots/botWorkerDispatcher.js";
 import {
   listAllDelegationsForBot,
   stopBotDelegation,
@@ -114,6 +118,15 @@ export function registerBotsHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.BOT_OPEN_HOME_CHAT, async (_e, raw: unknown) => {
     const { id } = BotIdSchema.parse(raw);
     return botManager.openHomeChat(id);
+  });
+
+  ipcMain.handle(IPC.BOT_BOOTSTRAP_SOUL, async (_e, raw: unknown) => {
+    const { id } = BotIdSchema.parse(raw);
+    return botManager.bootstrapSoul(id, {
+      isRunning: (sessionId) => runtimeManager.runningSessionIds().includes(sessionId),
+      startInitSession: (bot, homeSession, homeDir) =>
+        startSoulBootstrapSession(bot, homeSession, homeDir),
+    });
   });
 
   ipcMain.handle(IPC.BOT_START_CHAT, async (_e, raw: unknown) => {

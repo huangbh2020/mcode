@@ -2,51 +2,77 @@
  * Dual-pane modal dialog for creating a new Bot coordinator.
  *
  * Left pane: live identity preview (hero card + sidebar row preview) and a
- * three-tab avatar editor (local image upload with auto 256x256 squircle crop,
- * 10-glyph icon grid, and 8-color accent palette).
+ * simplified two-mode avatar editor (default robot avatar or local image upload
+ * with auto 256x256 squircle crop — no color palette or glyph grid).
  *
- * Right pane: 2x3 starter templates, name + group assignment (with inline
- * group creation), description, segmented project scope with pill multi-select,
- * default engine/permission, and live home-directory slug hint.
+ * Right pane: blank-slate creation (no template picker), name + group
+ * assignment (with inline group creation), segmented project scope with pill
+ * multi-select, and an enlarged ChatPane-style unified composer card combining
+ * the multi-line role description textarea with `ComposerToolbar` (model,
+ * thinking effort, and permission mode — defaulting to full auto-execute) and
+ * `ProviderDropdown`.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BotProjectScope } from "@contracts/bot";
+import type { ProviderCapabilities } from "@contracts/provider";
 import { Dialog, Button, Input } from "@renderer/components/ui/index.js";
+import { ComposerToolbar } from "@renderer/components/chat/ComposerToolbar.js";
+import { ProviderDropdown } from "@renderer/components/chat/ProviderDropdown.js";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconCheck,
   IconFolder,
   IconRobot,
+  IconSparkles,
   IconUpload,
 } from "@renderer/lib/icons.js";
-import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
+import { useI18n } from "@renderer/lib/i18n/index.js";
+import {
+  coerceEffortValue,
+  defaultEffortForLevels,
+  resolveEffortLevels,
+} from "@renderer/lib/thinkingLevels.js";
 import { useBotStore } from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import {
   BOT_COLOR_PRESETS,
-  BOT_ICON_CHOICES,
   BotAvatarView,
   cropAvatarImageFile,
   renderBotGlyph,
 } from "./BotAvatarView.js";
+import {
+  BotAvatarPresetGrid,
+  presetAvatarToDataUrl,
+  type BotAvatarPreset,
+} from "./botAvatarPresets.js";
 
 // Re-export for backwards compatibility with existing consumers.
 export { renderBotGlyph };
 
-type AvatarEditorTab = "upload" | "icon" | "color";
+type AvatarEditorTab = "presets" | "default" | "upload";
 
+const DEFAULT_BOT_ICON = "robot";
+const DEFAULT_BOT_COLOR = BOT_COLOR_PRESETS[0];
 const NEW_GROUP_SENTINEL = "__mcode_new_group__";
 
-function deriveSlugPreview(name: string, templateId: string): string {
+function deriveSlugPreview(name: string): string {
   const ascii = name
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
   if (ascii) return ascii.slice(0, 40);
-  if (templateId) return `${templateId}-bot`;
   return "my-bot";
+}
+
+/** Resolve the provider's "full auto-execute" permission mode (`bypassPermissions`
+ *  for Claude/Pi/OpenCode/Antigravity, `full-access` for Codex). */
+function resolveFullAccessPermissionMode(capabilities: ProviderCapabilities | undefined): string {
+  const modes = capabilities?.permissionModes ?? [];
+  if (modes.some((m) => m.value === "bypassPermissions")) return "bypassPermissions";
+  if (modes.some((m) => m.value === "full-access")) return "full-access";
+  return "bypassPermissions";
 }
 
 export function BotCreateDialog() {
@@ -57,12 +83,17 @@ export function BotCreateDialog() {
   const customGroups = useBotStore((s) => s.customGroups);
   const addGroup = useBotStore((s) => s.addGroup);
   const closeCreateDialog = useBotStore((s) => s.closeCreateDialog);
-  const templates = useBotStore((s) => s.templates);
   const createBot = useBotStore((s) => s.createBot);
 
   const projects = useSessionStore((s) => s.projects);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const providers = useSessionStore((s) => s.providers);
+  const customModels = useSessionStore((s) => s.customModels);
+  const piModelMaps = useSessionStore((s) => s.piModelMaps);
+  const opencodeModelVariants = useSessionStore((s) => s.opencodeModelVariants);
+  const antigravityModelVariants = useSessionStore((s) => s.antigravityModelVariants);
+  const antigravityModelsByAccount = useSessionStore((s) => s.antigravityModelsByAccount);
+  const antigravityActiveAccountId = useSessionStore((s) => s.antigravityActiveAccountId);
 
   const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
 
@@ -74,53 +105,105 @@ export function BotCreateDialog() {
     return Array.from(set);
   }, [customGroups, bots]);
 
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [folderGroup, setFolderGroup] = useState<string>("");
   const [creatingGroupInline, setCreatingGroupInline] = useState(false);
   const [newGroupDraft, setNewGroupDraft] = useState("");
-  const [avatarTab, setAvatarTab] = useState<AvatarEditorTab>("upload");
-  const [color, setColor] = useState<string>(BOT_COLOR_PRESETS[0]);
-  const [icon, setIcon] = useState<string>("robot");
+  const [avatarTab, setAvatarTab] = useState<AvatarEditorTab>("presets");
   const [imageUrl, setImageUrl] = useState<string>("");
+  const [avatarColor, setAvatarColor] = useState<string>(DEFAULT_BOT_COLOR);
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [loadingPresetId, setLoadingPresetId] = useState<string | null>(null);
   const [projectScope, setProjectScope] = useState<BotProjectScope>("bound");
   const [defaultProjectId, setDefaultProjectId] = useState<string>("");
   const [allowedProjectIds, setAllowedProjectIds] = useState<string[]>([]);
   const [providerId, setProviderId] = useState<string>("claude-sdk");
   const [model, setModel] = useState<string>("default");
+  const [customModelId, setCustomModelId] = useState<string | null>(null);
+  const [antigravityAccountId, setAntigravityAccountId] = useState<string | null>(null);
   const [effort, setEffort] = useState<string>("default");
-  const [permissionMode, setPermissionMode] = useState<string>("default");
+  const [permissionMode, setPermissionMode] = useState<string>("bypassPermissions");
   const [submitting, setSubmitting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const newGroupInputRef = useRef<HTMLInputElement>(null);
+  const descInputRef = useRef<HTMLTextAreaElement>(null);
+  const wasOpenRef = useRef(false);
 
+  // Reset form fields cleanly only on open transitions so live store updates
+  // never overwrite what the user is typing.
   useEffect(() => {
-    if (!open) return;
-    setSelectedTemplateId("");
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
+    const st = useSessionStore.getState();
+    const initialProviderId =
+      st.providerId && st.providers.some((p) => p.id === st.providerId)
+        ? st.providerId
+        : (st.providers[0]?.id ?? "claude-sdk");
+    const initialProv = st.providers.find((p) => p.id === initialProviderId);
+    const remembered = st.lastModelByProvider[initialProviderId];
+    const initModel = remembered?.model ?? (st.providerId === initialProviderId ? st.model : "default") ?? "default";
+    const initCustomId =
+      initialProviderId === "claude-sdk"
+        ? (remembered?.customModelId ?? (st.providerId === initialProviderId ? st.customModelId : null) ?? null)
+        : null;
+    const initAgyAccount =
+      initialProviderId === "antigravity-acp"
+        ? (st.antigravityActiveAccountId ?? null)
+        : null;
+    const agyAccKey = initAgyAccount ?? st.antigravityActiveAccountId ?? "default";
+    const agyVariants =
+      initialProviderId === "antigravity-acp"
+        ? (st.antigravityModelsByAccount[agyAccKey]?.variants ?? st.antigravityModelVariants)
+        : st.antigravityModelVariants;
+    const initLevels = resolveEffortLevels({
+      providerLevels: initialProv?.capabilities.thinkingLevels,
+      customModels: st.customModels,
+      customModelId: initCustomId,
+      model: initModel,
+      providerId: initialProviderId,
+      piModelMaps: st.piModelMaps,
+      opencodeModelVariants: st.opencodeModelVariants,
+      antigravityModelVariants: agyVariants,
+    });
+    const initEffort = coerceEffortValue(
+      remembered?.effort ?? (st.providerId === initialProviderId ? st.effort : "default") ?? "default",
+      initLevels,
+    );
+
+    const availProjects = st.projects.filter((p) => !p.archived);
+    const initialProj =
+      activeProjectId && availProjects.some((p) => p.id === activeProjectId)
+        ? activeProjectId
+        : (availProjects[0]?.id ?? "");
+
     setName("");
     setDescription("");
     setFolderGroup(initialGroup ?? "");
     setCreatingGroupInline(false);
     setNewGroupDraft("");
-    setAvatarTab("upload");
-    setColor(BOT_COLOR_PRESETS[0]);
-    setIcon("robot");
+    setAvatarTab("presets");
     setImageUrl("");
-    const initialProj =
-      activeProjectId && activeProjects.some((p) => p.id === activeProjectId)
-        ? activeProjectId
-        : (activeProjects[0]?.id ?? "");
+    setAvatarColor(DEFAULT_BOT_COLOR);
+    setSelectedPresetId(null);
+    setLoadingPresetId(null);
     setDefaultProjectId(initialProj);
     setProjectScope(initialProj ? "bound" : "all");
     setAllowedProjectIds(initialProj ? [initialProj] : []);
-    setProviderId(providers[0]?.id ?? "claude-sdk");
-    setModel("default");
-    setEffort("default");
-    setPermissionMode("default");
+    setProviderId(initialProviderId);
+    setModel(initModel);
+    setCustomModelId(initCustomId);
+    setAntigravityAccountId(initAgyAccount);
+    setEffort(initEffort);
+    setPermissionMode(resolveFullAccessPermissionMode(initialProv?.capabilities));
     setSubmitting(false);
-  }, [open, initialGroup, activeProjectId, activeProjects, providers]);
+  }, [open, initialGroup, activeProjectId]);
 
   useEffect(() => {
     if (creatingGroupInline) {
@@ -128,24 +211,77 @@ export function BotCreateDialog() {
     }
   }, [creatingGroupInline]);
 
-  const applyTemplate = (templateId: string) => {
-    setSelectedTemplateId(templateId);
-    if (!templateId) {
-      setIcon("robot");
-      setColor(BOT_COLOR_PRESETS[0]);
-      return;
-    }
-    const tpl = templates.find((item) => item.id === templateId);
-    if (!tpl) return;
-    setName((cur) => cur.trim() || tpl.defaultName);
-    setIcon(tpl.avatar.icon);
-    setColor(tpl.avatar.color);
-  };
+  // Auto-grow the description textarea smoothly as the user types multi-line roles.
+  useEffect(() => {
+    const el = descInputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const nextHeight = Math.min(240, Math.max(112, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+  }, [description, open]);
+
+  const selectedProviderInfo = useMemo(
+    () => providers.find((p) => p.id === providerId) ?? null,
+    [providers, providerId],
+  );
+  const effectivePermModes = useMemo(
+    () => (selectedProviderInfo?.capabilities.permissionModes ?? []).filter((m) => m.value !== "plan"),
+    [selectedProviderInfo],
+  );
+
+  const switchProvider = useCallback((nextId: string) => {
+    const st = useSessionStore.getState();
+    const nextProv = st.providers.find((p) => p.id === nextId);
+    const remembered = st.lastModelByProvider[nextId];
+    const nextModel = remembered?.model ?? "default";
+    const nextCustomId = nextId === "claude-sdk" ? (remembered?.customModelId ?? null) : null;
+    const nextAgyAccount =
+      nextId === "antigravity-acp" ? (st.antigravityActiveAccountId ?? null) : null;
+    const agyAccKey = nextAgyAccount ?? st.antigravityActiveAccountId ?? "default";
+    const agyVariants =
+      nextId === "antigravity-acp"
+        ? (st.antigravityModelsByAccount[agyAccKey]?.variants ?? st.antigravityModelVariants)
+        : st.antigravityModelVariants;
+    const levels = resolveEffortLevels({
+      providerLevels: nextProv?.capabilities.thinkingLevels,
+      customModels: st.customModels,
+      customModelId: nextCustomId,
+      model: nextModel,
+      providerId: nextId,
+      piModelMaps: st.piModelMaps,
+      opencodeModelVariants: st.opencodeModelVariants,
+      antigravityModelVariants: agyVariants,
+    });
+    setProviderId(nextId);
+    setModel(nextModel);
+    setCustomModelId(nextCustomId);
+    setAntigravityAccountId(nextAgyAccount);
+    setEffort(coerceEffortValue(remembered?.effort ?? "default", levels));
+    setPermissionMode(resolveFullAccessPermissionMode(nextProv?.capabilities));
+  }, []);
 
   const toggleAllowedProject = (projectId: string) => {
     setAllowedProjectIds((cur) =>
       cur.includes(projectId) ? cur.filter((id) => id !== projectId) : [...cur, projectId],
     );
+  };
+
+  const handleSelectPreset = async (preset: BotAvatarPreset) => {
+    setLoadingPresetId(preset.id);
+    try {
+      const dataUrl = await presetAvatarToDataUrl(preset);
+      setImageUrl(dataUrl);
+      setAvatarColor(preset.color);
+      setSelectedPresetId(preset.id);
+      setAvatarTab("presets");
+    } catch (err) {
+      useToastStore.getState().push({
+        kind: "error",
+        title: t("bots.avatar.presetLoadFailed", { error: (err as Error).message }),
+      });
+    } finally {
+      setLoadingPresetId((cur) => (cur === preset.id ? null : cur));
+    }
   };
 
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -155,6 +291,8 @@ export function BotCreateDialog() {
     try {
       const dataUrl = await cropAvatarImageFile(file);
       setImageUrl(dataUrl);
+      setSelectedPresetId(null);
+      setAvatarTab("upload");
     } catch (err) {
       useToastStore.getState().push({
         kind: "error",
@@ -172,8 +310,7 @@ export function BotCreateDialog() {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitForm = async () => {
     const trimmedName = name.trim();
     if (!trimmedName || submitting) return;
     setSubmitting(true);
@@ -184,19 +321,20 @@ export function BotCreateDialog() {
         name: trimmedName,
         description: description.trim() || undefined,
         avatar: {
-          icon,
-          color,
+          icon: DEFAULT_BOT_ICON,
+          color: avatarColor,
           ...(imageUrl ? { imageUrl } : {}),
         },
         folderGroup: resolvedGroup,
         providerId,
         model,
+        customModelId,
+        antigravityAccountId,
         effort,
         permissionMode,
         projectScope,
         defaultProjectId: defaultProjectId || null,
         allowedProjectIds: projectScope === "selected" ? allowedProjectIds : [],
-        templateId: selectedTemplateId || undefined,
       });
       useToastStore.getState().push({
         kind: "info",
@@ -212,44 +350,38 @@ export function BotCreateDialog() {
     }
   };
 
-  const selectedProviderInfo = useMemo(
-    () => providers.find((p) => p.id === providerId) ?? null,
-    [providers, providerId],
-  );
-  const builtinModels = selectedProviderInfo?.capabilities.builtinModels ?? [];
-  const thinkingLevels = selectedProviderInfo?.capabilities.thinkingLevels ?? [];
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitForm();
+  };
 
   const previewScopeLabel =
     projectScope === "all"
       ? t("bots.allProjectsTag")
       : projectScope === "selected"
         ? t("bots.selectedProjectsTag", {
-            n: Math.max(
-              allowedProjectIds.length,
-              defaultProjectId ? 1 : 0,
-            ),
+            n: Math.max(allowedProjectIds.length, defaultProjectId ? 1 : 0),
           })
         : (activeProjects.find((p) => p.id === defaultProjectId)?.name ?? t("bots.noProjectTag"));
 
-  const previewAvatar = { icon, color, imageUrl: imageUrl || undefined };
+  const previewAvatar = {
+    icon: DEFAULT_BOT_ICON,
+    color: avatarColor,
+    imageUrl: imageUrl || undefined,
+  };
   const previewName = name.trim() || t("bots.create.namePlaceholder");
-  const slugPreview = deriveSlugPreview(name, selectedTemplateId);
+  const slugPreview = deriveSlugPreview(name);
 
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next) closeCreateDialog(); }}>
       <Dialog.Portal>
         <Dialog.Backdrop />
-        <Dialog.Popup className="flex max-h-[88vh] w-[780px] max-w-[94vw] flex-col overflow-hidden rounded-2xl p-0">
-          <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col">
-            <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[256px_minmax(0,1fr)] md:overflow-hidden">
-              {/* Left pane: Live preview + three-mode avatar editor */}
+        <Dialog.Popup className="flex max-h-[88vh] w-[800px] max-w-[94vw] flex-col overflow-hidden rounded-2xl p-0">
+          <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+            <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[268px_minmax(0,1fr)] md:overflow-hidden">
+              {/* Left pane: Live preview + three-mode avatar editor (Presets / Default / Upload) */}
               <div className="flex flex-col gap-3.5 border-b border-edge/55 bg-surface-card-well/75 p-4 md:overflow-y-auto md:border-b-0 md:border-r">
-                <div
-                  className="relative flex flex-col items-center gap-2 overflow-hidden rounded-xl border border-edge/50 bg-surface px-3 py-3.5 text-center"
-                  style={{
-                    backgroundImage: `radial-gradient(200px 100px at 50% 0%, color-mix(in srgb, ${color} 16%, transparent), transparent 75%)`,
-                  }}
-                >
+                <div className="relative flex flex-col items-center gap-2 overflow-hidden rounded-xl border border-edge/50 bg-surface px-3 py-3.5 text-center">
                   <span className="self-start text-[10px] font-semibold uppercase tracking-wider text-content-subtle">
                     {t("bots.avatar.previewLabel")}
                   </span>
@@ -279,26 +411,37 @@ export function BotCreateDialog() {
                   </div>
                 </div>
 
-                {/* Avatar mode switcher */}
+                {/* Avatar switcher: Presets / Default / Upload */}
                 <div>
                   <div className="mb-1.5 flex items-center justify-between text-[11px]">
                     <span className="font-semibold text-content-muted">{t("bots.avatar.label")}</span>
                     <span className="text-[10.5px] text-content-subtle">
-                      {imageUrl ? t("bots.avatar.modeImage") : t("bots.avatar.modeIcon")}
+                      {selectedPresetId
+                        ? t("bots.avatar.modePreset")
+                        : imageUrl
+                          ? t("bots.avatar.modeImage")
+                          : t("bots.avatar.modeDefault")}
                     </span>
                   </div>
                   <div className="grid grid-cols-3 gap-0.5 rounded-[9px] border border-edge/45 bg-surface-muted p-0.5">
                     {(
                       [
+                        ["presets", "bots.avatar.tabPresets"],
+                        ["default", "bots.avatar.tabDefault"],
                         ["upload", "bots.avatar.tabUpload"],
-                        ["icon", "bots.avatar.tabIcon"],
-                        ["color", "bots.avatar.tabColor"],
                       ] as const
                     ).map(([tabId, labelKey]) => (
                       <button
                         key={tabId}
                         type="button"
-                        onClick={() => setAvatarTab(tabId)}
+                        onClick={() => {
+                          setAvatarTab(tabId);
+                          if (tabId === "default") {
+                            setImageUrl("");
+                            setSelectedPresetId(null);
+                            setAvatarColor(DEFAULT_BOT_COLOR);
+                          }
+                        }}
                         className={cn(
                           "rounded-md py-1 text-[11px] font-medium transition-all",
                           avatarTab === tabId
@@ -312,7 +455,28 @@ export function BotCreateDialog() {
                   </div>
                 </div>
 
-                {avatarTab === "upload" && (
+                {avatarTab === "presets" ? (
+                  <div className="space-y-2">
+                    <BotAvatarPresetGrid
+                      selectedPresetId={selectedPresetId}
+                      loadingPresetId={loadingPresetId}
+                      onSelect={(preset) => void handleSelectPreset(preset)}
+                      columns={4}
+                    />
+                    <p className="text-[10.5px] leading-relaxed text-content-subtle">
+                      {t("bots.avatar.presetsHint")}
+                    </p>
+                  </div>
+                ) : avatarTab === "default" ? (
+                  <div className="flex flex-col items-center gap-2 rounded-[10px] border border-edge/55 bg-surface/60 px-3 py-4 text-center">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent/15 text-accent">
+                      <IconRobot size={20} />
+                    </div>
+                    <p className="text-[10.5px] leading-relaxed text-content-subtle">
+                      {t("bots.avatar.defaultHint")}
+                    </p>
+                  </div>
+                ) : (
                   <div className="space-y-2">
                     <input
                       ref={fileInputRef}
@@ -335,7 +499,12 @@ export function BotCreateDialog() {
                     {imageUrl && (
                       <button
                         type="button"
-                        onClick={() => setImageUrl("")}
+                        onClick={() => {
+                          setImageUrl("");
+                          setSelectedPresetId(null);
+                          setAvatarColor(DEFAULT_BOT_COLOR);
+                          setAvatarTab("default");
+                        }}
                         className="w-full rounded-md py-1 text-[11px] text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-content"
                       >
                         {t("bots.avatar.removeImage")}
@@ -343,56 +512,9 @@ export function BotCreateDialog() {
                     )}
                   </div>
                 )}
-
-                {avatarTab === "icon" && (
-                  <div className="grid grid-cols-5 gap-1.5">
-                    {BOT_ICON_CHOICES.map((ic) => (
-                      <button
-                        key={ic}
-                        type="button"
-                        onClick={() => {
-                          setImageUrl("");
-                          setIcon(ic);
-                        }}
-                        className={cn(
-                          "flex h-9 items-center justify-center rounded-[9px] border transition-colors",
-                          !imageUrl && icon === ic
-                            ? "border-accent bg-accent/15 text-accent-strong"
-                            : "border-edge/55 bg-surface text-content-muted hover:border-edge hover:bg-surface-hover/40 hover:text-content",
-                        )}
-                      >
-                        {renderBotGlyph(ic, 16)}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {avatarTab === "color" && (
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-4 gap-2 py-0.5">
-                      {BOT_COLOR_PRESETS.map((c) => (
-                        <button
-                          key={c}
-                          type="button"
-                          onClick={() => setColor(c)}
-                          className={cn(
-                            "flex h-7 items-center justify-center rounded-lg text-white transition-transform hover:scale-105",
-                            color === c && "ring-2 ring-accent ring-offset-2 ring-offset-surface",
-                          )}
-                          style={{ backgroundColor: c }}
-                        >
-                          {color === c && <IconCheck size={13} />}
-                        </button>
-                      ))}
-                    </div>
-                    <p className="text-[10.5px] leading-relaxed text-content-subtle">
-                      {t("bots.avatar.colorHint")}
-                    </p>
-                  </div>
-                )}
               </div>
 
-              {/* Right pane: structured form sections */}
+              {/* Right pane: identity, project scope, and unified composer box */}
               <div className="flex min-h-0 flex-col">
                 <div className="flex items-start justify-between gap-3 px-5 pb-2.5 pt-4">
                   <div>
@@ -407,61 +529,6 @@ export function BotCreateDialog() {
                 </div>
 
                 <div className="flex-1 space-y-3.5 overflow-y-auto px-5 pb-4 pt-1">
-                  {/* Template selector (2x3 / 3-col compact cards) */}
-                  <div>
-                    <label className="mb-1.5 block text-[11.5px] font-semibold text-content-muted">
-                      {t("bots.create.templateLabel")}
-                    </label>
-                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                      <button
-                        type="button"
-                        onClick={() => applyTemplate("")}
-                        className={cn(
-                          "flex flex-col items-start gap-0.5 rounded-[10px] border p-2 text-left transition-colors",
-                          selectedTemplateId === ""
-                            ? "border-accent/80 bg-accent/10"
-                            : "border-edge/55 bg-surface-card/55 hover:border-edge hover:bg-surface-hover/40",
-                        )}
-                      >
-                        <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-content">
-                          <span className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] bg-accent/15 text-accent">
-                            <IconRobot size={11} />
-                          </span>
-                          <span className="truncate">{t("bots.template.scratch")}</span>
-                        </span>
-                        <span className="line-clamp-1 text-[10.5px] text-content-subtle">
-                          {t("bots.template.scratchDesc")}
-                        </span>
-                      </button>
-                      {templates.map((tpl) => (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          onClick={() => applyTemplate(tpl.id)}
-                          className={cn(
-                            "flex flex-col items-start gap-0.5 rounded-[10px] border p-2 text-left transition-colors",
-                            selectedTemplateId === tpl.id
-                              ? "border-accent/80 bg-accent/10"
-                              : "border-edge/55 bg-surface-card/55 hover:border-edge hover:bg-surface-hover/40",
-                          )}
-                        >
-                          <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-content">
-                            <span
-                              className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] text-white"
-                              style={{ backgroundColor: tpl.avatar.color }}
-                            >
-                              {renderBotGlyph(tpl.avatar.icon, 11)}
-                            </span>
-                            <span className="truncate">{t(tpl.nameKey as MessageId)}</span>
-                          </span>
-                          <span className="line-clamp-1 text-[10.5px] text-content-subtle">
-                            {t(tpl.descriptionKey as MessageId)}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
                   {/* Name + Group */}
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1.2fr_1fr]">
                     <div>
@@ -527,19 +594,6 @@ export function BotCreateDialog() {
                         </select>
                       )}
                     </div>
-                  </div>
-
-                  {/* Description */}
-                  <div>
-                    <label className="mb-1 block text-[11.5px] font-semibold text-content-muted">
-                      {t("bots.create.descLabel")}
-                    </label>
-                    <Input
-                      value={description}
-                      onChange={(e) => setDescription(e.target.value)}
-                      placeholder={t("bots.create.descPlaceholder")}
-                      maxLength={400}
-                    />
                   </div>
 
                   {/* Project scope & binding */}
@@ -619,85 +673,119 @@ export function BotCreateDialog() {
                     )}
                   </div>
 
-                  {/* Provider + Permission mode */}
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="mb-1 block text-[11.5px] font-semibold text-content-muted">
-                        {t("bots.create.providerLabel")}
-                      </label>
-                      <select
-                        value={providerId}
-                        onChange={(e) => {
-                          setProviderId(e.target.value);
-                          setModel("default");
-                          setEffort("default");
-                        }}
-                        className="h-8 w-full rounded-lg border border-edge-input/75 bg-surface-card/65 px-2.5 text-xs text-content outline-none focus:border-accent"
-                      >
-                        {providers.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.displayName}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11.5px] font-semibold text-content-muted">
-                        {t("bots.create.permissionLabel")}
-                      </label>
-                      <select
-                        value={permissionMode}
-                        onChange={(e) => setPermissionMode(e.target.value)}
-                        className="h-8 w-full rounded-lg border border-edge-input/75 bg-surface-card/65 px-2.5 text-xs text-content outline-none focus:border-accent"
-                      >
-                        <option value="default">{t("bots.create.permDefault")}</option>
-                        <option value="acceptEdits">{t("bots.create.permAcceptEdits")}</option>
-                        <option value="bypassPermissions">{t("bots.create.permBypass")}</option>
-                      </select>
-                    </div>
-                  </div>
-                  {(builtinModels.length > 0 || thinkingLevels.length > 0) && (
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="mb-1 block text-[11.5px] font-semibold text-content-muted">
-                          {t("bots.create.modelLabel")}
-                        </label>
-                        <select
-                          value={model}
-                          onChange={(e) => setModel(e.target.value)}
-                          className="h-8 w-full rounded-lg border border-edge-input/75 bg-surface-card/65 px-2.5 text-xs text-content outline-none focus:border-accent"
-                        >
-                          <option value="default">{t("bots.create.modelDefault")}</option>
-                          {builtinModels.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      {thinkingLevels.length > 0 && (
-                        <div>
-                          <label className="mb-1 block text-[11.5px] font-semibold text-content-muted">
-                            {t("bots.create.effortLabel")}
-                          </label>
-                          <select
-                            value={effort}
-                            onChange={(e) => setEffort(e.target.value)}
-                            className="h-8 w-full rounded-lg border border-edge-input/75 bg-surface-card/65 px-2.5 text-xs text-content outline-none focus:border-accent"
-                          >
-                            <option value="default">{t("bots.create.effortDefault")}</option>
-                            {thinkingLevels
-                              .filter((lv) => lv.value !== "default")
-                              .map((lv) => (
-                                <option key={lv.value} value={lv.value}>
-                                  {lv.label}
-                                </option>
-                              ))}
-                          </select>
-                        </div>
+                  {/* Unified ChatPane-style composer box: enlarged description + model/effort/permission/provider */}
+                  <div data-chat-root>
+                    <label className="mb-1.5 flex items-center justify-between gap-2 text-[11.5px] font-semibold text-content-muted">
+                      <span>{t("bots.create.descLabel")}</span>
+                      {description.trim().length > 0 && (
+                        <span className="text-[10.5px] font-normal tabular-nums text-content-subtle">
+                          {description.length}/8000
+                        </span>
                       )}
+                    </label>
+                    <div
+                      className={cn(
+                        "composer-card relative flex min-w-0 flex-col overflow-hidden rounded-[20px] border border-edge/80 bg-surface-card shadow-[0_6px_24px_-12px_rgba(0,0,0,0.28)] transition-all duration-200",
+                        "focus-within:border-accent/55 focus-within:shadow-[0_8px_28px_-12px_rgba(0,0,0,0.38)]",
+                      )}
+                    >
+                      <textarea
+                        ref={descInputRef}
+                        value={description}
+                        onChange={(e) => setDescription(e.target.value)}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                            e.preventDefault();
+                            void submitForm();
+                          }
+                        }}
+                        placeholder={t("bots.create.descPlaceholder")}
+                        maxLength={8000}
+                        rows={4}
+                        className="min-h-[112px] w-full resize-none bg-transparent px-4 pb-2 pt-3.5 text-[13.5px] leading-relaxed text-content placeholder:text-content-subtle/75 outline-none"
+                      />
+                      <div className="composer-action-row flex flex-nowrap items-center justify-between gap-2 px-3 pb-2.5 pt-1">
+                        <div className="composer-chips flex min-w-0 flex-1 items-center gap-1">
+                          <ComposerToolbar
+                            layout="pill"
+                            controller={{
+                              providerId,
+                              model,
+                              customModelId,
+                              effort,
+                              onEffortChange: setEffort,
+                              antigravityAccountId,
+                              onAccountChange: (nextAccountId) => {
+                                setAntigravityAccountId(nextAccountId);
+                                const accKey = nextAccountId ?? antigravityActiveAccountId ?? "default";
+                                const cached = antigravityModelsByAccount[accKey];
+                                const hasModel =
+                                  cached && cached.models.length > 0
+                                    ? cached.models.some((m) => m.id === model)
+                                    : true;
+                                const nextModel = hasModel ? model : "default";
+                                setModel(nextModel);
+                                const levels = resolveEffortLevels({
+                                  providerLevels: selectedProviderInfo?.capabilities.thinkingLevels,
+                                  customModels,
+                                  customModelId,
+                                  model: nextModel,
+                                  providerId,
+                                  piModelMaps,
+                                  opencodeModelVariants,
+                                  antigravityModelVariants: cached?.variants ?? antigravityModelVariants,
+                                });
+                                setEffort((cur) => coerceEffortValue(cur, levels));
+                              },
+                              allowManage: true,
+                              onPickModel: (nextCustomId, nextModelId) => {
+                                const accKey = antigravityAccountId ?? antigravityActiveAccountId ?? "default";
+                                const agyVariants =
+                                  providerId === "antigravity-acp"
+                                    ? (antigravityModelsByAccount[accKey]?.variants ?? antigravityModelVariants)
+                                    : antigravityModelVariants;
+                                const levels = resolveEffortLevels({
+                                  providerLevels: selectedProviderInfo?.capabilities.thinkingLevels,
+                                  customModels,
+                                  customModelId: nextCustomId,
+                                  model: nextModelId,
+                                  providerId,
+                                  piModelMaps,
+                                  opencodeModelVariants,
+                                  antigravityModelVariants: agyVariants,
+                                });
+                                const switching = model !== nextModelId || customModelId !== nextCustomId;
+                                setCustomModelId(nextCustomId);
+                                setModel(nextModelId);
+                                setEffort((cur) =>
+                                  switching
+                                    ? defaultEffortForLevels(levels)
+                                    : coerceEffortValue(cur, levels),
+                                );
+                              },
+                              permissionMode,
+                              onPermissionChange: setPermissionMode,
+                              permissionModes: effectivePermModes,
+                              disabled: submitting,
+                            }}
+                          />
+                        </div>
+                        <div className="ml-auto flex shrink-0 items-center gap-1">
+                          <ProviderDropdown
+                            controller={{
+                              providerId,
+                              onChange: switchProvider,
+                              disabled: submitting,
+                            }}
+                          />
+                        </div>
+                      </div>
                     </div>
-                  )}
+                    <p className="mt-1.5 flex items-center gap-1.5 px-1 text-[10.5px] leading-relaxed text-content-subtle">
+                      <IconSparkles size={11} className="shrink-0 text-accent" />
+                      <span>{t("bots.create.descSoulHint")}</span>
+                    </p>
+                  </div>
                 </div>
               </div>
             </div>

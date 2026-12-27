@@ -14,7 +14,7 @@ import { IconBell, IconCheck, IconDatabase, IconFolder, IconLoader2, IconPapercl
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { useBotStore } from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { renderBotGlyph } from "@renderer/components/bots/BotCreateDialog.js";
+import { BotAvatarView } from "@renderer/components/bots/BotAvatarView.js";
 import type { Bot } from "@contracts/bot";
 import type { Project } from "@contracts/session";
 import type {
@@ -945,12 +945,16 @@ export function FileMentionPicker({
                           : "text-content hover:bg-surface-hover",
                       )}
                     >
-                      <span
-                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white"
-                        style={{ backgroundColor: peer.avatar.color || "#6366f1" }}
-                      >
-                        {renderBotGlyph(peer.avatar.icon, 11)}
-                      </span>
+                      <BotAvatarView
+                        avatar={{
+                          icon: peer.avatar.icon,
+                          color: peer.avatar.color || "#6366f1",
+                          imageUrl: peer.avatar.imageUrl,
+                        }}
+                        name={peer.name}
+                        size={20}
+                        radius={6}
+                      />
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5">
                           <span className="truncate font-medium">@{peer.name}</span>

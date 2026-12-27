@@ -39,6 +39,9 @@ import {
 import {
   buildBotCompactionRefreshBlock,
   buildBotSystemAppend,
+  buildSoulBootstrapFallbackGreeting,
+  buildSoulBootstrapPrompt,
+  buildSoulBootstrapVisibleText,
   isContextDividerMessage,
   sliceMessagesAfterLastContextDivider,
 } from "../../apps/desktop/src/main/bots/botPreamble.js";
@@ -1367,6 +1370,40 @@ async function main() {
       );
       const concurrentAudits = await listGuardAudit(secHome);
       assert.equal(concurrentAudits.length, 8);
+    });
+
+    await check("buildSoulBootstrapPrompt & visible text fence role brief and specify SOUL sections", () => {
+      const brief = "负责前端架构评审、性能优化与代码质量把关。";
+      const prompt = buildSoulBootstrapPrompt(
+        { name: "前端审阅官", description: brief },
+        join(botsRoot, "frontend-reviewer"),
+      );
+      assert.ok(prompt.includes("<mcode-bot-role-brief>"));
+      assert.ok(prompt.includes(brief));
+      assert.ok(prompt.includes("## Core Responsibilities"));
+      assert.ok(prompt.includes("## How I work"));
+      assert.ok(prompt.includes("## Never"));
+      assert.ok(prompt.includes("SOUL.md"));
+      assert.ok(prompt.includes("do NOT dispatch Workers"));
+
+      const visible = buildSoulBootstrapVisibleText({ description: brief });
+      assert.ok(visible.includes(brief));
+      assert.ok(visible.includes("SOUL.md"));
+      assert.ok(prompt.includes("first greeting in the Home Chat"));
+
+      const zhGreeting = buildSoulBootstrapFallbackGreeting({
+        name: "前端审阅官",
+        description: brief,
+      });
+      assert.ok(zhGreeting.includes("前端审阅官"));
+      assert.ok(zhGreeting.includes("SOUL.md"));
+
+      const enGreeting = buildSoulBootstrapFallbackGreeting({
+        name: "PR Reviewer",
+        description: "Review TypeScript PRs for correctness.",
+      });
+      assert.ok(enGreeting.includes("PR Reviewer"));
+      assert.ok(enGreeting.includes("SOUL.md"));
     });
 
     console.log(`\nAll ${passed} Phase 1–4 Bot smoke checks passed.`);

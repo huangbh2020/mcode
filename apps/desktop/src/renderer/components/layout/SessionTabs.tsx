@@ -7,7 +7,7 @@ import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useBotStore } from "@renderer/stores/botStore.js";
-import { renderBotGlyph } from "@renderer/components/bots/BotCreateDialog.js";
+import { BotAvatarView } from "@renderer/components/bots/BotAvatarView.js";
 import { getBotAttentionSummary } from "@renderer/components/bots/botPendingAttention.js";
 import type { Session } from "@contracts/session";
 import { ProjectAvatar } from "./ProjectAvatar.js";
@@ -322,12 +322,12 @@ export function SortableSessionTab({
           Background-only work adds a tiny corner dot over the provider icon. */}
       {botContact ? (
         <span className="relative inline-flex shrink-0 items-center justify-center">
-          <span
-            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-white"
-            style={{ backgroundColor: botContact.avatar.color }}
-          >
-            {renderBotGlyph(botContact.avatar.icon, 10)}
-          </span>
+          <BotAvatarView
+            avatar={botContact.avatar}
+            name={botContact.name}
+            size={16}
+            radius={5}
+          />
           {botPendingCount > 0 ? (
             <span
               aria-hidden

@@ -429,10 +429,10 @@ export function BotWorkerHeader({
     const chats = getBotChatSessions(bot, rawBotSessions, orchWorkersById);
     return chats.some((c) => c.id === parentSessionId) ? parentSessionId : null;
   }, [bot, parentSessionId, rawBotSessions, orchWorkersById]);
-  const projectName = useMemo(
-    () => projects.find((p) => p.id === projectId)?.name ?? projectId,
-    [projects, projectId],
-  );
+  const projectName = useMemo(() => {
+    if (projectId === "__mcode_bots_home__") return "SOUL.md";
+    return projects.find((p) => p.id === projectId)?.name ?? projectId;
+  }, [projects, projectId]);
   const engine = useWorkerEngineLabel({
     workerSessionId: sessionId,
     providerId,

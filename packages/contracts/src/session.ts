@@ -114,8 +114,8 @@ export interface Session {
   /** Owning Bot id for `kind="bot"` coordinator chats and `kind="bot-worker"`
    *  dispatched worktree sessions. Null/undefined for regular sessions. */
   botId?: string | null;
-  /** Role of a Bot-owned session ("home" | "chat" | "channel" | "worker" | "delegated" | "tidy" | "look-around"). */
-  botRole?: "home" | "chat" | "channel" | "worker" | "delegated" | "tidy" | "look-around" | null;
+  /** Role of a Bot-owned session ("home" | "chat" | "channel" | "worker" | "delegated" | "tidy" | "look-around" | "init"). */
+  botRole?: "home" | "chat" | "channel" | "worker" | "delegated" | "tidy" | "look-around" | "init" | null;
   /** Optional BotItem id linked to this worker/chat session. */
   botItemId?: string | null;
   /** External IM channel source when woken by a connector (e.g. "dingtalk"). */
