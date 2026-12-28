@@ -339,7 +339,7 @@ export class CodexAgentSdkProvider implements AgentProvider {
     }
     await CodexModelsStore.ensureConfigMaterialized(req.cwd);
     await ensureCodexHomeIdentity();
-    const isBotCoordinator = Boolean(req.botMcpUrl);
+    const isBotCoordinator = Boolean(req.botMcpUrl) || Boolean(req.isBotInit);
     const mcpManagement = await getMcpManagement();
     const browserToolsEnabled = !isBotCoordinator && !mcpManagement.browserDisabled;
     if (!isBotCoordinator) {
@@ -928,7 +928,7 @@ async function decideApproval(
 
   // Bot coordinator strict boundary check — runs BEFORE full-access auto-accept
   // so a Coordinator can never bypass its pure-dispatcher rule.
-  if (req.botMcpUrl) {
+  if (req.botMcpUrl || req.isBotInit) {
     const inp = (args.input && typeof args.input === "object"
       ? (args.input as Record<string, unknown>)
       : {}) as Record<string, unknown>;

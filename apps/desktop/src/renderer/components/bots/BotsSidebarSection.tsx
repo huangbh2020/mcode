@@ -37,7 +37,10 @@ import { useToastStore } from "@renderer/stores/toastStore.js";
 import { BotAvatarView, type BotAvatarStatus } from "./BotAvatarView.js";
 import { BotCreateDialog } from "./BotCreateDialog.js";
 import { BotDetailDialog } from "./BotDetailDialog.js";
-import { getBotAttentionSummary } from "./botPendingAttention.js";
+import {
+  buildBotSessionIndex,
+  getBotAttentionSummaryFromIndex,
+} from "./botPendingAttention.js";
 
 type FilterMode = "all" | "active" | "attention";
 
@@ -108,44 +111,78 @@ export function BotsSidebarSection() {
     return map;
   }, [projects]);
 
-  const attentionByBot = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof getBotAttentionSummary>>();
+  const { botMetaById, totalNeedsYou, totalPendingApprovals } = useMemo(() => {
+    const index = buildBotSessionIndex(sessionsByBot, orchWorkersById);
+    const metaMap = new Map<
+      string,
+      {
+        isContactActive: boolean;
+        runningWorkerCount: number;
+        pendingApprovalCount: number;
+        isAnyRunning: boolean;
+        unreadCount: number;
+        botNeedsYou: number;
+        avatarStatus: BotAvatarStatus;
+      }
+    >();
+    let pendingSum = 0;
     for (const bot of bots) {
-      map.set(
+      const attention = getBotAttentionSummaryFromIndex(
         bot.id,
-        getBotAttentionSummary(
-          bot.id,
-          bot.homeSessionId,
-          sessionsByBot,
-          orchWorkersById,
-          runningBySession,
-          pendingApprovals,
-          pendingPlanApprovalBySession,
-          pendingQuestionBySession,
-        ),
+        bot.homeSessionId,
+        index,
+        runningBySession,
+        pendingApprovals,
+        pendingPlanApprovalBySession,
+        pendingQuestionBySession,
       );
+      pendingSum += attention.totalPending;
+      const chatSessions = getBotChatSessions(bot, sessionsByBot[bot.id], orchWorkersById);
+      const ownChatIds =
+        chatSessions.length > 0
+          ? chatSessions.map((cs) => cs.id)
+          : bot.homeSessionId
+            ? [bot.homeSessionId]
+            : [];
+      const isContactActive = activeSessionId != null && ownChatIds.includes(activeSessionId);
+      const isHomeRunning = ownChatIds.some((sid) => !!runningBySession[sid]);
+      const runningWorkerCount = attention.runningWorkers;
+      const pendingApprovalCount = attention.totalPending;
+      const isAnyRunning = isHomeRunning || runningWorkerCount > 0;
+      const unreadCount = ownChatIds.reduce((sum, sid) => sum + (unreadBySession[sid] ?? 0), 0);
+      const botNeedsYou = needsYouCounts[bot.id] ?? 0;
+      const avatarStatus: BotAvatarStatus =
+        pendingApprovalCount > 0
+          ? "approval"
+          : isAnyRunning
+            ? "running"
+            : bot.paused
+              ? "paused"
+              : "online";
+      metaMap.set(bot.id, {
+        isContactActive,
+        runningWorkerCount,
+        pendingApprovalCount,
+        isAnyRunning,
+        unreadCount,
+        botNeedsYou,
+        avatarStatus,
+      });
     }
-    return map;
+    const needsSum = Object.values(needsYouCounts).reduce((sum, n) => sum + n, 0);
+    return { botMetaById: metaMap, totalNeedsYou: needsSum, totalPendingApprovals: pendingSum };
   }, [
     bots,
     sessionsByBot,
     orchWorkersById,
+    activeSessionId,
     runningBySession,
+    unreadBySession,
+    needsYouCounts,
     pendingApprovals,
     pendingPlanApprovalBySession,
     pendingQuestionBySession,
   ]);
-
-  const totalNeedsYou = useMemo(
-    () => Object.values(needsYouCounts).reduce((sum, n) => sum + n, 0),
-    [needsYouCounts],
-  );
-
-  const totalPendingApprovals = useMemo(() => {
-    let sum = 0;
-    for (const att of attentionByBot.values()) sum += att.totalPending;
-    return sum;
-  }, [attentionByBot]);
 
   const allGroups = useMemo(() => {
     const set = new Set<string>(customGroups);
@@ -170,40 +207,16 @@ export function BotsSidebarSection() {
     return t("bots.noProjectTag");
   };
 
-  const getBotMeta = (bot: Bot) => {
-    const attention = attentionByBot.get(bot.id);
-    const chatSessions = getBotChatSessions(bot, sessionsByBot[bot.id], orchWorkersById);
-    const ownChatIds =
-      chatSessions.length > 0
-        ? chatSessions.map((cs) => cs.id)
-        : bot.homeSessionId
-          ? [bot.homeSessionId]
-          : [];
-    const isContactActive = activeSessionId != null && ownChatIds.includes(activeSessionId);
-    const isHomeRunning = ownChatIds.some((sid) => !!runningBySession[sid]);
-    const runningWorkerCount = attention?.runningWorkers ?? 0;
-    const pendingApprovalCount = attention?.totalPending ?? 0;
-    const isAnyRunning = isHomeRunning || runningWorkerCount > 0;
-    const unreadCount = ownChatIds.reduce((sum, sid) => sum + (unreadBySession[sid] ?? 0), 0);
-    const botNeedsYou = needsYouCounts[bot.id] ?? 0;
-    const avatarStatus: BotAvatarStatus =
-      pendingApprovalCount > 0
-        ? "approval"
-        : isAnyRunning
-          ? "running"
-          : bot.paused
-            ? "paused"
-            : "online";
-    return {
-      isContactActive,
-      runningWorkerCount,
-      pendingApprovalCount,
-      isAnyRunning,
-      unreadCount,
-      botNeedsYou,
-      avatarStatus,
+  const getBotMeta = (bot: Bot) =>
+    botMetaById.get(bot.id) ?? {
+      isContactActive: false,
+      runningWorkerCount: 0,
+      pendingApprovalCount: 0,
+      isAnyRunning: false,
+      unreadCount: 0,
+      botNeedsYou: 0,
+      avatarStatus: (bot.paused ? "paused" : "online") as BotAvatarStatus,
     };
-  };
 
   const normalizedQuery = search.trim().toLowerCase();
   const filteredBots = bots.filter((bot) => {

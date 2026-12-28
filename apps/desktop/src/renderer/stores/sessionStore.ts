@@ -290,6 +290,7 @@ export interface BrowserTab {
 }
 import type { BuiltinModelOption, UserInputAnswers } from "@contracts/provider";
 import { useToastStore } from "@renderer/stores/toastStore.js";
+import { reportPerfMark } from "@renderer/lib/perfMonitor.js";
 import { useAntigravityUsageStore } from "@renderer/stores/antigravityUsageStore.js";
 
 /** Toast push for orchestration flows (outside ingestEvent's session-gated
@@ -10019,7 +10020,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   openBotTab: async (botId, sessionId, opts) => {
+    const t0 = performance.now();
     const configSynced = syncConfigFromSession(set, get, sessionId);
+    const tSync = performance.now();
     set((s) => {
       const unreadBySession = { ...s.unreadBySession };
       delete unreadBySession[sessionId];
@@ -10105,6 +10108,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     hydrateUsageHistory(set, get, sessionId);
     hydrateBookmarks(set, get, sessionId);
     hydrateSubagentTranscripts(set, get, sessionId);
+    reportPerfMark(
+      "openBotTab",
+      performance.now() - t0,
+      `sync=${(tSync - t0).toFixed(1)}ms cfgHit=${configSynced ? 1 : 0}`,
+    );
   },
 
   addToSplit: async (sessionId) => {
@@ -10278,10 +10286,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       loadingMessagesBySession: { ...s.loadingMessagesBySession, [sessionId]: true },
     }));
     try {
+      const tFetch0 = performance.now();
       const { messages, hasMore } = await api.session.messages({
         sessionId,
         limit: FIRST_MESSAGE_PAGE_SIZE,
       });
+      const tFetch1 = performance.now();
       // Heal phantom turn boundaries (lost turn.done → unclosed openers →
       // every later turn renders as non-collapsing orphan process rows).
       // Skipped while the session is running OR its live bucket holds an open
@@ -10291,6 +10301,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // The repaired rows are persisted so the DB stops re-seeding the
       // phantom on every open.
       const fetchedRaw = fromRecords(messages);
+      const tParse = performance.now();
       const live = get().messagesBySession[sessionId];
       const fetched =
         get().runningBySession[sessionId] || hasOpenTurnMeta(live)
@@ -10319,6 +10330,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         historyLoadedBySession: { ...s.historyLoadedBySession, [sessionId]: true },
         loadingMessagesBySession: { ...s.loadingMessagesBySession, [sessionId]: false },
       }));
+      const totalMs = performance.now() - tFetch0;
+      if (totalMs >= 20) {
+        reportPerfMark(
+          "prefetchMessages",
+          totalMs,
+          `rows=${messages.length} ipc=${(tFetch1 - tFetch0).toFixed(1)}ms parse=${(tParse - tFetch1).toFixed(1)}ms`,
+        );
+      }
       delete prefetchRetries[sessionId];
       // Freshly (re-)hydrated transcript: mark hot so the sweep can't drop it
       // again while its reader is still looking at it, and ride the budget
@@ -14155,13 +14174,108 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   cacheExternalSessions: (sessions) => {
     if (sessions.length === 0) return;
+    // Deep-compare ONLY tiny metadata objects (`contextSnapshot`, ~200 B).
+    // NEVER run synchronous `JSON.stringify` on MB-scale payloads such as
+    // `turnFiles` or `subagentTranscripts`: those fields always bump `updatedAt`
+    // on write (`SessionRepo.updateTurnFiles`, etc.), so matching scalars +
+    // lightweight shape checks keep references stable with O(1) cost.
+    const sameTinyObject = (a: unknown, b: unknown): boolean => {
+      if (a === b) return true;
+      if (a == null || b == null) return false;
+      if (typeof a !== "object" || typeof b !== "object") return false;
+      try {
+        return JSON.stringify(a) === JSON.stringify(b);
+      } catch {
+        return false;
+      }
+    };
+    const sameHeavyField = (
+      a: unknown,
+      b: unknown,
+      scalarsUnchanged: boolean,
+    ): boolean => {
+      if (a === b) return true;
+      if (a == null || b == null) return false;
+      if (!scalarsUnchanged) return false;
+      if (Array.isArray(a) && Array.isArray(b)) {
+        return a.length === b.length;
+      }
+      if (typeof a === "object" && typeof b === "object") {
+        const ak = Object.keys(a as Record<string, unknown>);
+        const bk = Object.keys(b as Record<string, unknown>);
+        if (ak.length !== bk.length) return false;
+        for (let i = 0; i < ak.length; i++) {
+          if (ak[i] !== bk[i]) return false;
+        }
+        return true;
+      }
+      return false;
+    };
     set((s) => {
       let next: Record<string, Session> | null = null;
       for (const sess of sessions) {
         const prev = s.orchWorkersById[sess.id];
         if (prev === sess) continue;
-        if (!next) next = { ...s.orchWorkersById };
-        next[sess.id] = prev ? { ...prev, ...sess } : sess;
+        if (prev) {
+          // Preserve already-hydrated heavy payload fields when an IPC-slimmed
+          // session list row arrives with nulls for those fields.
+          const merged: Session = {
+            ...prev,
+            ...sess,
+            contextSnapshot: sess.contextSnapshot ?? prev.contextSnapshot,
+            todos: sess.todos ?? prev.todos,
+            subagents: sess.subagents ?? prev.subagents,
+            planDraft: sess.planDraft ?? prev.planDraft,
+            turnFiles: sess.turnFiles ?? prev.turnFiles,
+            usageHistory: sess.usageHistory ?? prev.usageHistory,
+            bookmarks: sess.bookmarks ?? prev.bookmarks,
+            subagentTranscripts: sess.subagentTranscripts ?? prev.subagentTranscripts,
+          };
+          const scalarsSame =
+            prev.id === merged.id &&
+            prev.projectId === merged.projectId &&
+            prev.providerId === merged.providerId &&
+            prev.claudeSessionId === merged.claudeSessionId &&
+            prev.kind === merged.kind &&
+            prev.parentSessionId === merged.parentSessionId &&
+            prev.hasParentContext === merged.hasParentContext &&
+            prev.automationId === merged.automationId &&
+            prev.botId === merged.botId &&
+            prev.botRole === merged.botRole &&
+            prev.botItemId === merged.botItemId &&
+            prev.channelSource === merged.channelSource &&
+            prev.channelExternalId === merged.channelExternalId &&
+            prev.title === merged.title &&
+            prev.status === merged.status &&
+            prev.model === merged.model &&
+            prev.effort === merged.effort &&
+            prev.permissionMode === merged.permissionMode &&
+            prev.customModelId === merged.customModelId &&
+            prev.antigravityAccountId === merged.antigravityAccountId &&
+            prev.archived === merged.archived &&
+            prev.pinnedAt === merged.pinnedAt &&
+            prev.envMode === merged.envMode &&
+            prev.worktreePath === merged.worktreePath &&
+            prev.wtStyle === merged.wtStyle &&
+            prev.createdAt === merged.createdAt &&
+            prev.updatedAt === merged.updatedAt;
+          const same =
+            scalarsSame &&
+            sameTinyObject(prev.contextSnapshot, merged.contextSnapshot) &&
+            sameHeavyField(prev.todos, merged.todos, scalarsSame) &&
+            sameHeavyField(prev.subagents, merged.subagents, scalarsSame) &&
+            sameHeavyField(prev.planDraft, merged.planDraft, scalarsSame) &&
+            sameHeavyField(prev.turnFiles, merged.turnFiles, scalarsSame) &&
+            sameHeavyField(prev.usageHistory, merged.usageHistory, scalarsSame) &&
+            sameHeavyField(prev.bookmarks, merged.bookmarks, scalarsSame) &&
+            sameHeavyField(prev.subagentTranscripts, merged.subagentTranscripts, scalarsSame);
+          if (same) continue;
+          if (!next) next = { ...s.orchWorkersById };
+          next[sess.id] = merged;
+        } else {
+          if (!next) next = { ...s.orchWorkersById };
+          next[sess.id] = sess;
+        }
       }
       return next ? { orchWorkersById: next } : {};
     });

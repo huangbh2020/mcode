@@ -26,7 +26,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { CodexCliStatus } from "@contracts/ipc";
-import { which } from "@main/lib/binaryResolve.js";
+import { which, whichAsync } from "@main/lib/binaryResolve.js";
 import { compareVersions } from "@main/lib/claudeExecutable.js";
 
 export type CodexExecutableSource =
@@ -56,12 +56,18 @@ export interface CodexExecutable {
 export const MIN_CODEX_CLI_VERSION = "0.153.4";
 
 const CACHE_MS = 10 * 60_000;
+let cacheGen = 0;
 let cached: { at: number; value: CodexExecutable | null } | undefined;
 let cachedVersion: { key: string; at: number; value: string | null } | undefined;
+let pendingResolve: Promise<CodexExecutable | null> | null = null;
+const pendingVersions = new Map<string, Promise<string | null>>();
 
 export function invalidateCodexExecutableCache(): void {
+  cacheGen += 1;
   cached = undefined;
   cachedVersion = undefined;
+  pendingResolve = null;
+  pendingVersions.clear();
 }
 
 export class CodexCliUnavailableError extends Error {
@@ -259,6 +265,72 @@ export function spawnableCodexExecutable(found: string): CodexExecutable {
   return { command: found, preArgs: [], shell: process.platform !== "win32", path: found, source: "shim" };
 }
 
+async function nodeLauncherAsync(): Promise<{ command: string; env?: Record<string, string> }> {
+  const onPath = await whichAsync("node");
+  if (onPath) return { command: onPath };
+  return { command: process.execPath, env: { ELECTRON_RUN_AS_NODE: "1" } };
+}
+
+async function spawnableCodexExecutableAsync(found: string): Promise<CodexExecutable> {
+  const isWindowsShim = process.platform === "win32" && /\.(cmd|bat|ps1)$/i.test(found);
+  if (!isWindowsShim && isNativeBinary(found)) {
+    return { command: found, preArgs: [], path: found, source: "native" };
+  }
+  let resolvedFile = found;
+  try {
+    resolvedFile = realpathSync(found);
+  } catch {
+    /* keep found */
+  }
+  const realPkgDir =
+    basename(dirname(resolvedFile)) === "bin" && basename(dirname(dirname(resolvedFile))) === "codex"
+      ? dirname(dirname(resolvedFile))
+      : null;
+
+  const pkgDir = realPkgDir && existsSync(join(realPkgDir, "package.json"))
+    ? realPkgDir
+    : join(dirname(found), "node_modules", "@openai", "codex");
+
+  if (isWindowsShim || existsSync(pkgDir)) {
+    if (existsSync(pkgDir)) {
+      const native = resolveNativeFromWrapperPkg(pkgDir);
+      if (native) return buildNpmNativeExecutable(found, pkgDir, native);
+    }
+    const target = shimTarget(found, pkgDir);
+    if (target && existsSync(target)) {
+      if (isNativeBinary(target)) {
+        return { command: target, preArgs: [], path: found, source: "npm" };
+      }
+      if (/\.(c?js|mjs)$/i.test(target)) {
+        const node = await nodeLauncherAsync();
+        return {
+          command: node.command,
+          preArgs: [target],
+          env: node.env,
+          path: found,
+          source: "node-launcher",
+        };
+      }
+    }
+    return { command: found, preArgs: [], shell: true, path: found, source: "shim" };
+  }
+
+  if (isWindowsShim) {
+    return { command: found, preArgs: [], shell: true, path: found, source: "shim" };
+  }
+  if (/\.(c?js|mjs)$/i.test(resolvedFile)) {
+    const node = await nodeLauncherAsync();
+    return {
+      command: node.command,
+      preArgs: [resolvedFile],
+      env: node.env,
+      path: found,
+      source: "node-launcher",
+    };
+  }
+  return { command: found, preArgs: [], shell: process.platform !== "win32", path: found, source: "shim" };
+}
+
 /** Resolve the user's Codex CLI, or null when not installed. Cached 10 min. */
 export function resolveCodexExecutable(): CodexExecutable | null {
   if (cached && Date.now() - cached.at < CACHE_MS) return cached.value;
@@ -278,6 +350,36 @@ export function resolveCodexExecutable(): CodexExecutable | null {
   return value;
 }
 
+export function resolveCodexExecutableAsync(): Promise<CodexExecutable | null> {
+  if (cached && Date.now() - cached.at < CACHE_MS) {
+    return Promise.resolve(cached.value);
+  }
+  if (pendingResolve) return pendingResolve;
+  const gen = cacheGen;
+  const task = (async (): Promise<CodexExecutable | null> => {
+    const onPath = await whichAsync("codex");
+    let value: CodexExecutable | null = null;
+    if (onPath) {
+      value = await spawnableCodexExecutableAsync(onPath);
+    } else {
+      const native = join(homedir(), ".local", "bin", nativeBinaryName());
+      if (existsSync(native)) {
+        value = isNativeBinary(native)
+          ? { command: native, preArgs: [], path: native, source: "native-installer" }
+          : await spawnableCodexExecutableAsync(native);
+      }
+    }
+    if (cacheGen === gen) {
+      cached = { at: Date.now(), value };
+    }
+    return value;
+  })().finally(() => {
+    if (pendingResolve === task) pendingResolve = null;
+  });
+  pendingResolve = task;
+  return task;
+}
+
 /** `codex --version` → dotted version (e.g. "0.177.3"), or null on failure. */
 export function probeCodexCliVersion(
   exe: CodexExecutable,
@@ -288,7 +390,12 @@ export function probeCodexCliVersion(
   if (!force && cachedVersion && cachedVersion.key === key && Date.now() - cachedVersion.at < CACHE_MS) {
     return Promise.resolve(cachedVersion.value);
   }
-  return new Promise((resolve) => {
+  if (!force) {
+    const inFlight = pendingVersions.get(key);
+    if (inFlight) return inFlight;
+  }
+  const gen = cacheGen;
+  const task = new Promise<string | null>((resolve) => {
     execFile(
       exe.command,
       [...exe.preArgs, "--version"],
@@ -300,11 +407,17 @@ export function probeCodexCliVersion(
       },
       (err, stdout) => {
         const value = err ? null : (stdout.match(/\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)*/)?.[0] ?? null);
-        cachedVersion = { key, at: Date.now(), value };
+        if (cacheGen === gen) {
+          cachedVersion = { key, at: Date.now(), value };
+        }
         resolve(value);
       },
     );
+  }).finally(() => {
+    if (pendingVersions.get(key) === task) pendingVersions.delete(key);
   });
+  pendingVersions.set(key, task);
+  return task;
 }
 
 export async function assertCodexCliUsable(
@@ -312,7 +425,7 @@ export async function assertCodexCliUsable(
   force = false,
 ): Promise<{ executable: CodexExecutable; version: string | null }> {
   if (force) invalidateCodexExecutableCache();
-  const resolved = executable ?? resolveCodexExecutable();
+  const resolved = executable ?? (await resolveCodexExecutableAsync());
   if (!resolved) {
     throw new CodexCliUnavailableError(
       "not-installed",
@@ -332,7 +445,7 @@ export async function assertCodexCliUsable(
 
 export async function getCodexCliStatus(force = false): Promise<CodexCliStatus> {
   if (force) invalidateCodexExecutableCache();
-  const executable = resolveCodexExecutable();
+  const executable = await resolveCodexExecutableAsync();
   if (!executable) {
     return {
       installed: false,

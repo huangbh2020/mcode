@@ -1,4 +1,5 @@
 import type { IpcMain } from "electron";
+import { logSlowIpcSync } from "@main/lib/perfLog.js";
 import {
   IPC,
   CreateProjectSchema,
@@ -255,7 +256,11 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
   // full row on demand when a session is opened.
   ipcMain.handle(IPC.SESSION_GET, (_evt, raw) => {
     const input = SessionGetSchema.parse(raw);
-    return { session: SessionRepo.get(input.sessionId) ?? null };
+    return logSlowIpcSync(
+      IPC.SESSION_GET,
+      () => ({ session: SessionRepo.get(input.sessionId) ?? null }),
+      (out) => `found=${out.session ? 1 : 0}`,
+    );
   });
 
   ipcMain.handle(IPC.SESSION_FORK, async (_evt, raw) => {

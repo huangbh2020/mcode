@@ -55,8 +55,6 @@ export function BotChatTabs({
   const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
   const runningBySession = useSessionStore((s) => s.runningBySession);
   const unreadBySession = useSessionStore((s) => s.unreadBySession);
-  const messagesBySession = useSessionStore((s) => s.messagesBySession);
-  const historyLoadedBySession = useSessionStore((s) => s.historyLoadedBySession);
   const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
   const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
   const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
@@ -119,16 +117,14 @@ export function BotChatTabs({
     [bot.homeSessionId, bot.name, t],
   );
 
-  const hasContentOrRunning = useCallback(
-    (s: Session): boolean => {
-      if (runningBySession[s.id]) return true;
-      if (historyLoadedBySession[s.id]) {
-        return (messagesBySession[s.id]?.length ?? 0) > 0;
-      }
-      return Boolean(s.claudeSessionId) || (Boolean(s.title) && s.title !== "New session");
-    },
-    [runningBySession, historyLoadedBySession, messagesBySession],
-  );
+  const hasContentOrRunning = useCallback((s: Session): boolean => {
+    const st = useSessionStore.getState();
+    if (st.runningBySession[s.id]) return true;
+    if (st.historyLoadedBySession[s.id]) {
+      return (st.messagesBySession[s.id]?.length ?? 0) > 0;
+    }
+    return Boolean(s.claudeSessionId) || (Boolean(s.title) && s.title !== "New session");
+  }, []);
 
   const handleNewChat = useCallback(async () => {
     if (creating) return;

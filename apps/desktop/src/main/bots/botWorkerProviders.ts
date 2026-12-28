@@ -266,16 +266,28 @@ export async function resolveWorkerModelDisplay(args: {
   };
 }
 
-/** Probe all registered Mcode providers using their existing cached local CLI
- *  probes (10-minute TTL) so repeated preamble/MCP queries stay fast. */
-export async function probeWorkerProviders(): Promise<BotWorkerProviderInfo[]> {
+let pendingProbe: Promise<BotWorkerProviderInfo[]> | null = null;
+
+/** Probe all registered Mcode providers using their existing cached async CLI
+ *  probes (10-minute TTL) with in-flight deduplication so repeated or
+ *  concurrent preamble/MCP queries never block the event loop or duplicate spawns. */
+export function probeWorkerProviders(): Promise<BotWorkerProviderInfo[]> {
+  if (pendingProbe) return pendingProbe;
+  const task = probeWorkerProvidersUncached().finally(() => {
+    if (pendingProbe === task) pendingProbe = null;
+  });
+  pendingProbe = task;
+  return task;
+}
+
+async function probeWorkerProvidersUncached(): Promise<BotWorkerProviderInfo[]> {
   const [
     { providerRegistry },
     { awaitShellPathReady },
     claudeExec,
     { getPiCliStatus },
     { getCodexCliStatus },
-    { resolveOpenCodeCliPath },
+    { resolveOpenCodeCliPathAsync },
     agyExec,
   ] = await Promise.all([
     import("@main/providers/registry.js"),
@@ -304,7 +316,7 @@ export async function probeWorkerProviders(): Promise<BotWorkerProviderInfo[]> {
 
       try {
         if (p.id === "claude-sdk") {
-          const exe = claudeExec.resolveClaudeExecutable();
+          const exe = await claudeExec.resolveClaudeExecutableAsync();
           if (!exe) {
             usable = false;
             reason = "not-installed";
@@ -324,13 +336,13 @@ export async function probeWorkerProviders(): Promise<BotWorkerProviderInfo[]> {
           usable = st.usable;
           reason = st.reason;
         } else if (p.id === "opencode-sdk") {
-          const path = resolveOpenCodeCliPath(false);
+          const path = await resolveOpenCodeCliPathAsync(false);
           if (!path) {
             usable = false;
             reason = "not-installed";
           }
         } else if (p.id === "antigravity-acp") {
-          const exe = agyExec.resolveAntigravityExecutable();
+          const exe = await agyExec.resolveAntigravityExecutableAsync();
           if (!exe) {
             usable = false;
             reason = "not-installed";

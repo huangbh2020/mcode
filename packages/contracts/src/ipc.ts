@@ -5782,6 +5782,13 @@ export const BrowserChromeRelaySetEnabledSchema = z.object({
 });
 export type BrowserChromeRelaySetEnabledInput = z.infer<typeof BrowserChromeRelaySetEnabledSchema>;
 
+export const PerfLogSchema = z.object({
+  tag: z.string().min(1).max(64),
+  durationMs: z.number().finite().min(0).max(3_600_000),
+  detail: z.string().max(240).optional(),
+});
+export type PerfLogInput = z.infer<typeof PerfLogSchema>;
+
 export interface RpcMap {
   // Claude
   "claude.startSession": (input: StartSessionInput) => Promise<{ session: Session }>;
@@ -6295,6 +6302,8 @@ export interface RpcMap {
   /** Renderer confirmed quitting (quit-confirm dialog). Main sets its
    *  quit-confirmed flag — which lets the close interceptor pass — and quits. */
   "app.confirmQuit": () => Promise<void>;
+  /** Fire-and-forget renderer performance mark / longtask log entry. */
+  "app.perfLog": (input: PerfLogInput) => void;
   /** Open a path in the OS file manager. Main refuses any path that isn't a
    *  known project root, so this can't be used to open arbitrary locations. */
   "shell.openPath": (input: OpenPathInput) => Promise<void>;
@@ -6970,6 +6979,7 @@ export const IPC = {
   // chat turns are running; renderer answers with app.confirmQuit.
   APP_QUIT_REQUEST: "app:quitRequest",
   APP_CONFIRM_QUIT: "app:confirmQuit",
+  APP_PERF_LOG: "app:perfLog",
   // Open a project root in the OS file manager (main refuses non-project paths)
   SHELL_OPEN_PATH: "shell:openPath",
   // Reveal a file/dir inside a project root in the OS file manager (selects it)

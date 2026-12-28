@@ -62,9 +62,38 @@ import {
   stopBotDelegation,
 } from "@main/bots/botDelegationDispatcher.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
+import { log } from "@main/lib/logger.js";
 
 export function registerBotsHandlers(ipcMain: IpcMain): void {
-  ipcMain.handle(IPC.BOT_LIST, () => botManager.list());
+  // Wrap every `bot:*` handler with lightweight >20ms timing logs without
+  // serializing payloads.
+  const registerPerf = (
+    channel: string,
+    fn: (e: Electron.IpcMainInvokeEvent, raw: unknown) => unknown,
+  ) => {
+    ipcMain.handle(channel, (e, raw) => {
+      const t0 = performance.now();
+      const result = fn(e, raw);
+      if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+        return (result as Promise<unknown>).then(
+          (val) => {
+            const dt = performance.now() - t0;
+            if (dt >= 20) log.info(`perf: ipc ${channel} ${dt.toFixed(1)}ms`);
+            return val;
+          },
+          (err) => {
+            const dt = performance.now() - t0;
+            if (dt >= 20) log.info(`perf: ipc ${channel} ${dt.toFixed(1)}ms err`);
+            throw err;
+          },
+        );
+      }
+      const dt = performance.now() - t0;
+      if (dt >= 20) log.info(`perf: ipc ${channel} ${dt.toFixed(1)}ms`);
+      return result;
+    });
+  };
+  registerPerf(IPC.BOT_LIST, () => botManager.list());
 
   ipcMain.handle(IPC.BOT_GET, (_e, raw: unknown) => {
     const { id } = BotIdSchema.parse(raw);
@@ -100,27 +129,27 @@ export function registerBotsHandlers(ipcMain: IpcMain): void {
     return { ok: true as const };
   });
 
-  ipcMain.handle(IPC.BOT_READ_HOME_FILES, async (_e, raw: unknown) => {
+  registerPerf(IPC.BOT_READ_HOME_FILES, async (_e, raw: unknown) => {
     const { id } = BotIdSchema.parse(raw);
     return botManager.readHomeFiles(id);
   });
 
-  ipcMain.handle(IPC.BOT_SAVE_HOME_FILE, async (_e, raw: unknown) => {
+  registerPerf(IPC.BOT_SAVE_HOME_FILE, async (_e, raw: unknown) => {
     const { id, file, content } = BotSaveHomeFileSchema.parse(raw);
     return botManager.saveHomeFile(id, file, content);
   });
 
-  ipcMain.handle(IPC.BOT_RESTORE_MEMORY, async (_e, raw: unknown) => {
+  registerPerf(IPC.BOT_RESTORE_MEMORY, async (_e, raw: unknown) => {
     const { id, snapshotId } = BotRestoreMemorySchema.parse(raw);
     return botManager.restoreMemory(id, snapshotId);
   });
 
-  ipcMain.handle(IPC.BOT_OPEN_HOME_CHAT, async (_e, raw: unknown) => {
+  registerPerf(IPC.BOT_OPEN_HOME_CHAT, async (_e, raw: unknown) => {
     const { id } = BotIdSchema.parse(raw);
     return botManager.openHomeChat(id);
   });
 
-  ipcMain.handle(IPC.BOT_BOOTSTRAP_SOUL, async (_e, raw: unknown) => {
+  registerPerf(IPC.BOT_BOOTSTRAP_SOUL, async (_e, raw: unknown) => {
     const { id } = BotIdSchema.parse(raw);
     return botManager.bootstrapSoul(id, {
       isRunning: (sessionId) => runtimeManager.runningSessionIds().includes(sessionId),
@@ -129,23 +158,23 @@ export function registerBotsHandlers(ipcMain: IpcMain): void {
     });
   });
 
-  ipcMain.handle(IPC.BOT_START_CHAT, async (_e, raw: unknown) => {
+  registerPerf(IPC.BOT_START_CHAT, async (_e, raw: unknown) => {
     const { id, title } = BotStartChatSchema.parse(raw);
     return botManager.startChat(id, title);
   });
 
-  ipcMain.handle(IPC.BOT_LIST_SESSIONS, (_e, raw: unknown) => {
+  registerPerf(IPC.BOT_LIST_SESSIONS, (_e, raw: unknown) => {
     const { id, includeWorkers } = BotListSessionsSchema.parse(raw);
     return { sessions: botManager.listSessions(id, includeWorkers ?? true) };
   });
 
-  ipcMain.handle(IPC.BOT_ITEMS_LIST, (_e, raw: unknown) => {
+  registerPerf(IPC.BOT_ITEMS_LIST, (_e, raw: unknown) => {
     const { botId } = BotItemsListSchema.parse(raw);
     botItemService.markStaleItems(botId);
     return { items: botItemService.list(botId) };
   });
 
-  ipcMain.handle(IPC.BOT_ITEMS_COUNTS, () => ({
+  registerPerf(IPC.BOT_ITEMS_COUNTS, () => ({
     counts: botItemService.needsYouCounts(),
   }));
 
@@ -218,22 +247,22 @@ export function registerBotsHandlers(ipcMain: IpcMain): void {
     return botManager.removeForgottenFact(id, hash);
   });
 
-  ipcMain.handle(IPC.BOT_LIST_SKILLS, async (_e, raw: unknown) => {
+  registerPerf(IPC.BOT_LIST_SKILLS, async (_e, raw: unknown) => {
     const { id } = BotIdSchema.parse(raw);
     return { skills: await botManager.listSkills(id) };
   });
 
-  ipcMain.handle(IPC.BOT_LIST_GUARD_AUDIT, async (_e, raw: unknown) => {
+  registerPerf(IPC.BOT_LIST_GUARD_AUDIT, async (_e, raw: unknown) => {
     const { id } = BotIdSchema.parse(raw);
     return { entries: await botManager.listGuardAudit(id) };
   });
 
-  ipcMain.handle(IPC.BOT_PREVIEW_CONTEXT, async (_e, raw: unknown) => {
+  registerPerf(IPC.BOT_PREVIEW_CONTEXT, async (_e, raw: unknown) => {
     const { id } = BotContextPreviewSchema.parse(raw);
     return botManager.previewContext(id);
   });
 
-  ipcMain.handle(IPC.BOT_LIST_DELEGATIONS, (_e, raw: unknown) => {
+  registerPerf(IPC.BOT_LIST_DELEGATIONS, (_e, raw: unknown) => {
     const { id } = BotIdSchema.parse(raw);
     return { delegations: listAllDelegationsForBot(id) };
   });

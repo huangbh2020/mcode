@@ -127,8 +127,13 @@ function snapshotReasonKey(reason: string):
 }
 
 export function BotDetailDialog() {
-  const { t } = useI18n();
   const botId = useBotStore((s) => s.activeDetailBotId);
+  if (!botId) return null;
+  return <BotDetailDialogContent key={botId} botId={botId} />;
+}
+
+function BotDetailDialogContent({ botId }: { botId: string }) {
+  const { t } = useI18n();
   const tab = useBotStore((s) => s.detailTab);
   const setDetailTab = useBotStore((s) => s.setDetailTab);
   const closeBotDetail = useBotStore((s) => s.closeBotDetail);
@@ -142,7 +147,7 @@ export function BotDetailDialog() {
   const deleteBot = useBotStore((s) => s.deleteBot);
   const stopWorker = useBotStore((s) => s.stopWorker);
   const stopDelegation = useBotStore((s) => s.stopDelegation);
-  const filesRevision = useBotStore((s) => (botId ? (s.filesRevisionByBot[botId] ?? 0) : 0));
+  const filesRevision = useBotStore((s) => s.filesRevisionByBot[botId] ?? 0);
 
   const projects = useSessionStore((s) => s.projects);
   const providers = useSessionStore((s) => s.providers);
@@ -160,14 +165,13 @@ export function BotDetailDialog() {
   const openTab = useSessionStore((s) => s.openTab);
 
   const bot = useMemo(() => bots.find((b) => b.id === botId) ?? null, [bots, botId]);
-  const files = botId ? homeFilesByBot[botId] : undefined;
+  const files = homeFilesByBot[botId];
+  const botSessions = sessionsByBot[botId];
   const workerSessions = useMemo(
     () =>
-      botId
-        ? Array.from(collectBotWorkerSessions(botId, sessionsByBot, orchWorkersById).values()).sort(
-            (a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt),
-          )
-        : [],
+      Array.from(collectBotWorkerSessions(botId, sessionsByBot, orchWorkersById).values()).sort(
+        (a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt),
+      ),
     [botId, sessionsByBot, orchWorkersById],
   );
   const workerPendingCount = useMemo(() => {
@@ -229,14 +233,13 @@ export function BotDetailDialog() {
 
   const customGroups = useBotStore((s) => s.customGroups);
   const addGroup = useBotStore((s) => s.addGroup);
-  const botsList = useBotStore((s) => s.bots);
   const allGroups = useMemo(() => {
     const set = new Set<string>(customGroups);
-    for (const b of botsList) {
+    for (const b of bots) {
       if (b.folderGroup) set.add(b.folderGroup);
     }
     return Array.from(set);
-  }, [customGroups, botsList]);
+  }, [customGroups, bots]);
 
   const selectedProviderInfo = useMemo(
     () => providers.find((p) => p.id === providerId) ?? null,
@@ -332,25 +335,46 @@ export function BotDetailDialog() {
     el.style.height = `${nextHeight}px`;
   }, [description, tab, botId]);
 
+  // Re-fetch delegations whenever the workers tab is open or the bot's session
+  // list refreshes (driven by the global `useClaudeEvents` → `botStore.handleBotEvent`
+  // debounced listener, avoiding a duplicate IPC listener here).
   useEffect(() => {
-    if (!botId) {
-      setActiveTopic(null);
-      setDiffSnapshot(null);
-      return;
-    }
-    if (tab === "workers") {
-      const refreshDelegations = () => {
-        void api.bot.listDelegations({ id: botId }).then((r) => setDelegations(r.delegations)).catch(() => {});
+    if (tab !== "workers") return;
+    let cancelled = false;
+    void api.bot
+      .listDelegations({ id: botId })
+      .then((r) => {
+        if (!cancelled) setDelegations(r.delegations);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [botId, tab, filesRevision, botSessions]);
+
+  useEffect(() => {
+    if (tab === "soul") {
+      let cancelled = false;
+      void api.bot
+        .listSkills({ id: botId })
+        .then((r) => {
+          if (!cancelled) setSkills(r.skills);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
       };
-      refreshDelegations();
-      const unsub = api.on.botEvent((msg) => {
-        if (msg.botId === botId && msg.kind === "updated") refreshDelegations();
-      });
-      return () => unsub();
-    } else if (tab === "soul") {
-      void api.bot.listSkills({ id: botId }).then((r) => setSkills(r.skills)).catch(() => {});
     } else if (tab === "memory") {
-      void api.bot.listBlocklist({ id: botId }).then((r) => setBlocklist(r.facts)).catch(() => {});
+      let cancelled = false;
+      void api.bot
+        .listBlocklist({ id: botId })
+        .then((r) => {
+          if (!cancelled) setBlocklist(r.facts);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
     }
   }, [botId, tab, filesRevision]);
 

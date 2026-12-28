@@ -13,7 +13,7 @@ import {
   invalidateAntigravityExecutableCache,
   MIN_ANTIGRAVITY_CLI_VERSION,
   probeAntigravityCliVersion,
-  resolveAntigravityExecutable,
+  resolveAntigravityExecutableAsync,
 } from "@main/lib/antigravityExecutable.js";
 import { awaitShellPathReady } from "@main/lib/shellPath.js";
 import { compareVersions } from "@main/lib/claudeExecutable.js";
@@ -41,6 +41,7 @@ import {
   submitGoogleAntigravityLoginCode,
 } from "@main/providers/antigravity-acp/antigravityAccounts.js";
 import { sendToRenderer } from "@main/window.js";
+import { logSlowIpcAsync } from "@main/lib/perfLog.js";
 
 const SelectAccountSchema = z.object({
   accountId: z.string().min(1),
@@ -77,7 +78,11 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
       raw && typeof raw === "object" && typeof (raw as { accountId?: unknown }).accountId === "string"
         ? (raw as { accountId: string }).accountId
         : undefined;
-    return listAntigravityModels(force, accountId);
+    return logSlowIpcAsync(
+      IPC.ANTIGRAVITY_LIST_MODELS,
+      () => listAntigravityModels(force, accountId),
+      (res) => `force=${force ? 1 : 0} count=${res.models.length}`,
+    );
   });
 
   ipcMain.handle(IPC.ANTIGRAVITY_USAGE, async (_evt, raw) => {
@@ -168,7 +173,7 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
     await awaitShellPathReady();
     const { force } = RuntimesClaudeCliSchema.parse(raw ?? {});
     if (force) invalidateAntigravityExecutableCache();
-    const exePath = resolveAntigravityExecutable();
+    const exePath = await resolveAntigravityExecutableAsync();
     if (!exePath) {
       return {
         installed: false,

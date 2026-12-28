@@ -84,16 +84,20 @@ function ensureSessionForRoutine(
   triggerKind: BotRoutineTriggerKind,
   title: string,
   existingSessionId?: string,
+  opts?: { silent?: boolean },
 ): string {
   if (existingSessionId) {
     const existing = SessionRepo.get(existingSessionId);
     if (existing && !existing.archived) return existing.id;
   }
-  const sess = botManager.createRoutineSession({
-    bot,
-    role: roleForTrigger(triggerKind),
-    title,
-  });
+  const sess = botManager.createRoutineSession(
+    {
+      bot,
+      role: roleForTrigger(triggerKind),
+      title,
+    },
+    opts,
+  );
   return sess.id;
 }
 
@@ -103,7 +107,10 @@ export function listBotRoutines(botId: string): BotRoutineSummary[] {
   return AutomationRepo.listByBot(bot.id).map(toSummary);
 }
 
-export function upsertBotRoutine(input: BotRoutineUpsertInput): BotRoutineSummary {
+export function upsertBotRoutine(
+  input: BotRoutineUpsertInput,
+  opts?: { silent?: boolean },
+): BotRoutineSummary {
   const bot = BotRepo.get(input.botId);
   if (!bot) throw new Error(`Bot not found: ${input.botId}`);
 
@@ -121,6 +128,7 @@ export function upsertBotRoutine(input: BotRoutineUpsertInput): BotRoutineSummar
       triggerKind,
       input.title,
       existing.taskSessionId,
+      opts,
     );
     registerTaskSession(taskSessionId, existing.id);
     const updated = AutomationRepo.update(existing.id, {
@@ -139,12 +147,12 @@ export function upsertBotRoutine(input: BotRoutineUpsertInput): BotRoutineSummar
       nextRunAt,
     });
     if (!updated) throw new Error(`Routine update failed: ${existing.id}`);
-    emitBotUpdated(bot.id);
+    if (!opts?.silent) emitBotUpdated(bot.id);
     return toSummary(updated);
   }
 
   const id = uid("auto_");
-  const taskSessionId = ensureSessionForRoutine(bot, triggerKind, input.title);
+  const taskSessionId = ensureSessionForRoutine(bot, triggerKind, input.title, undefined, opts);
   const created: Automation = {
     id,
     projectId: BOT_HOME_PROJECT_ID,
@@ -178,7 +186,7 @@ export function upsertBotRoutine(input: BotRoutineUpsertInput): BotRoutineSummar
   };
   AutomationRepo.create(created);
   registerTaskSession(taskSessionId, id);
-  emitBotUpdated(bot.id);
+  if (!opts?.silent) emitBotUpdated(bot.id);
   return toSummary(created);
 }
 
@@ -251,6 +259,7 @@ export async function runBotRoutineNow(
 
 export function configureBuiltinBotLoop(
   input: BotBuiltinLoopConfigureInput,
+  opts?: { silent?: boolean },
 ): { routine: BotRoutineSummary; bot: Bot } {
   const bot = BotRepo.get(input.botId);
   if (!bot) throw new Error(`Bot not found: ${input.botId}`);
@@ -270,16 +279,19 @@ export function configureBuiltinBotLoop(
       ? buildLookAroundPrompt(bot)
       : buildTidyPrompt(bot);
 
-  const routine = upsertBotRoutine({
-    botId: bot.id,
-    id: existing?.id,
-    title,
-    prompt,
-    schedule,
-    enabled: input.enabled,
-    triggerKind: input.kind,
-    keepRuns: 15,
-  });
+  const routine = upsertBotRoutine(
+    {
+      botId: bot.id,
+      id: existing?.id,
+      title,
+      prompt,
+      schedule,
+      enabled: input.enabled,
+      triggerKind: input.kind,
+      keepRuns: 15,
+    },
+    { silent: true },
+  );
 
   const prefPatch =
     input.kind === "look-around"
@@ -289,7 +301,7 @@ export function configureBuiltinBotLoop(
     prefs: { ...bot.prefs, ...prefPatch },
   });
   if (!updatedBot) throw new Error(`Bot update failed: ${bot.id}`);
-  emitBotUpdated(bot.id);
+  if (!opts?.silent) emitBotUpdated(bot.id);
   return { routine, bot: updatedBot };
 }
 

@@ -394,6 +394,16 @@ function migrate(database: Database.Database): void {
     "CREATE INDEX IF NOT EXISTS idx_sessions_bot ON sessions(bot_id, updated_at DESC)",
   );
 
+  // Covering index for Bot startup orphan reconciliation (`kind = 'bot'`,
+  // `kind = 'bot-worker' AND status = 'running'`, `kind = 'bot' AND bot_role =
+  // 'init'|'delegated' AND status = 'running'`). Uses a full (non-partial)
+  // index because SQLite does not prove `kind = 'bot'` implies `kind IN (...)`
+  // for partial-index matching; including `id` keeps all 4 queries index-only
+  // without touching the 97MB+ `sessions` table heap.
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS idx_sessions_kind_role_status ON sessions(kind, bot_role, status, id)",
+  );
+
   // One-time legacy hygiene (2026-09-14 migration): sql.js never actually
   // enforced `PRAGMA foreign_keys = ON`, so hard-deleting a session left its
   // messages behind. This database held 358 such orphans — rows no UI path

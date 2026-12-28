@@ -106,7 +106,9 @@ export function BotContactHeader({ botId, sessionId }: { botId: string; sessionI
   };
 
   useEffect(() => {
-    void loadBotSessions(botId);
+    if (useBotStore.getState().sessionsByBot[botId] === undefined) {
+      void loadBotSessions(botId);
+    }
   }, [botId, loadBotSessions]);
 
   const boundProjectName = useMemo(() => {

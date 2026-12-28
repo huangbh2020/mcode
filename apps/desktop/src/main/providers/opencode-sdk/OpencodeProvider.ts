@@ -296,12 +296,12 @@ export class OpencodeProvider implements AgentProvider {
       // MCP bridge: Mcode's MCP config rides OPENCODE_CONFIG_CONTENT (part of
       // the server fingerprint — settings edits restart the server cleanly).
       // Bot coordinator sessions (`req.botMcpUrl`) mount ONLY `mcode-bot`.
-      const mcp = await collectOpenCodeMcpConfig(req.cwd, req.botMcpUrl);
+      const mcp = await collectOpenCodeMcpConfig(req.cwd, req.botMcpUrl, req.isBotInit);
       server = await ensureOpenCodeServer(mcp);
     } catch (err) {
       return failTurn(ctx, req.sessionId, "OPENCODE_SERVER_START", `OpenCode server 启动失败:${(err as Error).message}`);
     }
-    if (!req.botMcpUrl) {
+    if (!req.botMcpUrl && !req.isBotInit) {
       registerDesktopSession({
         sessionId: req.sessionId,
         providerId: this.id,

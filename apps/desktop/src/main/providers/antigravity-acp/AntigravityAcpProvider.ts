@@ -263,7 +263,7 @@ export class AntigravityAcpProvider implements AgentProvider {
       getMcpManagement(),
       resolveAntigravityLaunchContext(req.antigravityAccountId),
     ]);
-    const isBotCoordinator = Boolean(req.botMcpUrl);
+    const isBotCoordinator = Boolean(req.botMcpUrl) || Boolean(req.isBotInit);
     const customPrompt = customPromptRaw?.trim() || "";
     // Bot Coordinators strictly dispatch to Workers via `mcode-bot` and NEVER
     // receive execution MCP servers (browser, desktop, plugins, automation, notify).
@@ -381,7 +381,7 @@ export class AntigravityAcpProvider implements AgentProvider {
           model: !modelSetFailed && req.model && req.model !== "default" ? req.model : liveHost.currentModel,
           contextWindow: liveHost.lastWindowSize,
           permissionMode: req.permissionMode,
-          isBotCoordinator: Boolean(req.botMcpUrl),
+          isBotCoordinator: Boolean(req.botMcpUrl) || Boolean(req.isBotInit),
           ctx: liveCtx,
           snapshot: getFileSnapshot(req.sessionId),
           abortSignal: ac.signal,
@@ -517,7 +517,7 @@ export class AntigravityAcpProvider implements AgentProvider {
     // Keep ACP permission requests active for Bot coordinator sessions even in
     // bypassPermissions mode so the coordinator path guard can intercept direct
     // project reads/edits (legitimate calls still auto-approve silently).
-    const skipPerms = bypass && !req.botMcpUrl;
+    const skipPerms = bypass && !req.botMcpUrl && !req.isBotInit;
     const args = ["acp", ...launchCtx.cliHomeArgs, ...(skipPerms ? ["--dangerously-skip-permissions"] : [])];
     const hostRef: { current?: LiveAcpHost } = {};
     const turnNumberBox: { n?: number } = { n: req.turnNumber };

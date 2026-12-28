@@ -306,6 +306,8 @@ const api = {
     /** Confirm quitting from the quit-confirm dialog (app:quitRequest). Main
      *  sets its quit-confirmed flag and quits. */
     confirmQuit: (() => ipcRenderer.invoke(IPC.APP_CONFIRM_QUIT)) as RpcMap["app.confirmQuit"],
+    /** Fire-and-forget renderer perf mark / longtask entry forwarded to main.log. */
+    perfLog: ((input) => ipcRenderer.send(IPC.APP_PERF_LOG, input)) as RpcMap["app.perfLog"],
   },
 
   /** Open a project root in the OS file manager. Main refuses any path that

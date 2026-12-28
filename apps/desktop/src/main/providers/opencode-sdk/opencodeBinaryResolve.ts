@@ -17,31 +17,25 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { which } from "@main/lib/binaryResolve.js";
+import { which, whichAsync } from "@main/lib/binaryResolve.js";
 
 let cache: { at: number; path: string | null } | null = null;
+let cacheGen = 0;
+let pendingResolve: Promise<string | null> | null = null;
 const CACHE_MS = 10 * 60_000;
 
 /** Drop the cached OpenCode CLI resolution (after install/uninstall or PATH sync). */
 export function invalidateOpenCodeCliCache(): void {
+  cacheGen += 1;
   cache = null;
+  pendingResolve = null;
 }
 
 function isExe(p: string): boolean {
   return process.platform !== "win32" || /\.exe$/i.test(p);
 }
 
-/** Resolve the opencode CLI executable for direct spawn. Returns null when
- *  not installed. Cached 10min (path changes only on install/uninstall). */
-export function resolveOpenCodeCliPath(force = false): string | null {
-  if (!force && cache && Date.now() - cache.at < CACHE_MS) return cache.path;
-  const resolved = resolveNow();
-  cache = { at: Date.now(), path: resolved };
-  return resolved;
-}
-
-function resolveNow(): string | null {
-  const onPath = which("opencode");
+function finishResolve(onPath: string | null): string | null {
   if (!onPath) {
     if (process.platform !== "win32") {
       // OpenCode's standalone POSIX installer drops into ~/.opencode/bin or ~/.local/bin.
@@ -70,6 +64,38 @@ function resolveNow(): string | null {
   const cmd = join(dir, "opencode.cmd");
   if (existsSync(cmd)) return cmd;
   return onPath;
+}
+
+/** Resolve the opencode CLI executable for direct spawn. Returns null when
+ *  not installed. Cached 10min (path changes only on install/uninstall). */
+export function resolveOpenCodeCliPath(force = false): string | null {
+  if (!force && cache && Date.now() - cache.at < CACHE_MS) return cache.path;
+  const resolved = finishResolve(which("opencode"));
+  cache = { at: Date.now(), path: resolved };
+  return resolved;
+}
+
+/** Async non-blocking counterpart with in-flight deduplication. */
+export function resolveOpenCodeCliPathAsync(force = false): Promise<string | null> {
+  if (force) invalidateOpenCodeCliCache();
+  if (!force && cache && Date.now() - cache.at < CACHE_MS) {
+    return Promise.resolve(cache.path);
+  }
+  if (!force && pendingResolve) return pendingResolve;
+  const gen = cacheGen;
+  const task = whichAsync("opencode")
+    .then((onPath) => {
+      const resolved = finishResolve(onPath);
+      if (cacheGen === gen) {
+        cache = { at: Date.now(), path: resolved };
+      }
+      return resolved;
+    })
+    .finally(() => {
+      if (pendingResolve === task) pendingResolve = null;
+    });
+  pendingResolve = task;
+  return task;
 }
 
 /** True when the resolved path needs a cmd.exe wrapper to spawn (Windows

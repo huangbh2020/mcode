@@ -360,7 +360,7 @@ export class PiAgentSdkProvider implements AgentProvider {
       getCustomPromptSetting(),
     ]);
 
-    const isBotCoordinator = Boolean(req.botMcpUrl);
+    const isBotCoordinator = Boolean(req.botMcpUrl) || Boolean(req.isBotInit);
     // Bot Coordinators strictly dispatch to Workers via `mcode-bot` and never
     // mount execution MCP servers (browser, desktop, plugins, automation, notify).
     const browserEnabled = !isBotCoordinator && !mcpManagement.browserDisabled;

@@ -18,7 +18,7 @@
 import { execFile } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { which } from "@main/lib/binaryResolve.js";
+import { which, whichAsync } from "@main/lib/binaryResolve.js";
 import { compareVersions } from "@main/lib/claudeExecutable.js";
 import type { PiCliStatus } from "@contracts/ipc";
 
@@ -47,12 +47,18 @@ export interface PiExecutable {
 export const MIN_PI_CLI_VERSION = "1.5.2";
 
 const CACHE_MS = 10 * 60_000;
+let cacheGen = 0;
 let cached: { at: number; value: PiExecutable | null } | undefined;
 let cachedVersion: { key: string; at: number; value: string | null } | undefined;
+let pendingResolve: Promise<PiExecutable | null> | null = null;
+const pendingVersions = new Map<string, Promise<string | null>>();
 
 export function invalidatePiExecutableCache(): void {
+  cacheGen += 1;
   cached = undefined;
   cachedVersion = undefined;
+  pendingResolve = null;
+  pendingVersions.clear();
 }
 
 export class PiCliUnavailableError extends Error {
@@ -157,6 +163,53 @@ export function spawnablePiExecutable(found: string): PiExecutable {
   return { command: found, preArgs: [], shell: process.platform !== "win32", path: found, source: "shim" };
 }
 
+async function nodeLauncherAsync(): Promise<{ command: string; env?: Record<string, string> }> {
+  const onPath = await whichAsync("node");
+  if (onPath) return { command: onPath };
+  return { command: process.execPath, env: { ELECTRON_RUN_AS_NODE: "1" } };
+}
+
+async function spawnablePiExecutableAsync(found: string): Promise<PiExecutable> {
+  const isWindowsShim = process.platform === "win32" && /\.(cmd|bat|ps1)$/i.test(found);
+  if (!isWindowsShim && isNativeBinary(found)) {
+    return { command: found, preArgs: [], path: found, source: "native" };
+  }
+  const pkgDir = join(dirname(found), "node_modules", "@earendil-works", "pi-coding-agent");
+  if (isWindowsShim || existsSync(pkgDir)) {
+    const target = shimTarget(found, pkgDir);
+    if (target && existsSync(target)) {
+      if (isNativeBinary(target)) {
+        return { command: target, preArgs: [], path: found, source: "npm" };
+      }
+      if (/\.(c?js|mjs)$/i.test(target)) {
+        const node = await nodeLauncherAsync();
+        return {
+          command: node.command,
+          preArgs: [target],
+          env: node.env,
+          path: found,
+          source: "node-launcher",
+        };
+      }
+    }
+    return { command: found, preArgs: [], shell: true, path: found, source: "shim" };
+  }
+  if (isWindowsShim) {
+    return { command: found, preArgs: [], shell: true, path: found, source: "shim" };
+  }
+  if (/\.(c?js|mjs)$/i.test(found)) {
+    const node = await nodeLauncherAsync();
+    return {
+      command: node.command,
+      preArgs: [found],
+      env: node.env,
+      path: found,
+      source: "node-launcher",
+    };
+  }
+  return { command: found, preArgs: [], shell: process.platform !== "win32", path: found, source: "shim" };
+}
+
 export function resolvePiExecutable(): PiExecutable | null {
   if (cached && Date.now() - cached.at < CACHE_MS) return cached.value;
   let value: PiExecutable | null = null;
@@ -168,6 +221,26 @@ export function resolvePiExecutable(): PiExecutable | null {
   return value;
 }
 
+export function resolvePiExecutableAsync(): Promise<PiExecutable | null> {
+  if (cached && Date.now() - cached.at < CACHE_MS) {
+    return Promise.resolve(cached.value);
+  }
+  if (pendingResolve) return pendingResolve;
+  const gen = cacheGen;
+  const task = (async (): Promise<PiExecutable | null> => {
+    const onPath = await whichAsync("pi");
+    const value = onPath ? await spawnablePiExecutableAsync(onPath) : null;
+    if (cacheGen === gen) {
+      cached = { at: Date.now(), value };
+    }
+    return value;
+  })().finally(() => {
+    if (pendingResolve === task) pendingResolve = null;
+  });
+  pendingResolve = task;
+  return task;
+}
+
 export function probePiCliVersion(
   exe: PiExecutable,
   timeoutMs = 8_000,
@@ -177,7 +250,12 @@ export function probePiCliVersion(
   if (!force && cachedVersion && cachedVersion.key === key && Date.now() - cachedVersion.at < CACHE_MS) {
     return Promise.resolve(cachedVersion.value);
   }
-  return new Promise((resolve) => {
+  if (!force) {
+    const inFlight = pendingVersions.get(key);
+    if (inFlight) return inFlight;
+  }
+  const gen = cacheGen;
+  const task = new Promise<string | null>((resolve) => {
     execFile(
       exe.command,
       [...exe.preArgs, "--version"],
@@ -189,11 +267,17 @@ export function probePiCliVersion(
       },
       (err, stdout) => {
         const value = err ? null : (stdout.match(/\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)*/)?.[0] ?? null);
-        cachedVersion = { key, at: Date.now(), value };
+        if (cacheGen === gen) {
+          cachedVersion = { key, at: Date.now(), value };
+        }
         resolve(value);
       },
     );
+  }).finally(() => {
+    if (pendingVersions.get(key) === task) pendingVersions.delete(key);
   });
+  pendingVersions.set(key, task);
+  return task;
 }
 
 export async function assertPiCliUsable(
@@ -201,7 +285,7 @@ export async function assertPiCliUsable(
   force = false,
 ): Promise<{ executable: PiExecutable; version: string | null }> {
   if (force) invalidatePiExecutableCache();
-  const resolved = executable ?? resolvePiExecutable();
+  const resolved = executable ?? (await resolvePiExecutableAsync());
   if (!resolved) {
     throw new PiCliUnavailableError(
       "not-installed",
@@ -221,7 +305,7 @@ export async function assertPiCliUsable(
 
 export async function getPiCliStatus(force = false): Promise<PiCliStatus> {
   if (force) invalidatePiExecutableCache();
-  const executable = resolvePiExecutable();
+  const executable = await resolvePiExecutableAsync();
   if (!executable) {
     return {
       installed: false,

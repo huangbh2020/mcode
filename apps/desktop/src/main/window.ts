@@ -215,8 +215,18 @@ export function createMainWindow(): BrowserWindow {
     (msg) => log.warn(msg),
   );
 
+  let readyToShowCount = 0;
   mainWindow.on("ready-to-show", () => {
-    logStartup("ready-to-show");
+    readyToShowCount += 1;
+    const wcId = mainWindow?.webContents.id ?? -1;
+    let pagePath = "";
+    try {
+      const rawUrl = mainWindow?.webContents.getURL() ?? "";
+      pagePath = rawUrl ? new URL(rawUrl).pathname : "";
+    } catch {
+      pagePath = "";
+    }
+    logStartup(`ready-to-show #${readyToShowCount} wcId=${wcId}${pagePath ? ` path=${pagePath}` : ""}`);
     mainWindow?.show();
   });
 

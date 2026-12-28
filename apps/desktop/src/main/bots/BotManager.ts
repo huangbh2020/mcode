@@ -173,6 +173,18 @@ class BotManager {
     });
   }
 
+  /** Snapshot `SOUL.md` & `MEMORY.md` before a lightweight `botRole === "init"`
+   *  turn without probing worker providers or reading bound project instructions. */
+  async captureTurnBaseline(sessionId: string, bot: Pick<Bot, "slug">): Promise<void> {
+    const homeDir = this.getBotHomeDir(bot);
+    addReadGuardAllowedRoot(homeDir);
+    const [baselineSoul, baselineMemory] = await Promise.all([
+      readFile(join(homeDir, "SOUL.md"), "utf8").catch(() => ""),
+      readFile(join(homeDir, "MEMORY.md"), "utf8").catch(() => ""),
+    ]);
+    this.turnBaselines.set(sessionId, { soul: baselineSoul, memory: baselineMemory });
+  }
+
   consumeTurnBaseline(sessionId: string): { soul: string; memory: string } | null {
     const b = this.turnBaselines.get(sessionId) ?? null;
     this.turnBaselines.delete(sessionId);
@@ -290,16 +302,19 @@ class BotManager {
   }
 
   /** Create a dedicated `kind="bot"` session for a Bot routine or built-in loop (Phase 4). */
-  createRoutineSession(input: {
-    bot: Bot;
-    role: "look-around" | "tidy" | "chat";
-    title: string;
-  }): Session {
+  createRoutineSession(
+    input: {
+      bot: Bot;
+      role: "look-around" | "tidy" | "chat";
+      title: string;
+    },
+    opts?: { silent?: boolean },
+  ): Session {
     this.ensureHiddenHomeProject();
     const session = this.buildBotSession(input.bot, input.role, input.title);
     SessionRepo.create(session);
     broadcastSessionChanged(session);
-    emitBotEvent(input.bot.id, "updated");
+    if (!opts?.silent) emitBotEvent(input.bot.id, "updated");
     return session;
   }
 
@@ -328,8 +343,7 @@ class BotManager {
     const homeSession = SessionRepo.get(bot.homeSessionId);
     if (!homeSession || homeSession.archived) return { started: false };
     if (hooks.isRunning(homeSession.id)) return { started: false };
-    const existingCount = MessageRepo.listBySession(homeSession.id).messages.length;
-    if (existingCount > 0) return { started: false };
+    if (MessageRepo.hasAny(homeSession.id)) return { started: false };
 
     this.soulBootstrapTriggered.add(bot.id);
     const homeDir = this.getBotHomeDir(bot);
@@ -450,17 +464,22 @@ class BotManager {
         };
 
         broadcastSessionChanged(homeSession);
-        emitBotEvent(saved.id, "updated");
         if (saved.prefs.tidyUpEnabled !== false) {
           try {
             const { configureBuiltinBotLoop } = await import("./botRoutineService.js");
-            configureBuiltinBotLoop({ botId: saved.id, kind: "tidy", enabled: true });
+            configureBuiltinBotLoop(
+              { botId: saved.id, kind: "tidy", enabled: true },
+              { silent: true },
+            );
           } catch (err) {
             log.warn(
               `bot: failed to auto-register default tidy routine for ${saved.slug}: ${(err as Error).message}`,
             );
           }
         }
+        // Emit a single consolidated `updated` event after both the Bot row and
+        // its default tidy routine are persisted.
+        emitBotEvent(saved.id, "updated");
         log.info(`bot created: ${saved.name} (${saved.id}) at ${homeDir}`);
         return { bot: saved, homeSession };
       } catch (err) {
@@ -711,7 +730,7 @@ class BotManager {
   }
 
   listSessions(id: string, includeWorkers = true): Session[] {
-    return SessionRepo.listByBot(id, includeWorkers);
+    return SessionRepo.listByBotSlim(id, includeWorkers);
   }
 
   /** Check whether a native file/shell tool call on `sessionId` violates the

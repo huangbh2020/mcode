@@ -17,6 +17,7 @@ import type {
 } from "@contracts/bot";
 import type { Session } from "@contracts/session";
 import { api, isWebTransport } from "@renderer/lib/api.js";
+import { reportPerfMark } from "@renderer/lib/perfMonitor.js";
 import { useSessionStore } from "./sessionStore.js";
 
 export const EMPTY_BOTS: Bot[] = [];
@@ -27,6 +28,35 @@ export const EMPTY_BOT_GROUPS: string[] = [];
 
 const BOT_GROUPS_KEY = "mcode.bots.customGroups.v1";
 const BOT_COLLAPSED_GROUPS_KEY = "mcode.bots.collapsedGroups.v1";
+const BOT_EVENT_DEBOUNCE_MS = 120;
+
+let inFlightLoadBots: Promise<void> | null = null;
+const inFlightLoadSessionsByBot = new Map<string, Promise<Session[]>>();
+
+// Coalesce burst `IPC.BOT_EVENT` notifications over a short window so operations
+// like creating a Bot, starting/settling Workers, or toggling routines don't
+// stampede `bot:list` / `bot:itemsCounts` / `bot:listSessions`.
+let eventFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingReloadBots = false;
+let pendingReloadNeedsYou = false;
+const pendingReloadSessionsForBots = new Set<string>();
+const pendingReloadItemsForBots = new Set<string>();
+const pendingReloadFilesForBots = new Set<string>();
+
+function scheduleBotEventFlush(flushFn: () => void): void {
+  if (eventFlushTimer !== null) return;
+  eventFlushTimer = setTimeout(() => {
+    eventFlushTimer = null;
+    flushFn();
+  }, BOT_EVENT_DEBOUNCE_MS);
+}
+
+/** Flush queued debounced bot events (internal helper used on deletes / tests). */
+function clearPendingEventsForBot(botId: string): void {
+  pendingReloadSessionsForBots.delete(botId);
+  pendingReloadItemsForBots.delete(botId);
+  pendingReloadFilesForBots.delete(botId);
+}
 
 function readStringArray(key: string): string[] {
   try {
@@ -223,17 +253,24 @@ export const useBotStore = create<BotState>((set, get) => ({
 
   loadBots: async () => {
     if (isWebTransport) return;
-    try {
-      const [res, countsRes] = await Promise.all([api.bot.list(), api.bot.needsYouCounts()]);
-      set({
-        bots: res.bots,
-        botsRoot: res.botsRoot,
-        needsYouCounts: countsRes.counts,
-        loaded: true,
-      });
-    } catch {
-      set({ loaded: true });
-    }
+    if (inFlightLoadBots) return inFlightLoadBots;
+    const task = (async () => {
+      try {
+        const [res, countsRes] = await Promise.all([api.bot.list(), api.bot.needsYouCounts()]);
+        set({
+          bots: res.bots,
+          botsRoot: res.botsRoot,
+          needsYouCounts: countsRes.counts,
+          loaded: true,
+        });
+      } catch {
+        set({ loaded: true });
+      }
+    })().finally(() => {
+      if (inFlightLoadBots === task) inFlightLoadBots = null;
+    });
+    inFlightLoadBots = task;
+    return task;
   },
 
   loadNeedsYouCounts: async () => {
@@ -259,16 +296,26 @@ export const useBotStore = create<BotState>((set, get) => ({
 
   loadBotSessions: async (botId) => {
     if (isWebTransport) return EMPTY_BOT_SESSIONS;
-    try {
-      const res = await api.bot.listSessions({ id: botId, includeWorkers: true });
-      useSessionStore.getState().cacheExternalSessions(res.sessions);
-      set((s) => ({
-        sessionsByBot: { ...s.sessionsByBot, [botId]: res.sessions },
-      }));
-      return res.sessions;
-    } catch {
-      return EMPTY_BOT_SESSIONS;
-    }
+    const existing = inFlightLoadSessionsByBot.get(botId);
+    if (existing) return existing;
+    const task = (async () => {
+      try {
+        const res = await api.bot.listSessions({ id: botId, includeWorkers: true });
+        useSessionStore.getState().cacheExternalSessions(res.sessions);
+        set((s) => ({
+          sessionsByBot: { ...s.sessionsByBot, [botId]: res.sessions },
+        }));
+        return res.sessions;
+      } catch {
+        return EMPTY_BOT_SESSIONS;
+      }
+    })().finally(() => {
+      if (inFlightLoadSessionsByBot.get(botId) === task) {
+        inFlightLoadSessionsByBot.delete(botId);
+      }
+    });
+    inFlightLoadSessionsByBot.set(botId, task);
+    return task;
   },
 
   loadBotItems: async (botId) => {
@@ -384,12 +431,21 @@ export const useBotStore = create<BotState>((set, get) => ({
   createBot: async (input) => {
     const res = await api.bot.create(input);
     useSessionStore.getState().cacheExternalSessions([res.homeSession]);
-    await get().loadBots();
+    const needFullLoad = !get().botsRoot || !get().loaded;
     set((s) => ({
+      bots: s.bots.some((b) => b.id === res.bot.id)
+        ? s.bots.map((b) => (b.id === res.bot.id ? res.bot : b))
+        : [...s.bots, res.bot],
       expandedBots: { ...s.expandedBots, [res.bot.id]: true },
       sessionsByBot: { ...s.sessionsByBot, [res.bot.id]: [res.homeSession] },
       createDialogOpen: false,
     }));
+    // `BotManager.create()` emits a consolidated `BOT_EVENT("updated")` that
+    // reconciles sorting/needsYouCounts via the debounced handler; only fetch
+    // immediately if `botsRoot` isn't hydrated yet.
+    if (needFullLoad) {
+      void get().loadBots();
+    }
     await useSessionStore.getState().openTab(res.homeSession.id);
     if (res.bot.description.trim().length > 0) {
       void api.bot.bootstrapSoul({ id: res.bot.id }).catch(() => {});
@@ -436,7 +492,9 @@ export const useBotStore = create<BotState>((set, get) => ({
   },
 
   openBotHomeChat: async (botId) => {
+    const t0 = performance.now();
     const res = await api.bot.openHomeChat({ id: botId });
+    const t1 = performance.now();
     useSessionStore.getState().cacheExternalSessions([res.session]);
     set((s) => ({
       bots: s.bots.map((b) => (b.id === res.bot.id ? res.bot : b)),
@@ -444,12 +502,15 @@ export const useBotStore = create<BotState>((set, get) => ({
     }));
     void get().loadBotSessions(botId);
     await useSessionStore.getState().openBotTab(botId, res.session.id);
+    const t2 = performance.now();
+    reportPerfMark("openBotHomeChat", t2 - t0, `ipc=${(t1 - t0).toFixed(1)}ms tab=${(t2 - t1).toFixed(1)}ms`);
     if (!res.bot.firstRunCompleted && res.bot.description.trim().length > 0) {
       void api.bot.bootstrapSoul({ id: res.bot.id }).catch(() => {});
     }
   },
 
   openBotLastChat: async (botId) => {
+    const t0 = performance.now();
     const bot = get().bots.find((b) => b.id === botId);
     const lastId = get().lastActiveChatByBot[botId];
     if (bot && lastId) {
@@ -461,10 +522,12 @@ export const useBotStore = create<BotState>((set, get) => ({
       if (chatList.some((s) => s.id === lastId)) {
         await get().openBotChatTab(botId, lastId);
         void get().loadBotSessions(botId);
+        reportPerfMark("openBotLastChat", performance.now() - t0, "hit=cached");
         return;
       }
     }
     await get().openBotHomeChat(botId);
+    reportPerfMark("openBotLastChat", performance.now() - t0, "hit=home");
   },
 
   openBotChatTab: async (botId, sessionId, opts) => {
@@ -604,6 +667,46 @@ export const useBotStore = create<BotState>((set, get) => ({
   },
 
   handleBotEvent: (botId, kind) => {
+    const flushPending = () => {
+      const doBots = pendingReloadBots;
+      const doNeedsYou = pendingReloadNeedsYou && !doBots;
+      const sessionBotIds = Array.from(pendingReloadSessionsForBots);
+      const itemBotIds = Array.from(pendingReloadItemsForBots);
+      const fileBotIds = Array.from(pendingReloadFilesForBots);
+      pendingReloadBots = false;
+      pendingReloadNeedsYou = false;
+      pendingReloadSessionsForBots.clear();
+      pendingReloadItemsForBots.clear();
+      pendingReloadFilesForBots.clear();
+
+      const state = get();
+      if (doBots) {
+        void state.loadBots();
+      } else if (doNeedsYou) {
+        void state.loadNeedsYouCounts();
+      }
+      for (const bid of sessionBotIds) {
+        void state.loadBotSessions(bid);
+      }
+      for (const bid of itemBotIds) {
+        if (get().activeDetailBotId === bid) {
+          void state.loadBotItems(bid);
+        }
+      }
+      for (const bid of fileBotIds) {
+        if (get().activeDetailBotId === bid) {
+          void state.loadHomeFiles(bid);
+        }
+      }
+    };
+
+    if (kind === "deleted") {
+      if (botId) clearPendingEventsForBot(botId);
+      pendingReloadBots = false;
+      void get().loadBots();
+      return;
+    }
+
     if (kind === "files" && botId) {
       set((s) => ({
         filesRevisionByBot: {
@@ -612,25 +715,32 @@ export const useBotStore = create<BotState>((set, get) => ({
         },
       }));
       if (get().activeDetailBotId === botId) {
-        void get().loadHomeFiles(botId);
+        pendingReloadFilesForBots.add(botId);
+        scheduleBotEventFlush(flushPending);
       }
       return;
     }
+
     if (kind === "items") {
-      void get().loadNeedsYouCounts();
+      pendingReloadNeedsYou = true;
       if (botId && get().activeDetailBotId === botId) {
-        void get().loadBotItems(botId);
+        pendingReloadItemsForBots.add(botId);
       }
+      scheduleBotEventFlush(flushPending);
       return;
     }
-    void get().loadBots();
+
+    // "updated" / "channel": coalesce bursts into one roster refresh and one
+    // per-bot session refresh.
+    pendingReloadBots = true;
     if (
       botId &&
       (get().sessionsByBot[botId] !== undefined ||
         get().expandedBots[botId] ||
         get().activeDetailBotId === botId)
     ) {
-      void get().loadBotSessions(botId);
+      pendingReloadSessionsForBots.add(botId);
     }
+    scheduleBotEventFlush(flushPending);
   },
 }));

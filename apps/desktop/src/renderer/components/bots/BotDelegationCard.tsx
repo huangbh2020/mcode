@@ -12,7 +12,7 @@
  *  - Completed: collapsed by default — click to expand the peer Bot's final
  *    markdown report inline, or click "Inspect" to open its delegated session.
  */
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import type { BotDelegationCardPayload } from "@contracts/runtime";
 import { cn } from "@renderer/lib/cn.js";
 import {
@@ -66,13 +66,24 @@ export const BotDelegationCard = memo(function BotDelegationCard({
   const isCompleted = card.status === "completed";
   const isFailed = card.status === "failed";
 
-  const subtreeAttention = getSessionSubtreePendingAttention(
-    card.delegationSessionId,
-    sessionsByBot,
-    orchWorkersById,
-    pendingApprovals,
-    pendingPlanApprovalBySession,
-    pendingQuestionBySession,
+  const subtreeAttention = useMemo(
+    () =>
+      getSessionSubtreePendingAttention(
+        card.delegationSessionId,
+        sessionsByBot,
+        orchWorkersById,
+        pendingApprovals,
+        pendingPlanApprovalBySession,
+        pendingQuestionBySession,
+      ),
+    [
+      card.delegationSessionId,
+      sessionsByBot,
+      orchWorkersById,
+      pendingApprovals,
+      pendingPlanApprovalBySession,
+      pendingQuestionBySession,
+    ],
   );
   const pendingAttention = subtreeAttention?.attention ?? null;
   const attentionTargetSessionId = subtreeAttention?.sessionId ?? card.delegationSessionId;

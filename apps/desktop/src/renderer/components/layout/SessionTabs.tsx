@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { cn } from "@renderer/lib/cn.js";
@@ -13,6 +13,106 @@ import type { Session } from "@contracts/session";
 import { ProjectAvatar } from "./ProjectAvatar.js";
 import { TabInverseCorners } from "./TabBarChrome.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+
+function useBotTabPendingCount(botId: string): number {
+  const botHomeSessionId = useBotStore(
+    (s) => s.bots.find((b) => b.id === botId)?.homeSessionId,
+  );
+  const botSessionsByBot = useBotStore((s) => s.sessionsByBot);
+  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
+  const runningBySession = useSessionStore((s) => s.runningBySession);
+  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
+  const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
+  const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
+
+  return useMemo(
+    () =>
+      getBotAttentionSummary(
+        botId,
+        botHomeSessionId,
+        botSessionsByBot,
+        orchWorkersById,
+        runningBySession,
+        pendingApprovals,
+        pendingPlanApprovalBySession,
+        pendingQuestionBySession,
+      ).totalPending,
+    [
+      botId,
+      botHomeSessionId,
+      botSessionsByBot,
+      orchWorkersById,
+      runningBySession,
+      pendingApprovals,
+      pendingPlanApprovalBySession,
+      pendingQuestionBySession,
+    ],
+  );
+}
+
+function BotTabAvatar({ botId, running }: { botId: string; running: boolean }) {
+  const botContact = useBotStore((s) => s.bots.find((b) => b.id === botId));
+  const botPendingCount = useBotTabPendingCount(botId);
+
+  if (!botContact) return null;
+  return (
+    <span className="relative inline-flex shrink-0 items-center justify-center">
+      <BotAvatarView
+        avatar={botContact.avatar}
+        name={botContact.name}
+        size={16}
+        radius={5}
+      />
+      {botPendingCount > 0 ? (
+        <span
+          aria-hidden
+          className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500 ring-1 ring-surface animate-pulse"
+        />
+      ) : running ? (
+        <span
+          aria-hidden
+          className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-sky-400 ring-1 ring-surface"
+        />
+      ) : null}
+    </span>
+  );
+}
+
+function BotTabTrailing({
+  botId,
+  isActive,
+  unreadCount,
+}: {
+  botId: string;
+  isActive: boolean;
+  unreadCount: number;
+}) {
+  const { t } = useI18n();
+  const botPendingCount = useBotTabPendingCount(botId);
+  if (botPendingCount > 0) {
+    return (
+      <span
+        className="shrink-0 rounded-full bg-amber-500/20 px-1 text-center text-[9px] font-semibold leading-[14px] text-amber-500 ring-1 ring-amber-500/40 min-w-[14px] group-hover:hidden"
+        title={t("bots.approval.sidebarTooltip", { n: botPendingCount })}
+      >
+        {botPendingCount}
+      </span>
+    );
+  }
+  if (!isActive && unreadCount > 0) {
+    return (
+      <span
+        className={cn(
+          "shrink-0 rounded-full bg-accent px-1 text-center text-[9px] font-medium leading-[14px] text-white",
+          "min-w-[14px] group-hover:hidden",
+        )}
+      >
+        {unreadCount > 9 ? "9+" : unreadCount}
+      </span>
+    );
+  }
+  return null;
+}
 
 /** Session tab chip, rendered inside the titlebar's unified tab strip
  *  (UnifiedTabsBar). The strip itself lives in the titlebar since the
@@ -113,29 +213,11 @@ export function SortableSessionTab({
   // plumbing. Unknown project (worker rows / init race) renders no avatar.
   const projects = useSessionStore((s) => s.projects);
   const projectColors = useSessionStore((s) => s.projectColors);
-  const bots = useBotStore((s) => s.bots);
-  const botSessionsByBot = useBotStore((s) => s.sessionsByBot);
-  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
-  const runningBySession = useSessionStore((s) => s.runningBySession);
-  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
-  const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
-  const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
-  const botContact =
-    session?.kind === "bot" && session.botId
-      ? bots.find((b) => b.id === session.botId)
-      : undefined;
-  const botPendingCount = botContact
-    ? getBotAttentionSummary(
-        botContact.id,
-        botContact.homeSessionId,
-        botSessionsByBot,
-        orchWorkersById,
-        runningBySession,
-        pendingApprovals,
-        pendingPlanApprovalBySession,
-        pendingQuestionBySession,
-      ).totalPending
-    : 0;
+  const isBotTab = session?.kind === "bot" && Boolean(session.botId);
+  const botContactName = useBotStore((s) =>
+    isBotTab && session?.botId ? s.bots.find((b) => b.id === session.botId)?.name : undefined,
+  );
+  const hasBotContact = botContactName !== undefined;
   const project = session
     ? projects.find((p) => p.id === session.projectId)
     : undefined;
@@ -320,26 +402,8 @@ export function SortableSessionTab({
       {/* Provider / running slot — running spinner replaces the provider icon
           in-place so starting a turn never shrinks the title by another 18px.
           Background-only work adds a tiny corner dot over the provider icon. */}
-      {botContact ? (
-        <span className="relative inline-flex shrink-0 items-center justify-center">
-          <BotAvatarView
-            avatar={botContact.avatar}
-            name={botContact.name}
-            size={16}
-            radius={5}
-          />
-          {botPendingCount > 0 ? (
-            <span
-              aria-hidden
-              className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500 ring-1 ring-surface animate-pulse"
-            />
-          ) : running ? (
-            <span
-              aria-hidden
-              className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-sky-400 ring-1 ring-surface"
-            />
-          ) : null}
-        </span>
+      {hasBotContact && session?.botId ? (
+        <BotTabAvatar botId={session.botId} running={running} />
       ) : running ? (
         <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
       ) : (
@@ -362,10 +426,10 @@ export function SortableSessionTab({
           isFloating ? titleOverflow && "tab-title-fade" : "truncate",
         )}
       >
-        {botContact
+        {botContactName !== undefined
           ? session?.botRole === "chat" && title && title !== "New session"
-            ? `${botContact.name} · ${title}`
-            : botContact.name
+            ? `${botContactName} · ${title}`
+            : botContactName
           : title}
       </span>
       {showReturnAffordance && (
@@ -380,28 +444,22 @@ export function SortableSessionTab({
           {sessionCount}
         </span>
       )}
-      {/* Bot pending approval badge — always visible on non-active Bot tabs
-          when the Bot or any of its Workers is awaiting approval. */}
-      {botPendingCount > 0 && (
-        <span
-          className="shrink-0 rounded-full bg-amber-500/20 px-1 text-center text-[9px] font-semibold leading-[14px] text-amber-500 ring-1 ring-amber-500/40 min-w-[14px] group-hover:hidden"
-          title={t("bots.approval.sidebarTooltip", { n: botPendingCount })}
-        >
-          {botPendingCount}
-        </span>
-      )}
-      {/* Unread badge - shown on non-active tabs with pending unread events.
-          Leaves the layout on hover so the appearing close button gets the
-          room (the badge clears when the tab is activated — selectSession). */}
-      {!isActive && unreadCount > 0 && botPendingCount === 0 && (
-        <span
-          className={cn(
-            "shrink-0 rounded-full bg-accent px-1 text-center text-[9px] font-medium leading-[14px] text-white",
-            "min-w-[14px] group-hover:hidden",
-          )}
-        >
-          {unreadCount > 9 ? "9+" : unreadCount}
-        </span>
+      {/* Bot pending approval badge + unread badge: isolated so non-Bot tabs
+          never subscribe to Bot session/worker/approval slices. */}
+      {hasBotContact && session?.botId ? (
+        <BotTabTrailing botId={session.botId} isActive={isActive} unreadCount={unreadCount} />
+      ) : (
+        !isActive &&
+        unreadCount > 0 && (
+          <span
+            className={cn(
+              "shrink-0 rounded-full bg-accent px-1 text-center text-[9px] font-medium leading-[14px] text-white",
+              "min-w-[14px] group-hover:hidden",
+            )}
+          >
+            {unreadCount > 9 ? "9+" : unreadCount}
+          </span>
+        )
       )}
       {/* Close button:
           - Active floating tab & attached tab: inline in flow (always visible).

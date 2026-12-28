@@ -23,7 +23,7 @@ import { execFile } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { which } from "@main/lib/binaryResolve.js";
+import { which, whichAsync } from "@main/lib/binaryResolve.js";
 
 export type ClaudeExecutableSource =
   /** A native binary found directly on PATH. */
@@ -59,13 +59,19 @@ export interface ClaudeExecutable {
 export const MIN_CLAUDE_CLI_VERSION = "2.1.218";
 
 const CACHE_MS = 10 * 60_000;
+let cacheGen = 0;
 let cached: { at: number; value: ClaudeExecutable | null } | undefined;
 let cachedVersion: { key: string; at: number; value: string | null } | undefined;
+let pendingResolve: Promise<ClaudeExecutable | null> | null = null;
+const pendingVersions = new Map<string, Promise<string | null>>();
 
 /** Drop the cached resolution (after an install / uninstall). */
 export function invalidateClaudeExecutableCache(): void {
+  cacheGen += 1;
   cached = undefined;
   cachedVersion = undefined;
+  pendingResolve = null;
+  pendingVersions.clear();
 }
 
 /** Native executable magic numbers: PE, ELF, the Mach-O families. */
@@ -156,6 +162,37 @@ export function spawnableClaudeExecutable(found: string): ClaudeExecutable {
   return { command: found, preArgs: [], shell: process.platform !== "win32", path: found, source: "shim" };
 }
 
+async function nodeLauncherAsync(): Promise<{ command: string; env?: Record<string, string> }> {
+  const onPath = await whichAsync("node");
+  if (onPath) return { command: onPath };
+  return { command: process.execPath, env: { ELECTRON_RUN_AS_NODE: "1" } };
+}
+
+async function spawnableClaudeExecutableAsync(found: string): Promise<ClaudeExecutable> {
+  const isWindowsShim = process.platform === "win32" && /\.(cmd|bat|ps1)$/i.test(found);
+  if (!isWindowsShim && isNativeBinary(found)) {
+    return { command: found, preArgs: [], path: found, source: "native" };
+  }
+  const pkgDir = join(dirname(found), "node_modules", "@anthropic-ai", "claude-code");
+  if (isWindowsShim || existsSync(pkgDir)) {
+    const target = shimTarget(found, pkgDir);
+    if (target && existsSync(target)) {
+      if (isNativeBinary(target)) {
+        return { command: target, preArgs: [], path: found, source: "npm" };
+      }
+      if (/\.(c?js|mjs)$/i.test(target)) {
+        const node = await nodeLauncherAsync();
+        return { command: node.command, preArgs: [target], env: node.env, path: found, source: "node-launcher" };
+      }
+    }
+    return { command: found, preArgs: [], shell: true, path: found, source: "shim" };
+  }
+  if (isWindowsShim) {
+    return { command: found, preArgs: [], shell: true, path: found, source: "shim" };
+  }
+  return { command: found, preArgs: [], shell: process.platform !== "win32", path: found, source: "shim" };
+}
+
 /** Resolve the user's Claude CLI, or null when it is not installed. Cached
  *  for {@link CACHE_MS}; resolution shells out to `where.exe` on win32. */
 export function resolveClaudeExecutable(): ClaudeExecutable | null {
@@ -177,6 +214,38 @@ export function resolveClaudeExecutable(): ClaudeExecutable | null {
   return value;
 }
 
+/** Async non-blocking counterpart to {@link resolveClaudeExecutable} with
+ *  in-flight deduplication. */
+export function resolveClaudeExecutableAsync(): Promise<ClaudeExecutable | null> {
+  if (cached && Date.now() - cached.at < CACHE_MS) {
+    return Promise.resolve(cached.value);
+  }
+  if (pendingResolve) return pendingResolve;
+  const gen = cacheGen;
+  const task = (async (): Promise<ClaudeExecutable | null> => {
+    const onPath = await whichAsync("claude");
+    let value: ClaudeExecutable | null = null;
+    if (onPath) {
+      value = await spawnableClaudeExecutableAsync(onPath);
+    } else {
+      const native = join(homedir(), ".local", "bin", process.platform === "win32" ? "claude.exe" : "claude");
+      if (existsSync(native)) {
+        value = isNativeBinary(native)
+          ? { command: native, preArgs: [], path: native, source: "native-installer" }
+          : await spawnableClaudeExecutableAsync(native);
+      }
+    }
+    if (cacheGen === gen) {
+      cached = { at: Date.now(), value };
+    }
+    return value;
+  })().finally(() => {
+    if (pendingResolve === task) pendingResolve = null;
+  });
+  pendingResolve = task;
+  return task;
+}
+
 /** `claude --version` → the dotted version ("2.1.303"), or null when the
  *  probe fails or prints nothing version-shaped. Cached per executable;
  *  `force` bypasses the cache (a CLI installed moments ago). */
@@ -189,7 +258,12 @@ export function probeClaudeCliVersion(
   if (!force && cachedVersion && cachedVersion.key === key && Date.now() - cachedVersion.at < CACHE_MS) {
     return Promise.resolve(cachedVersion.value);
   }
-  return new Promise((resolve) => {
+  if (!force) {
+    const inFlight = pendingVersions.get(key);
+    if (inFlight) return inFlight;
+  }
+  const gen = cacheGen;
+  const task = new Promise<string | null>((resolve) => {
     execFile(
       exe.command,
       [...exe.preArgs, "--version"],
@@ -201,11 +275,17 @@ export function probeClaudeCliVersion(
       },
       (err, stdout) => {
         const value = err ? null : (stdout.match(/\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)*/)?.[0] ?? null);
-        cachedVersion = { key, at: Date.now(), value };
+        if (cacheGen === gen) {
+          cachedVersion = { key, at: Date.now(), value };
+        }
         resolve(value);
       },
     );
+  }).finally(() => {
+    if (pendingVersions.get(key) === task) pendingVersions.delete(key);
   });
+  pendingVersions.set(key, task);
+  return task;
 }
 
 /** Dotted-version comparison: negative / zero / positive. */

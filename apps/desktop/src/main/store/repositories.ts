@@ -411,6 +411,30 @@ export const SessionRepo = {
     return rows.map(rowToSession);
   },
 
+  /** Lightweight Bot session list for IPC/UI: selects only list-visible columns
+   *  and nulls the 8 heavy JSON payload columns so SQLite never reads or parses
+   *  `turn_files`, `subagent_transcripts`, `usage_history`, etc. */
+  listByBotSlim(botId: string, includeWorkers = true, includeArchived = false): Session[] {
+    const kindClause = includeWorkers ? "kind IN ('bot', 'bot-worker')" : "kind = 'bot'";
+    const archiveClause = includeArchived ? "" : "AND archived = 0 ";
+    const rows = getDb()
+      .prepare(
+        `SELECT id, project_id, provider_id, claude_session_id, kind, parent_session_id,
+                has_parent_context, automation_id, bot_id, bot_role, bot_item_id,
+                channel_source, channel_external_id, title, status, model, effort,
+                permission_mode, custom_model_id, antigravity_account_id, archived,
+                pinned_at, NULL AS context_snapshot, NULL AS todos, NULL AS subagents,
+                NULL AS plan_draft, NULL AS turn_files, NULL AS usage_history,
+                NULL AS bookmarks, NULL AS subagent_transcripts,
+                env_mode, worktree_path, wt_style, created_at, updated_at
+           FROM sessions
+          WHERE bot_id = ? ${archiveClause}AND ${kindClause}
+          ORDER BY (bot_role = 'home') DESC, updated_at DESC, created_at DESC`,
+      )
+      .all(v(botId)) as unknown as SessionRow[];
+    return rows.map(rowToSession);
+  },
+
   /** List non-archived child sessions whose `parent_session_id` points to `parentSessionId`
    *  (e.g., bot-workers or delegated peer-bot sessions). */
   listByParentSession(parentSessionId: string): Session[] {

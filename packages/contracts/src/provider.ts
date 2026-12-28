@@ -156,6 +156,10 @@ export interface StartTurnRequest {
   /** Loopback Streamable-HTTP MCP URL for `mcode-bot` scoped to this bot
    *  session (Phase 2+). Strictly populated ONLY for `session.kind === "bot"`. */
   botMcpUrl?: string;
+  /** True for one-shot first-launch `botRole === "init"` SOUL setup turns.
+   *  Disables execution MCP servers (browser/desktop/plugins/automation/notify)
+   *  without requiring `mcode-bot` MCP or full coordinator preamble injection. */
+  isBotInit?: boolean;
 }
 
 /** Approval request passed from provider → host (for canUseTool-style callbacks). */

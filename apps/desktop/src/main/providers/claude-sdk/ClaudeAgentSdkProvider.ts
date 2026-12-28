@@ -618,7 +618,8 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       // Coordinator boundary guard can block direct project access while
       // legitimate calls still auto-approve silently in `shouldAutoApprove`.
       permissionMode:
-        req.permissionMode === "isolated" || (req.botMcpUrl && req.permissionMode === "bypassPermissions")
+        req.permissionMode === "isolated" ||
+        ((req.botMcpUrl || req.isBotInit) && req.permissionMode === "bypassPermissions")
           ? "acceptEdits"
           : req.permissionMode,
       resume: req.resumeProviderSessionId ?? undefined,
@@ -903,7 +904,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       // dispatcher: ONLY `mcode-bot` MCP, owner questions, and Read/Edit/Write
       // inside `~/.mcode/bots/<slug>` are permitted. Runs BEFORE bypass/mode
       // auto-approvals so even permissive bots never execute hands-on work.
-      if (req.botMcpUrl) {
+      if (req.botMcpUrl || req.isBotInit) {
         const candidatePath =
           getToolFilePath(toolName, input) ?? getToolReadPath(toolName, input) ?? undefined;
         const candidateCmd =
@@ -1215,16 +1216,18 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
         getCustomPromptSetting(),
       ]);
 
-    const isBotCoordinator = Boolean(req.botMcpUrl);
+    const isBotCoordinator = Boolean(req.botMcpUrl) || Boolean(req.isBotInit);
     if (isBotCoordinator) {
       // Bot Coordinators strictly dispatch via `mcode-bot` and maintain only
       // their own SOUL.md / MEMORY.md files — strip Bash/Glob/Grep/Web/Agent
       // and all execution MCP servers (browser, desktop, plugins, etc.).
       options.tools = ["Read", "Edit", "Write"];
-      options.mcpServers = {
-        ...(options.mcpServers ?? {}),
-        "mcode-bot": { type: "http", url: req.botMcpUrl! },
-      };
+      if (req.botMcpUrl) {
+        options.mcpServers = {
+          ...(options.mcpServers ?? {}),
+          "mcode-bot": { type: "http", url: req.botMcpUrl },
+        };
+      }
     }
 
     if (!isBotCoordinator && !mcpState.browserDisabled) {

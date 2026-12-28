@@ -37,6 +37,7 @@ import {
   clearPendingWakeupsForSession,
   hasActiveWorkersForParent,
   hasPendingWakeupsForSession,
+  listBotParentSessionIds,
   registerWorkerObserverBridge,
   stopAllWorkersForParent,
   wakeBotSession,
@@ -439,19 +440,36 @@ function handleRuntimeEvent(e: RuntimeEvent): void {
 /** Startup reconcile: mark any persisted `bot-delegation` inline cards and
  *  delegated sessions orphaned in `running` state from a prior restart as
  *  `interrupted` / `idle`. */
-export function reconcileOrphanedBotDelegations(): {
+export function reconcileOrphanedBotDelegations(
+  prefetchedBotParentIds?: string[],
+): {
   reconciledCards: number;
   reconciledSessions: number;
 } {
+  const t0 = performance.now();
   const runningSet = new Set(runtimeManager.runningSessionIds());
   let reconciledCards = 0;
   let reconciledSessions = 0;
 
   try {
     const db = getDb();
-    const cardRows = db
-      .prepare("SELECT id, session_id, role, content, created_at FROM messages WHERE id LIKE 'bd_%' AND content LIKE '%\"running\"%'")
-      .all() as Array<{ id: string; session_id: string; role: string; content: string; created_at: number }>;
+    // Scope message lookup strictly to Bot coordinator sessions (`kind = 'bot'`)
+    // so SQLite probes `idx_messages_session_created` instead of full-scanning
+    // the entire `messages` table.
+    const botParentIds = prefetchedBotParentIds ?? listBotParentSessionIds();
+
+    const cardRows: Array<{ id: string; session_id: string; role: string; content: string; created_at: number }> = [];
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < botParentIds.length; i += CHUNK_SIZE) {
+      const chunk = botParentIds.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = db
+        .prepare(
+          `SELECT id, session_id, role, content, created_at FROM messages WHERE session_id IN (${placeholders}) AND id LIKE 'bd_%' AND content LIKE '%"running"%'`,
+        )
+        .all(...chunk) as Array<{ id: string; session_id: string; role: string; content: string; created_at: number }>;
+      cardRows.push(...rows);
+    }
 
     const updates: MessageRecord[] = [];
     for (const row of cardRows) {
@@ -504,20 +522,19 @@ export function reconcileOrphanedBotDelegations(): {
     log.warn(`bot-delegation: startup reconcile failed: ${(err as Error).message}`);
   }
 
-  if (reconciledCards > 0 || reconciledSessions > 0) {
-    log.info(
-      `bot-delegation: startup reconciled ${reconciledCards} orphaned card(s), ${reconciledSessions} session(s)`,
-    );
-  }
+  const dt = performance.now() - t0;
+  log.info(
+    `bot-delegation: startup reconcile done in ${dt.toFixed(1)}ms (cards=${reconciledCards}, sessions=${reconciledSessions})`,
+  );
   return { reconciledCards, reconciledSessions };
 }
 
 /** Attach the RuntimeManager observer and nested-Worker activity bridge for
  *  peer-Bot delegations. Idempotent; called once during main-process boot. */
-export function initBotDelegationObservers(): void {
+export function initBotDelegationObservers(prefetchedBotParentIds?: string[]): void {
   if (observerAttached) return;
   observerAttached = true;
-  reconcileOrphanedBotDelegations();
+  reconcileOrphanedBotDelegations(prefetchedBotParentIds);
   detachObserver = runtimeManager.addObserver(handleRuntimeEvent);
   registerNeedsYouResolvedListener((botId, sourceSessionId) => {
     const track = activeDelegations.get(sourceSessionId);

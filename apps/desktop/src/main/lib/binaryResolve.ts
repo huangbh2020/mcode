@@ -8,9 +8,119 @@
  * may not be executable at runtime (permissions, broken symlink, etc.).
  */
 import { existsSync, statSync } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+
+const pendingWhich = new Map<string, Promise<string | null>>();
+
+async function pathExistsAsync(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isExistingFileAsync(filePath: string): Promise<boolean> {
+  try {
+    return (await stat(filePath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Async, non-blocking counterpart to {@link which} with in-flight deduplication
+ *  so concurrent probes share one `where.exe` spawn (win32) or PATH scan without
+ *  blocking the Electron main-process event loop. */
+export function whichAsync(name: string): Promise<string | null> {
+  if (name.includes("/") || name.includes("\\")) {
+    return pathExistsAsync(name).then((ok) => (ok ? name : null));
+  }
+
+  const key = `${process.platform}\0${process.env.PATH ?? ""}\0${name}`;
+  const inFlight = pendingWhich.get(key);
+  if (inFlight) return inFlight;
+
+  const task = whichAsyncUncached(name).finally(() => {
+    if (pendingWhich.get(key) === task) {
+      pendingWhich.delete(key);
+    }
+  });
+  pendingWhich.set(key, task);
+  return task;
+}
+
+async function whichAsyncUncached(name: string): Promise<string | null> {
+  if (process.platform === "win32") {
+    const fromWhere = await new Promise<string | null>((resolve) => {
+      execFile(
+        "where.exe",
+        [name],
+        {
+          encoding: "utf8",
+          windowsHide: true,
+          timeout: 5_000,
+        },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve(null);
+            return;
+          }
+          const hit = stdout
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .find((s) => s.length > 0);
+          resolve(hit ?? null);
+        },
+      );
+    });
+    if (fromWhere && (await pathExistsAsync(fromWhere))) return fromWhere;
+
+    const pf = process.env["ProgramFiles"] ?? "C:\\Program Files";
+    const pf86 = process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
+    const local = process.env["LOCALAPPDATA"] ?? "";
+    const appdata = process.env["APPDATA"] ?? "";
+    const candidates = [
+      join(pf, "PowerShell", "7", `${name}.exe`),
+      join(pf, "PowerShell", "7-preview", `${name}.exe`),
+      join(local, "Microsoft", "WindowsApps", `${name}.exe`),
+      join(pf, "Git", "bin", `${name}.exe`),
+      join(pf, "Git", "usr", "bin", `${name}.exe`),
+      join(pf86, "Git", "bin", `${name}.exe`),
+      join(appdata, "npm", `${name}.cmd`),
+      join(appdata, "npm", `${name}`),
+      join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", `${name}.exe`),
+      join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", `${name}.exe`),
+    ];
+    for (const c of candidates) {
+      if (await pathExistsAsync(c)) return c;
+    }
+    return null;
+  }
+
+  const pathEnv = process.env.PATH ?? "";
+  for (const dir of pathEnv.split(delimiter)) {
+    if (!dir) continue;
+    const full = join(dir, name);
+    if (await isExistingFileAsync(full)) return full;
+  }
+  const home = homedir();
+  const commonDirs = [
+    join(home, ".local", "bin"),
+    ...(process.platform === "darwin" ? ["/opt/homebrew/bin", "/opt/homebrew/sbin"] : []),
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+  ];
+  for (const dir of commonDirs) {
+    const full = join(dir, name);
+    if (await isExistingFileAsync(full)) return full;
+  }
+  return null;
+}
 
 /** True when `filePath` exists and resolves (following symlinks) to a regular
  *  file — skips directories with the same name and broken symlinks. */

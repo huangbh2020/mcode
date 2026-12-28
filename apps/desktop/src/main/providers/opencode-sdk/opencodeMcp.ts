@@ -51,11 +51,15 @@ import { BOT_MCP_SERVER } from "@main/bots/botMcpNames.js";
 export async function collectOpenCodeMcpConfig(
   cwd: string,
   botMcpUrl?: string,
+  isBotInit?: boolean,
 ): Promise<Record<string, OpenCodeMcpEntry>> {
   if (botMcpUrl) {
     return {
       [BOT_MCP_SERVER]: { type: "remote", url: botMcpUrl },
     };
+  }
+  if (isBotInit) {
+    return {};
   }
   const out = new Map<string, OpenCodeMcpEntry>();
   let management: McpManagementState = {};

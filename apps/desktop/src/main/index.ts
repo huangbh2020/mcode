@@ -25,7 +25,11 @@ import { shutdownAutomationMcp } from "@main/automation/automationMcpHost.js";
 import { shutdownNotifyMcp } from "@main/notifications/notifyMcpHost.js";
 import { shutdownBotMcp } from "@main/bots/botMcpHost.js";
 import { botChannelManager } from "@main/bots/channels/BotChannelManager.js";
-import { initBotRuntimeObservers, disposeBotRuntimeObservers } from "@main/bots/botWorkerDispatcher.js";
+import {
+  initBotRuntimeObservers,
+  disposeBotRuntimeObservers,
+  listBotParentSessionIds,
+} from "@main/bots/botWorkerDispatcher.js";
 import {
   initBotDelegationObservers,
   disposeBotDelegationObservers,
@@ -166,8 +170,9 @@ app.whenReady().then(async () => {
     // Plugin Platform v2: start dev-folder watchers + worker runtime hooks.
     initPluginAppsRuntime();
     // Bots: watch dispatched Worktree workers, peer-Bot delegations & memory forget guard.
-    initBotRuntimeObservers();
-    initBotDelegationObservers();
+    const botParentIds = listBotParentSessionIds();
+    initBotRuntimeObservers(botParentIds);
+    initBotDelegationObservers(botParentIds);
   });
 
   // CSP only in production - in dev, Vite injects inline HMR scripts that a

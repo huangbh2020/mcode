@@ -1176,18 +1176,30 @@ class RuntimeManager {
 
     let botSystemAppend: string | undefined;
     let botMcpUrl: string | undefined;
+    const isBotInit = session.kind === "bot" && session.botRole === "init";
     if (session.kind === "bot" && session.botId) {
-      try {
-        botMcpUrl = await getBotMcpUrlForSession(session.botId, session.id);
-      } catch (err) {
-        log.warn(`bot-mcp: init failed for session ${session.id}: ${(err as Error).message}`);
+      if (isBotInit) {
+        // Lightweight SOUL initialization: skip mcode-bot MCP server startup,
+        // `probeWorkerProviders()`, and bound project `AGENTS.md`/`CLAUDE.md`.
+        // Still capture the pre-turn SOUL/MEMORY baseline so post-turn guards
+        // snapshot changes and restore any dropped `## Never` rules.
+        const bot = botManager.get(session.botId);
+        if (bot) {
+          await botManager.captureTurnBaseline(session.id, bot);
+        }
+      } else {
+        try {
+          botMcpUrl = await getBotMcpUrlForSession(session.botId, session.id);
+        } catch (err) {
+          log.warn(`bot-mcp: init failed for session ${session.id}: ${(err as Error).message}`);
+        }
+        botSystemAppend = await botManager.buildSystemAppendForSession(session, Boolean(botMcpUrl));
       }
-      botSystemAppend = await botManager.buildSystemAppendForSession(session, Boolean(botMcpUrl));
     }
 
     let finalPrompt = effectivePrompt;
     let botRefreshApplied = false;
-    if (session.kind === "bot" && rt.needsBotCompactionRefresh && botSystemAppend) {
+    if (session.kind === "bot" && !isBotInit && rt.needsBotCompactionRefresh && botSystemAppend) {
       finalPrompt = `${buildBotCompactionRefreshBlock(botSystemAppend)}\n\n${effectivePrompt}`;
       botRefreshApplied = true;
       log.info(`bot: injecting post-compaction SOUL/MEMORY re-anchor on session ${session.id}`);
@@ -1220,6 +1232,7 @@ class RuntimeManager {
         rt.mentionedPluginKeys.size > 0 ? Array.from(rt.mentionedPluginKeys) : undefined,
       ...(botSystemAppend ? { botSystemAppend } : {}),
       ...(botMcpUrl ? { botMcpUrl } : {}),
+      ...(isBotInit ? { isBotInit: true } : {}),
     };
 
     if (rt.interruptedBeforeStartSeq >= seq) {

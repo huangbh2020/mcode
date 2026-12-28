@@ -18,7 +18,7 @@ import {
   MIN_CLAUDE_CLI_VERSION,
   compareVersions,
   probeClaudeCliVersion,
-  resolveClaudeExecutable,
+  resolveClaudeExecutableAsync,
 } from "@main/lib/claudeExecutable.js";
 import { getPiCliStatus } from "@main/lib/piExecutable.js";
 import { getCodexCliStatus } from "@main/lib/codexExecutable.js";
@@ -29,7 +29,7 @@ export function registerRuntimesHandlers(ipcMain: IpcMain): void {
     await awaitShellPathReady();
     const { force } = RuntimesClaudeCliSchema.parse(raw ?? {});
     if (force) invalidateClaudeExecutableCache();
-    const executable = resolveClaudeExecutable();
+    const executable = await resolveClaudeExecutableAsync();
     if (!executable) {
       const status: ClaudeCliStatus = {
         installed: false,

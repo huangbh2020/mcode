@@ -71,20 +71,56 @@ function indexAllKnownSessions(
   return all;
 }
 
-/** Walk `parentSessionId` links downward from `seedParentIds` and return every
- *  descendant session (Workers, delegated peer-Bot sessions, and their nested
- *  Workers / sub-delegations). */
-function collectDescendantSessions(
-  seedParentIds: Set<string>,
-  allSessions: Map<string, Session>,
-): Map<string, Session> {
+export interface BotSessionIndex {
+  allSessions: Map<string, Session>;
+  childrenByParent: Map<string, Session[]>;
+  ownSessionsByBot: Map<string, Set<string>>;
+  workersByBot: Map<string, Map<string, Session>>;
+}
+
+/** Build a single unified index across `sessionsByBot` and `orchWorkersById` so
+ *  multi-bot views (e.g. sidebar) compute attention summaries in O(S+B). */
+export function buildBotSessionIndex(
+  sessionsByBot: Record<string, Session[]>,
+  orchWorkersById: Record<string, Session>,
+): BotSessionIndex {
+  const allSessions = indexAllKnownSessions(sessionsByBot, orchWorkersById);
   const childrenByParent = new Map<string, Session[]>();
+  const ownSessionsByBot = new Map<string, Set<string>>();
+  const workersByBot = new Map<string, Map<string, Session>>();
   for (const s of allSessions.values()) {
-    if (!s.parentSessionId) continue;
-    const arr = childrenByParent.get(s.parentSessionId);
-    if (arr) arr.push(s);
-    else childrenByParent.set(s.parentSessionId, [s]);
+    if (s.parentSessionId) {
+      const arr = childrenByParent.get(s.parentSessionId);
+      if (arr) arr.push(s);
+      else childrenByParent.set(s.parentSessionId, [s]);
+    }
+    if (s.botId) {
+      if (s.kind === "bot-worker") {
+        let map = workersByBot.get(s.botId);
+        if (!map) {
+          map = new Map<string, Session>();
+          workersByBot.set(s.botId, map);
+        }
+        map.set(s.id, s);
+      } else if (s.kind === "bot") {
+        let set = ownSessionsByBot.get(s.botId);
+        if (!set) {
+          set = new Set<string>();
+          ownSessionsByBot.set(s.botId, set);
+        }
+        set.add(s.id);
+      }
+    }
   }
+  return { allSessions, childrenByParent, ownSessionsByBot, workersByBot };
+}
+
+/** Walk `parentSessionId` links downward from `seedParentIds` using a
+ *  pre-built adjacency map. */
+function collectDescendantSessionsFromIndex(
+  seedParentIds: Set<string>,
+  childrenByParent: Map<string, Session[]>,
+): Map<string, Session> {
   const descendants = new Map<string, Session>();
   const queue = Array.from(seedParentIds);
   const visited = new Set<string>(queue);
@@ -100,6 +136,23 @@ function collectDescendantSessions(
     }
   }
   return descendants;
+}
+
+/** Walk `parentSessionId` links downward from `seedParentIds` and return every
+ *  descendant session (Workers, delegated peer-Bot sessions, and their nested
+ *  Workers / sub-delegations). */
+function collectDescendantSessions(
+  seedParentIds: Set<string>,
+  allSessions: Map<string, Session>,
+): Map<string, Session> {
+  const childrenByParent = new Map<string, Session[]>();
+  for (const s of allSessions.values()) {
+    if (!s.parentSessionId) continue;
+    const arr = childrenByParent.get(s.parentSessionId);
+    if (arr) arr.push(s);
+    else childrenByParent.set(s.parentSessionId, [s]);
+  }
+  return collectDescendantSessionsFromIndex(seedParentIds, childrenByParent);
 }
 
 /** Merge all known subordinate sessions (`bot-worker` + delegated peer-Bot
@@ -254,23 +307,26 @@ export function getWorkerPendingPromptsForBot(
 }
 
 /** Aggregate live pending approvals/plans/questions and running workers for a
- *  Bot contact (both its own sessions and all of its Workers). */
-export function getBotAttentionSummary(
+ *  Bot contact using a pre-built `BotSessionIndex`. */
+export function getBotAttentionSummaryFromIndex(
   botId: string,
   homeSessionId: string | null | undefined,
-  sessionsByBot: Record<string, Session[]>,
-  orchWorkersById: Record<string, Session>,
+  index: BotSessionIndex,
   runningBySession: Record<string, boolean>,
   pendingApprovals: ReadonlyArray<ApprovalRequestEvent>,
   pendingPlanApprovalBySession: PendingPlanMap,
   pendingQuestionBySession: PendingQuestionMap,
 ): BotAttentionSummary {
-  const { ownSessionIds, workerSessions } = collectBotSessionBuckets(
-    botId,
-    homeSessionId,
-    sessionsByBot,
-    orchWorkersById,
-  );
+  const ownSessionIds = new Set<string>(index.ownSessionsByBot.get(botId));
+  if (homeSessionId) ownSessionIds.add(homeSessionId);
+  const workerSessions = new Map<string, Session>(index.workersByBot.get(botId));
+
+  const descendants = collectDescendantSessionsFromIndex(ownSessionIds, index.childrenByParent);
+  for (const [id, s] of descendants.entries()) {
+    if (!ownSessionIds.has(id)) {
+      workerSessions.set(id, s);
+    }
+  }
 
   let ownPending = 0;
   let workerPending = 0;
@@ -306,4 +362,28 @@ export function getBotAttentionSummary(
     runningWorkers,
     firstToolName,
   };
+}
+
+/** Aggregate live pending approvals/plans/questions and running workers for a
+ *  Bot contact (both its own sessions and all of its Workers). */
+export function getBotAttentionSummary(
+  botId: string,
+  homeSessionId: string | null | undefined,
+  sessionsByBot: Record<string, Session[]>,
+  orchWorkersById: Record<string, Session>,
+  runningBySession: Record<string, boolean>,
+  pendingApprovals: ReadonlyArray<ApprovalRequestEvent>,
+  pendingPlanApprovalBySession: PendingPlanMap,
+  pendingQuestionBySession: PendingQuestionMap,
+): BotAttentionSummary {
+  const index = buildBotSessionIndex(sessionsByBot, orchWorkersById);
+  return getBotAttentionSummaryFromIndex(
+    botId,
+    homeSessionId,
+    index,
+    runningBySession,
+    pendingApprovals,
+    pendingPlanApprovalBySession,
+    pendingQuestionBySession,
+  );
 }

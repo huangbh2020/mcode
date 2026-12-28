@@ -76,8 +76,13 @@ function resolveFullAccessPermissionMode(capabilities: ProviderCapabilities | un
 }
 
 export function BotCreateDialog() {
-  const { t } = useI18n();
   const open = useBotStore((s) => s.createDialogOpen);
+  if (!open) return null;
+  return <BotCreateDialogContent />;
+}
+
+function BotCreateDialogContent() {
+  const { t } = useI18n();
   const initialGroup = useBotStore((s) => s.createInitialGroup);
   const bots = useBotStore((s) => s.bots);
   const customGroups = useBotStore((s) => s.customGroups);
@@ -129,17 +134,13 @@ export function BotCreateDialog() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const newGroupInputRef = useRef<HTMLInputElement>(null);
   const descInputRef = useRef<HTMLTextAreaElement>(null);
-  const wasOpenRef = useRef(false);
+  const wasInitRef = useRef(false);
 
-  // Reset form fields cleanly only on open transitions so live store updates
+  // Initialize form fields cleanly once on mount so live store updates
   // never overwrite what the user is typing.
   useEffect(() => {
-    if (!open) {
-      wasOpenRef.current = false;
-      return;
-    }
-    if (wasOpenRef.current) return;
-    wasOpenRef.current = true;
+    if (wasInitRef.current) return;
+    wasInitRef.current = true;
 
     const st = useSessionStore.getState();
     const initialProviderId =
@@ -203,7 +204,7 @@ export function BotCreateDialog() {
     setEffort(initEffort);
     setPermissionMode(resolveFullAccessPermissionMode(initialProv?.capabilities));
     setSubmitting(false);
-  }, [open, initialGroup, activeProjectId]);
+  }, [initialGroup, activeProjectId]);
 
   useEffect(() => {
     if (creatingGroupInline) {
@@ -218,7 +219,7 @@ export function BotCreateDialog() {
     el.style.height = "auto";
     const nextHeight = Math.min(240, Math.max(112, el.scrollHeight));
     el.style.height = `${nextHeight}px`;
-  }, [description, open]);
+  }, [description]);
 
   const selectedProviderInfo = useMemo(
     () => providers.find((p) => p.id === providerId) ?? null,
@@ -373,7 +374,7 @@ export function BotCreateDialog() {
   const slugPreview = deriveSlugPreview(name);
 
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => { if (!next) closeCreateDialog(); }}>
+    <Dialog.Root open onOpenChange={(next) => { if (!next) closeCreateDialog(); }}>
       <Dialog.Portal>
         <Dialog.Backdrop />
         <Dialog.Popup className="flex max-h-[88vh] w-[800px] max-w-[94vw] flex-col overflow-hidden rounded-2xl p-0">

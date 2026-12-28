@@ -184,26 +184,25 @@ export function ProviderDropdown({
       open={controller?.disabled ? false : open}
       onOpenChange={(next) => {
         if (controller?.disabled) return;
-        // Refresh availability when (re)opening — installs from the settings
-        // panel (or first hydration races) are reflected on the next open.
-        // `force` also drops the main-side ~10-min CLI caches, so a CLI the
-        // user installed OUTSIDE Mcode shows up on the next open; a probe is
-        // one `claude --version` spawn, cheap for a user-opened menu.
+        // Use the main-side ~10-min CLI cache by default so opening the menu
+        // never stalls on repeated subprocess probes. Only force-refresh a CLI
+        // that was previously seen as unavailable so installs performed outside
+        // Mcode are still picked up silently without busting healthy caches.
         if (next) {
           void api.runtimes
-            .claudeCli({ force: true })
+            .claudeCli({ force: claudeCli !== null && !claudeCli.usable })
             .then(setClaudeCli)
             .catch(() => setClaudeCli(null));
           void api.runtimes
-            .piCli({ force: true })
+            .piCli({ force: piCli !== null && !piCli.usable })
             .then(setPiCli)
             .catch(() => setPiCli(null));
           void api.runtimes
-            .codexCli({ force: true })
+            .codexCli({ force: codexCli !== null && !codexCli.usable })
             .then(setCodexCli)
             .catch(() => setCodexCli(null));
           void api.antigravity
-            .cliStatus({ force: true })
+            .cliStatus({ force: agyCli !== null && !agyCli.usable })
             .then(setAgyCli)
             .catch(() => setAgyCli(null));
         }

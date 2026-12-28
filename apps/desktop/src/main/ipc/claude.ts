@@ -1,4 +1,5 @@
 import type { IpcMain } from "electron";
+import { logSlowIpcSync } from "@main/lib/perfLog.js";
 import {
   IPC,
   StartSessionSchema,
@@ -187,12 +188,18 @@ export function registerClaudeHandlers(ipcMain: IpcMain): void {
 
   ipcMain.handle(IPC.SESSION_MESSAGES, (_evt, raw) => {
     const input = SessionMessagesSchema.parse(raw);
-    const res = MessageRepo.listBySession(input.sessionId, {
-      limit: input.limit,
-      beforeCreatedAt: input.beforeCreatedAt,
-      beforeId: input.beforeId,
-    });
-    return { messages: res.messages, hasMore: res.hasMore };
+    return logSlowIpcSync(
+      IPC.SESSION_MESSAGES,
+      () => {
+        const res = MessageRepo.listBySession(input.sessionId, {
+          limit: input.limit,
+          beforeCreatedAt: input.beforeCreatedAt,
+          beforeId: input.beforeId,
+        });
+        return { messages: res.messages, hasMore: res.hasMore };
+      },
+      (out) => `rows=${out.messages.length} hasMore=${out.hasMore ? 1 : 0}`,
+    );
   });
 
   // ── Settings ──

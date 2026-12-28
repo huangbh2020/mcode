@@ -528,7 +528,12 @@ async function resolveSkillRootForRequest(
 export function registerSkillsHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.SKILLS_LIST, async (_evt, raw) => {
     const input = SkillsListSchema.parse(raw);
+    const t0 = performance.now();
     const skills = await listSkillsForProject(input.projectPath);
+    const dt = performance.now() - t0;
+    if (dt >= 20) {
+      log.info(`perf: ipc ${IPC.SKILLS_LIST} ${dt.toFixed(1)}ms count=${skills.length}`);
+    }
     return { skills };
   });
 

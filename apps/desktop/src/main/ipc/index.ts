@@ -43,16 +43,21 @@ import { registerBotsHandlers } from "./bots.js";
  * before initDb() resolved" throw. Once the DB is ready the promise is
  * already resolved, so the guard is a no-op for all subsequent calls.
  *
- * Only the `handle` method is intercepted; the register* functions use nothing
- * else from IpcMain, so a minimal object suffices.
+ * Only `handle` (DB-guarded) and `on` (direct passthrough, e.g. fire-and-forget
+ * logging channels) are exposed on the wrapper; the register* functions use
+ * nothing else from IpcMain.
  */
 function createDbGuardedIpc(target: IpcMain): IpcMain {
-  const wrapped: Pick<IpcMain, "handle"> = {
+  const wrapped: Pick<IpcMain, "handle" | "on"> = {
     handle(channel, handler) {
       target.handle(channel, async (event, raw) => {
         await awaitDb();
         return handler(event, raw);
       });
+    },
+    on(channel, listener) {
+      target.on(channel, listener);
+      return wrapped as unknown as IpcMain;
     },
   };
   return wrapped as unknown as IpcMain;

@@ -478,6 +478,16 @@ function settleWorker(
     }
     emitBotUpdated(track.botId);
     workerObserverBridge?.onWorkerSettled?.(track.parentSessionId);
+    // Release the one-shot `init` provider host process on the next macrotask
+    // (after `turn.done` unwinds cleanly) so it never squats in the LRU pool
+    // for 10 minutes or duplicates the Home Chat's host process.
+    setTimeout(() => {
+      try {
+        runtimeManager.dispose(workerSessionId);
+      } catch {
+        // ignore disposal errors on teardown
+      }
+    }, 0);
     return;
   }
 
@@ -709,19 +719,47 @@ function handleRuntimeEvent(e: RuntimeEvent): void {
   }
 }
 
+/** List all Bot coordinator session ids (`kind = 'bot'`). Served directly by
+ *  the partial index `idx_sessions_kind_role_status`. */
+export function listBotParentSessionIds(): string[] {
+  const db = getDb();
+  return (
+    db
+      .prepare("SELECT id FROM sessions WHERE kind = 'bot'")
+      .all() as Array<{ id: string }>
+  ).map((r) => r.id);
+}
+
 /** Startup reconcile: mark any persisted `bot-worker` inline cards and
  *  sessions orphaned in `running` state from a prior crash/restart as
  *  `interrupted` / `idle` so the UI never shows phantom live tasks. */
-export function reconcileOrphanedBotWorkers(): { reconciledCards: number; reconciledSessions: number } {
+export function reconcileOrphanedBotWorkers(
+  prefetchedBotParentIds?: string[],
+): { reconciledCards: number; reconciledSessions: number } {
+  const t0 = performance.now();
   const runningSet = new Set(runtimeManager.runningSessionIds());
   let reconciledCards = 0;
   let reconciledSessions = 0;
 
   try {
     const db = getDb();
-    const cardRows = db
-      .prepare("SELECT id, session_id, role, content, created_at FROM messages WHERE id LIKE 'bw_%' AND content LIKE '%\"running\"%'")
-      .all() as Array<{ id: string; session_id: string; role: string; content: string; created_at: number }>;
+    // Scope message lookup strictly to Bot coordinator sessions (`kind = 'bot'`)
+    // so SQLite probes `idx_messages_session_created` instead of full-scanning
+    // the entire `messages` table.
+    const botParentIds = prefetchedBotParentIds ?? listBotParentSessionIds();
+
+    const cardRows: Array<{ id: string; session_id: string; role: string; content: string; created_at: number }> = [];
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < botParentIds.length; i += CHUNK_SIZE) {
+      const chunk = botParentIds.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = db
+        .prepare(
+          `SELECT id, session_id, role, content, created_at FROM messages WHERE session_id IN (${placeholders}) AND id LIKE 'bw_%' AND content LIKE '%"running"%'`,
+        )
+        .all(...chunk) as Array<{ id: string; session_id: string; role: string; content: string; created_at: number }>;
+      cardRows.push(...rows);
+    }
 
     const updates: MessageRecord[] = [];
     for (const row of cardRows) {
@@ -758,10 +796,18 @@ export function reconcileOrphanedBotWorkers(): { reconciledCards: number; reconc
       MessageRepo.upsertMany(updates);
     }
 
-    const stuckSessions = db
-      .prepare("SELECT id FROM sessions WHERE (kind = 'bot-worker' OR (kind = 'bot' AND bot_role = 'init')) AND status = 'running'")
+    // Separate simple predicates so SQLite cleanly probes the partial index
+    // `idx_sessions_kind_role_status` for both cases instead of scanning sessions.
+    const stuckWorkers = db
+      .prepare("SELECT id FROM sessions WHERE kind = 'bot-worker' AND status = 'running'")
       .all() as Array<{ id: string }>;
-    for (const s of stuckSessions) {
+    const stuckInits = db
+      .prepare("SELECT id FROM sessions WHERE kind = 'bot' AND bot_role = 'init' AND status = 'running'")
+      .all() as Array<{ id: string }>;
+    const seenStuck = new Set<string>();
+    for (const s of [...stuckWorkers, ...stuckInits]) {
+      if (seenStuck.has(s.id)) continue;
+      seenStuck.add(s.id);
       if (activeWorkers.has(s.id) || runningSet.has(s.id)) continue;
       SessionRepo.updateStatus(s.id, "idle");
       reconciledSessions++;
@@ -770,18 +816,19 @@ export function reconcileOrphanedBotWorkers(): { reconciledCards: number; reconc
     log.warn(`bot-worker: startup reconcile failed: ${(err as Error).message}`);
   }
 
-  if (reconciledCards > 0 || reconciledSessions > 0) {
-    log.info(`bot-worker: startup reconciled ${reconciledCards} orphaned card(s), ${reconciledSessions} session(s)`);
-  }
+  const dt = performance.now() - t0;
+  log.info(
+    `bot-worker: startup reconcile done in ${dt.toFixed(1)}ms (cards=${reconciledCards}, sessions=${reconciledSessions})`,
+  );
   return { reconciledCards, reconciledSessions };
 }
 
 /** Attach the always-on RuntimeManager observer for Bot workers & memory guard.
  *  Idempotent; called once during main-process boot after DB init. */
-export function initBotRuntimeObservers(): void {
+export function initBotRuntimeObservers(prefetchedBotParentIds?: string[]): void {
   if (observerAttached) return;
   observerAttached = true;
-  reconcileOrphanedBotWorkers();
+  reconcileOrphanedBotWorkers(prefetchedBotParentIds);
   botItemService.markStaleItems();
   detachObserver = runtimeManager.addObserver(handleRuntimeEvent);
   log.info("Bot runtime observers attached (worker completion + memory/soul governance)");
