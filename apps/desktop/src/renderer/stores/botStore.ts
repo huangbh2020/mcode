@@ -597,7 +597,7 @@ export const useBotStore = create<BotState>((set, get) => ({
     const t0 = performance.now();
     const res = await api.bot.openHomeChat({ id: botId });
     const t1 = performance.now();
-    useSessionStore.getState().cacheExternalSessions([res.session]);
+    useSessionStore.getState().cacheExternalSessions([res.session], { isFullDetail: true });
     set((s) => ({
       bots: s.bots.map((b) => (b.id === res.bot.id ? res.bot : b)),
       lastActiveChatByBot: { ...s.lastActiveChatByBot, [botId]: res.session.id },
@@ -649,7 +649,7 @@ export const useBotStore = create<BotState>((set, get) => ({
 
   startBotChat: async (botId, title) => {
     const res = await api.bot.startChat({ id: botId, title });
-    useSessionStore.getState().cacheExternalSessions([res.session]);
+    useSessionStore.getState().cacheExternalSessions([res.session], { isFullDetail: true });
     set((s) => {
       const prev = s.sessionsByBot[botId] ?? EMPTY_BOT_SESSIONS;
       const next = prev.some((x) => x.id === res.session.id)

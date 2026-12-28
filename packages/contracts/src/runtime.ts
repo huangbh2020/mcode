@@ -386,6 +386,12 @@ export interface TurnFileEntry {
   adds: number;
   dels: number;
   before: string;
+  /** True when `before` was stripped for list transport (e.g. `session:messages`
+   *  with `stripTurnFileBefore: true`). Callers needing the pre-turn snapshot
+   *  (diff review, rewind) must fetch it on demand via `session:turnFileBefore`,
+   *  and message writes preserve the existing DB snapshot instead of overwriting
+   *  it with `""`. */
+  beforeDeferred?: boolean;
 }
 
 /** Whether a turn-touched file existed before the turn. */

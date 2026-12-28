@@ -37,6 +37,7 @@ import {
   ForkSessionSchema,
   SessionContextPreviewSchema,
   SessionMessagesSchema,
+  SessionTurnFileBeforeSchema,
   SaveMessagesSchema,
   UpsertMessagesSchema,
   TruncateAndInsertMessagesSchema,
@@ -247,8 +248,20 @@ const HANDLERS: Record<string, RpcHandler> = {
       limit: input.limit,
       beforeCreatedAt: input.beforeCreatedAt,
       beforeId: input.beforeId,
+      stripTurnFileBefore: input.stripTurnFileBefore,
     });
     return { messages: res.messages, hasMore: res.hasMore };
+  },
+
+  "session:turnFileBefore": (raw) => {
+    const input = SessionTurnFileBeforeSchema.parse(raw);
+    return {
+      before: MessageRepo.getTurnFileBefore(
+        input.sessionId,
+        input.messageId,
+        input.filePath,
+      ),
+    };
   },
 
   "provider:list": () => ({

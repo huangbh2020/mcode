@@ -12,6 +12,7 @@ import {
   SaveTrustedBrowserDomainsSchema,
   ReviseConversationSchema,
   SessionMessagesSchema,
+  SessionTurnFileBeforeSchema,
   SaveMessagesSchema,
   UpsertMessagesSchema,
   TruncateAndInsertMessagesSchema,
@@ -195,10 +196,26 @@ export function registerClaudeHandlers(ipcMain: IpcMain): void {
           limit: input.limit,
           beforeCreatedAt: input.beforeCreatedAt,
           beforeId: input.beforeId,
+          stripTurnFileBefore: input.stripTurnFileBefore,
         });
         return { messages: res.messages, hasMore: res.hasMore };
       },
       (out) => `rows=${out.messages.length} hasMore=${out.hasMore ? 1 : 0}`,
+    );
+  });
+
+  ipcMain.handle(IPC.SESSION_TURN_FILE_BEFORE, (_evt, raw) => {
+    const input = SessionTurnFileBeforeSchema.parse(raw);
+    return logSlowIpcSync(
+      IPC.SESSION_TURN_FILE_BEFORE,
+      () => ({
+        before: MessageRepo.getTurnFileBefore(
+          input.sessionId,
+          input.messageId,
+          input.filePath,
+        ),
+      }),
+      (out) => `hit=${out.before !== null ? 1 : 0}`,
     );
   });
 

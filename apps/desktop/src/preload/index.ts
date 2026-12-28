@@ -82,6 +82,11 @@ const api = {
       ipcRenderer.invoke(IPC.SESSION_SEARCH_BOOKMARKS, input)) as RpcMap["session.searchBookmarks"],
     messages: ((input) =>
       ipcRenderer.invoke(IPC.SESSION_MESSAGES, input)) as RpcMap["session.messages"],
+    turnFileBefore: ((input) =>
+      ipcRenderer.invoke(
+        IPC.SESSION_TURN_FILE_BEFORE,
+        input,
+      )) as RpcMap["session.turnFileBefore"],
     saveMessages: ((input) =>
       ipcRenderer.invoke(IPC.SESSION_SAVE_MESSAGES, input)) as RpcMap["session.saveMessages"],
     upsertMessages: ((input) =>

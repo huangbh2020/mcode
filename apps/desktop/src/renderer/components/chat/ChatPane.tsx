@@ -75,6 +75,7 @@ import {
 } from "@renderer/lib/contentTag.js";
 import type { SkillInfo, BuiltInCommand } from "@renderer/lib/slashCommands.js";
 import { MessageBlocks, TurnPanel, BatchToolGroup, Chevron, ProcessViewport, ProcessHeightToggle, isFoldableBlock, fileEditRowInfo, fileReadRowInfo, fileCommandRowInfo, genericToolRowInfo, EditRunRow, ReadRunRow, BashRunRow, ToolRunRow, TURN_FOLD_MS, type ProceduralBlock, type BeforeContentMap, type ToolUseBlock, type FileEditOpKind } from "./MessageBlocks.js";
+import { TurnFileOwnerContext } from "./TurnFilesCard.js";
 import { flattenFileCitations } from "@renderer/lib/fileCitation.js";
 import { MediaLightbox, MediaThumbImage, type MediaBlock, type MediaItem } from "./mediaGallery.js";
 import { CurrentOpTicker } from "./CurrentOpTicker.js";
@@ -2551,7 +2552,9 @@ function ChatPaneForSession({
         for (let i = 0; i < prefix.settledCount; i++) {
           for (const b of messages[i].blocks) {
             if (b.kind === "turn-files") {
-              for (const f of b.files) hist.set(f.filePath, f.before);
+              for (const f of b.files) {
+                if (!f.beforeDeferred) hist.set(f.filePath, f.before);
+              }
             }
           }
         }
@@ -2571,7 +2574,9 @@ function ChatPaneForSession({
     for (let i = scanStart; i < messages.length; i++) {
       for (const b of messages[i].blocks) {
         if (b.kind === "turn-files") {
-          for (const f of b.files) m.set(f.filePath, f.before);
+          for (const f of b.files) {
+            if (!f.beforeDeferred) m.set(f.filePath, f.before);
+          }
         }
       }
     }
@@ -5518,15 +5523,26 @@ function ChatPaneForSession({
       };
     }
     if (initialScrollDoneRef.current) return;
-    // LegendList measures item heights asynchronously on first layout, so a
-    // single rAF may run before the list has real scroll length. Two rAFs give
-    // it a layout pass + a settle pass; scrollToEnd is a no-op if the list
-    // still isn't ready, so we retry within the second frame as a fallback.
+    // `initialScrollAtEnd={!targetMessageId}` asks LegendList to bootstrap
+    // directly at the bottom on mount/first data arrival (no top-to-bottom
+    // double-mount jump). Keep only a bounded fallback nudge for cases where
+    // the pane mounted while hidden (viewport height 0) and hadn't settled near
+    // the end yet.
     let raf1 = 0;
     let raf2 = 0;
     raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
-        virtualListRef.current?.scrollToEnd({ animated: false });
+        const ref = virtualListRef.current;
+        if (ref && !userPausedFollowRef.current) {
+          const st = ref.getState();
+          if (
+            st.contentLength > 0 &&
+            st.scrollLength > 0 &&
+            st.contentLength - st.scroll - st.scrollLength > NEAR_BOTTOM_THRESHOLD
+          ) {
+            ref.scrollToEnd({ animated: false });
+          }
+        }
         initialScrollDoneRef.current = true;
       });
     });
@@ -5976,6 +5992,23 @@ function ChatPaneForSession({
     );
   }, [beforeMap, botReplyAvatar, handleOpenPlan, isActive, liveProcessFullHeight, liveProcessOpen, liveProcessOverflowing, pauseBottomAnchor, projectPath, sessionModel, upstreamIssue]);
 
+  // Precompute per-turn usage details once per `usageHistory` update so
+  // `MessageRow` receives a stable `turnFooterUsage` reference across renders
+  // (calling `turnUsageDetail` inside `renderListItem` allocated a new object
+  // every pass and defeated `React.memo`).
+  const turnUsageByEndedAt = useMemo(() => {
+    const map = new Map<number, TurnUsageDetail>();
+    if (!usageHistory || usageHistory.length === 0) return map;
+    const cumulative =
+      sessionProviderId != null && CUMULATIVE_USAGE_PROVIDER_IDS.has(sessionProviderId);
+    for (const r of usageHistory) {
+      if (map.has(r.endedAt)) continue;
+      const detail = turnUsageDetail(usageHistory, r.endedAt, cumulative);
+      if (detail) map.set(r.endedAt, detail);
+    }
+    return map;
+  }, [usageHistory, sessionProviderId]);
+
   // Render a single item for LegendList's renderItem.
   const renderListItem = useCallback(
     ({ item }: { item: RenderItem }) => {
@@ -5999,13 +6032,8 @@ function ChatPaneForSession({
               hideTurnStat={item.live}
               leadingAvatar={botReplyAvatar}
               turnFooterUsage={
-                !isUser && item.isTurnTail
-                  ? turnUsageDetail(
-                      usageHistory,
-                      m.turnMeta?.endedAt,
-                      sessionProviderId != null &&
-                        CUMULATIVE_USAGE_PROVIDER_IDS.has(sessionProviderId),
-                    )
+                !isUser && item.isTurnTail && m.turnMeta?.endedAt !== undefined
+                  ? (turnUsageByEndedAt.get(m.turnMeta.endedAt) ?? null)
                   : undefined
               }
               canEdit={isUser && !sessionBusy && (sessionSupportsRevision || m.id === lastUserMessageId)}
@@ -6016,11 +6044,8 @@ function ChatPaneForSession({
               onCancelEdit={handleCancelEdit}
               onRetract={handleRetract}
               onFork={isBotContact ? undefined : handleFork}
-              onScrollToTop={
-                !isUser && item.isTurnTail
-                  ? (el) => scrollToTurnTop(el, m.id)
-                  : undefined
-              }
+              onScrollToTop={!isUser && item.isTurnTail ? scrollToTurnTop : undefined}
+              scrollToTopFallbackId={!isUser && item.isTurnTail ? m.id : undefined}
               onOpenPlan={handleOpenPlan}
               projectPath={projectPath}
             />
@@ -6204,11 +6229,10 @@ function ChatPaneForSession({
       }
       // Token usage for THIS turn (null until the turn-end snapshot lands).
       // Displayed in the turn footer alongside model & duration.
-      const turnUsage = turnUsageDetail(
-        usageHistory,
-        item.turnMeta?.endedAt,
-        sessionProviderId != null && CUMULATIVE_USAGE_PROVIDER_IDS.has(sessionProviderId),
-      );
+      const turnUsage =
+        item.turnMeta?.endedAt !== undefined
+          ? (turnUsageByEndedAt.get(item.turnMeta.endedAt) ?? null)
+          : null;
       const turnStats =
         stepCount > 0 || filesTouched > 0
           ? {
@@ -6287,9 +6311,10 @@ function ChatPaneForSession({
                 projectPath={projectPath}
                 onFork={isBotContact ? undefined : handleFork}
                 onScrollToTop={
-                  item.isTurnTail && idx === lastTextIdx
-                    ? (el) => scrollToTurnTop(el, item.textMsgs[0]?.id)
-                    : undefined
+                  item.isTurnTail && idx === lastTextIdx ? scrollToTurnTop : undefined
+                }
+                scrollToTopFallbackId={
+                  item.isTurnTail && idx === lastTextIdx ? item.textMsgs[0]?.id : undefined
                 }
               />
             ));
@@ -6358,7 +6383,7 @@ function ChatPaneForSession({
         </div>
       );
     },
-    [beforeMap, sessionBusy, editingMessageId, lastUserMessageId, handleEditSubmit, sessionId, projectPath, upstreamIssue, pauseBottomAnchor, usageHistory, sessionProviderId, isBotContact, botReplyAvatar],
+    [beforeMap, sessionBusy, editingMessageId, lastUserMessageId, handleEditSubmit, sessionId, projectPath, upstreamIssue, pauseBottomAnchor, turnUsageByEndedAt, scrollToTurnTop, isBotContact, botReplyAvatar],
   );
 
   // Footer rendered after all message items. The plan card and per-turn
@@ -6695,6 +6720,7 @@ function ChatPaneForSession({
               // beforeMap, usage). Item-level streaming updates are tracked
               // directly via `data={listItems}`.
               extraData={listExtraData}
+              initialScrollAtEnd={!targetMessageId}
               estimatedItemSize={80}
               onScroll={handleVirtualScroll}
               drawDistance={400}
@@ -7802,6 +7828,7 @@ const MessageRow = memo(function MessageRow({
   onRetract,
   onFork,
   onScrollToTop,
+  scrollToTopFallbackId,
   onSubmitEdit,
   onCancelEdit,
   onOpenPlan,
@@ -7837,7 +7864,10 @@ const MessageRow = memo(function MessageRow({
   /** Fork session starting up to this message. */
   onFork?: (msg: ChatMessage) => void;
   /** Scroll smoothly back to the top of this turn's response. */
-  onScrollToTop?: (triggerEl: HTMLElement) => void;
+  onScrollToTop?: (triggerEl: HTMLElement, fallbackMessageId?: string) => void;
+  /** Stable message id passed to `onScrollToTop` so callers avoid inline
+   *  arrow closures that defeat `MessageRow`'s `React.memo`. */
+  scrollToTopFallbackId?: string;
   onSubmitEdit?: (
     msg: ChatMessage,
     newText: string,
@@ -7875,6 +7905,10 @@ const MessageRow = memo(function MessageRow({
   // lifetime of the DOM node the animation runs on.
   const freshBubble = isUser && Date.now() - msg.createdAt < 2500;
   const copyText = useMemo(() => blocksToText(msg.blocks), [msg.blocks]);
+  const turnFileOwner = useMemo(
+    () => ({ sessionId: msg.sessionId, messageId: msg.id }),
+    [msg.sessionId, msg.id],
+  );
   // User-typed text renders through Markdown, which collapses single "\n"
   // soft breaks into spaces. Map the blocks so user text keeps its typed
   // line breaks visually (see preserveUserLineBreaks); assistant/tool text
@@ -8240,7 +8274,9 @@ const MessageRow = memo(function MessageRow({
             </>
           ) : (
             <div className="relative">
-              <MessageBlocks blocks={renderBlocks} beforeMap={beforeMap} isStreamingTail={isStreamingTail} liveTurn={liveTurn} onOpenPlan={onOpenPlan} projectPath={projectPath} />
+              <TurnFileOwnerContext.Provider value={turnFileOwner}>
+                <MessageBlocks blocks={renderBlocks} beforeMap={beforeMap} isStreamingTail={isStreamingTail} liveTurn={liveTurn} onOpenPlan={onOpenPlan} projectPath={projectPath} />
+              </TurnFileOwnerContext.Provider>
               {/* Streaming caret fallback — only shown when the tail block does
                   not already render Markdown's inline `.chat-streaming-tail`
                   caret (e.g. empty message or trailing tool/thinking card), so
@@ -8386,7 +8422,7 @@ const MessageRow = memo(function MessageRow({
                   {onScrollToTop && (
                     <button
                       type="button"
-                      onClick={(e) => onScrollToTop(e.currentTarget)}
+                      onClick={(e) => onScrollToTop(e.currentTarget, scrollToTopFallbackId)}
                       title={t("chatStream.backToTurnTopTooltip")}
                       aria-label={t("chatStream.backToTurnTopTooltip")}
                       className={cn(

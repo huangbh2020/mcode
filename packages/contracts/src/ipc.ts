@@ -1855,8 +1855,27 @@ export const SessionMessagesSchema = z.object({
    *  Omit on the first page (most recent). */
   beforeCreatedAt: z.number().optional(),
   beforeId: z.string().optional(),
+  /** When true, strip non-empty `turn-files[].before` file snapshots in transit
+   *  (setting `before: ""` and `beforeDeferred: true`) so list hydration avoids
+   *  cloning multi-MB historical file bodies across IPC. Diff review & rewind
+   *  resolve the exact snapshot on demand via `session:turnFileBefore`. */
+  stripTurnFileBefore: z.boolean().optional(),
 });
 export type SessionMessagesInput = z.infer<typeof SessionMessagesSchema>;
+
+/** On-demand fetch of a single `turn-files[].before` snapshot stripped by
+ *  `session:messages` (`stripTurnFileBefore: true`). Scoped by `(sessionId,
+ *  messageId, filePath)` so historical turns always diff/rewind against their
+ *  exact pre-turn content. */
+export const SessionTurnFileBeforeSchema = z.object({
+  sessionId: z.string(),
+  messageId: z.string(),
+  filePath: z.string(),
+});
+export type SessionTurnFileBeforeInput = z.infer<typeof SessionTurnFileBeforeSchema>;
+export interface SessionTurnFileBeforeResult {
+  before: string | null;
+}
 
 export const SaveMessagesSchema = z.object({
   sessionId: z.string(),
@@ -5886,6 +5905,9 @@ export interface RpcMap {
   "session.messages": (
     input: SessionMessagesInput,
   ) => Promise<{ messages: MessageRecord[]; hasMore: boolean }>;
+  "session.turnFileBefore": (
+    input: SessionTurnFileBeforeInput,
+  ) => Promise<SessionTurnFileBeforeResult>;
   "session.saveMessages": (input: SaveMessagesInput) => Promise<void>;
   "session.upsertMessages": (input: UpsertMessagesInput) => Promise<void>;
   "session.truncateAndInsertMessages": (
@@ -6744,6 +6766,7 @@ export const IPC = {
   SESSION_FORK: "session:fork",
   SESSION_CONTEXT_PREVIEW: "session:contextPreview",
   SESSION_MESSAGES: "session:messages",
+  SESSION_TURN_FILE_BEFORE: "session:turnFileBefore",
   SESSION_SAVE_MESSAGES: "session:saveMessages",
   SESSION_UPSERT_MESSAGES: "session:upsertMessages",
   SESSION_TRUNCATE_AND_INSERT_MESSAGES: "session:truncateAndInsertMessages",

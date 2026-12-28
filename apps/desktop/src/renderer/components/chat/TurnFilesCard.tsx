@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { basename } from "@renderer/lib/path.js";
@@ -44,6 +44,46 @@ import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
  * file ops, not pending approvals. The +/- tallies keep accent/danger for
  * semantic color (green=added, red=deleted).
  */
+/** Identifies the message owning a rendered `TurnFilesCard` so lazy diff
+ *  review can fetch the exact stripped `before` snapshot by
+ *  `(sessionId, messageId, filePath)` without prop-drilling through memoized
+ *  `MessageBlocks`/`BlockView`. */
+export const TurnFileOwnerContext = createContext<{
+  sessionId: string;
+  messageId: string;
+} | null>(null);
+
+async function resolveEntryBefore(
+  entry: TurnFileEntry,
+  owner: { sessionId: string; messageId: string } | null,
+  isLatestTurn?: boolean,
+): Promise<string | null> {
+  if (!entry.beforeDeferred) return entry.before;
+  if (owner) {
+    try {
+      const { before } = await api.session.turnFileBefore({
+        sessionId: owner.sessionId,
+        messageId: owner.messageId,
+        filePath: entry.filePath,
+      });
+      if (before !== null) return before;
+    } catch (err) {
+      console.warn("session.turnFileBefore failed:", err);
+    }
+    if (isLatestTurn) {
+      const live = useSessionStore
+        .getState()
+        .turnFilesBySession[owner.sessionId]
+        ?.find((f) => f.filePath === entry.filePath && !f.beforeDeferred);
+      if (live) return live.before;
+    }
+    console.warn(
+      `TurnFilesCard: missing deferred before snapshot for ${entry.filePath} (msg=${owner.messageId})`,
+    );
+  }
+  return null;
+}
+
 export function TurnFilesCard({
   files,
   isLatestTurn,
@@ -181,7 +221,7 @@ export function TurnFilesCard({
       {open && (
         <div className="space-y-1 border-t border-edge/80 bg-surface-card-well/60 px-2 py-2">
           {files.map((f) => (
-            <FileRow key={f.filePath} entry={f} />
+            <FileRow key={f.filePath} entry={f} isLatestTurn={isLatestTurn} />
           ))}
         </div>
       )}
@@ -225,12 +265,21 @@ export function TurnFilesCard({
  *  real button: the trailing locate icon reveals this file in the right
  *  panel's file tree (desktop only - nested buttons are invalid HTML).
  *  An external-link glyph before it signals the row-click diff affordance. */
-function FileRow({ entry }: { entry: TurnFileEntry }) {
+function FileRow({
+  entry,
+  isLatestTurn,
+}: {
+  entry: TurnFileEntry;
+  isLatestTurn?: boolean;
+}) {
   const { t } = useI18n();
+  const owner = useContext(TurnFileOwnerContext);
   const isCreated = entry.kind === "created";
   const fileName = basename(entry.filePath);
 
   const handleOpen = async () => {
+    const before = await resolveEntryBefore(entry, owner, isLatestTurn);
+    if (before === null) return;
     const store = useSessionStore.getState();
     // The mobile shell has no editor column / diff dialog — open the turn
     // diff in the fullscreen mobile viewer instead (frozen `before` vs the
@@ -240,7 +289,7 @@ function FileRow({ entry }: { entry: TurnFileEntry }) {
         kind: "diff",
         name: basename(entry.filePath),
         path: entry.filePath,
-        before: entry.before,
+        before,
       });
       return;
     }
@@ -279,7 +328,7 @@ function FileRow({ entry }: { entry: TurnFileEntry }) {
       store.openGitDiffDialogTab({
         id: `${entry.filePath}::turn`,
         filePath: entry.filePath,
-        before: entry.before,
+        before,
         title: basename(entry.filePath),
         repoPath,
         source: "working",
@@ -292,7 +341,7 @@ function FileRow({ entry }: { entry: TurnFileEntry }) {
     // the file in the file tree (expanding ancestor dirs + centering it).
     // `preserveDrawer` keeps an auto-peeked sidebar drawer unpinned when the
     // right panel was closed in sidebar-preview mode.
-    store.openFileInIde(entry.filePath, { diff: true, before: entry.before });
+    store.openFileInIde(entry.filePath, { diff: true, before });
     store.revealInFileTree(entry.filePath, { preserveDrawer: true });
   };
 

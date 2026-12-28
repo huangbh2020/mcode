@@ -3267,8 +3267,10 @@ export interface SessionState {
   applyContextReset: (sessionId: string, dividerMessage: MessageRecord) => void;
   /** Upsert listless external session rows (Bot contacts, Bot workers,
    *  automation runs, orch workers) into `orchWorkersById` so `getSessionById`
-   *  and `findSession` resolve them immediately before/without project lists. */
-  cacheExternalSessions: (sessions: Session[]) => void;
+   *  and `findSession` resolve them immediately before/without project lists.
+   *  Pass `{ isFullDetail: true }` ONLY for rows returned by full-row RPCs
+   *  (e.g. `bot:openHomeChat`, `bot:startChat`), never slim list endpoints. */
+  cacheExternalSessions: (sessions: Session[], opts?: { isFullDetail?: boolean }) => void;
   createScheduledTask: (input: AutomationSaveInput) => Promise<Automation | null>;
   getSessionById: (sessionId: string) => Session | undefined;
 
@@ -3565,7 +3567,7 @@ function fromRecords(records: MessageRecord[]): ChatMessage[] {
     out.push({
       id: r.id,
       sessionId: r.sessionId,
-      role: r.role === "user" ? "user" : "assistant",
+      role: r.role === "system" ? "system" : r.role === "user" ? "user" : "assistant",
       blocks: pruned,
       createdAt: r.createdAt,
       ...(turnMeta ? { turnMeta } : {}),
@@ -4261,9 +4263,12 @@ const MESSAGE_PAGE_SIZE = 200;
  *  empty welcome screen (see prefetchSessionMessages's bounded retry and
  *  webApi's dedicated session:messages deadline). Desktop keeps the
  *  IPC-sized 200 for both. */
+const DESKTOP_FIRST_MESSAGE_PAGE_SIZE = 40;
 const MOBILE_FIRST_MESSAGE_PAGE_SIZE = 20;
 const MOBILE_OLDER_MESSAGE_PAGE_SIZE = 40;
-const FIRST_MESSAGE_PAGE_SIZE = isWebTransport ? MOBILE_FIRST_MESSAGE_PAGE_SIZE : MESSAGE_PAGE_SIZE;
+const FIRST_MESSAGE_PAGE_SIZE = isWebTransport
+  ? MOBILE_FIRST_MESSAGE_PAGE_SIZE
+  : DESKTOP_FIRST_MESSAGE_PAGE_SIZE;
 const OLDER_MESSAGE_PAGE_SIZE = isWebTransport ? MOBILE_OLDER_MESSAGE_PAGE_SIZE : MESSAGE_PAGE_SIZE;
 
 /** Bounded auto-retry bookkeeping for `prefetchSessionMessages` (module-level:
@@ -4335,6 +4340,7 @@ async function refreshLoadedTailsOnReconnect(
           const { messages } = await api.session.messages({
             sessionId,
             limit: FIRST_MESSAGE_PAGE_SIZE,
+            stripTurnFileBefore: true,
           });
           const live = get().messagesBySession[sessionId] ?? EMPTY_MESSAGES;
           const fetchedRaw = fromRecords(messages);
@@ -10498,6 +10504,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const { messages, hasMore } = await api.session.messages({
         sessionId,
         limit: FIRST_MESSAGE_PAGE_SIZE,
+        stripTurnFileBefore: true,
       });
       const tFetch1 = performance.now();
       // Heal phantom turn boundaries (lost turn.done → unclosed openers →
@@ -10598,6 +10605,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         limit: OLDER_MESSAGE_PAGE_SIZE,
         beforeCreatedAt: head.createdAt,
         beforeId: head.id,
+        stripTurnFileBefore: true,
       });
       // Same phantom-boundary heal as prefetchSessionMessages (older pages can
       // carry corruption the first page predates). Page-local walk is safe: a
@@ -14383,8 +14391,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       get().orchWorkersById,
     ),
 
-  cacheExternalSessions: (sessions) => {
+  cacheExternalSessions: (sessions, opts) => {
     if (sessions.length === 0) return;
+    const isFullDetail = opts?.isFullDetail === true;
     // Deep-compare ONLY tiny metadata objects (`contextSnapshot`, ~200 B).
     // NEVER run synchronous `JSON.stringify` on MB-scale payloads such as
     // `turnFiles` or `subagentTranscripts`: those fields always bump `updatedAt`
@@ -14424,7 +14433,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     };
     set((s) => {
       let next: Record<string, Session> | null = null;
+      let nextDetailLoaded: Record<string, boolean> | null = null;
       for (const sess of sessions) {
+        if (isFullDetail && !s.sessionDetailLoadedBySession[sess.id]) {
+          if (!nextDetailLoaded) nextDetailLoaded = { ...s.sessionDetailLoadedBySession };
+          nextDetailLoaded[sess.id] = true;
+        }
         const prev = s.orchWorkersById[sess.id];
         if (prev === sess) continue;
         if (prev) {
@@ -14488,7 +14502,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           next[sess.id] = sess;
         }
       }
-      return next ? { orchWorkersById: next } : {};
+      if (!next && !nextDetailLoaded) return {};
+      return {
+        ...(next ? { orchWorkersById: next } : {}),
+        ...(nextDetailLoaded ? { sessionDetailLoadedBySession: nextDetailLoaded } : {}),
+      };
     });
   },
 
@@ -17664,9 +17682,43 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     );
     pendingRewind = target ? { sessionId, messageId: target.messageId } : null;
     try {
+      // Hydrate any deferred `before` snapshots before handing files to main
+      // so a rewind can never overwrite a user file on disk with `""`.
+      let resolvedFiles = files;
+      if (files.some((f) => f.beforeDeferred)) {
+        const liveTurnFiles = target?.isLatestTurn
+          ? get().turnFilesBySession[sessionId]
+          : undefined;
+        const hydrated: TurnFileEntry[] = [];
+        for (const f of files) {
+          if (!f.beforeDeferred) {
+            hydrated.push(f);
+            continue;
+          }
+          let restored: string | null = null;
+          if (target) {
+            const res = await api.session.turnFileBefore({
+              sessionId,
+              messageId: target.messageId,
+              filePath: f.filePath,
+            });
+            restored = res.before;
+          }
+          if (restored === null && liveTurnFiles) {
+            const live = liveTurnFiles.find((x) => x.filePath === f.filePath && !x.beforeDeferred);
+            if (live) restored = live.before;
+          }
+          if (restored === null) {
+            throw new Error(`Missing deferred before snapshot for ${f.filePath}`);
+          }
+          const { beforeDeferred: _drop, ...clean } = f;
+          hydrated.push({ ...clean, before: restored });
+        }
+        resolvedFiles = hydrated;
+      }
       await api.claude.rewindTurn({
         sessionId,
-        files,
+        files: resolvedFiles,
         targetFiles,
         latest: target?.isLatestTurn ?? false,
       });

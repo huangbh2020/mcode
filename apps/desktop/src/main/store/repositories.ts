@@ -1305,12 +1305,165 @@ interface MessageRow {
   created_at: number;
 }
 
-function rowToMessage(r: MessageRow): MessageRecord {
+type StoredTurnFileEntry = Record<string, unknown> & {
+  filePath?: unknown;
+  before?: unknown;
+  beforeDeferred?: unknown;
+};
+
+type StoredTurnFilesBlock = Record<string, unknown> & {
+  kind?: unknown;
+  filesId?: unknown;
+  files?: unknown;
+};
+
+function extractBlocksList(content: unknown): {
+  blocks: unknown[];
+  wrap: (next: unknown[]) => unknown;
+} | null {
+  if (Array.isArray(content)) {
+    return { blocks: content, wrap: (next) => next };
+  }
+  if (content && typeof content === "object") {
+    const obj = content as Record<string, unknown>;
+    if (Array.isArray(obj.blocks)) {
+      return { blocks: obj.blocks, wrap: (next) => ({ ...obj, blocks: next }) };
+    }
+  }
+  return null;
+}
+
+/** Strip non-empty `turn-files[].before` file contents for list IPC transport.
+ *  Preserves all summary fields (`filePath`, `kind`, `adds`, `dels`, etc.) and
+ *  stamps `beforeDeferred: true` so diff/rewind fetch lazily and writes never
+ *  overwrite the stored snapshot with `""`. */
+function stripTurnFileBeforeForTransport(content: unknown): unknown {
+  const shape = extractBlocksList(content);
+  if (!shape) return content;
+  let blocksChanged = false;
+  const nextBlocks = shape.blocks.map((rawBlock) => {
+    if (!rawBlock || typeof rawBlock !== "object") return rawBlock;
+    const block = rawBlock as StoredTurnFilesBlock;
+    if (block.kind !== "turn-files" || !Array.isArray(block.files)) return rawBlock;
+    let filesChanged = false;
+    const nextFiles = block.files.map((rawFile) => {
+      if (!rawFile || typeof rawFile !== "object") return rawFile;
+      const entry = rawFile as StoredTurnFileEntry;
+      if (typeof entry.before !== "string" || entry.before.length === 0) return rawFile;
+      filesChanged = true;
+      return { ...entry, before: "", beforeDeferred: true };
+    });
+    if (!filesChanged) return rawBlock;
+    blocksChanged = true;
+    return { ...block, files: nextFiles };
+  });
+  return blocksChanged ? shape.wrap(nextBlocks) : content;
+}
+
+function hasDeferredTurnFileBefore(content: unknown): boolean {
+  const shape = extractBlocksList(content);
+  if (!shape) return false;
+  for (const rawBlock of shape.blocks) {
+    if (!rawBlock || typeof rawBlock !== "object") continue;
+    const block = rawBlock as StoredTurnFilesBlock;
+    if (block.kind !== "turn-files" || !Array.isArray(block.files)) continue;
+    for (const rawFile of block.files) {
+      if (!rawFile || typeof rawFile !== "object") continue;
+      if ((rawFile as StoredTurnFileEntry).beforeDeferred === true) return true;
+    }
+  }
+  return false;
+}
+
+/** Restore stripped `before` snapshots from an existing DB message content
+ *  before persisting. Matches by `(filesId, filePath)` first, then `filePath`. */
+function restoreDeferredTurnFileBefore(incoming: unknown, existing: unknown): unknown {
+  const inShape = extractBlocksList(incoming);
+  if (!inShape) return incoming;
+  const exShape = extractBlocksList(existing);
+  const byBlockAndPath = new Map<string, string>();
+  const byPath = new Map<string, string>();
+  if (exShape) {
+    for (const rawBlock of exShape.blocks) {
+      if (!rawBlock || typeof rawBlock !== "object") continue;
+      const block = rawBlock as StoredTurnFilesBlock;
+      if (block.kind !== "turn-files" || !Array.isArray(block.files)) continue;
+      const filesId = typeof block.filesId === "string" ? block.filesId : "";
+      for (const rawFile of block.files) {
+        if (!rawFile || typeof rawFile !== "object") continue;
+        const entry = rawFile as StoredTurnFileEntry;
+        if (typeof entry.filePath !== "string" || typeof entry.before !== "string") continue;
+        if (filesId) byBlockAndPath.set(`${filesId}\0${entry.filePath}`, entry.before);
+        if (!byPath.has(entry.filePath)) byPath.set(entry.filePath, entry.before);
+      }
+    }
+  }
+  let blocksChanged = false;
+  const nextBlocks = inShape.blocks.map((rawBlock) => {
+    if (!rawBlock || typeof rawBlock !== "object") return rawBlock;
+    const block = rawBlock as StoredTurnFilesBlock;
+    if (block.kind !== "turn-files" || !Array.isArray(block.files)) return rawBlock;
+    const filesId = typeof block.filesId === "string" ? block.filesId : "";
+    let filesChanged = false;
+    const nextFiles = block.files.map((rawFile) => {
+      if (!rawFile || typeof rawFile !== "object") return rawFile;
+      const entry = rawFile as StoredTurnFileEntry;
+      if (entry.beforeDeferred !== true) return rawFile;
+      filesChanged = true;
+      const fp = typeof entry.filePath === "string" ? entry.filePath : "";
+      const restored =
+        (filesId ? byBlockAndPath.get(`${filesId}\0${fp}`) : undefined) ?? byPath.get(fp);
+      const { beforeDeferred: _drop, ...clean } = entry;
+      if (restored !== undefined) {
+        return { ...clean, before: restored };
+      }
+      return clean;
+    });
+    if (!filesChanged) return rawBlock;
+    blocksChanged = true;
+    return { ...block, files: nextFiles };
+  });
+  return blocksChanged ? inShape.wrap(nextBlocks) : incoming;
+}
+
+function loadExistingContentById(
+  db: ReturnType<typeof getDb>,
+  ids: string[],
+): Map<string, unknown> {
+  const out = new Map<string, unknown>();
+  if (ids.length === 0) return out;
+  const selectStmt = db.prepare("SELECT content FROM messages WHERE id = ? LIMIT 1");
+  for (const id of ids) {
+    const row = selectStmt.get(v(id)) as { content: string } | undefined;
+    if (!row) continue;
+    try {
+      out.set(id, JSON.parse(row.content));
+    } catch {
+      // Ignore malformed legacy rows.
+    }
+  }
+  return out;
+}
+
+function serializeMessageContentForWrite(
+  m: MessageRecord,
+  existingById: Map<string, unknown>,
+): string {
+  if (!hasDeferredTurnFileBefore(m.content)) {
+    return JSON.stringify(m.content);
+  }
+  const existing = existingById.get(m.id);
+  const merged = restoreDeferredTurnFileBefore(m.content, existing);
+  return JSON.stringify(merged);
+}
+
+function rowToMessage(r: MessageRow, stripTurnFileBefore = false): MessageRecord {
+  const parsed = JSON.parse(r.content);
   return {
     id: r.id,
     sessionId: r.session_id,
     role: r.role as MessageRecord["role"],
-    content: JSON.parse(r.content),
+    content: stripTurnFileBefore ? stripTurnFileBeforeForTransport(parsed) : parsed,
     createdAt: r.created_at,
   };
 }
@@ -1336,12 +1489,22 @@ export const MessageRepo = {
     const db = getDb();
     db.exec("BEGIN");
     try {
+      const deferredIds = messages
+        .filter((m) => hasDeferredTurnFileBefore(m.content))
+        .map((m) => m.id);
+      const existingById = loadExistingContentById(db, deferredIds);
       run("DELETE FROM messages WHERE session_id = ?", v(sessionId));
       const stmt = db.prepare(
         "INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
       );
       for (const m of messages) {
-        stmt.run(v(m.id), v(m.sessionId), v(m.role), v(JSON.stringify(m.content)), v(m.createdAt));
+        stmt.run(
+          v(m.id),
+          v(m.sessionId),
+          v(m.role),
+          v(serializeMessageContentForWrite(m, existingById)),
+          v(m.createdAt),
+        );
       }
       db.exec("COMMIT");
     } catch (err) {
@@ -1349,6 +1512,40 @@ export const MessageRepo = {
       throw err;
     }
     persist();
+  },
+
+  /**
+   * Read the exact pre-turn `before` file snapshot from a single persisted
+   * `turn-files` block (used for lazy diff review / rewind after list IPC
+   * stripped `before` to keep first-open payloads small). Scoped by
+   * `session_id` so callers cannot probe another session's message row.
+   */
+  getTurnFileBefore(sessionId: string, messageId: string, filePath: string): string | null {
+    const row = getDb()
+      .prepare("SELECT content FROM messages WHERE id = ? AND session_id = ? LIMIT 1")
+      .get(v(messageId), v(sessionId)) as { content: string } | undefined;
+    if (!row) return null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.content);
+    } catch {
+      return null;
+    }
+    const shape = extractBlocksList(parsed);
+    if (!shape) return null;
+    for (const rawBlock of shape.blocks) {
+      if (!rawBlock || typeof rawBlock !== "object") continue;
+      const block = rawBlock as StoredTurnFilesBlock;
+      if (block.kind !== "turn-files" || !Array.isArray(block.files)) continue;
+      for (const rawFile of block.files) {
+        if (!rawFile || typeof rawFile !== "object") continue;
+        const entry = rawFile as StoredTurnFileEntry;
+        if (entry.filePath === filePath && typeof entry.before === "string") {
+          return entry.before;
+        }
+      }
+    }
+    return null;
   },
 
   /**
@@ -1364,11 +1561,17 @@ export const MessageRepo = {
    */
   listBySession(
     sessionId: string,
-    opts?: { limit?: number; beforeCreatedAt?: number; beforeId?: string },
+    opts?: {
+      limit?: number;
+      beforeCreatedAt?: number;
+      beforeId?: string;
+      stripTurnFileBefore?: boolean;
+    },
   ): { messages: MessageRecord[]; hasMore: boolean } {
     const limit = opts?.limit;
     const before = opts?.beforeCreatedAt;
     const beforeId = opts?.beforeId;
+    const stripBefore = opts?.stripTurnFileBefore === true;
     const db = getDb();
 
     // Unpaginated path — keep the historical shape for callers that haven't
@@ -1377,7 +1580,7 @@ export const MessageRepo = {
       const rows = db
         .prepare("SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC")
         .all(v(sessionId)) as unknown as MessageRow[];
-      return { messages: rows.map(rowToMessage), hasMore: false };
+      return { messages: rows.map((r) => rowToMessage(r, stripBefore)), hasMore: false };
     }
 
     // Paginated path: fetch `limit + 1` rows descending from the cursor, so
@@ -1408,7 +1611,7 @@ export const MessageRepo = {
     const hasMore = rows.length === fetchN;
     const page = hasMore ? rows.slice(0, limit) : rows;
     page.reverse();
-    return { messages: page.map(rowToMessage), hasMore };
+    return { messages: page.map((r) => rowToMessage(r, stripBefore)), hasMore };
   },
 
   /** Incremental upsert: insert-or-update the given messages by primary key.
@@ -1425,6 +1628,10 @@ export const MessageRepo = {
     const db = getDb();
     db.exec("BEGIN");
     try {
+      const deferredIds = messages
+        .filter((m) => hasDeferredTurnFileBefore(m.content))
+        .map((m) => m.id);
+      const existingById = loadExistingContentById(db, deferredIds);
       const stmt = db.prepare(
         `INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
@@ -1434,7 +1641,13 @@ export const MessageRepo = {
            created_at = excluded.created_at`,
       );
       for (const m of messages) {
-        stmt.run(v(m.id), v(m.sessionId), v(m.role), v(JSON.stringify(m.content)), v(m.createdAt));
+        stmt.run(
+          v(m.id),
+          v(m.sessionId),
+          v(m.role),
+          v(serializeMessageContentForWrite(m, existingById)),
+          v(m.createdAt),
+        );
       }
       db.exec("COMMIT");
     } catch (err) {
@@ -1472,6 +1685,10 @@ export const MessageRepo = {
     const db = getDb();
     db.exec("BEGIN");
     try {
+      const deferredIds = messages
+        .filter((m) => hasDeferredTurnFileBefore(m.content))
+        .map((m) => m.id);
+      const existingById = loadExistingContentById(db, deferredIds);
       run(
         `DELETE FROM messages WHERE session_id = ?
          AND (created_at > ? OR (created_at = ? AND id >= ?))`,
@@ -1490,7 +1707,13 @@ export const MessageRepo = {
              created_at = excluded.created_at`,
         );
         for (const m of messages) {
-          stmt.run(v(m.id), v(m.sessionId), v(m.role), v(JSON.stringify(m.content)), v(m.createdAt));
+          stmt.run(
+            v(m.id),
+            v(m.sessionId),
+            v(m.role),
+            v(serializeMessageContentForWrite(m, existingById)),
+            v(m.createdAt),
+          );
         }
       }
       db.exec("COMMIT");
