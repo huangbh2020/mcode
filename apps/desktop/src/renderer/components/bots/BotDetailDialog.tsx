@@ -10,10 +10,13 @@ import type {
   BotProjectScope,
   BotSkillSummary,
 } from "@contracts/bot";
+import type { GitWorktreeInfo } from "@contracts/ipc";
 import { Dialog, Button, Input, ConfirmDialog } from "@renderer/components/ui/index.js";
 import { ComposerToolbar } from "@renderer/components/chat/ComposerToolbar.js";
 import { ProviderDropdown } from "@renderer/components/chat/ProviderDropdown.js";
+import { WorktreeMergeBackDialog } from "@renderer/components/chat/WorktreeMergeBack.js";
 import { cn } from "@renderer/lib/cn.js";
+import { normWorktreeKey } from "@renderer/lib/worktree.js";
 import {
   IconArrowRight,
   IconArrowLeft,
@@ -23,6 +26,7 @@ import {
   IconFileText,
   IconFolderOpen,
   IconGitFork,
+  IconGitMerge,
   IconListCheck,
   IconLoader2,
   IconPlayerStop,
@@ -147,6 +151,7 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
   const deleteBot = useBotStore((s) => s.deleteBot);
   const stopWorker = useBotStore((s) => s.stopWorker);
   const stopDelegation = useBotStore((s) => s.stopDelegation);
+  const loadBotSessions = useBotStore((s) => s.loadBotSessions);
   const filesRevision = useBotStore((s) => s.filesRevisionByBot[botId] ?? 0);
 
   const projects = useSessionStore((s) => s.projects);
@@ -162,6 +167,9 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
   const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
   const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
   const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
+  const worktreeInfoByRepo = useSessionStore((s) => s.worktreeInfoByRepo);
+  const gitChangeVersionByRepo = useSessionStore((s) => s.gitChangeVersionByRepo);
+  const ensureWorktreeInfo = useSessionStore((s) => s.ensureWorktreeInfo);
   const openTab = useSessionStore((s) => s.openTab);
 
   const bot = useMemo(() => bots.find((b) => b.id === botId) ?? null, [bots, botId]);
@@ -187,11 +195,21 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
     }
     return n;
   }, [workerSessions, pendingApprovals, pendingPlanApprovalBySession, pendingQuestionBySession]);
-  const projectNameById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const p of projects) map.set(p.id, p.name);
+  const projectById = useMemo(() => {
+    const map = new Map<string, (typeof projects)[number]>();
+    for (const p of projects) map.set(p.id, p);
     return map;
   }, [projects]);
+  const workerRepoPaths = useMemo(() => {
+    const seen = new Set<string>();
+    for (const w of workerSessions) {
+      if (w.envMode === "worktree" && w.worktreePath) {
+        const path = projectById.get(w.projectId)?.path;
+        if (path) seen.add(path);
+      }
+    }
+    return Array.from(seen);
+  }, [workerSessions, projectById]);
   const needsYouCount = botId ? (needsYouCounts[botId] ?? 0) : 0;
   const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
 
@@ -294,6 +312,12 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
 
   const [deleteFolder, setDeleteFolder] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [mergeTarget, setMergeTarget] = useState<{
+    sessionId: string;
+    repoPath: string;
+    worktreePath: string;
+  } | null>(null);
+  const mergeMutatedRef = useRef(false);
 
   useEffect(() => {
     if (files) {
@@ -351,6 +375,15 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
       cancelled = true;
     };
   }, [botId, tab, filesRevision, botSessions]);
+
+  // Lazy per-repo worktree probe: runs only while this dialog is open on the
+  // Workers tab and shares `sessionStore.worktreeInfoByRepo` with StreamSidebar.
+  useEffect(() => {
+    if (tab !== "workers" || workerRepoPaths.length === 0) return;
+    for (const repoPath of workerRepoPaths) {
+      void ensureWorktreeInfo(repoPath);
+    }
+  }, [tab, workerRepoPaths, gitChangeVersionByRepo, ensureWorktreeInfo]);
 
   useEffect(() => {
     if (tab === "soul") {
@@ -602,9 +635,32 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
                         pendingPlanApprovalBySession,
                         pendingQuestionBySession,
                       );
-                      const projName = projectNameById.get(w.projectId) ?? w.projectId;
+                      const proj = projectById.get(w.projectId);
+                      const projName = proj?.name ?? w.projectId;
+                      const repoPath = proj?.path ?? null;
                       const fileCount = w.turnFiles?.length ?? 0;
                       const isLocalMode = !(w.envMode === "worktree" && w.worktreePath);
+                      const wtList = repoPath ? worktreeInfoByRepo[repoPath]?.worktrees : undefined;
+                      const wtInfo: GitWorktreeInfo | null =
+                        !isLocalMode && w.worktreePath && wtList
+                          ? (wtList.find(
+                              (x) => normWorktreeKey(x.path) === normWorktreeKey(w.worktreePath!),
+                            ) ?? null)
+                          : null;
+                      const wtStatus: "missing" | "dirty" | "merged" | "unmerged" | null = wtInfo
+                        ? wtInfo.missing
+                          ? "missing"
+                          : wtInfo.dirty
+                            ? "dirty"
+                            : wtInfo.merged
+                              ? "merged"
+                              : "unmerged"
+                        : null;
+                      const canShowMerge =
+                        !isLocalMode &&
+                        !!repoPath &&
+                        !!w.worktreePath &&
+                        (wtStatus === "dirty" || wtStatus === "unmerged");
                       return (
                         <div
                           key={w.id}
@@ -633,12 +689,36 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
                                     ? "bg-amber-500/15 text-amber-500"
                                     : "bg-emerald-500/15 text-emerald-500",
                                 )}
-                                title={isLocalMode ? t("bots.detail.workerModeLocalTip") : (w.worktreePath ?? undefined)}
+                                title={
+                                  isLocalMode
+                                    ? t("bots.detail.workerModeLocalTip")
+                                    : (wtInfo?.branch || w.worktreePath || undefined)
+                                }
                               >
                                 {isLocalMode
                                   ? t("bots.detail.workerModeLocal")
                                   : t("bots.detail.workerModeWorktree")}
                               </span>
+                              {wtStatus === "dirty" && (
+                                <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
+                                  {t("bots.workers.wtDirty")}
+                                </span>
+                              )}
+                              {wtStatus === "unmerged" && (
+                                <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                                  {t("bots.workers.wtUnmerged")}
+                                </span>
+                              )}
+                              {wtStatus === "merged" && (
+                                <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500">
+                                  {t("bots.workers.wtMerged")}
+                                </span>
+                              )}
+                              {wtStatus === "missing" && (
+                                <span className="shrink-0 rounded bg-danger/15 px-1.5 py-0.5 text-[10px] font-medium text-danger">
+                                  {t("bots.workers.wtMissing")}
+                                </span>
+                              )}
                               {pendingAtt ? (
                                 <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
                                   {t("bots.approval.workerRowBadge")}
@@ -676,6 +756,25 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
                               >
                                 <IconPlayerStop size={11} />
                                 {t("bots.workers.stop")}
+                              </Button>
+                            )}
+                            {canShowMerge && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={running}
+                                title={running ? t("bots.workers.mergeRunningTip") : undefined}
+                                onClick={() => {
+                                  mergeMutatedRef.current = false;
+                                  setMergeTarget({
+                                    sessionId: w.id,
+                                    repoPath,
+                                    worktreePath: w.worktreePath!,
+                                  });
+                                }}
+                              >
+                                <IconGitMerge size={12} />
+                                {t("bots.workers.merge")}
                               </Button>
                             )}
                             <Button
@@ -1427,6 +1526,35 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
         confirmText={t("bots.detail.deleteBtn")}
         danger
         onConfirm={() => void handleDelete()}
+      />
+
+      <WorktreeMergeBackDialog
+        open={mergeTarget !== null}
+        onOpenChange={(next) => {
+          if (!next) {
+            const prev = mergeTarget;
+            setMergeTarget(null);
+            if (prev && mergeMutatedRef.current) {
+              mergeMutatedRef.current = false;
+              void ensureWorktreeInfo(prev.repoPath);
+              void loadBotSessions(bot.id);
+            }
+          }
+        }}
+        sessionId={mergeTarget?.sessionId ?? null}
+        worktreePath={mergeTarget?.worktreePath ?? ""}
+        repoPath={mergeTarget?.repoPath ?? null}
+        onMerged={() => {
+          mergeMutatedRef.current = true;
+        }}
+        onRemoved={() => {
+          mergeMutatedRef.current = true;
+        }}
+        onConflictKickoff={() => {
+          mergeMutatedRef.current = false;
+          setMergeTarget(null);
+          closeBotDetail();
+        }}
       />
     </>
   );

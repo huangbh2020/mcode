@@ -47,6 +47,7 @@ export function WorktreeMergeToolbarButton() {
     return (
       s.sessions.find((x) => x.id === id) ??
       s.pinnedSessions.find((x) => x.id === id) ??
+      s.orchWorkersById[id] ??
       (() => {
         for (const list of Object.values(s.sessionsByProject)) {
           const hit = list?.find((x) => x.id === id);
@@ -309,12 +310,23 @@ export function WorktreeMergeBackDialog({
   sessionId,
   worktreePath,
   repoPath,
+  onMerged,
+  onRemoved,
+  onConflictKickoff,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   sessionId: string | null;
   worktreePath: string;
   repoPath: string | null;
+  /** Fired once the merge lands (direct merge or post-AI-resolution commit). */
+  onMerged?: () => void;
+  /** Fired once the user removes the worktree after merging. */
+  onRemoved?: () => void;
+  /** Optional override when the user kicks off AI conflict resolution inside
+   *  `MergeConflictResolveDialog` (e.g. closing a parent modal so the newly
+   *  opened resolution session is immediately visible). */
+  onConflictKickoff?: () => void;
 }) {
   void sessionId; // reserved (future: per-session result phrasing)
   const { t } = useI18n();
@@ -510,6 +522,7 @@ export function WorktreeMergeBackDialog({
         setConflictFiles(res.conflictedFiles ?? []);
       } else {
         setDone({ targetBranch: res.targetBranch ?? "?", fastForward: !!res.fastForward });
+        onMerged?.();
       }
     } catch (err) {
       setError((err as Error).message ?? t("ide.git.mergeFailed"));
@@ -534,6 +547,7 @@ export function WorktreeMergeBackDialog({
         return;
       }
       setDone({ targetBranch: mainBranch || "?", fastForward: false });
+      onMerged?.();
     } catch (err) {
       setError((err as Error).message ?? t("ide.git.commitFailed"));
     } finally {
@@ -552,6 +566,7 @@ export function WorktreeMergeBackDialog({
         setError(res.error ?? t("chat.worktree.removeFailed"));
         return;
       }
+      onRemoved?.();
       onOpenChange(false);
     } finally {
       setRemoving(false);
@@ -776,6 +791,10 @@ export function WorktreeMergeBackDialog({
           source="merge"
           branch={info?.branch || info?.head || null}
           onKickoff={() => {
+            if (onConflictKickoff) {
+              onConflictKickoff();
+              return;
+            }
             // Resolution moved into a dedicated session — watch the merge
             // state and surface the finish step once the agent has staged
             // the resolutions.

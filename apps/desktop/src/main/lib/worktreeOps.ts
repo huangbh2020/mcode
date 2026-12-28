@@ -418,6 +418,16 @@ export async function mergeBackWorktree(
   opts: { message?: string } = {},
 ): Promise<GitWorktreeMergeBackResult> {
   try {
+    // Never auto-commit and merge a worktree while an agent turn is actively
+    // writing to it (mirrors removeWorktree's guard).
+    const refs = SessionRepo.listByWorktreePath(worktreePath);
+    if (refs.length > 0) {
+      const running = new Set(runtimeManager.runningSessionIds());
+      if (refs.some((s) => running.has(s.id))) {
+        return { ok: false, error: "该工作树下有正在运行的会话回合,请先停止后再合并" };
+      }
+    }
+
     const wtGit = (await loadSimpleGit())(worktreePath);
     // Unknown status REFUSES the merge (rather than silently skipping the
     // auto-commit): proceeding dirty-but-unreadable would merge only the

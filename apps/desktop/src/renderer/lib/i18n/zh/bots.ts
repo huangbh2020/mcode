@@ -210,6 +210,12 @@ export const zh = {
   "bots.workers.openSession": "打开会话",
   "bots.workers.stop": "停止",
   "bots.workers.stoppedToast": "已请求停止 Worker",
+  "bots.workers.merge": "手动合并",
+  "bots.workers.mergeRunningTip": "Worker 运行中，请先停止后再合并",
+  "bots.workers.wtDirty": "有未提交改动",
+  "bots.workers.wtUnmerged": "未合并",
+  "bots.workers.wtMerged": "已合并",
+  "bots.workers.wtMissing": "目录缺失",
   // Contact-first UX
   "bots.contact.placeholder": "发消息给 {name}…",
   "bots.contact.soulShort": "人设",
