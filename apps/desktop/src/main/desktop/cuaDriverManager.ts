@@ -21,7 +21,7 @@
  *     2 newest versions (`KEEP_VERSIONS = 2`) for instant rollback.
  */
 import { createHash } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -169,7 +169,20 @@ export function listManagedDriverVersions(): Array<{ version: string; dir: strin
   return items;
 }
 
-function findSystemCuaDriver(): string | null {
+function execLookup(cmd: string, args: string[]): Promise<string> {
+  return new Promise((resolve) => {
+    execFile(
+      cmd,
+      args,
+      { encoding: "utf-8", windowsHide: true, timeout: 3000 },
+      (err, stdout) => {
+        resolve(!err && stdout ? stdout : "");
+      },
+    );
+  });
+}
+
+async function findSystemCuaDriver(): Promise<string | null> {
   const candidates: string[] = [];
   if (process.platform === "win32") {
     const localAppData = process.env.LOCALAPPDATA;
@@ -177,9 +190,9 @@ function findSystemCuaDriver(): string | null {
       candidates.push(join(localAppData, "Programs", "trycua", "cua-driver-rs", "bin", "cua-driver.exe"));
       candidates.push(join(localAppData, "Programs", "cua-driver", "cua-driver.exe"));
     }
-    const res = spawnSync("where", ["cua-driver.exe"], { encoding: "utf-8", windowsHide: true, timeout: 3000 });
-    if (res.status === 0 && res.stdout) {
-      for (const line of res.stdout.split(/\r?\n/)) {
+    const stdout = await execLookup("where", ["cua-driver.exe"]);
+    if (stdout) {
+      for (const line of stdout.split(/\r?\n/)) {
         const trimmed = line.trim();
         if (trimmed) candidates.push(trimmed);
       }
@@ -188,9 +201,9 @@ function findSystemCuaDriver(): string | null {
     candidates.push(join(homedir(), ".local", "bin", "cua-driver"));
     candidates.push("/usr/local/bin/cua-driver");
     candidates.push("/opt/homebrew/bin/cua-driver");
-    const res = spawnSync("which", ["cua-driver"], { encoding: "utf-8", timeout: 3000 });
-    if (res.status === 0 && res.stdout) {
-      const trimmed = res.stdout.trim();
+    const stdout = await execLookup("which", ["cua-driver"]);
+    if (stdout) {
+      const trimmed = stdout.trim();
       if (trimmed) candidates.push(trimmed);
     }
   }
@@ -230,7 +243,7 @@ export async function resolveCuaDriver(force = false): Promise<ResolvedCuaDriver
     return value;
   }
 
-  const sysPath = findSystemCuaDriver();
+  const sysPath = await findSystemCuaDriver();
   if (sysPath) {
     const version = (await probeDriverVersion(sysPath)) ?? undefined;
     const value: ResolvedCuaDriver = {

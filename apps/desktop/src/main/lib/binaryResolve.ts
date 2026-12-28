@@ -140,11 +140,33 @@ function isExistingFile(filePath: string): boolean {
  *
  *  On Windows, appends `.exe` to bare names when probing well-known dirs, and
  *  shells out to `where.exe` for the PATH search (matches cmd's resolution). */
+const WHICH_CACHE_TTL_MS = 60_000;
+const whichCache = new Map<string, { at: number; value: string | null }>();
+
+/** Drop cached `which()` lookups (e.g. after shell PATH finishes loading or a
+ *  CLI is installed/uninstalled). */
+export function invalidateWhichCache(): void {
+  whichCache.clear();
+}
+
 export function which(name: string): string | null {
   // Absolute / relative path that already exists - trust the caller.
   if (name.includes("/") || name.includes("\\")) {
     return existsSync(name) ? name : null;
   }
+
+  const cacheKey = `${process.platform}\0${process.env.PATH ?? ""}\0${name}`;
+  const cached = whichCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < WHICH_CACHE_TTL_MS) {
+    return cached.value;
+  }
+
+  const result = whichUncached(name);
+  whichCache.set(cacheKey, { at: Date.now(), value: result });
+  return result;
+}
+
+function whichUncached(name: string): string | null {
 
   if (process.platform === "win32") {
     try {

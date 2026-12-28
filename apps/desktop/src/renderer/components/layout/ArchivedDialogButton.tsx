@@ -35,6 +35,9 @@ export function ArchivedDialogButton() {
   const projects = useSessionStore((s) => s.projects);
   const projectColors = useSessionStore((s) => s.projectColors);
   const archivedSessionsByProject = useSessionStore((s) => s.archivedSessionsByProject);
+  const archivedHasMoreByProject = useSessionStore((s) => s.archivedHasMoreByProject);
+  const loadingArchivedByProject = useSessionStore((s) => s.loadingArchivedByProject);
+  const loadMoreArchivedSessions = useSessionStore((s) => s.loadMoreArchivedSessions);
   const archiveProject = useSessionStore((s) => s.archiveProject);
   const archiveSession = useSessionStore((s) => s.archiveSession);
   const deleteProject = useSessionStore((s) => s.deleteProject);
@@ -270,6 +273,16 @@ export function ArchivedDialogButton() {
                           );
                         })}
                       </ul>
+                      {archivedHasMoreByProject[project.id] && (
+                        <button
+                          type="button"
+                          disabled={!!loadingArchivedByProject[project.id]}
+                          onClick={() => void loadMoreArchivedSessions(project.id)}
+                          className="w-full rounded-md border border-dashed border-edge/70 py-1.5 text-[11px] text-content-subtle transition-colors hover:bg-surface-hover/50 hover:text-content disabled:opacity-50"
+                        >
+                          {t("layout.loadMore")}
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>

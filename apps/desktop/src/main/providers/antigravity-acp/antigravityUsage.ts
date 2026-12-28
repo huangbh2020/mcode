@@ -22,10 +22,13 @@ import {
 import { compareVersions } from "@main/lib/claudeExecutable.js";
 import { log } from "@main/lib/logger.js";
 
-const USAGE_ARGS = ["-p", "/usage", "--output-format", "json", "--print-timeout", "20s"] as const;
-const USAGE_TIMEOUT_MS = 30_000;
+const USAGE_ARGS = ["-p", "/usage", "--output-format", "json", "--print-timeout", "15s"] as const;
+const USAGE_TIMEOUT_MS = 20_000;
 const USAGE_MAX_BUFFER = 512 * 1024;
-const CACHE_MS = 3 * 60_000;
+const CACHE_MS = 10 * 60_000;
+/** Backoff window after a failed `/usage` query so non-force callers don't
+ *  hammer `agy.exe` (and stall the global Windows credential lock). */
+const ERROR_CACHE_MS = 60_000;
 /** Epoch ms threshold below which reset_time is treated as unset (e.g. 1970-01-01T00:00:00Z). */
 const MIN_VALID_RESET_MS = 946_684_800_000; // 2000-01-01T00:00:00Z
 
@@ -46,11 +49,14 @@ export function createAntigravityUsageCoordinator(deps: {
   getRevision: () => number;
   fetch: (force: boolean) => Promise<{ revision: number; result: AntigravityUsageResult }>;
   cacheMs?: number;
+  errorCacheMs?: number;
   now?: () => number;
 }): AntigravityUsageCoordinator {
   const cacheMs = deps.cacheMs ?? CACHE_MS;
+  const errorCacheMs = deps.errorCacheMs ?? ERROR_CACHE_MS;
   const now = deps.now ?? Date.now;
   let cached: { at: number; revision: number; result: AntigravityUsageResult } | undefined;
+  let lastError: { at: number; revision: number; result: AntigravityUsageResult } | undefined;
   let inFlight: {
     promise: Promise<AntigravityUsageResult>;
     revision: number;
@@ -62,13 +68,18 @@ export function createAntigravityUsageCoordinator(deps: {
   return {
     invalidate() {
       cached = undefined;
+      lastError = undefined;
       inFlight = null;
       latestCommittedSeq = ++fetchSeq;
     },
     get(force = false) {
       const revision = deps.getRevision();
-      if (!force && cached && cached.revision === revision && now() - cached.at < cacheMs) {
+      const ts = now();
+      if (!force && cached && cached.revision === revision && ts - cached.at < cacheMs) {
         return Promise.resolve(cached.result);
+      }
+      if (!force && lastError && lastError.revision === revision && ts - lastError.at < errorCacheMs) {
+        return Promise.resolve(lastError.result);
       }
       if (inFlight && inFlight.revision === revision && (!force || inFlight.forced)) {
         return inFlight.promise;
@@ -80,9 +91,14 @@ export function createAntigravityUsageCoordinator(deps: {
         promise: deps
           .fetch(force)
           .then(({ revision: fetchedRev, result }) => {
-            if (result.ok && deps.getRevision() === fetchedRev && seq >= latestCommittedSeq) {
+            if (deps.getRevision() === fetchedRev && seq >= latestCommittedSeq) {
               latestCommittedSeq = seq;
-              cached = { at: result.fetchedAt, revision: fetchedRev, result };
+              if (result.ok) {
+                cached = { at: result.fetchedAt, revision: fetchedRev, result };
+                lastError = undefined;
+              } else {
+                lastError = { at: result.fetchedAt, revision: fetchedRev, result };
+              }
             }
             return result;
           })

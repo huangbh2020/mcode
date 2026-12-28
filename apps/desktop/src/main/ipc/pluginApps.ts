@@ -172,7 +172,7 @@ function buildHostApiDeps(): HostApiDeps {
           status: "idle" | "running";
         }> = [];
         for (const p of ProjectRepo.list()) {
-          for (const s of SessionRepo.listByProject(p.id)) {
+          for (const s of SessionRepo.listByProjectSlim(p.id)) {
             out.push({
               id: s.id,
               projectId: s.projectId,
@@ -236,7 +236,7 @@ function buildHostApiDeps(): HostApiDeps {
       if (!customModelId) {
         try {
           for (const p of ProjectRepo.list()) {
-            const sessions = SessionRepo.listByProject(p.id);
+            const sessions = SessionRepo.listByProjectSlim(p.id);
             const match = sessions.find((s) => Boolean(s.customModelId));
             if (match?.customModelId) {
               customModelId = match.customModelId;

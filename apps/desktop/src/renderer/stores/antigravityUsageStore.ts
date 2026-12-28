@@ -12,14 +12,17 @@ import type { AntigravityUsageResult } from "@contracts/ipc";
 import { api } from "@renderer/lib/api.js";
 
 /** Matches the main-process cache TTL (`CACHE_MS` in `antigravityUsage.ts`). */
-const STALE_MS = 3 * 60_000;
+const STALE_MS = 10 * 60_000;
+/** Minimum gap between automatic post-turn forced refreshes so rapid chat
+ *  turns don't keep serializing `agy.exe -p /usage` behind the WinCred lock. */
+const AUTO_FORCE_MIN_INTERVAL_MS = 2 * 60_000;
 /** Default post-turn debounce so rapid/parallel completions collapse to one query. */
-const TURN_REFRESH_DEBOUNCE_MS = 1_500;
-/** Defer initial stale fetch on bar mount so rapid tab switches don't spawn
- *  overlapping `agy -p /usage` processes for transiently visited tabs. */
-const BAR_MOUNT_DEFER_MS = 400;
+const TURN_REFRESH_DEBOUNCE_MS = 10_000;
+/** Defer initial stale fetch on bar mount so startup and rapid tab switches
+ *  don't spawn overlapping `agy -p /usage` processes during the boot burst. */
+const BAR_MOUNT_DEFER_MS = 2_000;
 /** Cooldown between window focus/visibility resume sweeps. */
-const RESUME_COOLDOWN_MS = 30_000;
+const RESUME_COOLDOWN_MS = 2 * 60_000;
 /** Only schedule an automatic reset timer when the next window reset is within 6h. */
 const MAX_RESET_TIMER_MS = 6 * 60 * 60_000;
 /** Small grace buffer past `resetsAt` so upstream has rolled the window over. */
@@ -255,6 +258,12 @@ export const useAntigravityUsageStore = create<AntigravityUsageState>((set, get)
     clearDebounceTimer(targetId);
     const timer = setTimeout(() => {
       debounceTimerByAccount.delete(targetId);
+      const usage = get().byAccount[targetId]?.usage ?? null;
+      const elapsed = usage ? Date.now() - usage.fetchedAt : Number.POSITIVE_INFINITY;
+      // Only force-bypass cache if enough time has elapsed since the last read;
+      // unconditional `force: true` is reserved for user clicks / account switches / reset boundaries.
+      const shouldForce = elapsed >= AUTO_FORCE_MIN_INTERVAL_MS;
+      if (!shouldForce && usage) return;
       void get().refresh(targetId, { force: true });
     }, delayMs);
     debounceTimerByAccount.set(targetId, timer);

@@ -4171,7 +4171,7 @@ const SESSION_PAGE_SIZE = 5;
 /** Hard cap for a project's full worktree-section fetch. A worktree
  *  directory holds few threads by design, so this is not pagination — just a
  *  sanity bound far beyond realistic use. */
-const WORKTREE_SESSIONS_FETCH_LIMIT = 500;
+const WORKTREE_SESSIONS_FETCH_LIMIT = 50;
 
 /** Page size for the mobile archived bin. The desktop IPC handler lists the
  *  archived bin unpaginated; over the network a full bin is exactly the
@@ -4765,6 +4765,43 @@ const pendingSessionDetail = new Set<string>();
  *  so rapid `projects` / `gitChangeVersionByRepo` updates never stampede
  *  duplicate `git:worktreeList` calls. */
 const inFlightWorktreeInfo = new Map<string, Promise<void>>();
+
+/** Merge incoming slim list rows against cached rows so heavy payloads of
+ *  already-hydrated sessions (`sessionDetailLoadedBySession[id]`) are never
+ *  clobbered by subsequent list refreshes. */
+function preserveSessionDetails(
+  prevList: Session[] | undefined,
+  incomingList: Session[],
+  loadedMap: Record<string, boolean>,
+): Session[] {
+  if (!prevList || prevList.length === 0 || incomingList.length === 0) return incomingList;
+  let existingById: Map<string, Session> | null = null;
+  let changed = false;
+  const out = incomingList.map((row) => {
+    if (!loadedMap[row.id]) return row;
+    if (!existingById) {
+      existingById = new Map<string, Session>();
+      for (const item of prevList) {
+        if (loadedMap[item.id]) existingById.set(item.id, item);
+      }
+    }
+    const existing = existingById.get(row.id);
+    if (!existing) return row;
+    changed = true;
+    return {
+      ...row,
+      contextSnapshot: existing.contextSnapshot,
+      todos: existing.todos,
+      subagents: existing.subagents,
+      planDraft: existing.planDraft,
+      usageHistory: existing.usageHistory,
+      turnFiles: existing.turnFiles,
+      bookmarks: existing.bookmarks,
+      subagentTranscripts: existing.subagentTranscripts,
+    };
+  });
+  return changed ? out : incomingList;
+}
 
 /** Replace a session row by id in every findSession-visible bucket. Used by
  * `ensureSessionDetail` to drop the fetched full row over its slim twin — a
@@ -5529,6 +5566,11 @@ async function syncMissingSessionConfig(
     const { session } = await api.session.get({ sessionId });
     if (!session) return;
     patchSessionRowBuckets(set, session);
+    set((s) =>
+      s.sessionDetailLoadedBySession[sessionId]
+        ? {}
+        : { sessionDetailLoadedBySession: { ...s.sessionDetailLoadedBySession, [sessionId]: true } },
+    );
     if (get().activeSessionId === sessionId) {
       syncConfigFromSession(set, get, sessionId, session);
     }
@@ -8668,13 +8710,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               worktree: "only",
               limit: WORKTREE_SESSIONS_FETCH_LIMIT,
             }),
-            // First page only — the archived drawer loads more on demand
-            // (desktop IPC lists the bin unpaginated, so this stays a full
-            // load there and the hasMore map stays empty).
+            // First page only — both desktop and mobile paginate the archived
+            // drawer on demand (ArchivedDialogButton / MobileSessionDrawer)
+            // so startup never drags every historical archived row into RAM.
             api.project.sessions({
               projectId: p.id,
               archived: true,
-              limit: isWebTransport ? ARCHIVED_PAGE_SIZE : undefined,
+              limit: ARCHIVED_PAGE_SIZE,
             }),
           ]);
           byProject[p.id] = [...active.sessions, ...worktreePage.sessions];
@@ -8724,6 +8766,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       sessionsHasMoreByProject: hasMoreByProject,
       sessionsTotalByProject: totalByProject,
       archivedSessionsByProject: archivedByProject,
+      archivedHasMoreByProject,
       pinnedSessions: pinnedRes.status === "fulfilled" ? pinnedRes.value.sessions : [],
       sessions: byProject[landingProject.id] ?? [],
       activeProjectId: landingProject.id,
@@ -9614,8 +9657,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   ensureSessionDetail: async (sessionId) => {
-    // Desktop IPC rows always carry the full payload — nothing to fetch.
-    if (!isWebTransport) return;
+    // Both desktop and mobile list endpoints now return slim rows (nulling the
+    // 8 heavy JSON columns), so fetch the full row once on demand before
+    // hydrating turn-files / transcripts / usage history.
     if (get().sessionDetailLoadedBySession[sessionId]) return;
     if (pendingSessionDetail.has(sessionId)) return;
     pendingSessionDetail.add(sessionId);
@@ -9658,7 +9702,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // fetch prunes them for real if they no longer belong.
       const fetchedIds = new Set(res.sessions.map((x) => x.id));
       const strays = worktree.filter((x) => !fetchedIds.has(x.id));
-      const merged = [...local, ...res.sessions, ...strays];
+      const safeWt = preserveSessionDetails(worktree, res.sessions, s.sessionDetailLoadedBySession);
+      const merged = [...local, ...safeWt, ...strays];
       if (merged.length === prev.length && merged.every((x, i) => x === prev[i])) return {};
       const isActive = projectId === s.activeProjectId;
       return {
@@ -10041,7 +10086,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           // section is preserved (the moved row, if worktree-bound, arrived
           // here via the `session.changed` echo and must survive the reload).
           const prevWt = splitSessionSections(s.sessionsByProject[toProjectId] ?? []).worktree;
-          const merged = [...page.sessions, ...prevWt];
+          const safeLocal = preserveSessionDetails(
+            s.sessionsByProject[toProjectId],
+            page.sessions,
+            s.sessionDetailLoadedBySession,
+          );
+          const merged = [...safeLocal, ...prevWt];
           return {
             sessionsByProject: { ...s.sessionsByProject, [toProjectId]: merged },
             sessionsTotalByProject: { ...s.sessionsTotalByProject, [toProjectId]: page.total },
@@ -10115,9 +10165,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (!configSynced) {
       await syncMissingSessionConfig(set, get, sessionId);
     }
-    if (isWebTransport) {
-      await get().ensureSessionDetail(sessionId);
-    }
+    await get().ensureSessionDetail(sessionId);
     if (get().activeSessionId !== sessionId) return;
     hydrateAllSessionSlices(set, get, sessionId);
   },
@@ -10165,9 +10213,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (!configSynced) {
       await syncMissingSessionConfig(set, get, sessionId);
     }
-    if (isWebTransport) {
-      await get().ensureSessionDetail(sessionId);
-    }
+    await get().ensureSessionDetail(sessionId);
     if (get().activeSessionId !== sessionId) return;
     hydrateAllSessionSlices(set, get, sessionId);
   },
@@ -10254,9 +10300,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (!configSynced) {
       await syncMissingSessionConfig(set, get, sessionId);
     }
-    if (isWebTransport) {
-      await get().ensureSessionDetail(sessionId);
-    }
+    await get().ensureSessionDetail(sessionId);
     if (get().activeSessionId !== sessionId) return;
     hydrateAllSessionSlices(set, get, sessionId);
     const tDone = performance.now();
@@ -10893,6 +10937,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       delete messagesBySession[sessionId];
       const hasMoreMessagesBySession = { ...s.hasMoreMessagesBySession };
       delete hasMoreMessagesBySession[sessionId];
+      const sessionDetailLoadedBySession = { ...s.sessionDetailLoadedBySession };
+      delete sessionDetailLoadedBySession[sessionId];
       const loadingMessagesBySession = { ...s.loadingMessagesBySession };
       delete loadingMessagesBySession[sessionId];
       const loadingOlderBySession = { ...s.loadingOlderBySession };
@@ -10910,6 +10956,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return {
         messagesBySession,
         hasMoreMessagesBySession,
+        sessionDetailLoadedBySession,
         loadingMessagesBySession,
         loadingOlderBySession,
         historyLoadedBySession,
@@ -15298,7 +15345,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // this PRE-mutation snapshot from resurrecting the row. The dirty
       // flag survives, so the next flip (or view re-entry) refetches.
       if (mutateGen !== streamMutateSeq) return;
-      set({ streamSessions: res.sessions, streamHasMore: res.hasMore, streamTotal: res.total, streamDirty: false });
+      set((st) => ({
+        streamSessions: preserveSessionDetails(st.streamSessions, res.sessions, st.sessionDetailLoadedBySession),
+        streamHasMore: res.hasMore,
+        streamTotal: res.total,
+        streamDirty: false,
+      }));
     } catch (err) {
       console.error("session.listAll failed:", err);
     }

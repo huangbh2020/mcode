@@ -225,6 +225,7 @@ export async function createDetachedWorktree(
     const wtGit = (await loadSimpleGit())(targetPath);
     const head = (await wtGit.revparse(["HEAD"])).trim();
     log.info(`worktree created: ${targetPath} (base ${base.slice(0, 7)} from ${repoPath})`);
+    invalidateWorktreeNegativeCache(repoPath);
     return { ok: true, head, path: targetPath };
   } catch (err) {
     const msg = (err as Error).message || String(err);
@@ -255,6 +256,7 @@ export async function createBranchedWorktree(
     const wtGit = (await loadSimpleGit())(targetPath);
     const head = (await wtGit.revparse(["HEAD"])).trim();
     log.info(`worktree created: ${targetPath} on ${branch} (base ${base.slice(0, 7)} from ${repoPath})`);
+    invalidateWorktreeNegativeCache(repoPath);
     return { ok: true, head, path: targetPath, branch };
   } catch (err) {
     const msg = (err as Error).message || String(err);
@@ -282,17 +284,67 @@ function parsePorcelain(raw: string): Array<{ path: string; head: string; branch
   return out;
 }
 
+const WORKTREE_NEGATIVE_CACHE_TTL_MS = 5 * 60_000;
+const worktreeNegativeCache = new Map<string, number>();
+
+/** Clear cached negative `listWorktrees` entries (e.g. after an explicit git
+ *  refresh or creating a worktree in `repoPath`). */
+export function invalidateWorktreeNegativeCache(repoPath?: string): void {
+  if (repoPath) {
+    worktreeNegativeCache.delete(normPathKey(repoPath));
+    return;
+  }
+  worktreeNegativeCache.clear();
+}
+
+/** Check whether `repoPath` is inside the active negative-cache window.
+ *  Exported for smoke tests. */
+export function isWorktreeNegativeCached(repoPath: string, now = Date.now()): boolean {
+  const key = normPathKey(repoPath);
+  const expiresAt = worktreeNegativeCache.get(key);
+  if (expiresAt === undefined) return false;
+  if (now >= expiresAt) {
+    worktreeNegativeCache.delete(key);
+    return false;
+  }
+  return true;
+}
+
+/** Record a missing / non-git / failed `repoPath` so subsequent list probes
+ *  skip filesystem and `git.exe` calls until the TTL expires. Exported for
+ *  smoke tests. */
+export function markWorktreeNegativeCache(
+  repoPath: string,
+  now = Date.now(),
+  ttlMs = WORKTREE_NEGATIVE_CACHE_TTL_MS,
+): void {
+  worktreeNegativeCache.set(normPathKey(repoPath), now + ttlMs);
+}
+
 /** List the repo's worktrees (main first) enriched with lifecycle state:
  *  dirty / missing / session-reference count / already-merged. */
 export async function listWorktrees(repoPath: string): Promise<GitWorktreeInfo[]> {
-  // Fast skip for non-git or missing folders (e.g. cloud-drive notes projects)
-  // before spawning `git.exe`, eliminating startup spawn storms & WARN spam.
+  // Fast skip when a previous probe recently confirmed this path is missing,
+  // not a git repo, or failed `git worktree list` — avoids repeatedly hitting
+  // cloud drives (e.g. Google Drive G:\) or spawning `git.exe`.
+  if (isWorktreeNegativeCached(repoPath)) return [];
   const hasGit = await stat(join(repoPath, ".git"))
     .then(() => true)
     .catch(() => false);
-  if (!hasGit) return [];
+  if (!hasGit) {
+    markWorktreeNegativeCache(repoPath);
+    return [];
+  }
+  let raw: string;
+  try {
+    const git = (await loadSimpleGit())(repoPath);
+    raw = await git.raw(["worktree", "list", "--porcelain"]);
+  } catch (err) {
+    markWorktreeNegativeCache(repoPath);
+    throw err;
+  }
+  invalidateWorktreeNegativeCache(repoPath);
   const git = (await loadSimpleGit())(repoPath);
-  const raw = await git.raw(["worktree", "list", "--porcelain"]);
   const entries = parsePorcelain(raw);
   const mainHead = entries[0]?.head ?? "";
   const refCounts = SessionRepo.worktreeReferenceCounts();

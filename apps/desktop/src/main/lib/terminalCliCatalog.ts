@@ -31,7 +31,7 @@ import type {
   TerminalCliId,
   TerminalCliStatus,
 } from "@contracts/ipc";
-import { which } from "@main/lib/binaryResolve.js";
+import { invalidateWhichCache, which } from "@main/lib/binaryResolve.js";
 import { invalidateClaudeCliProbeCache, resolveClaudeCliPath } from "@main/lib/claudeCli.js";
 import { invalidateClaudeExecutableCache } from "@main/lib/claudeExecutable.js";
 import { invalidateCodexExecutableCache, resolveCodexExecutable } from "@main/lib/codexExecutable.js";
@@ -217,6 +217,7 @@ function invalidateProbe(providerId: TerminalCliId): void {
 /** Drop every CLI probe & executable cache (invoked when shell PATH sync
  *  enriches `process.env.PATH` after startup). */
 export function invalidateAllCliCaches(): void {
+  invalidateWhichCache();
   for (const entry of TERMINAL_CLI_CATALOG) {
     invalidateProbe(entry.providerId);
   }

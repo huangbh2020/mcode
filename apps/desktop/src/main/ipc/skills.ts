@@ -456,7 +456,11 @@ export function invalidateSkillsListCache(): void {
 export async function listSkillsForProject(projectPath: string | undefined): Promise<SkillInfo[]> {
   const project = projectPath ? findKnownProject(projectPath) : null;
   const targetProjectPath = project?.path ?? (projectPath && (await safeRealPath(projectPath)) ? projectPath : undefined);
-  const cacheKey = targetProjectPath ?? "";
+  const cacheKey = targetProjectPath
+    ? process.platform === "win32"
+      ? path.normalize(targetProjectPath).toLowerCase()
+      : path.normalize(targetProjectPath)
+    : "";
 
   const cached = skillsListCache.get(cacheKey);
   if (cached && Date.now() - cached.at < SKILLS_LIST_CACHE_TTL_MS) {
@@ -495,13 +499,23 @@ export async function listSkillsForProject(projectPath: string | undefined): Pro
           tasks.push({ dir, source: "agent", opts: { nameFromDir: true } });
         }
       }
+      const scanT0 = performance.now();
       const perRootMaps = await Promise.all(
         tasks.map(async (task) => {
           const map = new Map<string, SkillInfo>();
+          const r0 = performance.now();
           await scanSkillsRoot(task.dir, task.source, map, task.opts);
+          const rDt = performance.now() - r0;
+          if (rDt >= 500) {
+            log.info(`perf: skills root slow ${rDt.toFixed(1)}ms source=${task.source} count=${map.size} dir=${task.dir}`);
+          }
           return map;
         }),
       );
+      const scanDt = performance.now() - scanT0;
+      if (scanDt >= 500) {
+        log.info(`perf: skills total scan ${scanDt.toFixed(1)}ms roots=${tasks.length} key=${cacheKey || "<global>"}`);
+      }
       for (const map of perRootMaps) {
         for (const [name, info] of map) {
           byName.set(name, info);

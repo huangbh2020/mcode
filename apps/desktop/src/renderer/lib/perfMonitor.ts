@@ -14,7 +14,22 @@ const MAX_EVENTS_PER_WINDOW = 25;
 let windowStart = 0;
 let windowCount = 0;
 let droppedCount = 0;
-let observerStarted = false;
+
+interface GlobalPerfMonitorState {
+  observer: PerformanceObserver | null;
+}
+
+const GLOBAL_KEY = "__mcodePerfMonitorState";
+
+function getGlobalState(): GlobalPerfMonitorState {
+  const host = globalThis as unknown as Record<string, GlobalPerfMonitorState | undefined>;
+  let state = host[GLOBAL_KEY];
+  if (!state) {
+    state = { observer: null };
+    host[GLOBAL_KEY] = state;
+  }
+  return state;
+}
 
 function sendPerfLog(tag: string, durationMs: number, detail?: string): void {
   if (isWebTransport) return;
@@ -53,13 +68,32 @@ export function reportPerfMark(tag: string, durationMs: number, detail?: string)
   sendPerfLog(tag, durationMs, detail);
 }
 
-export function startRendererPerfMonitor(): void {
-  if (observerStarted || isWebTransport) return;
-  if (typeof PerformanceObserver === "undefined") return;
+export function stopRendererPerfMonitor(): void {
+  const state = getGlobalState();
+  if (state.observer) {
+    try {
+      state.observer.disconnect();
+    } catch {
+      // Ignore disconnect errors during teardown.
+    }
+    state.observer = null;
+  }
+  windowStart = 0;
+  windowCount = 0;
+  droppedCount = 0;
+}
+
+export function startRendererPerfMonitor(): () => void {
+  if (isWebTransport || typeof PerformanceObserver === "undefined") {
+    return () => {};
+  }
+  const state = getGlobalState();
+  if (state.observer) {
+    return stopRendererPerfMonitor;
+  }
   try {
     const supported = PerformanceObserver.supportedEntryTypes ?? [];
-    if (!supported.includes("longtask")) return;
-    observerStarted = true;
+    if (!supported.includes("longtask")) return () => {};
     const observer = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
         if (entry.duration < LONGTASK_THRESHOLD_MS) continue;
@@ -68,7 +102,9 @@ export function startRendererPerfMonitor(): void {
       }
     });
     observer.observe({ type: "longtask", buffered: true });
+    state.observer = observer;
   } catch {
     // Ignore unsupported environments gracefully.
   }
+  return stopRendererPerfMonitor;
 }

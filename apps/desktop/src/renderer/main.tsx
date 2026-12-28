@@ -2,7 +2,7 @@ import { StrictMode, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { initFoucGuard } from "./lib/theme.js";
 import { isElectron, isMobileDevice, isRemoteWindow } from "./lib/platform.js";
-import { startRendererPerfMonitor } from "./lib/perfMonitor.js";
+import { startRendererPerfMonitor, stopRendererPerfMonitor } from "./lib/perfMonitor.js";
 import "./styles.css";
 // KaTeX typography (fonts + layout) for math rendered by rehype-katex in
 // Markdown.tsx. Without this, KaTeX emits correct HTML but no styling, so
@@ -30,7 +30,13 @@ const AppMobile = lazy(() => import("./AppMobile.js").then((m) => ({ default: m.
 // of createRoot, and lives in this external module so it passes prod CSP.
 initFoucGuard();
 
-if (isElectron) startRendererPerfMonitor();
+if (isElectron) {
+  startRendererPerfMonitor();
+  const hot = (import.meta as ImportMeta & { hot?: { dispose: (cb: () => void) => void } }).hot;
+  hot?.dispose(() => {
+    stopRendererPerfMonitor();
+  });
+}
 
 // Mobile focus-zoom guard marker: on real phones/tablets stamp the shell so
 // styles.css can force ≥16px on every focusable control. iOS Safari zooms the

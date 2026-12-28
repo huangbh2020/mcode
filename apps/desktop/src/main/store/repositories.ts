@@ -352,6 +352,63 @@ function rowToSession(r: SessionRow): Session {
   };
 }
 
+const SLIM_SESSION_COLUMNS = `id, project_id, provider_id, claude_session_id, kind, parent_session_id,
+                has_parent_context, automation_id, bot_id, bot_role, bot_item_id,
+                channel_source, channel_external_id, title, status, model, effort,
+                permission_mode, custom_model_id, antigravity_account_id, archived,
+                pinned_at, NULL AS context_snapshot, NULL AS todos, NULL AS subagents,
+                NULL AS plan_draft, NULL AS turn_files, NULL AS usage_history,
+                NULL AS bookmarks, NULL AS subagent_transcripts,
+                env_mode, worktree_path, wt_style, created_at, updated_at`;
+
+function buildListByProjectQuery(
+  projectId: string,
+  opts?: { limit?: number; offset?: number; archived?: boolean; worktree?: "exclude" | "only" },
+): { where: string[]; params: BindValue[]; limit?: number; offset?: number } {
+  // Side-chat sessions are managed by the right-panel ask tab keyed by
+  // parent session — never by the left-bar project list (any mode).
+  const where = ["project_id = ?", "kind IN ('chat', 'automation', 'terminal')"];
+  const params: BindValue[] = [v(projectId)];
+  if (opts?.archived !== undefined) {
+    where.push("archived = ?");
+    params.push(opts.archived ? 1 : 0);
+  }
+  if (opts?.worktree === "exclude") {
+    where.push("worktree_path IS NULL");
+  } else if (opts?.worktree === "only") {
+    where.push("worktree_path IS NOT NULL");
+  }
+  if (opts?.archived === false) {
+    where.push("pinned_at IS NULL");
+  }
+  return { where, params, limit: opts?.limit, offset: opts?.offset };
+}
+
+function buildListAllQuery(opts?: {
+  limit?: number;
+  offset?: number;
+  projectIds?: string[];
+  worktreeKey?: string;
+  chatOnly?: boolean;
+}): { where: string[]; params: BindValue[]; wtKey?: string; limit?: number; offset?: number } | null {
+  if (opts?.projectIds && opts.projectIds.length === 0) return null;
+  const where = opts?.chatOnly
+    ? [
+        "archived = 0",
+        "kind = 'chat'",
+        "EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id)",
+      ]
+    : ["archived = 0", "pinned_at IS NULL", "kind IN ('chat', 'automation', 'terminal')"];
+  const params: BindValue[] = [];
+  if (opts?.projectIds) {
+    where.push(`project_id IN (${opts.projectIds.map(() => "?").join(", ")})`);
+    for (const id of opts.projectIds) params.push(v(id));
+  }
+  const wtKey = opts?.worktreeKey;
+  if (wtKey !== undefined) where.push("worktree_path IS NOT NULL");
+  return { where, params, wtKey, limit: opts?.limit, offset: opts?.offset };
+}
+
 export const SessionRepo = {
   create(s: Session): void {
     run(
@@ -419,14 +476,7 @@ export const SessionRepo = {
     const archiveClause = includeArchived ? "" : "AND archived = 0 ";
     const rows = getDb()
       .prepare(
-        `SELECT id, project_id, provider_id, claude_session_id, kind, parent_session_id,
-                has_parent_context, automation_id, bot_id, bot_role, bot_item_id,
-                channel_source, channel_external_id, title, status, model, effort,
-                permission_mode, custom_model_id, antigravity_account_id, archived,
-                pinned_at, NULL AS context_snapshot, NULL AS todos, NULL AS subagents,
-                NULL AS plan_draft, NULL AS turn_files, NULL AS usage_history,
-                NULL AS bookmarks, NULL AS subagent_transcripts,
-                env_mode, worktree_path, wt_style, created_at, updated_at
+        `SELECT ${SLIM_SESSION_COLUMNS}
            FROM sessions
           WHERE bot_id = ? ${archiveClause}AND ${kindClause}
           ORDER BY (bot_role = 'home') DESC, updated_at DESC, created_at DESC`,
@@ -481,33 +531,35 @@ export const SessionRepo = {
     projectId: string,
     opts?: { limit?: number; offset?: number; archived?: boolean; worktree?: "exclude" | "only" },
   ): Session[] {
-    // Side-chat sessions are managed by the right-panel ask tab keyed by
-    // parent session — never by the left-bar project list (any mode).
-    const where = ["project_id = ?", "kind IN ('chat', 'automation', 'terminal')"];
-    const params: BindValue[] = [v(projectId)];
-    if (opts?.archived !== undefined) {
-      where.push("archived = ?");
-      params.push(opts.archived ? 1 : 0);
-    }
-    if (opts?.worktree === "exclude") {
-      where.push("worktree_path IS NULL");
-    } else if (opts?.worktree === "only") {
-      where.push("worktree_path IS NOT NULL");
-    }
-    // Pinned sessions are EXCLUDED from the active list — they render in the
-    // left bar's global "pinned" section above the project tree instead of
-    // under their project. The archived bin (and the unfiltered "all" mode)
-    // still includes them so a pinned-then-archived row stays visible there.
-    if (opts?.archived === false) {
-      where.push("pinned_at IS NULL");
-    }
+    const { where, params, limit, offset } = buildListByProjectQuery(projectId, opts);
     let sql = `SELECT * FROM sessions WHERE ${where.join(" AND ")} ORDER BY updated_at DESC, created_at DESC`;
-    if (opts?.limit !== undefined) {
+    if (limit !== undefined) {
       sql += " LIMIT ?";
-      params.push(v(opts.limit));
-      if (opts?.offset !== undefined) {
+      params.push(v(limit));
+      if (offset !== undefined) {
         sql += " OFFSET ?";
-        params.push(v(opts.offset));
+        params.push(v(offset));
+      }
+    }
+    const rows = getDb().prepare(sql).all(...params) as unknown as SessionRow[];
+    return rows.map(rowToSession);
+  },
+
+  /** Slim variant of {@link listByProject} for list views (IPC / mobile RPC /
+   *  plugin host): nulls the 8 heavy JSON columns directly in SQLite so they
+   *  are never read off disk or parsed via JSON.parse. */
+  listByProjectSlim(
+    projectId: string,
+    opts?: { limit?: number; offset?: number; archived?: boolean; worktree?: "exclude" | "only" },
+  ): Session[] {
+    const { where, params, limit, offset } = buildListByProjectQuery(projectId, opts);
+    let sql = `SELECT ${SLIM_SESSION_COLUMNS} FROM sessions WHERE ${where.join(" AND ")} ORDER BY updated_at DESC, created_at DESC`;
+    if (limit !== undefined) {
+      sql += " LIMIT ?";
+      params.push(v(limit));
+      if (offset !== undefined) {
+        sql += " OFFSET ?";
+        params.push(v(offset));
       }
     }
     const rows = getDb().prepare(sql).all(...params) as unknown as SessionRow[];
@@ -556,6 +608,14 @@ export const SessionRepo = {
     return rows.map(rowToSession);
   },
 
+  /** Slim variant of {@link listPinned} for list views. */
+  listPinnedSlim(): Session[] {
+    const rows = getDb()
+      .prepare(`SELECT ${SLIM_SESSION_COLUMNS} FROM sessions WHERE archived = 0 AND pinned_at IS NOT NULL AND kind IN ('chat', 'automation', 'terminal') ORDER BY pinned_at DESC`)
+      .all() as unknown as SessionRow[];
+    return rows.map(rowToSession);
+  },
+
   /** Cross-project aggregate of non-archived chat sessions, newest-first —
    *  the stream sidebar's flat "全部项目" list. Mirrors {@link listByProject}'s
    *  active-list semantics (pinned EXCLUDED — pinned threads render in the
@@ -576,40 +636,60 @@ export const SessionRepo = {
     worktreeKey?: string;
     chatOnly?: boolean;
   }): Session[] {
-    if (opts?.projectIds && opts.projectIds.length === 0) return [];
-    const where = opts?.chatOnly
-      ? [
-          "archived = 0",
-          "kind = 'chat'",
-          "EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id)",
-        ]
-      : ["archived = 0", "pinned_at IS NULL", "kind IN ('chat', 'automation', 'terminal')"];
-    const params: BindValue[] = [];
-    if (opts?.projectIds) {
-      where.push(`project_id IN (${opts.projectIds.map(() => "?").join(", ")})`);
-      for (const id of opts.projectIds) params.push(v(id));
-    }
-    const wtKey = opts?.worktreeKey;
-    if (wtKey !== undefined) where.push("worktree_path IS NOT NULL");
-    let sql = `SELECT * FROM sessions WHERE ${where.join(" AND ")} ORDER BY updated_at DESC, created_at DESC`;
-    if (wtKey === undefined && opts?.limit !== undefined) {
+    const q = buildListAllQuery(opts);
+    if (!q) return [];
+    let sql = `SELECT * FROM sessions WHERE ${q.where.join(" AND ")} ORDER BY updated_at DESC, created_at DESC`;
+    if (q.wtKey === undefined && q.limit !== undefined) {
       sql += " LIMIT ?";
-      params.push(v(opts.limit));
-      if (opts?.offset !== undefined) {
+      q.params.push(v(q.limit));
+      if (q.offset !== undefined) {
         sql += " OFFSET ?";
-        params.push(v(opts.offset));
+        q.params.push(v(q.offset));
       }
     }
-    const rows = getDb().prepare(sql).all(...params) as unknown as SessionRow[];
+    const rows = getDb().prepare(sql).all(...q.params) as unknown as SessionRow[];
     const out: Session[] = [];
     for (const row of rows) {
       const s = rowToSession(row);
-      if (wtKey !== undefined && (!s.worktreePath || normPathKey(s.worktreePath) !== wtKey)) continue;
+      if (q.wtKey !== undefined && (!s.worktreePath || normPathKey(s.worktreePath) !== q.wtKey)) continue;
       out.push(s);
     }
-    if (wtKey !== undefined) {
-      const offset = opts?.offset ?? 0;
-      return opts?.limit !== undefined ? out.slice(offset, offset + opts.limit) : out.slice(offset);
+    if (q.wtKey !== undefined) {
+      const offset = q.offset ?? 0;
+      return q.limit !== undefined ? out.slice(offset, offset + q.limit) : out.slice(offset);
+    }
+    return out;
+  },
+
+  /** Slim variant of {@link listAll} for stream / list views. */
+  listAllSlim(opts?: {
+    limit?: number;
+    offset?: number;
+    projectIds?: string[];
+    worktreeKey?: string;
+    chatOnly?: boolean;
+  }): Session[] {
+    const q = buildListAllQuery(opts);
+    if (!q) return [];
+    let sql = `SELECT ${SLIM_SESSION_COLUMNS} FROM sessions WHERE ${q.where.join(" AND ")} ORDER BY updated_at DESC, created_at DESC`;
+    if (q.wtKey === undefined && q.limit !== undefined) {
+      sql += " LIMIT ?";
+      q.params.push(v(q.limit));
+      if (q.offset !== undefined) {
+        sql += " OFFSET ?";
+        q.params.push(v(q.offset));
+      }
+    }
+    const rows = getDb().prepare(sql).all(...q.params) as unknown as SessionRow[];
+    const out: Session[] = [];
+    for (const row of rows) {
+      const s = rowToSession(row);
+      if (q.wtKey !== undefined && (!s.worktreePath || normPathKey(s.worktreePath) !== q.wtKey)) continue;
+      out.push(s);
+    }
+    if (q.wtKey !== undefined) {
+      const offset = q.offset ?? 0;
+      return q.limit !== undefined ? out.slice(offset, offset + q.limit) : out.slice(offset);
     }
     return out;
   },

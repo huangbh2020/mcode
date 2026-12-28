@@ -181,12 +181,12 @@ const HANDLERS: Record<string, RpcHandler> = {
     // full worktree section (worktree:"only") separately; dropping the filter
     // mixed worktree rows into the local page and duplicated them in the
     // "only" fetch.
-    const sessions = SessionRepo.listByProject(input.projectId, {
+    const sessions = SessionRepo.listByProjectSlim(input.projectId, {
       limit,
       offset,
       archived,
       worktree: input.worktree,
-    }).map(toSlimSession);
+    });
     const total = SessionRepo.countByProject(input.projectId, archived, input.worktree);
     const hasMore = limit !== undefined ? offset + sessions.length < total : false;
     return { sessions, hasMore, total };
@@ -235,7 +235,7 @@ const HANDLERS: Record<string, RpcHandler> = {
       worktreeKey: input.worktreeKey,
       chatOnly: input.chatOnly,
     };
-    const sessions = SessionRepo.listAll({ limit, offset, ...scope }).map(toSlimSession);
+    const sessions = SessionRepo.listAllSlim({ limit, offset, ...scope });
     const total = SessionRepo.countAll(scope);
     const hasMore = offset + sessions.length < total;
     return { sessions, hasMore, total };
@@ -563,7 +563,7 @@ const HANDLERS: Record<string, RpcHandler> = {
     return { session };
   },
 
-  "session:listPinned": () => ({ sessions: SessionRepo.listPinned().map(toSlimSession) }),
+  "session:listPinned": () => ({ sessions: SessionRepo.listPinnedSlim() }),
 
   "session:archive": (raw) => {
     const input = ArchiveSessionSchema.parse(raw);

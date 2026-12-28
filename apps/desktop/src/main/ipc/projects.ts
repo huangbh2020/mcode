@@ -72,7 +72,7 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
     const offset = input.offset ?? 0;
     // `worktree` narrows both the page and the count — the count MUST mirror
     // the list's filter or hasMore counts rows the list never returns.
-    const sessions = SessionRepo.listByProject(input.projectId, {
+    const sessions = SessionRepo.listByProjectSlim(input.projectId, {
       limit,
       offset,
       archived,
@@ -246,7 +246,7 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
 
   // All pinned sessions across projects — feeds the left bar's pinned section.
   ipcMain.handle(IPC.SESSION_LIST_PINNED, () => {
-    return { sessions: SessionRepo.listPinned() };
+    return { sessions: SessionRepo.listPinnedSlim() };
   });
 
   // Full session row by id (heavy payloads included). Desktop rows already
@@ -287,7 +287,7 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
       worktreeKey: input.worktreeKey,
       chatOnly: input.chatOnly,
     };
-    const sessions = SessionRepo.listAll({ limit, offset, ...scope });
+    const sessions = SessionRepo.listAllSlim({ limit, offset, ...scope });
     const total = SessionRepo.countAll(scope);
     const hasMore = offset + sessions.length < total;
     // Same piggyback as PROJECT_SESSIONS (stream sidebar loads).

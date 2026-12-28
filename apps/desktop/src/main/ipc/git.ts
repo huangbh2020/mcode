@@ -53,6 +53,7 @@ import {
   GitWorktreeRemoveSchema,
 } from "@contracts/ipc";
 import {
+  invalidateWorktreeNegativeCache,
   listWorktrees,
   worktreeStatus,
   mergeBackWorktree,
@@ -858,7 +859,9 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
         }
         const cacheKey = `${input.projectPath}\x00${input.rootOnly ? "1" : "0"}`;
         const now = Date.now();
-        if (!input.force) {
+        if (input.force) {
+          invalidateWorktreeNegativeCache(input.projectPath);
+        } else {
           const cached = discoverReposCache.get(cacheKey);
           if (cached && now - cached.at < DISCOVER_REPOS_CACHE_TTL_MS) {
             return { repos: cached.repos };
