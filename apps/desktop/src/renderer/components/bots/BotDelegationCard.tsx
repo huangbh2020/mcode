@@ -13,7 +13,8 @@
  *    markdown report inline, or click "Inspect" to open its delegated session.
  */
 import { memo, useEffect, useMemo, useState } from "react";
-import type { BotDelegationCardPayload } from "@contracts/runtime";
+import type { ApprovalRequestEvent, BotDelegationCardPayload } from "@contracts/runtime";
+import type { Session } from "@contracts/session";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconAlertTriangle,
@@ -32,7 +33,18 @@ import { useBotStore } from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { BotAvatarView } from "./BotAvatarView.js";
-import { getSessionSubtreePendingAttention } from "./botPendingAttention.js";
+import {
+  getSessionSubtreePendingAttention,
+  hasAnyPendingAttention,
+  type PendingPlanMap,
+  type PendingQuestionMap,
+} from "./botPendingAttention.js";
+
+const EMPTY_SESSIONS_BY_BOT: Record<string, Session[]> = {};
+const EMPTY_ORCH_WORKERS: Record<string, Session> = {};
+const EMPTY_PENDING_APPROVALS: ApprovalRequestEvent[] = [];
+const EMPTY_PENDING_PLANS: PendingPlanMap = {};
+const EMPTY_PENDING_QUESTIONS: PendingQuestionMap = {};
 
 function formatElapsed(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000));
@@ -49,15 +61,36 @@ export const BotDelegationCard = memo(function BotDelegationCard({
 }) {
   const { t } = useI18n();
   const openTab = useSessionStore((s) => s.openTab);
-  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
-  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
-  const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
-  const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
-  const sessionsByBot = useBotStore((s) => s.sessionsByBot);
-  const bots = useBotStore((s) => s.bots);
+  const hasAnyPending = useSessionStore((s) =>
+    hasAnyPendingAttention(
+      s.pendingApprovals,
+      s.pendingPlanApprovalBySession,
+      s.pendingQuestionBySession,
+    ),
+  );
+  // Only subscribe to heavy session maps when at least one prompt is actually
+  // pending somewhere; historical cards otherwise stay completely idle across
+  // `sessionsByBot` and `orchWorkersById` churn.
+  const orchWorkersById = useSessionStore((s) =>
+    hasAnyPending ? s.orchWorkersById : EMPTY_ORCH_WORKERS,
+  );
+  const pendingApprovals = useSessionStore((s) =>
+    hasAnyPending ? s.pendingApprovals : EMPTY_PENDING_APPROVALS,
+  );
+  const pendingPlanApprovalBySession = useSessionStore((s) =>
+    hasAnyPending ? s.pendingPlanApprovalBySession : EMPTY_PENDING_PLANS,
+  );
+  const pendingQuestionBySession = useSessionStore((s) =>
+    hasAnyPending ? s.pendingQuestionBySession : EMPTY_PENDING_QUESTIONS,
+  );
+  const sessionsByBot = useBotStore((s) =>
+    hasAnyPending ? s.sessionsByBot : EMPTY_SESSIONS_BY_BOT,
+  );
+  const liveTargetBot = useBotStore((s) =>
+    s.bots.find((b) => b.id === card.targetBotId),
+  );
   const stopDelegation = useBotStore((s) => s.stopDelegation);
 
-  const liveTargetBot = bots.find((b) => b.id === card.targetBotId);
   const avatarColor = liveTargetBot?.avatar.color ?? card.targetBotAvatar?.color ?? "#6366f1";
   const avatarIcon = liveTargetBot?.avatar.icon ?? card.targetBotAvatar?.icon ?? "robot";
   const targetBotName = liveTargetBot?.name ?? card.targetBotName;
@@ -68,15 +101,18 @@ export const BotDelegationCard = memo(function BotDelegationCard({
 
   const subtreeAttention = useMemo(
     () =>
-      getSessionSubtreePendingAttention(
-        card.delegationSessionId,
-        sessionsByBot,
-        orchWorkersById,
-        pendingApprovals,
-        pendingPlanApprovalBySession,
-        pendingQuestionBySession,
-      ),
+      hasAnyPending
+        ? getSessionSubtreePendingAttention(
+            card.delegationSessionId,
+            sessionsByBot,
+            orchWorkersById,
+            pendingApprovals,
+            pendingPlanApprovalBySession,
+            pendingQuestionBySession,
+          )
+        : null,
     [
+      hasAnyPending,
       card.delegationSessionId,
       sessionsByBot,
       orchWorkersById,

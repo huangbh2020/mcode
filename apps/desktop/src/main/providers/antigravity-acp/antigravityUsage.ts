@@ -25,7 +25,7 @@ import { log } from "@main/lib/logger.js";
 const USAGE_ARGS = ["-p", "/usage", "--output-format", "json", "--print-timeout", "20s"] as const;
 const USAGE_TIMEOUT_MS = 30_000;
 const USAGE_MAX_BUFFER = 512 * 1024;
-const CACHE_MS = 2 * 60_000;
+const CACHE_MS = 3 * 60_000;
 /** Epoch ms threshold below which reset_time is treated as unset (e.g. 1970-01-01T00:00:00Z). */
 const MIN_VALID_RESET_MS = 946_684_800_000; // 2000-01-01T00:00:00Z
 
@@ -292,7 +292,9 @@ async function fetchAntigravityUsage(
         };
       }
 
-      const version = await probeAntigravityCliVersion(exePath, 8_000, force);
+      // Quota `force` bypasses the usage cache only — never bypass the 10-min
+      // CLI version cache, or every post-turn refresh spawns an extra `agy --version`.
+      const version = await probeAntigravityCliVersion(exePath, 8_000, false);
       if (version && compareVersions(version, MIN_ANTIGRAVITY_CLI_VERSION) < 0) {
         return {
           revision: profileRev,

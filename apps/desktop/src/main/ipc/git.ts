@@ -276,15 +276,32 @@ const SCAN_IGNORE = new Set([
   ".git",
   "dist",
   "build",
+  "release",
   ".next",
+  ".nuxt",
+  ".output",
+  ".svelte-kit",
+  ".angular",
   ".cache",
   ".turbo",
+  ".vite",
+  ".parcel-cache",
+  ".pnpm-store",
+  ".gradle",
+  ".idea",
   "coverage",
   "__pycache__",
   ".venv",
   "venv",
+  "env",
+  "site-packages",
+  "vendor",
+  "Pods",
+  "bower_components",
   "target",
   "out",
+  "tmp",
+  "temp",
 ]);
 
 /** Verify a repoPath is inside SOME persisted project root — or is/contains
@@ -521,37 +538,62 @@ export async function generateCommitMessageForRepo(input: {
  *  into a directory once it's identified as a repo (nested repos inside a repo
  *  are found via their own `.git` only if they're separate worktrees — the
  *  common case is: the root is a repo OR some subdirs are repos). */
+const FIND_GIT_REPOS_CONCURRENCY = 6;
+
 /** Exported for the mobile git RPC whitelist (repo discovery under a project
- *  root uses the same scan as the desktop IPC handler). */
+ *  root uses the same scan as the desktop IPC handler). Uses bounded BFS
+ *  concurrency so deep workspace trees never flood Node's libuv thread pool
+ *  and starve interactive `file:listDir` / `skills:list` calls. */
 export async function findGitRepos(dir: string, maxDepth: number): Promise<string[]> {
+  // Fast path for rootOnly (depth 0): check `<dir>/.git` directly with a single
+  // stat instead of enumerating every entry in a potentially large root folder.
+  if (maxDepth <= 0) {
+    try {
+      await stat(join(dir, ".git"));
+      return [dir];
+    } catch {
+      return [];
+    }
+  }
+
   const results: string[] = [];
-  let entries: import("node:fs").Dirent[];
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return results; // unreadable / gone — skip
-  }
+  const queue: Array<{ path: string; depth: number }> = [{ path: dir, depth: maxDepth }];
+  let active = 0;
 
-  // Check if THIS directory is a git repo (has a .git entry).
-  const hasGit = entries.some((e) => e.name === ".git");
-  if (hasGit) {
-    results.push(dir);
-    // Continue scanning subdirs — there may be nested independent repos
-    // (e.g. a meta-folder containing several cloned projects).
-  }
+  await new Promise<void>((done) => {
+    const pump = () => {
+      if (queue.length === 0 && active === 0) {
+        done();
+        return;
+      }
+      while (active < FIND_GIT_REPOS_CONCURRENCY && queue.length > 0) {
+        const item = queue.shift()!;
+        active += 1;
+        void readdir(item.path, { withFileTypes: true })
+          .then((entries) => {
+            if (entries.some((e) => e.name === ".git")) {
+              results.push(item.path);
+            }
+            if (item.depth > 0) {
+              for (const e of entries) {
+                if (!e.isDirectory()) continue;
+                if (e.name.startsWith(".") || SCAN_IGNORE.has(e.name)) continue;
+                queue.push({ path: join(item.path, e.name), depth: item.depth - 1 });
+              }
+            }
+          })
+          .catch(() => {
+            // unreadable / gone — skip
+          })
+          .finally(() => {
+            active -= 1;
+            pump();
+          });
+      }
+    };
+    pump();
+  });
 
-  if (maxDepth <= 0) return results;
-
-  // Recurse into subdirectories (skip ignored dirs).
-  const subdirs = entries.filter(
-    (e) => e.isDirectory() && !SCAN_IGNORE.has(e.name),
-  );
-  await Promise.all(
-    subdirs.map(async (e) => {
-      const childResults = await findGitRepos(join(dir, e.name), maxDepth - 1);
-      results.push(...childResults);
-    }),
-  );
   return results;
 }
 
@@ -795,7 +837,7 @@ export async function pushRepo(
 
 /* ───────────────────────── handler registration ───────────────────────── */
 
-const DISCOVER_REPOS_CACHE_TTL_MS = 5_000;
+const DISCOVER_REPOS_CACHE_TTL_MS = 60_000;
 const discoverReposCache = new Map<string, { at: number; repos: GitRepo[] }>();
 const discoverReposInFlight = new Map<string, Promise<GitRepo[]>>();
 
@@ -814,11 +856,22 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
           log.warn(`git.discoverRepos refused — unknown projectPath: ${input.projectPath}`);
           return { repos: [] };
         }
-        const cacheKey = `${input.projectPath}\0${input.rootOnly ? "1" : "0"}`;
+        const cacheKey = `${input.projectPath}\x00${input.rootOnly ? "1" : "0"}`;
+        const now = Date.now();
         if (!input.force) {
           const cached = discoverReposCache.get(cacheKey);
-          if (cached && Date.now() - cached.at < DISCOVER_REPOS_CACHE_TTL_MS) {
+          if (cached && now - cached.at < DISCOVER_REPOS_CACHE_TTL_MS) {
             return { repos: cached.repos };
+          }
+          // A warm full scan (`rootOnly=0`) already knows whether the root
+          // itself is a git repo — answer `rootOnly=1` from it with zero I/O.
+          if (input.rootOnly) {
+            const fullCached = discoverReposCache.get(`${input.projectPath}\x000`);
+            if (fullCached && now - fullCached.at < DISCOVER_REPOS_CACHE_TTL_MS) {
+              const rootHit = fullCached.repos.filter((r) => relative(input.projectPath, r.path) === "");
+              discoverReposCache.set(cacheKey, { at: fullCached.at, repos: rootHit });
+              return { repos: rootHit };
+            }
           }
           const existing = discoverReposInFlight.get(cacheKey);
           if (existing) {

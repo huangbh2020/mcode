@@ -11,6 +11,12 @@ import { useMemo } from "react";
 import { modelDisplayName } from "@renderer/lib/modelAvatar.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 
+const EMPTY_AGY_MODELS: ReturnType<typeof useSessionStore.getState>["antigravityModelsByAccount"] = {};
+const EMPTY_CODEX_MODELS: ReturnType<typeof useSessionStore.getState>["codexAvailableModels"] = [];
+const EMPTY_PI_MODELS: ReturnType<typeof useSessionStore.getState>["piAvailableModels"] = [];
+const EMPTY_OPENCODE_MODELS: ReturnType<typeof useSessionStore.getState>["opencodeAvailableModels"] = [];
+const EMPTY_CUSTOM_MODELS: ReturnType<typeof useSessionStore.getState>["customModels"] = [];
+
 export function useWorkerEngineLabel(args: {
   workerSessionId?: string;
   providerId?: string | null;
@@ -20,23 +26,50 @@ export function useWorkerEngineLabel(args: {
   customModelId?: string | null;
   antigravityAccountId?: string | null;
 }): { providerLabel: string | null; modelLabel: string | null; combined: string | null } {
-  const providers = useSessionStore((s) => s.providers);
-  const antigravityModelsByAccount = useSessionStore((s) => s.antigravityModelsByAccount);
-  const codexAvailableModels = useSessionStore((s) => s.codexAvailableModels);
-  const piAvailableModels = useSessionStore((s) => s.piAvailableModels);
-  const opencodeAvailableModels = useSessionStore((s) => s.opencodeAvailableModels);
-  const customModels = useSessionStore((s) => s.customModels);
+  const hasExplicitModelLabel = Boolean(
+    args.modelLabel && args.modelLabel.trim() && args.modelLabel !== "default",
+  );
+  const needProviderLookup = !args.providerName || !hasExplicitModelLabel;
+  const provider = useSessionStore((s) =>
+    needProviderLookup && args.providerId
+      ? s.providers.find((p) => p.id === args.providerId)
+      : undefined,
+  );
+  // Only subscribe to the single catalog that matches `args.providerId`, and
+  // skip all catalog subscriptions when `modelLabel` is already resolved.
+  const antigravityModelsByAccount = useSessionStore((s) =>
+    !hasExplicitModelLabel && args.providerId === "antigravity-acp"
+      ? s.antigravityModelsByAccount
+      : EMPTY_AGY_MODELS,
+  );
+  const codexAvailableModels = useSessionStore((s) =>
+    !hasExplicitModelLabel && args.providerId === "codex-sdk"
+      ? s.codexAvailableModels
+      : EMPTY_CODEX_MODELS,
+  );
+  const piAvailableModels = useSessionStore((s) =>
+    !hasExplicitModelLabel && args.providerId === "pi-sdk"
+      ? s.piAvailableModels
+      : EMPTY_PI_MODELS,
+  );
+  const opencodeAvailableModels = useSessionStore((s) =>
+    !hasExplicitModelLabel && args.providerId === "opencode-sdk"
+      ? s.opencodeAvailableModels
+      : EMPTY_OPENCODE_MODELS,
+  );
+  const customModels = useSessionStore((s) =>
+    !hasExplicitModelLabel && args.customModelId ? s.customModels : EMPTY_CUSTOM_MODELS,
+  );
   const liveSnapshotModel = useSessionStore((s) =>
-    args.workerSessionId ? s.contextSnapshotBySession[args.workerSessionId]?.model : undefined,
+    !hasExplicitModelLabel && args.workerSessionId
+      ? s.contextSnapshotBySession[args.workerSessionId]?.model
+      : undefined,
   );
 
   return useMemo(() => {
-    const provider = args.providerId
-      ? providers.find((p) => p.id === args.providerId)
-      : undefined;
     const providerLabel = args.providerName || provider?.displayName || args.providerId || null;
 
-    if (args.modelLabel && args.modelLabel.trim() && args.modelLabel !== "default") {
+    if (hasExplicitModelLabel && args.modelLabel) {
       const m = args.modelLabel.trim();
       return {
         providerLabel,
@@ -108,7 +141,8 @@ export function useWorkerEngineLabel(args: {
     args.modelLabel,
     args.customModelId,
     args.antigravityAccountId,
-    providers,
+    hasExplicitModelLabel,
+    provider,
     antigravityModelsByAccount,
     codexAvailableModels,
     piAvailableModels,

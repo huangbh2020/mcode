@@ -70,6 +70,15 @@ type SecretMap = Record<string, string>; // accountId → base64(safeStorage enc
 
 let accountRevision = 1;
 const profileRevisions = new Map<string, number>();
+/** Remember the last account verified/written to Windows Credential Manager so
+ *  back-to-back turns and `/usage` polls for the SAME OAuth owner skip spawning
+ *  `powershell.exe` on every call. Switching away always syncs live tokens back. */
+const WIN_CRED_VERIFY_TTL_MS = 10 * 60_000;
+let lastVerifiedWinCred: { accountId: string; at: number } | null = null;
+
+function invalidateWinCredVerifyCache(): void {
+  lastVerifiedWinCred = null;
+}
 
 export function getAntigravityAccountRevision(): number {
   return accountRevision;
@@ -223,6 +232,7 @@ function getWinCredOwnerId(): string {
 
 function setWinCredOwnerId(accountId: string): void {
   SettingRepo.set(WIN_CRED_OWNER_KEY, accountId);
+  lastVerifiedWinCred = { accountId, at: Date.now() };
 }
 
 /** Persist any refreshed token from live Windows Credential Manager back into
@@ -318,6 +328,13 @@ async function ensureWindowsCredentialForAccountUnlocked(targetId: string): Prom
   }
 
   if (currentOwnerId === target.id) {
+    if (
+      lastVerifiedWinCred &&
+      lastVerifiedWinCred.accountId === target.id &&
+      Date.now() - lastVerifiedWinCred.at < WIN_CRED_VERIFY_TTL_MS
+    ) {
+      return;
+    }
     const liveB64 = await readAntigravityWindowsCredentialBase64().catch(() => null);
     if (!liveB64) {
       await writeAntigravityWindowsCredentialBase64(credB64);
@@ -522,6 +539,7 @@ export function getGoogleAntigravityLoginState(): AntigravityLoginState {
 async function restorePreLoginWindowsCredential(preLoginCredB64: string | null): Promise<void> {
   if (process.platform !== "win32" || !preLoginCredB64) return;
   try {
+    invalidateWinCredVerifyCache();
     await writeAntigravityWindowsCredentialBase64(preLoginCredB64);
   } catch (err) {
     log.warn(`antigravity restore pre-login credential failed: ${(err as Error).message}`);

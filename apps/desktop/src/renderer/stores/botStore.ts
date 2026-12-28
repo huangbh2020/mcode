@@ -514,14 +514,20 @@ export const useBotStore = create<BotState>((set, get) => ({
     const bot = get().bots.find((b) => b.id === botId);
     const lastId = get().lastActiveChatByBot[botId];
     if (bot && lastId) {
+      const existingSessions = get().sessionsByBot[botId];
       const chatList = getBotChatSessions(
         bot,
-        get().sessionsByBot[botId],
+        existingSessions,
         useSessionStore.getState().orchWorkersById,
       );
       if (chatList.some((s) => s.id === lastId)) {
         await get().openBotChatTab(botId, lastId);
-        void get().loadBotSessions(botId);
+        // `sessionsByBot[botId]` is kept fresh by `IPC.BOT_EVENT`; only fetch
+        // on cache miss so switching between already-hydrated Bots doesn't
+        // trigger a redundant `bot:listSessions` IPC + full array replacement.
+        if (existingSessions === undefined) {
+          void get().loadBotSessions(botId);
+        }
         reportPerfMark("openBotLastChat", performance.now() - t0, "hit=cached");
         return;
       }
@@ -531,9 +537,11 @@ export const useBotStore = create<BotState>((set, get) => ({
   },
 
   openBotChatTab: async (botId, sessionId, opts) => {
-    set((s) => ({
-      lastActiveChatByBot: { ...s.lastActiveChatByBot, [botId]: sessionId },
-    }));
+    if (get().lastActiveChatByBot[botId] !== sessionId) {
+      set((s) => ({
+        lastActiveChatByBot: { ...s.lastActiveChatByBot, [botId]: sessionId },
+      }));
+    }
     await useSessionStore.getState().openBotTab(botId, sessionId, opts);
   },
 

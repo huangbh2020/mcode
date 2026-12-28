@@ -72,6 +72,7 @@ export const BotChatTabs = memo(function BotChatTabs({
   const [confirmCloseOthers, setConfirmCloseOthers] = useState<string | null>(null);
 
   const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const tabsScrollRef = useRef<HTMLDivElement>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -82,6 +83,8 @@ export const BotChatTabs = memo(function BotChatTabs({
   }, [editingId]);
 
   useEffect(() => {
+    const scroller = tabsScrollRef.current;
+    if (!scroller || scroller.scrollWidth <= scroller.clientWidth) return;
     const el = tabRefs.current.get(activeSessionId);
     el?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeSessionId, chatSessions.length]);
@@ -230,7 +233,7 @@ export const BotChatTabs = memo(function BotChatTabs({
         role="tablist"
         aria-label={t("bots.tabs.ariaLabel", { name: bot.name })}
       >
-        <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto no-scrollbar">
+        <div ref={tabsScrollRef} className="flex min-w-0 items-center gap-0.5 overflow-x-auto no-scrollbar">
           {chatSessions.map((s, idx) => {
             const isActive = s.id === activeSessionId;
             const isHome = s.botRole === "home" || s.id === bot.homeSessionId;

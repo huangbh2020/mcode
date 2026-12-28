@@ -10,6 +10,7 @@ import { useBotStore } from "@renderer/stores/botStore.js";
 import { BotAvatarView } from "@renderer/components/bots/BotAvatarView.js";
 import {
   getBotAttentionSummary,
+  hasAnyPendingAttention,
   type PendingPlanMap,
   type PendingQuestionMap,
 } from "@renderer/components/bots/botPendingAttention.js";
@@ -27,27 +28,37 @@ const EMPTY_PENDING_PLANS: PendingPlanMap = {};
 const EMPTY_PENDING_QUESTIONS: PendingQuestionMap = {};
 
 function useBotTabPendingCount(botId: string | null): number {
+  const hasAnyPending = useSessionStore((s) =>
+    botId
+      ? hasAnyPendingAttention(
+          s.pendingApprovals,
+          s.pendingPlanApprovalBySession,
+          s.pendingQuestionBySession,
+        )
+      : false,
+  );
+  const watch = Boolean(botId) && hasAnyPending;
   const botHomeSessionId = useBotStore((s) =>
-    botId ? s.bots.find((b) => b.id === botId)?.homeSessionId : undefined,
+    watch ? s.bots.find((b) => b.id === botId)?.homeSessionId : undefined,
   );
   const botSessionsByBot = useBotStore((s) =>
-    botId ? s.sessionsByBot : EMPTY_BOT_SESSIONS_BY_BOT,
+    watch ? s.sessionsByBot : EMPTY_BOT_SESSIONS_BY_BOT,
   );
   const orchWorkersById = useSessionStore((s) =>
-    botId ? s.orchWorkersById : EMPTY_ORCH_WORKERS,
+    watch ? s.orchWorkersById : EMPTY_ORCH_WORKERS,
   );
   const pendingApprovals = useSessionStore((s) =>
-    botId ? s.pendingApprovals : EMPTY_PENDING_APPROVALS,
+    watch ? s.pendingApprovals : EMPTY_PENDING_APPROVALS,
   );
   const pendingPlanApprovalBySession = useSessionStore((s) =>
-    botId ? s.pendingPlanApprovalBySession : EMPTY_PENDING_PLANS,
+    watch ? s.pendingPlanApprovalBySession : EMPTY_PENDING_PLANS,
   );
   const pendingQuestionBySession = useSessionStore((s) =>
-    botId ? s.pendingQuestionBySession : EMPTY_PENDING_QUESTIONS,
+    watch ? s.pendingQuestionBySession : EMPTY_PENDING_QUESTIONS,
   );
 
   return useMemo(() => {
-    if (!botId) return 0;
+    if (!watch || !botId) return 0;
     return getBotAttentionSummary(
       botId,
       botHomeSessionId,
@@ -59,6 +70,7 @@ function useBotTabPendingCount(botId: string | null): number {
       pendingQuestionBySession,
     ).totalPending;
   }, [
+    watch,
     botId,
     botHomeSessionId,
     botSessionsByBot,

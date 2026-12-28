@@ -285,6 +285,12 @@ function parsePorcelain(raw: string): Array<{ path: string; head: string; branch
 /** List the repo's worktrees (main first) enriched with lifecycle state:
  *  dirty / missing / session-reference count / already-merged. */
 export async function listWorktrees(repoPath: string): Promise<GitWorktreeInfo[]> {
+  // Fast skip for non-git or missing folders (e.g. cloud-drive notes projects)
+  // before spawning `git.exe`, eliminating startup spawn storms & WARN spam.
+  const hasGit = await stat(join(repoPath, ".git"))
+    .then(() => true)
+    .catch(() => false);
+  if (!hasGit) return [];
   const git = (await loadSimpleGit())(repoPath);
   const raw = await git.raw(["worktree", "list", "--porcelain"]);
   const entries = parsePorcelain(raw);

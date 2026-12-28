@@ -12,9 +12,14 @@ import type { AntigravityUsageResult } from "@contracts/ipc";
 import { api } from "@renderer/lib/api.js";
 
 /** Matches the main-process cache TTL (`CACHE_MS` in `antigravityUsage.ts`). */
-const STALE_MS = 2 * 60_000;
+const STALE_MS = 3 * 60_000;
 /** Default post-turn debounce so rapid/parallel completions collapse to one query. */
-const TURN_REFRESH_DEBOUNCE_MS = 1_200;
+const TURN_REFRESH_DEBOUNCE_MS = 1_500;
+/** Defer initial stale fetch on bar mount so rapid tab switches don't spawn
+ *  overlapping `agy -p /usage` processes for transiently visited tabs. */
+const BAR_MOUNT_DEFER_MS = 400;
+/** Cooldown between window focus/visibility resume sweeps. */
+const RESUME_COOLDOWN_MS = 30_000;
 /** Only schedule an automatic reset timer when the next window reset is within 6h. */
 const MAX_RESET_TIMER_MS = 6 * 60 * 60_000;
 /** Small grace buffer past `resetsAt` so upstream has rolled the window over. */
@@ -61,6 +66,7 @@ const inFlightByAccount = new Map<
 const debounceTimerByAccount = new Map<string, ReturnType<typeof setTimeout>>();
 const resetTimerByAccount = new Map<string, ReturnType<typeof setTimeout>>();
 let listenersBound = false;
+let lastResumeSweepAt = 0;
 
 function totalSubscribers(): number {
   let sum = 0;
@@ -132,8 +138,10 @@ function armResetTimer(accountId: string, usage: AntigravityUsageResult | null):
 
 function handleWindowResume(): void {
   if (totalSubscribers() === 0 || !isPageVisible()) return;
-  const store = useAntigravityUsageStore.getState();
   const now = Date.now();
+  if (now - lastResumeSweepAt < RESUME_COOLDOWN_MS) return;
+  lastResumeSweepAt = now;
+  const store = useAntigravityUsageStore.getState();
   for (const [accountId, count] of subscribersByAccount) {
     if (count <= 0) continue;
     const usage = store.byAccount[accountId]?.usage ?? null;
@@ -283,14 +291,28 @@ export const useAntigravityUsageStore = create<AntigravityUsageState>((set, get)
     armResetTimer(targetId, current);
     const now = Date.now();
     const expiredReset = hasExpiredReset(current, now);
+    let mountTimer: ReturnType<typeof setTimeout> | null = null;
     if (!current || expiredReset || now - current.fetchedAt >= STALE_MS) {
-      void get().refresh(targetId, { force: expiredReset });
+      mountTimer = setTimeout(() => {
+        mountTimer = null;
+        if ((subscribersByAccount.get(targetId) ?? 0) <= 0 || !isPageVisible()) return;
+        const latest = get().byAccount[targetId]?.usage ?? null;
+        const tNow = Date.now();
+        const latestExpired = hasExpiredReset(latest, tNow);
+        if (!latest || latestExpired || tNow - latest.fetchedAt >= STALE_MS) {
+          void get().refresh(targetId, { force: latestExpired });
+        }
+      }, BAR_MOUNT_DEFER_MS);
     }
 
     let cleanedUp = false;
     return () => {
       if (cleanedUp) return;
       cleanedUp = true;
+      if (mountTimer !== null) {
+        clearTimeout(mountTimer);
+        mountTimer = null;
+      }
       const nextCount = Math.max(0, (subscribersByAccount.get(targetId) ?? 0) - 1);
       if (nextCount === 0) {
         subscribersByAccount.delete(targetId);

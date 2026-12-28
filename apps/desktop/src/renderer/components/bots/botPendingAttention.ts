@@ -56,6 +56,22 @@ export interface BotAttentionSummary {
   firstToolName?: string;
 }
 
+export const EMPTY_BOT_PENDING_PROMPTS: BotPendingPromptItem[] = [];
+
+/** Fast O(1) check for whether ANY approval / plan / question prompt is
+ *  currently pending anywhere in the app. 99%+ of renders have none, letting
+ *  Bot cards and tab badges skip building session/descendant indexes entirely. */
+export function hasAnyPendingAttention(
+  pendingApprovals: ReadonlyArray<ApprovalRequestEvent>,
+  pendingPlanApprovalBySession: PendingPlanMap,
+  pendingQuestionBySession: PendingQuestionMap,
+): boolean {
+  if (pendingApprovals.length > 0) return true;
+  for (const _ in pendingPlanApprovalBySession) return true;
+  for (const _ in pendingQuestionBySession) return true;
+  return false;
+}
+
 /** Build a unified id→Session index across `sessionsByBot` and `orchWorkersById`. */
 function indexAllKnownSessions(
   sessionsByBot: Record<string, Session[]>,
@@ -220,6 +236,15 @@ export function getSessionSubtreePendingAttention(
   pendingPlanApprovalBySession: PendingPlanMap,
   pendingQuestionBySession: PendingQuestionMap,
 ): { sessionId: string; attention: NonNullable<SessionPendingAttention> } | null {
+  if (
+    !hasAnyPendingAttention(
+      pendingApprovals,
+      pendingPlanApprovalBySession,
+      pendingQuestionBySession,
+    )
+  ) {
+    return null;
+  }
   const direct = getSessionPendingAttention(
     rootSessionId,
     pendingApprovals,
@@ -281,8 +306,17 @@ export function getWorkerPendingPromptsForBot(
   pendingPlanApprovalBySession: PendingPlanMap,
   pendingQuestionBySession: PendingQuestionMap,
 ): BotPendingPromptItem[] {
+  if (
+    !hasAnyPendingAttention(
+      pendingApprovals,
+      pendingPlanApprovalBySession,
+      pendingQuestionBySession,
+    )
+  ) {
+    return EMPTY_BOT_PENDING_PROMPTS;
+  }
   const workers = collectBotWorkerSessions(botId, sessionsByBot, orchWorkersById);
-  if (workers.size === 0) return [];
+  if (workers.size === 0) return EMPTY_BOT_PENDING_PROMPTS;
 
   const items: BotPendingPromptItem[] = [];
   for (const ap of pendingApprovals) {

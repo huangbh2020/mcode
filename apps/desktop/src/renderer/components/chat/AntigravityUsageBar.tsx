@@ -213,11 +213,15 @@ function UsagePopover({
 export function AntigravityUsageBar({
   sessionId,
   sessionModel,
+  isActive = true,
   accountIdOverride,
   modelOverride,
 }: {
   sessionId?: string;
   sessionModel?: string;
+  /** Whether the hosting pane is currently foregrounded. Warm-cached hidden
+   *  tabs pass `false` so they don't keep background usage polling alive. */
+  isActive?: boolean;
   /** Optional controlled override (e.g. scheduled task workbench) to inspect
    *  quota for a draft account without relying on a chat session row. */
   accountIdOverride?: string | null;
@@ -266,11 +270,12 @@ export function AntigravityUsageBar({
       : null;
   const loading = entry?.loading ?? false;
 
-  // Subscribe to this session's resolved account bucket once account list has hydrated.
+  // Subscribe to this session's resolved account bucket once account list has
+  // hydrated and this pane is actually visible.
   useEffect(() => {
-    if (!accountsLoaded) return undefined;
+    if (!accountsLoaded || !isActive) return undefined;
     return useAntigravityUsageStore.getState().registerBar(accountId);
-  }, [accountId, accountsLoaded]);
+  }, [accountId, accountsLoaded, isActive]);
 
   // Dismiss any open popover when this session's Antigravity account switches.
   useEffect(() => {

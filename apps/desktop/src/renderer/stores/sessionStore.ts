@@ -4761,6 +4761,10 @@ function materializeSessionEntry(entry: SessionListEntry): Session {
 /** In-flight guard for `ensureSessionDetail` — rapid tab flips must not
  * stack duplicate session:get fetches for the same row. */
 const pendingSessionDetail = new Set<string>();
+/** In-flight guard for `ensureWorktreeInfo` keyed by `${repoPath}\0${version}`
+ *  so rapid `projects` / `gitChangeVersionByRepo` updates never stampede
+ *  duplicate `git:worktreeList` calls. */
+const inFlightWorktreeInfo = new Map<string, Promise<void>>();
 
 /** Replace a session row by id in every findSession-visible bucket. Used by
  * `ensureSessionDetail` to drop the fetched full row over its slim twin — a
@@ -6305,6 +6309,160 @@ function hydrateUsageHistory(
       delete next[sessionId];
     }
     return { usageHistoryBySession: next };
+  });
+}
+
+/** Hydrate all 6 per-session row slices (contextSnapshot / capsule / turnFiles /
+ *  usageHistory / bookmarks / subagentTranscripts) in a SINGLE `findSession`
+ *  lookup and a SINGLE Zustand `set()` commit, skipping writes when every slice
+ *  already matches by reference. */
+function hydrateAllSessionSlices(
+  set: (partial: Partial<SessionState> | ((s: SessionState) => Partial<SessionState>)) => void,
+  get: () => SessionState,
+  sessionId: string,
+): void {
+  const cur = get();
+  const sess = findSession(
+    cur.sessionsByProject,
+    cur.archivedSessionsByProject,
+    cur.pinnedSessions,
+    cur.streamSessions,
+    sessionId,
+    cur.orchWorkersById,
+  );
+  const snapshot = sess?.contextSnapshot;
+  const todos = sess?.todos ?? null;
+  const subagents = sess?.subagents ?? null;
+  const planDraft = sess?.planDraft ?? null;
+  const turnFiles = sess?.turnFiles ?? null;
+  const history = sess?.usageHistory ?? null;
+  const bookmarks = sess?.bookmarks ?? null;
+  const transcripts = sess?.subagentTranscripts ?? null;
+
+  set((s) => {
+    const patch: Partial<SessionState> = {};
+    let changed = false;
+
+    // 1. contextSnapshot
+    if (snapshot && isValidSnapshot(snapshot)) {
+      const prevSnap = s.contextSnapshotBySession[sessionId];
+      if (prevSnap !== snapshot && !(prevSnap && isValidSnapshot(prevSnap))) {
+        patch.contextSnapshotBySession = { ...s.contextSnapshotBySession, [sessionId]: snapshot };
+        changed = true;
+      }
+    }
+
+    // 2. capsule (todos / subagents / planDraft)
+    const cleanSubagents =
+      subagents && Array.isArray(subagents) && subagents.length > 0
+        ? sanitizeSubagentRoster(subagents)
+        : null;
+    const running = s.runningBySession[sessionId] === true;
+    const hasTodos = !!(todos && Array.isArray(todos) && todos.length > 0);
+    const hasSubagents = !!cleanSubagents;
+    const hasPlan = !!(planDraft && planDraft.phase !== "cleared" && planDraft.plan);
+    const interrupted = !!s.interruptedBySession[sessionId];
+
+    const todosSame = running
+      ? sessionId in s.todosBySession || !hasTodos
+      : hasTodos
+        ? s.todosBySession[sessionId] === todos
+        : !(sessionId in s.todosBySession);
+    const subagentsSame = running
+      ? true
+      : interrupted
+        ? false
+        : hasSubagents
+          ? s.subagentsBySession[sessionId] === cleanSubagents
+          : !(sessionId in s.subagentsBySession);
+    const planSame = running
+      ? sessionId in s.planBySession || !hasPlan
+      : hasPlan
+        ? s.planBySession[sessionId] === planDraft
+        : !(sessionId in s.planBySession);
+
+    if (!todosSame) {
+      const todosBySession = { ...s.todosBySession };
+      if (hasTodos) todosBySession[sessionId] = todos as TodoItem[];
+      else delete todosBySession[sessionId];
+      patch.todosBySession = todosBySession;
+      changed = true;
+    }
+    if (!subagentsSame) {
+      const subagentsBySession = { ...s.subagentsBySession };
+      if (cleanSubagents) {
+        subagentsBySession[sessionId] = interrupted
+          ? cleanSubagents.map((a) =>
+              a.status === "running" ? { ...a, status: "killed" as const } : a,
+            )
+          : cleanSubagents;
+      } else {
+        delete subagentsBySession[sessionId];
+      }
+      patch.subagentsBySession = subagentsBySession;
+      changed = true;
+    }
+    if (!planSame) {
+      const planBySession = { ...s.planBySession };
+      if (planDraft && planDraft.phase !== "cleared" && planDraft.plan) {
+        planBySession[sessionId] = planDraft as PlanDraft;
+      } else {
+        delete planBySession[sessionId];
+      }
+      patch.planBySession = planBySession;
+      changed = true;
+    }
+
+    // 3. turnFiles
+    const hasTurnFiles = !!(turnFiles && Array.isArray(turnFiles) && turnFiles.length > 0);
+    const hadTurnFiles = sessionId in s.turnFilesBySession;
+    if (!(hasTurnFiles ? s.turnFilesBySession[sessionId] === turnFiles : !hadTurnFiles)) {
+      const next = { ...s.turnFilesBySession };
+      if (hasTurnFiles) next[sessionId] = turnFiles!;
+      else delete next[sessionId];
+      patch.turnFilesBySession = next;
+      changed = true;
+    }
+
+    // 4. usageHistory
+    const hasHistory = !!(history && Array.isArray(history) && history.length > 0);
+    const hadHistory = sessionId in s.usageHistoryBySession;
+    if (!(hasHistory ? s.usageHistoryBySession[sessionId] === history : !hadHistory)) {
+      const live = s.usageHistoryBySession[sessionId];
+      if (!(live && live.length > (history?.length ?? 0))) {
+        const next = { ...s.usageHistoryBySession };
+        if (hasHistory) next[sessionId] = history!;
+        else delete next[sessionId];
+        patch.usageHistoryBySession = next;
+        changed = true;
+      }
+    }
+
+    // 5. bookmarks
+    const hasBookmarks = !!(bookmarks && Array.isArray(bookmarks) && bookmarks.length > 0);
+    const hadBookmarks = sessionId in s.bookmarksBySession;
+    if (!(hasBookmarks ? s.bookmarksBySession[sessionId] === bookmarks : !hadBookmarks)) {
+      const next = { ...s.bookmarksBySession };
+      if (hasBookmarks) next[sessionId] = bookmarks!;
+      else delete next[sessionId];
+      patch.bookmarksBySession = next;
+      changed = true;
+    }
+
+    // 6. subagentTranscripts
+    if (!running) {
+      const hasTranscripts = !!(transcripts && Object.keys(transcripts).length > 0);
+      const hadTranscripts = sessionId in s.subagentTranscriptsBySession;
+      if (!(hasTranscripts ? s.subagentTranscriptsBySession[sessionId] === transcripts : !hadTranscripts)) {
+        const next = { ...s.subagentTranscriptsBySession };
+        if (hasTranscripts) next[sessionId] = transcripts!;
+        else delete next[sessionId];
+        patch.subagentTranscriptsBySession = next;
+        changed = true;
+      }
+    }
+
+    return changed ? patch : {};
   });
 }
 
@@ -9957,14 +10115,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (!configSynced) {
       await syncMissingSessionConfig(set, get, sessionId);
     }
-    await get().ensureSessionDetail(sessionId);
+    if (isWebTransport) {
+      await get().ensureSessionDetail(sessionId);
+    }
     if (get().activeSessionId !== sessionId) return;
-    hydrateContextSnapshot(set, get, sessionId);
-    hydrateCapsule(set, get, sessionId);
-    hydrateTurnFiles(set, get, sessionId);
-    hydrateUsageHistory(set, get, sessionId);
-    hydrateBookmarks(set, get, sessionId);
-    hydrateSubagentTranscripts(set, get, sessionId);
+    hydrateAllSessionSlices(set, get, sessionId);
   },
 
   /** Open a session as a tab. Already-open tabs simply become active; new
@@ -9979,8 +10134,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const configSynced = syncConfigFromSession(set, get, sessionId);
     set((s) => {
       // Clear the unread badge - the user is now looking at this session.
-      const unreadBySession = { ...s.unreadBySession };
-      delete unreadBySession[sessionId];
+      const hadUnread = !!s.unreadBySession[sessionId];
+      const unreadBySession = hadUnread ? { ...s.unreadBySession } : s.unreadBySession;
+      if (hadUnread) delete unreadBySession[sessionId];
       const hadDismissed = !!s.streamDismissedBySession[sessionId];
       const streamDismissedBySession = hadDismissed
         ? { ...s.streamDismissedBySession }
@@ -9992,7 +10148,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         // Insert next to existing tabs of the same project (or append when
         // that project has no open tabs yet).
         openTabs: insertTabGroupedByProject(s, sessionId),
-        unreadBySession,
+        ...(hadUnread ? { unreadBySession } : {}),
         ...(hadDismissed ? { streamDismissedBySession } : {}),
         // Opening/activating a session tab shows its chat in the center.
         centerTabFocus: "chat" as const,
@@ -10009,14 +10165,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (!configSynced) {
       await syncMissingSessionConfig(set, get, sessionId);
     }
-    await get().ensureSessionDetail(sessionId);
+    if (isWebTransport) {
+      await get().ensureSessionDetail(sessionId);
+    }
     if (get().activeSessionId !== sessionId) return;
-    hydrateContextSnapshot(set, get, sessionId);
-    hydrateCapsule(set, get, sessionId);
-    hydrateTurnFiles(set, get, sessionId);
-    hydrateUsageHistory(set, get, sessionId);
-    hydrateBookmarks(set, get, sessionId);
-    hydrateSubagentTranscripts(set, get, sessionId);
+    hydrateAllSessionSlices(set, get, sessionId);
   },
 
   openBotTab: async (botId, sessionId, opts) => {
@@ -10024,8 +10177,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const configSynced = syncConfigFromSession(set, get, sessionId);
     const tSync = performance.now();
     set((s) => {
-      const unreadBySession = { ...s.unreadBySession };
-      delete unreadBySession[sessionId];
+      const hadUnread = !!s.unreadBySession[sessionId];
+      const unreadBySession = hadUnread ? { ...s.unreadBySession } : s.unreadBySession;
+      if (hadUnread) delete unreadBySession[sessionId];
       const hadDismissed = !!s.streamDismissedBySession[sessionId];
       const streamDismissedBySession = hadDismissed
         ? { ...s.streamDismissedBySession }
@@ -10088,7 +10242,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         activeSessionId: sessionId,
         activeSplitRootId: s.splitGroupsBySession[sessionId] ? sessionId : null,
         openTabs: nextOpenTabs,
-        unreadBySession,
+        ...(hadUnread ? { unreadBySession } : {}),
         ...(hadDismissed ? { streamDismissedBySession } : {}),
         centerTabFocus: "chat" as const,
       };
@@ -10100,19 +10254,29 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (!configSynced) {
       await syncMissingSessionConfig(set, get, sessionId);
     }
-    await get().ensureSessionDetail(sessionId);
+    if (isWebTransport) {
+      await get().ensureSessionDetail(sessionId);
+    }
     if (get().activeSessionId !== sessionId) return;
-    hydrateContextSnapshot(set, get, sessionId);
-    hydrateCapsule(set, get, sessionId);
-    hydrateTurnFiles(set, get, sessionId);
-    hydrateUsageHistory(set, get, sessionId);
-    hydrateBookmarks(set, get, sessionId);
-    hydrateSubagentTranscripts(set, get, sessionId);
-    reportPerfMark(
-      "openBotTab",
-      performance.now() - t0,
-      `sync=${(tSync - t0).toFixed(1)}ms cfgHit=${configSynced ? 1 : 0}`,
-    );
+    hydrateAllSessionSlices(set, get, sessionId);
+    const tDone = performance.now();
+    // Report both JS sync duration and next-frame paint latency so post-fix
+    // logs reveal true user-perceived Bot switch time.
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        reportPerfMark(
+          "openBotTab",
+          performance.now() - t0,
+          `sync=${(tSync - t0).toFixed(1)}ms js=${(tDone - t0).toFixed(1)}ms cfgHit=${configSynced ? 1 : 0}`,
+        );
+      });
+    } else {
+      reportPerfMark(
+        "openBotTab",
+        tDone - t0,
+        `sync=${(tSync - t0).toFixed(1)}ms cfgHit=${configSynced ? 1 : 0}`,
+      );
+    }
   },
 
   addToSplit: async (sessionId) => {
@@ -15166,17 +15330,29 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const version = s.gitChangeVersionByRepo[repoPath] ?? 0;
     const cached = s.worktreeInfoByRepo[repoPath];
     if (cached && cached.version === version) return;
-    try {
-      const { worktrees } = await api.git.worktreeList({ repoPath });
-      // Re-check under the set: a git event may have bumped the version
-      // mid-flight; storing the OLD version would pin a stale entry only
-      // until the next ensure — harmless either way.
-      set((st) => ({
-        worktreeInfoByRepo: { ...st.worktreeInfoByRepo, [repoPath]: { version, worktrees } },
-      }));
-    } catch (err) {
-      console.error("git.worktreeList(ensure) failed:", err);
-    }
+    const key = `${repoPath}\0${version}`;
+    const existing = inFlightWorktreeInfo.get(key);
+    if (existing) return existing;
+    const task = (async () => {
+      try {
+        const { worktrees } = await api.git.worktreeList({ repoPath });
+        // Re-check under the set: a git event may have bumped the version
+        // mid-flight; storing the OLD version would pin a stale entry only
+        // until the next ensure — harmless either way.
+        set((st) => ({
+          worktreeInfoByRepo: { ...st.worktreeInfoByRepo, [repoPath]: { version, worktrees } },
+        }));
+      } catch (err) {
+        console.error("git.worktreeList(ensure) failed:", err);
+      }
+    })();
+    const tracked = task.finally(() => {
+      if (inFlightWorktreeInfo.get(key) === tracked) {
+        inFlightWorktreeInfo.delete(key);
+      }
+    });
+    inFlightWorktreeInfo.set(key, tracked);
+    return tracked;
   },
 
   /** Direct focus switch for the unified center tab bar (tabs displayMode).

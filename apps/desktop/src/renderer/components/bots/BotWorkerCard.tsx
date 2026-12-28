@@ -31,7 +31,6 @@ import { useBotStore } from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { useWorkerEngineLabel } from "./workerModelLabel.js";
-import { getSessionPendingAttention } from "./botPendingAttention.js";
 import { WorkerProviderBadge, type WorkerBadgeStatus } from "./WorkerProviderBadge.js";
 
 function formatElapsed(ms: number): string {
@@ -49,11 +48,7 @@ export const BotWorkerCard = memo(function BotWorkerCard({
 }) {
   const { t } = useI18n();
   const openTab = useSessionStore((s) => s.openTab);
-  const projects = useSessionStore((s) => s.projects);
   const providers = useSessionStore((s) => s.providers);
-  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
-  const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
-  const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
   const stopWorker = useBotStore((s) => s.stopWorker);
   const engine = useWorkerEngineLabel({
     workerSessionId: card.workerSessionId,
@@ -66,19 +61,28 @@ export const BotWorkerCard = memo(function BotWorkerCard({
   const isRunning = card.status === "running";
   const isCompleted = card.status === "completed";
   const isFailed = card.status === "failed";
-  const pendingAttention = getSessionPendingAttention(
-    card.workerSessionId,
-    pendingApprovals,
-    pendingPlanApprovalBySession,
-    pendingQuestionBySession,
+  // Narrow per-worker attention selector: returns primitive key so historical
+  // completed cards don't re-render when unrelated sessions' prompts change.
+  const workerApprovalTool = useSessionStore((s) => {
+    for (const ap of s.pendingApprovals) {
+      if (ap.sessionId === card.workerSessionId) return ap.toolName;
+    }
+    return null;
+  });
+  const hasWorkerPlan = useSessionStore((s) =>
+    Boolean(s.pendingPlanApprovalBySession[card.workerSessionId]),
   );
-  const awaitingApproval = pendingAttention !== null;
+  const hasWorkerQuestion = useSessionStore((s) =>
+    Boolean(s.pendingQuestionBySession[card.workerSessionId]),
+  );
+  const awaitingApproval =
+    workerApprovalTool !== null || hasWorkerPlan || hasWorkerQuestion;
   const waitingLabel =
-    pendingAttention?.kind === "approval"
-      ? t("bots.approval.cardWaitingTool", { tool: toolDisplayName(t, pendingAttention.toolName) })
-      : pendingAttention?.kind === "plan"
+    workerApprovalTool !== null
+      ? t("bots.approval.cardWaitingTool", { tool: toolDisplayName(t, workerApprovalTool) })
+      : hasWorkerPlan
         ? t("bots.approval.cardWaitingPlan")
-        : pendingAttention?.kind === "question"
+        : hasWorkerQuestion
           ? t("bots.approval.cardWaitingQuestion")
           : null;
 
@@ -86,6 +90,9 @@ export const BotWorkerCard = memo(function BotWorkerCard({
   // Collapsed by default once finished so the Bot's conversational reply stays
   // clean and scannable; user clicks to peek at the raw Worker report.
   const [expanded, setExpanded] = useState(false);
+  const projectPath = useSessionStore((s) =>
+    expanded ? (s.projects.find((p) => p.id === card.projectId)?.path ?? null) : null,
+  );
 
   useEffect(() => {
     if (!isRunning) return;
@@ -95,7 +102,6 @@ export const BotWorkerCard = memo(function BotWorkerCard({
   }, [isRunning]);
 
   const elapsedMs = (card.finishedAt ?? now) - card.startedAt;
-  const projectPath = projects.find((p) => p.id === card.projectId)?.path ?? null;
   const reportText = card.report?.trim() ?? "";
   const hasExpandableBody = !isRunning && (reportText.length > 0 || Boolean(card.errorMessage));
   const modifiedCount = card.modifiedFiles?.length ?? 0;

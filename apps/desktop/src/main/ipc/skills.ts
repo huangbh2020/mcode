@@ -195,18 +195,27 @@ async function scanSkillsRoot(
   // both and let `safeRealPath` resolve the link to its real target. Plain
   // files (e.g. .DS_Store) fall through and are skipped.
   const candidates = entries.filter((e) => e.isDirectory() || e.isSymbolicLink());
-  const resolved = await Promise.all(
-    candidates.map(async (entry): Promise<SkillInfo | null> => {
+  const resolved: Array<SkillInfo | null> = new Array(candidates.length).fill(null);
+  const CONCURRENCY = 6;
+  let nextIdx = 0;
+  const worker = async () => {
+    while (nextIdx < candidates.length) {
+      const idx = nextIdx++;
+      const entry = candidates[idx]!;
       const skillPath = path.join(root, entry.name);
-      const real = await safeRealPath(skillPath);
-      if (!real) return null;
-      // Guard against symlinks that resolve to a file (not a dir) — `realpath`
-      // follows the link, so a stat on the resolved path tells the true type.
-      try {
-        const st = await fs.stat(real);
-        if (!st.isDirectory()) return null;
-      } catch {
-        return null;
+      let real = skillPath;
+      if (entry.isSymbolicLink()) {
+        const target = await safeRealPath(skillPath);
+        if (!target) continue;
+        // Guard against symlinks that resolve to a file (not a dir) — `realpath`
+        // follows the link, so a stat on the resolved path tells the true type.
+        try {
+          const st = await fs.stat(target);
+          if (!st.isDirectory()) continue;
+        } catch {
+          continue;
+        }
+        real = target;
       }
 
       let md = await readTextHead(path.join(real, "SKILL.md"));
@@ -215,13 +224,16 @@ async function scanSkillsRoot(
       }
       const fm = md ? parseSkillFrontmatter(md) : {};
       const name = (opts?.nameFromDir ? undefined : fm.name?.trim()) || entry.name;
-      return {
+      resolved[idx] = {
         name,
         description: fm.description?.trim() ?? "",
         argumentHint: fm.argumentHint?.trim() || undefined,
         source,
       };
-    }),
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, candidates.length) }, () => worker()),
   );
   // Insert in deterministic `entries` order so later-set-wins dedupe matches
   // the original sequential scan.
@@ -427,7 +439,7 @@ async function scanZcodePluginSkillDirs(): Promise<string[]> {
   return result;
 }
 
-const SKILLS_LIST_CACHE_TTL_MS = 10_000;
+const SKILLS_LIST_CACHE_TTL_MS = 60_000;
 const skillsListCache = new Map<string, { at: number; skills: SkillInfo[] }>();
 const skillsListInFlight = new Map<string, Promise<SkillInfo[]>>();
 

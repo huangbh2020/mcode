@@ -111,7 +111,9 @@ import { BotWorkerCard } from "@renderer/components/bots/BotWorkerCard.js";
 import { BotDelegationCard } from "@renderer/components/bots/BotDelegationCard.js";
 import { TurnReplyQuoteBar } from "@renderer/components/bots/TurnReplyQuoteBar.js";
 import {
+  EMPTY_BOT_PENDING_PROMPTS,
   getWorkerPendingPromptsForBot,
+  hasAnyPendingAttention,
   type PendingPlanMap,
   type PendingQuestionMap,
 } from "@renderer/components/bots/botPendingAttention.js";
@@ -2393,10 +2395,20 @@ function ChatPaneForSession({
   const openTab = useSessionStore((s) => s.openTab);
   const allProjects = useSessionStore((s) => s.projects);
   // Only subscribe to cross-session worker/approval maps while this tab is an
-  // active Bot contact (or needs queue position/total for its own headApproval).
-  // Hidden background tabs and non-Bot tabs return stable empty constants so
-  // global worker/approval churn never re-renders them.
-  const watchWorkerPrompts = isActive && isBotContact && Boolean(activeBotContact);
+  // active Bot contact AND at least one prompt is actually pending anywhere.
+  // Otherwise return stable empty constants so `sessionsByBot` / `orchWorkersById`
+  // churn never re-renders the entire ChatPane.
+  const hasAnyPending = useSessionStore((s) =>
+    isActive && isBotContact && Boolean(activeBotContact)
+      ? hasAnyPendingAttention(
+          s.pendingApprovals,
+          s.pendingPlanApprovalBySession,
+          s.pendingQuestionBySession,
+        )
+      : false,
+  );
+  const watchWorkerPrompts =
+    isActive && isBotContact && Boolean(activeBotContact) && hasAnyPending;
   const botSessionsByBot = useBotStore((s) =>
     watchWorkerPrompts ? s.sessionsByBot : EMPTY_BOT_SESSIONS_BY_BOT,
   );
@@ -2416,7 +2428,7 @@ function ChatPaneForSession({
   // AskUserQuestion prompts from their dispatched Workers right inside the
   // Bot chat so users can approve in 1 click without hunting down a Worker tab.
   const workerPendingPrompts = useMemo(() => {
-    if (!watchWorkerPrompts || !activeBotContact) return [];
+    if (!watchWorkerPrompts || !activeBotContact) return EMPTY_BOT_PENDING_PROMPTS;
     return getWorkerPendingPromptsForBot(
       activeBotContact.id,
       botSessionsByBot,
@@ -7462,7 +7474,11 @@ function ChatPaneForSession({
             !effectiveHideComposer &&
             !unloadComposer &&
             !(hasPendingPrompt && !composerPortalTarget) && (
-              <AntigravityUsageBar sessionId={sessionId} sessionModel={sessionModel} />
+              <AntigravityUsageBar
+                sessionId={sessionId}
+                sessionModel={sessionModel}
+                isActive={isActive}
+              />
             )}
           {/* Content-tag preview popover. Fixed-positioned to the clicked
               chip's top-right; rendered outside the composer container so

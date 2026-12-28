@@ -78,19 +78,37 @@ export function WorktreeModeChip({
       : "local"
     : envChoice;
 
+  const isSideChat = session?.kind === "side";
+  const isBotSession = session?.kind === "bot" || session?.kind === "bot-worker";
+  const hasNoMessages = useSessionStore(
+    (s) => !(sessionId ? s.messagesBySession[sessionId]?.length : 0),
+  );
+  const isFreshSession =
+    !isSideChat &&
+    !isBotSession &&
+    (session == null || session.title === "New session" || hasNoMessages);
+  const showPicker = isFreshSession && !materialized;
+
   // Git-repo availability probe for the active project — one level only
   // (`rootOnly`): the worktree can only materialize at the project root, so
-  // a repo in a subdirectory must NOT light the picker up. Re-probed when
-  // the project changes; failures read as "no repo" (picker hidden).
+  // a repo in a subdirectory must NOT light the picker up. Skipped completely
+  // when the picker isn't eligible (Bot chats, side chats, or non-fresh
+  // threads) so opening existing sessions never triggers extra git IPCs.
   const targetProjectId = session?.projectId ?? activeProjectId;
+  const targetProjectPath = useMemo(
+    () => projects.find((p) => p.id === targetProjectId)?.path ?? null,
+    [projects, targetProjectId],
+  );
   const [hasRepo, setHasRepo] = useState<boolean | null>(null);
   useEffect(() => {
+    if (!showPicker || !targetProjectPath) {
+      setHasRepo(null);
+      return;
+    }
     setHasRepo(null);
-    const projectPath = projects.find((p) => p.id === targetProjectId)?.path;
-    if (!projectPath) return;
     let cancelled = false;
     api.git
-      .discoverRepos({ projectPath, rootOnly: true })
+      .discoverRepos({ projectPath: targetProjectPath, rootOnly: true })
       .then(({ repos }) => {
         if (!cancelled) setHasRepo(repos.length > 0);
       })
@@ -100,7 +118,7 @@ export function WorktreeModeChip({
     return () => {
       cancelled = true;
     };
-  }, [targetProjectId, projects]);
+  }, [showPicker, targetProjectPath]);
 
   // NOTE: every hook stays ABOVE the early return — a conditional return
   // before any hook would change the hook count between renders (probe
@@ -136,25 +154,6 @@ export function WorktreeModeChip({
       ] satisfies Array<{ value: EnvChoice; label: string; hint: string }>,
     [t],
   );
-
-  // Visibility: the environment choice belongs to the NEW-SESSION stage
-  // only. A session already in conversation hides the picker (same freshness
-  // rule the backend's fresh-row reuse uses) — and a MATERIALIZED session
-  // hides it too, fresh or not: its isolation is already communicated by the
-  // left-bar fork badge/group and the Titlebar Land button, so a permanent
-  // badge above the composer is noise, not information.
-  //
-  // Side chats never show the picker: they inherit the parent's environment.
-  // A fresh session is either a recognized empty session row (title === "New session"
-  // and no materialized worktree), or a session with no messages yet in messagesBySession.
-  const isSideChat = session?.kind === "side";
-  const hasNoMessages = useSessionStore(
-    (s) => !(sessionId ? s.messagesBySession[sessionId]?.length : 0),
-  );
-  const isFreshSession =
-    !isSideChat &&
-    (session == null || session.title === "New session" || hasNoMessages);
-  const showPicker = isFreshSession && !materialized;
 
   // No repo (or still probing) / not a new-session context → render nothing.
   // AFTER all hooks.

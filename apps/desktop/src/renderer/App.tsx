@@ -807,6 +807,11 @@ interface EditorExitSnapshot {
 
 /** Fallback unmount delay (ms) slightly above the 150ms CSS exit transition. */
 const EDITOR_EXIT_FALLBACK_MS = 190;
+/** Keep the N most recently focused tabs' Tiptap composers warm across switches
+ *  so bouncing between Bots / projects never pays synchronous ProseMirror
+ *  teardown + init on every click, while older background tabs still release
+ *  editor memory. */
+const MAX_WARM_COMPOSER_TABS = 3;
 
 /** Compact 40px (`h-10`) session title header rendered atop the chat card while
  *  in `center-split` mode so its bottom border aligns flush with the left bar,
@@ -845,6 +850,18 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
   );
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const openTabs = useSessionStore((s) => s.openTabs);
+  const [warmComposerIds, setWarmComposerIds] = useState<string[]>(() =>
+    activeSessionId ? [activeSessionId] : [],
+  );
+  useEffect(() => {
+    if (!activeSessionId) return;
+    setWarmComposerIds((prev) => {
+      const kept = prev.filter((id) => id !== activeSessionId && openTabs.includes(id));
+      const next = [activeSessionId, ...kept].slice(0, MAX_WARM_COMPOSER_TABS);
+      if (next.length === prev.length && next.every((id, i) => id === prev[i])) return prev;
+      return next;
+    });
+  }, [activeSessionId, openTabs]);
   const planText = useSessionStore(
     (s) => (activeSessionId ? s.planDrawerPlanBySession[activeSessionId] ?? null : null),
   );
@@ -1036,6 +1053,7 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
               // container's keep-alive exists to avoid).
               if (showSplitGrid && sid === activeTabId) return null;
               const isCurrent = sid === activeSessionId;
+              const isWarmComposer = isCurrent || warmComposerIds.includes(sid);
               const isNormalChat =
                 isCurrent && !editorVisible && !pluginMainTabVisible && !showSplitGrid;
               return (
@@ -1050,11 +1068,11 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
                     <SessionSurface
                       sessionId={sid}
                       isActive={isNormalChat}
-                      // The composer is dropped for BACKGROUND tabs only — not
-                      // for the focused tab whose file editor is showing (that
-                      // pane is still the user's current thread; unloading its
-                      // composer on every editor focus flip would be hostile).
-                      unloadComposer={!isCurrent}
+                      // Keep the active tab + a small LRU of recent tabs' Tiptap
+                      // composers warm so switching between Bots/projects skips
+                      // synchronous ProseMirror teardown & remount; older hidden
+                      // tabs still drop their composer to bound memory.
+                      unloadComposer={!isWarmComposer}
                     />
                   </div>
                 </div>
