@@ -10,6 +10,7 @@ import { Menu } from "@base-ui/react/menu";
 import { cn } from "@renderer/lib/cn.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import {
+  IconAlertCircle,
   IconArrowLeft,
   IconBrain,
   IconDots,
@@ -24,7 +25,12 @@ import {
   IconShieldLock,
 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { EMPTY_BOT_SESSIONS, getBotChatSessions, useBotStore } from "@renderer/stores/botStore.js";
+import {
+  EMPTY_BOT_SESSIONS,
+  EMPTY_NEEDS_YOU_SUMMARIES,
+  getBotChatSessions,
+  useBotStore,
+} from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { BotAvatarView } from "./BotAvatarView.js";
@@ -43,8 +49,12 @@ export const BotContactHeader = memo(function BotContactHeader({
   const bots = useBotStore((s) => s.bots);
   const sessionsByBot = useBotStore((s) => s.sessionsByBot);
   const needsYouCounts = useBotStore((s) => s.needsYouCounts);
+  const needsYouSummaries = useBotStore(
+    (s) => s.needsYouSummariesByBot[botId] ?? EMPTY_NEEDS_YOU_SUMMARIES,
+  );
   const loadBotSessions = useBotStore((s) => s.loadBotSessions);
   const openBotDetail = useBotStore((s) => s.openBotDetail);
+  const openBotNeedsYou = useBotStore((s) => s.openBotNeedsYou);
   const resetBotContext = useBotStore((s) => s.resetBotContext);
 
   const projects = useSessionStore((s) => s.projects);
@@ -152,7 +162,8 @@ export const BotContactHeader = memo(function BotContactHeader({
   );
   const runningWorkerCount = attention.runningWorkers;
   const workerApprovalCount = attention.workerPending;
-  const needsYou = needsYouCounts[botId] ?? 0;
+  const needsYou = needsYouCounts[botId] ?? needsYouSummaries.length;
+  const firstNeedsYou = needsYouSummaries[0] ?? null;
 
   if (!bot) return null;
 
@@ -222,17 +233,33 @@ export const BotContactHeader = memo(function BotContactHeader({
           <div className="inline-flex items-center gap-0.5 rounded-full border border-edge/50 bg-surface-muted/75 p-[2px]">
             <button
               type="button"
-              onClick={() => openBotDetail(bot.id, "items")}
-              title={t("bots.detail.tabItems")}
+              onClick={() =>
+                needsYou > 0
+                  ? void openBotNeedsYou(bot.id, firstNeedsYou?.id)
+                  : openBotDetail(bot.id, "items")
+              }
+              title={
+                needsYou > 0
+                  ? firstNeedsYou
+                    ? t("bots.needsYou.headerTooltip", { n: needsYou, title: firstNeedsYou.title })
+                    : t("bots.needsYouBadge", { n: needsYou })
+                  : t("bots.detail.tabItems")
+              }
               className={cn(
                 "inline-flex h-[22px] items-center gap-1 rounded-full px-2 text-[11.5px] font-medium transition-colors",
                 needsYou > 0
-                  ? "bg-amber-500/15 text-amber-500 hover:bg-amber-500/25"
+                  ? "border border-amber-500/35 bg-amber-500/15 text-amber-500 hover:bg-amber-500/25"
                   : "text-content-muted hover:bg-surface-card hover:text-content",
               )}
             >
-              <IconListCheck size={13} className="shrink-0" />
-              <span className="bot-contact-hide-compact">{t("bots.detail.tabItems")}</span>
+              {needsYou > 0 ? (
+                <IconAlertCircle size={12.5} className="shrink-0" />
+              ) : (
+                <IconListCheck size={13} className="shrink-0" />
+              )}
+              <span className="bot-contact-hide-compact">
+                {needsYou > 0 ? t("bots.needsYou.shortLabel") : t("bots.detail.tabItems")}
+              </span>
               {needsYou > 0 && (
                 <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500/25 px-1 text-[10px] font-semibold tabular-nums leading-none">
                   {needsYou}

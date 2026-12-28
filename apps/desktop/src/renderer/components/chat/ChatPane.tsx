@@ -106,6 +106,7 @@ import { FileMentionPicker, type FileMentionPickerMode } from "./FileMentionPick
 import { SessionReferencePicker } from "./SessionReferencePicker.js";
 import { EmptyThreadWelcome } from "./EmptyThreadWelcome.js";
 import { BotContactHeader, BotContactWelcome, BotWorkerHeader } from "@renderer/components/bots/BotContactHeader.js";
+import { BotNeedsYouBanner } from "@renderer/components/bots/BotNeedsYouBanner.js";
 import { BotAvatarView } from "@renderer/components/bots/BotAvatarView.js";
 import { BotWorkerCard } from "@renderer/components/bots/BotWorkerCard.js";
 import { BotDelegationCard } from "@renderer/components/bots/BotDelegationCard.js";
@@ -6593,7 +6594,12 @@ function ChatPaneForSession({
     // holdStreamAnchor 挂起底部钉住,点开的栏停在原位、内容向下展开。
     <StreamAnchorPauseContext.Provider value={holdStreamAnchor}>
     <div className="relative flex h-full flex-col" data-chat-root>
-      {activeBotContact && <BotContactHeader botId={activeBotContact.id} sessionId={sessionId} />}
+      {activeBotContact && (
+        <>
+          <BotContactHeader botId={activeBotContact.id} sessionId={sessionId} />
+          <BotNeedsYouBanner botId={activeBotContact.id} />
+        </>
+      )}
       {isBotWorkerSession && effectiveBotSession?.botId && (
         <BotWorkerHeader
           sessionId={sessionId}

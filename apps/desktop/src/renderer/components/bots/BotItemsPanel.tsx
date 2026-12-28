@@ -8,7 +8,7 @@
  *  4. Planned
  *  5. Closed (done / cancelled / stale)
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { BotItem } from "@contracts/bot";
 import { Button, Input } from "@renderer/components/ui/index.js";
 import { cn } from "@renderer/lib/cn.js";
@@ -32,15 +32,22 @@ import { formatFullTime } from "@renderer/lib/time.js";
 function NeedsYouCard({
   botId,
   item,
+  isFocused = false,
+  onFocusedHandled,
   onOpenSession,
 }: {
   botId: string;
   item: BotItem;
+  isFocused?: boolean;
+  onFocusedHandled?: () => void;
   onOpenSession: (sessionId: string) => void;
 }) {
   const { t } = useI18n();
   const answerItem = useBotStore((s) => s.answerItem);
   const setItemStatus = useBotStore((s) => s.setItemStatus);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const noteInputRef = useRef<HTMLInputElement>(null);
+  const [highlighted, setHighlighted] = useState(false);
   const [selected, setSelected] = useState<Record<string, string | string[]>>(() => {
     const init: Record<string, string | string[]> = {};
     for (const ask of item.question?.asks ?? []) {
@@ -54,6 +61,23 @@ function NeedsYouCard({
   });
   const [customNote, setCustomNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!isFocused) return;
+    setHighlighted(true);
+    cardRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const focusTimer = setTimeout(() => {
+      noteInputRef.current?.focus({ preventScroll: true });
+    }, 80);
+    const fadeTimer = setTimeout(() => {
+      setHighlighted(false);
+    }, 2200);
+    onFocusedHandled?.();
+    return () => {
+      clearTimeout(focusTimer);
+      clearTimeout(fadeTimer);
+    };
+  }, [isFocused, onFocusedHandled]);
 
   const toggleOption = (question: string, option: string, multi?: boolean) => {
     setSelected((cur) => {
@@ -85,7 +109,15 @@ function NeedsYouCard({
   const latestComment = item.comments[item.comments.length - 1];
 
   return (
-    <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 space-y-2.5">
+    <div
+      ref={cardRef}
+      className={cn(
+        "rounded-lg border p-3 space-y-2.5 transition-[box-shadow,background-color,border-color] duration-300",
+        highlighted
+          ? "border-amber-500/80 bg-amber-500/[0.11] ring-2 ring-amber-500/50"
+          : "border-amber-500/40 bg-amber-500/5",
+      )}
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
@@ -157,6 +189,7 @@ function NeedsYouCard({
 
       <div className="flex items-center gap-2">
         <Input
+          ref={noteInputRef}
           value={customNote}
           onChange={(e) => setCustomNote(e.target.value)}
           placeholder={t("bots.items.customAnswerPlaceholder")}
@@ -343,6 +376,8 @@ function StandardItemCard({
 export function BotItemsPanel({ botId }: { botId: string }) {
   const { t } = useI18n();
   const items = useBotStore((s) => s.itemsByBot[botId] ?? EMPTY_BOT_ITEMS);
+  const focusItemId = useBotStore((s) => s.focusItemId);
+  const clearFocusItemId = useBotStore((s) => s.clearFocusItemId);
   const closeBotDetail = useBotStore((s) => s.closeBotDetail);
   const openTab = useSessionStore((s) => s.openTab);
 
@@ -389,6 +424,8 @@ export function BotItemsPanel({ botId }: { botId: string }) {
               key={item.id}
               botId={botId}
               item={item}
+              isFocused={focusItemId === item.id}
+              onFocusedHandled={clearFocusItemId}
               onOpenSession={handleOpenSession}
             />
           ))}

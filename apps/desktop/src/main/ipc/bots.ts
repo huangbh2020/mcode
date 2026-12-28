@@ -178,6 +178,8 @@ export function registerBotsHandlers(ipcMain: IpcMain): void {
     counts: botItemService.needsYouCounts(),
   }));
 
+  registerPerf(IPC.BOT_ITEMS_SUMMARIES, () => botItemService.needsYouSummaries());
+
   ipcMain.handle(IPC.BOT_ITEM_ANSWER, async (_e, raw: unknown) => {
     const input = BotItemAnswerSchema.parse(raw);
     const { item, wakePrompt } = botItemService.recordOwnerAnswer(

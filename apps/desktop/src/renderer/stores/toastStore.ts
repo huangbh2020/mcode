@@ -32,6 +32,10 @@ export interface ToastItem {
   body?: string;
   /** Session to navigate to on click. Absent for non-session toasts. */
   sessionId?: string;
+  /** Optional custom click handler (e.g. jump directly to a Bot needs-you card). */
+  onClick?: () => void;
+  /** Optional explicit dedup key (falls back to title + sessionId). */
+  dedupKey?: string;
   /** Auto-dismiss timeout in ms. 0 = sticky (must be clicked). Default 6000. */
   duration: number;
   /** Timestamp for dedup (toasts with the same title+sessionId within 2s
@@ -41,13 +45,15 @@ export interface ToastItem {
 
 interface ToastState {
   toasts: ToastItem[];
-  /** Push a toast. Deduplicates by title+sessionId within a 2s window so a
+  /** Push a toast. Deduplicates by title+sessionId (or dedupKey) within a 2s window so a
    *  burst of events from the same session doesn't stack identical toasts. */
   push: (opts: {
     kind: ToastKind;
     title: string;
     body?: string;
     sessionId?: string;
+    onClick?: () => void;
+    dedupKey?: string;
     duration?: number;
   }) => void;
   /** Remove a toast by id. */
@@ -63,16 +69,30 @@ const nextId = () => `toast_${Date.now()}_${idCounter++}`;
 
 export const useToastStore = create<ToastState>((set, get) => ({
   toasts: [],
-  push: ({ kind, title, body, sessionId, duration = 6000 }) => {
+  push: ({ kind, title, body, sessionId, onClick, dedupKey, duration = 6000 }) => {
     const now = Date.now();
-    // Dedup: if a toast with the same title + sessionId was pushed within the
-    // last 2 seconds, skip this one (avoids stacking from event bursts).
+    // Dedup: if a matching toast was pushed within the last 2 seconds, skip it.
     const existing = get().toasts;
-    if (existing.some((t) => t.title === title && t.sessionId === sessionId && now - t.createdAt < 2000)) {
+    const dup = existing.some((t) => {
+      if (now - t.createdAt >= 2000) return false;
+      if (dedupKey && t.dedupKey) return t.dedupKey === dedupKey;
+      return t.title === title && t.sessionId === sessionId;
+    });
+    if (dup) {
       return;
     }
     const id = nextId();
-    const item: ToastItem = { id, kind, title, body, sessionId, duration, createdAt: now };
+    const item: ToastItem = {
+      id,
+      kind,
+      title,
+      body,
+      sessionId,
+      onClick,
+      dedupKey,
+      duration,
+      createdAt: now,
+    };
     set((s) => ({ toasts: [...s.toasts, item] }));
     // Auto-dismiss after the timeout (unless duration is 0 = sticky).
     if (duration > 0) {

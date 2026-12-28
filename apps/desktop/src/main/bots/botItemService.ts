@@ -11,6 +11,7 @@ import type {
   BotItemComment,
   BotItemLink,
   BotItemStatus,
+  BotNeedsYouSummary,
 } from "@contracts/bot";
 import { IPC } from "@contracts/ipc";
 import { BotItemRepo, BotRepo } from "@main/store/botRepositories.js";
@@ -22,6 +23,32 @@ function emitItemsEvent(botId: string): void {
     channel: IPC.BOT_EVENT,
     botId,
     kind: "items",
+  });
+}
+
+function toNeedsYouSummary(item: BotItem): BotNeedsYouSummary {
+  const asks = item.question && Array.isArray(item.question.asks) ? item.question.asks : [];
+  const firstRaw = asks[0]?.question;
+  const firstQuestion =
+    typeof firstRaw === "string" && firstRaw.trim().length > 0 ? firstRaw.trim() : null;
+  return {
+    id: item.id,
+    botId: item.botId,
+    number: item.number,
+    title: item.title,
+    sourceSessionId: item.sourceSessionId,
+    firstQuestion,
+    askCount: asks.length,
+    updatedAt: item.updatedAt,
+  };
+}
+
+function emitNeedsYouEvent(summary: BotNeedsYouSummary): void {
+  sendToRenderer(IPC.BOT_EVENT, {
+    channel: IPC.BOT_EVENT,
+    botId: summary.botId,
+    kind: "needs-you",
+    needsYou: summary,
   });
 }
 
@@ -70,6 +97,13 @@ export function registerNeedsYouResolvedListener(fn: NeedsYouResolvedListener | 
   needsYouResolvedListener = fn;
 }
 
+type NeedsYouCreatedListener = (summary: BotNeedsYouSummary) => void;
+let needsYouCreatedListener: NeedsYouCreatedListener | null = null;
+
+export function registerNeedsYouCreatedListener(fn: NeedsYouCreatedListener | null): void {
+  needsYouCreatedListener = fn;
+}
+
 export const botItemService = {
   list(botId: string): BotItem[] {
     return BotItemRepo.listByBot(botId);
@@ -77,6 +111,22 @@ export const botItemService = {
 
   needsYouCounts(): Record<string, number> {
     return BotItemRepo.countNeedsYouByBot();
+  },
+
+  needsYouSummaries(): {
+    counts: Record<string, number>;
+    summariesByBot: Record<string, BotNeedsYouSummary[]>;
+  } {
+    const rows = BotItemRepo.listNeedsYouSummaries();
+    const counts: Record<string, number> = {};
+    const summariesByBot: Record<string, BotNeedsYouSummary[]> = {};
+    for (const s of rows) {
+      counts[s.botId] = (counts[s.botId] ?? 0) + 1;
+      const list = summariesByBot[s.botId];
+      if (list) list.push(s);
+      else summariesByBot[s.botId] = [s];
+    }
+    return { counts, summariesByBot };
   },
 
   getByNumber(botId: string, num: number): BotItem | null {
@@ -189,6 +239,12 @@ export const botItemService = {
     if (!params.asks.length) {
       throw new Error("`asks` must contain at least one question.");
     }
+    // Check prior status BEFORE upsert sets status="needs-you" so repeated updates
+    // to an already-`needs-you` item do not spam Toast / OS notifications.
+    const wasAlreadyNeedsYou =
+      params.number !== undefined &&
+      BotItemRepo.getByNumber(botId, params.number)?.status === "needs-you";
+
     const base =
       params.number !== undefined
         ? this.upsert(botId, sourceSessionId, {
@@ -219,6 +275,11 @@ export const botItemService = {
     });
     if (!updated) throw new Error(`Failed to mark item #${base.number} as needs-you`);
     emitItemsEvent(botId);
+    if (!wasAlreadyNeedsYou) {
+      const summary = toNeedsYouSummary(updated);
+      emitNeedsYouEvent(summary);
+      needsYouCreatedListener?.(summary);
+    }
     return updated;
   },
 

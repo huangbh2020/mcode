@@ -128,6 +128,19 @@ export const BotItemQuestionSchema = z.object({
 });
 export type BotItemQuestion = z.infer<typeof BotItemQuestionSchema>;
 
+/** Lightweight projection of a `needs-you` BotItem for sidebar/header/banner/toast reminders. */
+export const BotNeedsYouSummarySchema = z.object({
+  id: z.string().min(1),
+  botId: z.string().min(1),
+  number: z.number().int().positive(),
+  title: z.string(),
+  sourceSessionId: z.string().min(1),
+  firstQuestion: z.string().nullable(),
+  askCount: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+export type BotNeedsYouSummary = z.infer<typeof BotNeedsYouSummarySchema>;
+
 export const BotItemLinkSchema = z.object({
   kind: z.enum(["worker", "delegation", "pr", "url", "file", "automation"]),
   ref: z.string().min(1).max(500),

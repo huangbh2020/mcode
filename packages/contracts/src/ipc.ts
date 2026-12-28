@@ -45,6 +45,7 @@ import type {
   BotStartChatInput,
   BotListSessionsInput,
   BotItemsListInput,
+  BotNeedsYouSummary,
   BotItemAnswerInput,
   BotItemSetStatusInput,
   BotItemDeleteInput,
@@ -2074,7 +2075,11 @@ export type SetNotificationPrefsInput = NotificationPrefs;
  *  process brings the window to the front (show + focus), then pushes a
  *  `notification:focusSession` event so the renderer can navigate to the
  *  session (selectSession / openTab). */
-export const FocusSessionSchema = z.object({ sessionId: z.string() });
+export const FocusSessionSchema = z.object({
+  sessionId: z.string(),
+  botId: z.string().min(1).optional(),
+  itemId: z.string().min(1).optional(),
+});
 export type FocusSessionInput = z.infer<typeof FocusSessionSchema>;
 
 // Re-export webhook notification contracts so callers can import from "@contracts/ipc".
@@ -4779,6 +4784,9 @@ export interface WindowFocusChangedMessage {
 export interface NotificationFocusSessionMessage {
   channel: "notification:focusSession";
   sessionId: string;
+  /** Optional Bot target when clicking a `needs-you` OS notification. */
+  botId?: string;
+  itemId?: string;
 }
 
 /** Pushed from main → renderer on relay state changes (connecting, deployed,
@@ -4907,7 +4915,9 @@ export interface BotEventMessage {
   channel: "bot:event";
   /** Affected bot id, or null for list-level refreshes. */
   botId: string | null;
-  kind: "updated" | "deleted" | "files" | "items" | "channel";
+  kind: "updated" | "deleted" | "files" | "items" | "channel" | "needs-you";
+  /** Lightweight summary present when `kind === "needs-you"` (newly entered needs-you state). */
+  needsYou?: BotNeedsYouSummary;
 }
 
 export type MainToRendererMessage =
@@ -6649,6 +6659,10 @@ export interface RpcMap {
   "bot.listSessions": (input: BotListSessionsInput) => Promise<{ sessions: Session[] }>;
   "bot.listItems": (input: BotItemsListInput) => Promise<{ items: BotItem[] }>;
   "bot.needsYouCounts": () => Promise<{ counts: Record<string, number> }>;
+  "bot.needsYouSummaries": () => Promise<{
+    counts: Record<string, number>;
+    summariesByBot: Record<string, BotNeedsYouSummary[]>;
+  }>;
   "bot.answerItem": (input: BotItemAnswerInput) => Promise<{ item: BotItem }>;
   "bot.setItemStatus": (input: BotItemSetStatusInput) => Promise<{ item: BotItem }>;
   "bot.deleteItem": (input: BotItemDeleteInput) => Promise<{ ok: true }>;
@@ -7131,6 +7145,7 @@ export const IPC = {
   BOT_LIST_SESSIONS: "bot:listSessions",
   BOT_ITEMS_LIST: "bot:itemsList",
   BOT_ITEMS_COUNTS: "bot:itemsCounts",
+  BOT_ITEMS_SUMMARIES: "bot:itemsSummaries",
   BOT_ITEM_ANSWER: "bot:itemAnswer",
   BOT_ITEM_SET_STATUS: "bot:itemSetStatus",
   BOT_ITEM_DELETE: "bot:itemDelete",

@@ -15,6 +15,7 @@ import type {
   BotItemLink,
   BotItemQuestion,
   BotItemStatus,
+  BotNeedsYouSummary,
   BotPrefs,
   BotProjectScope,
 } from "@contracts/bot";
@@ -320,6 +321,42 @@ export const BotItemRepo = {
     const out: Record<string, number> = {};
     for (const r of rows) out[r.bot_id] = r.n;
     return out;
+  },
+
+  /** Lightweight read-only projection of all `needs-you` items across Bots.
+   *  Zero write side effects (does not run `markStaleItems`). Malformed
+   *  `question_json` safely degrades to `firstQuestion: null, askCount: 0`. */
+  listNeedsYouSummaries(): BotNeedsYouSummary[] {
+    const rows = getDb()
+      .prepare(
+        "SELECT id, bot_id, number, title, source_session_id, question_json, updated_at FROM bot_items WHERE status = 'needs-you' ORDER BY updated_at DESC, number DESC",
+      )
+      .all() as unknown as Array<{
+      id: string;
+      bot_id: string;
+      number: number;
+      title: string;
+      source_session_id: string;
+      question_json: string | null;
+      updated_at: number;
+    }>;
+    return rows.map((r) => {
+      const parsed = r.question_json ? parseJson<BotItemQuestion | null>(r.question_json, null) : null;
+      const asks = parsed && typeof parsed === "object" && Array.isArray(parsed.asks) ? parsed.asks : [];
+      const firstRaw = asks[0] && typeof asks[0] === "object" ? asks[0].question : undefined;
+      const firstQuestion =
+        typeof firstRaw === "string" && firstRaw.trim().length > 0 ? firstRaw.trim() : null;
+      return {
+        id: r.id,
+        botId: r.bot_id,
+        number: r.number,
+        title: r.title,
+        sourceSessionId: r.source_session_id,
+        firstQuestion,
+        askCount: asks.length,
+        updatedAt: r.updated_at,
+      };
+    });
   },
 
   get(id: string): BotItem | null {

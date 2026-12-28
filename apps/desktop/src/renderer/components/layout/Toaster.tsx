@@ -31,7 +31,9 @@ function ToastCard({ toast }: { toast: ToastItem }) {
   const Icon = meta.icon;
 
   const handleClick = () => {
-    if (toast.sessionId) {
+    if (toast.onClick) {
+      toast.onClick();
+    } else if (toast.sessionId) {
       void openTab(toast.sessionId);
     }
     dismiss(toast.id);

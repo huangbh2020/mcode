@@ -12,6 +12,7 @@ import type {
   BotHomeFiles,
   BotItem,
   BotItemStatus,
+  BotNeedsYouSummary,
   BotTemplateInfo,
   BotUpdateInput,
 } from "@contracts/bot";
@@ -24,6 +25,7 @@ export const EMPTY_BOTS: Bot[] = [];
 export const EMPTY_BOT_SESSIONS: Session[] = [];
 export const EMPTY_BOT_TEMPLATES: BotTemplateInfo[] = [];
 export const EMPTY_BOT_ITEMS: BotItem[] = [];
+export const EMPTY_NEEDS_YOU_SUMMARIES: BotNeedsYouSummary[] = [];
 export const EMPTY_BOT_GROUPS: string[] = [];
 
 const BOT_GROUPS_KEY = "mcode.bots.customGroups.v1";
@@ -31,6 +33,7 @@ const BOT_COLLAPSED_GROUPS_KEY = "mcode.bots.collapsedGroups.v1";
 const BOT_EVENT_DEBOUNCE_MS = 120;
 
 let inFlightLoadBots: Promise<void> | null = null;
+let inFlightLoadNeedsYouSummaries: Promise<void> | null = null;
 const inFlightLoadSessionsByBot = new Map<string, Promise<Session[]>>();
 
 // Coalesce burst `IPC.BOT_EVENT` notifications over a short window so operations
@@ -164,6 +167,10 @@ interface BotState {
   sessionsByBot: Record<string, Session[]>;
   itemsByBot: Record<string, BotItem[]>;
   needsYouCounts: Record<string, number>;
+  /** Lightweight summaries of all `needs-you` items grouped by botId (zero full `listItems` polling). */
+  needsYouSummariesByBot: Record<string, BotNeedsYouSummary[]>;
+  /** In-memory temporary banner dismissals keyed by `${botId}:${itemId}`. */
+  dismissedNeedsYouBannerIds: Record<string, boolean>;
   homeFilesByBot: Record<string, BotHomeFiles>;
   /** Monotonic counter bumped per bot whenever `IPC.BOT_EVENT(kind="files")` arrives,
    *  so the right-hand FilesPanel can auto-refresh the bot's directory tree. */
@@ -181,9 +188,12 @@ interface BotState {
   createInitialGroup: string | null;
   activeDetailBotId: string | null;
   detailTab: BotDetailTab;
+  /** Optional item id to scroll to & highlight when `BotDetailDialog` opens on the `items` tab. */
+  focusItemId: string | null;
 
   loadBots: () => Promise<void>;
   loadNeedsYouCounts: () => Promise<void>;
+  loadNeedsYouSummaries: () => Promise<void>;
   loadTemplates: () => Promise<void>;
   loadBotSessions: (botId: string) => Promise<Session[]>;
   loadBotItems: (botId: string) => Promise<BotItem[]>;
@@ -196,7 +206,10 @@ interface BotState {
   moveBotToGroup: (botId: string, group: string | null) => Promise<void>;
   openCreateDialog: (initialGroup?: string | null) => void;
   closeCreateDialog: () => void;
-  openBotDetail: (botId: string, tab?: BotDetailTab) => void;
+  openBotDetail: (botId: string, tab?: BotDetailTab, opts?: { focusItemId?: string | null }) => void;
+  openBotNeedsYou: (botId: string, itemId?: string) => Promise<void>;
+  clearFocusItemId: () => void;
+  dismissNeedsYouBanner: (botId: string, itemId: string) => void;
   closeBotDetail: () => void;
   setDetailTab: (tab: BotDetailTab) => void;
 
@@ -228,7 +241,11 @@ interface BotState {
   stopWorker: (botId: string, workerSessionId: string) => Promise<void>;
   stopDelegation: (botId: string, delegationSessionId: string) => Promise<void>;
   resetBotContext: (botId: string, sessionId?: string) => Promise<void>;
-  handleBotEvent: (botId: string | null, kind: "updated" | "deleted" | "files" | "items" | "channel") => void;
+  handleBotEvent: (
+    botId: string | null,
+    kind: "updated" | "deleted" | "files" | "items" | "channel" | "needs-you",
+    needsYou?: BotNeedsYouSummary,
+  ) => void;
 }
 
 export const useBotStore = create<BotState>((set, get) => ({
@@ -239,6 +256,8 @@ export const useBotStore = create<BotState>((set, get) => ({
   sessionsByBot: {},
   itemsByBot: {},
   needsYouCounts: {},
+  needsYouSummariesByBot: {},
+  dismissedNeedsYouBannerIds: {},
   homeFilesByBot: {},
   filesRevisionByBot: {},
   lastActiveChatByBot: {},
@@ -250,17 +269,22 @@ export const useBotStore = create<BotState>((set, get) => ({
   createInitialGroup: null,
   activeDetailBotId: null,
   detailTab: "items",
+  focusItemId: null,
 
   loadBots: async () => {
     if (isWebTransport) return;
     if (inFlightLoadBots) return inFlightLoadBots;
     const task = (async () => {
       try {
-        const [res, countsRes] = await Promise.all([api.bot.list(), api.bot.needsYouCounts()]);
+        const [res, summariesRes] = await Promise.all([
+          api.bot.list(),
+          api.bot.needsYouSummaries(),
+        ]);
         set({
           bots: res.bots,
           botsRoot: res.botsRoot,
-          needsYouCounts: countsRes.counts,
+          needsYouCounts: summariesRes.counts,
+          needsYouSummariesByBot: summariesRes.summariesByBot,
           loaded: true,
         });
       } catch {
@@ -274,13 +298,33 @@ export const useBotStore = create<BotState>((set, get) => ({
   },
 
   loadNeedsYouCounts: async () => {
+    await get().loadNeedsYouSummaries();
+  },
+
+  loadNeedsYouSummaries: async () => {
     if (isWebTransport) return;
-    try {
-      const res = await api.bot.needsYouCounts();
-      set({ needsYouCounts: res.counts });
-    } catch {
-      // ignore
-    }
+    if (inFlightLoadNeedsYouSummaries) return inFlightLoadNeedsYouSummaries;
+    const task = (async () => {
+      try {
+        const res = await api.bot.needsYouSummaries();
+        set({
+          needsYouCounts: res.counts,
+          needsYouSummariesByBot: res.summariesByBot,
+        });
+      } catch {
+        // Fallback to counts-only IPC if an older main build doesn't have summaries
+        try {
+          const fallback = await api.bot.needsYouCounts();
+          set({ needsYouCounts: fallback.counts });
+        } catch {
+          // ignore
+        }
+      }
+    })().finally(() => {
+      if (inFlightLoadNeedsYouSummaries === task) inFlightLoadNeedsYouSummaries = null;
+    });
+    inFlightLoadNeedsYouSummaries = task;
+    return task;
   },
 
   loadTemplates: async () => {
@@ -415,16 +459,64 @@ export const useBotStore = create<BotState>((set, get) => ({
 
   closeCreateDialog: () => set({ createDialogOpen: false, createInitialGroup: null }),
 
-  openBotDetail: (botId, tab) => {
+  openBotDetail: (botId, tab, opts) => {
     const needsCount = get().needsYouCounts[botId] ?? 0;
     const resolvedTab = tab ?? (needsCount > 0 ? "items" : "soul");
-    set({ activeDetailBotId: botId, detailTab: resolvedTab });
+    set({
+      activeDetailBotId: botId,
+      detailTab: resolvedTab,
+      focusItemId: opts?.focusItemId ?? null,
+    });
     void get().loadHomeFiles(botId);
     void get().loadBotItems(botId);
     void get().loadBotSessions(botId);
   },
 
-  closeBotDetail: () => set({ activeDetailBotId: null }),
+  openBotNeedsYou: async (botId, itemId) => {
+    const summaries = get().needsYouSummariesByBot[botId] ?? EMPTY_NEEDS_YOU_SUMMARIES;
+    const target = itemId
+      ? (summaries.find((s) => s.id === itemId) ?? summaries[0])
+      : summaries[0];
+    const resolvedItemId = itemId ?? target?.id ?? null;
+
+    // Switch to the item's source Bot chat only when the user isn't already viewing
+    // a chat session owned by this Bot (or specifically isn't on the source session).
+    const sessionState = useSessionStore.getState();
+    const activeSid = sessionState.activeSessionId;
+    const bot = get().bots.find((b) => b.id === botId);
+    const botChats = getBotChatSessions(
+      bot,
+      get().sessionsByBot[botId],
+      sessionState.orchWorkersById,
+    );
+    const isAlreadyInBotChat =
+      activeSid != null &&
+      (botChats.some((c) => c.id === activeSid) || activeSid === bot?.homeSessionId);
+
+    if (target?.sourceSessionId && !isAlreadyInBotChat) {
+      try {
+        await get().openBotChatTab(botId, target.sourceSessionId);
+      } catch {
+        await get().openBotLastChat(botId);
+      }
+    } else if (!isAlreadyInBotChat && bot) {
+      await get().openBotLastChat(botId);
+    }
+
+    get().openBotDetail(botId, "items", { focusItemId: resolvedItemId });
+  },
+
+  clearFocusItemId: () => set({ focusItemId: null }),
+
+  dismissNeedsYouBanner: (botId, itemId) =>
+    set((s) => ({
+      dismissedNeedsYouBannerIds: {
+        ...s.dismissedNeedsYouBannerIds,
+        [`${botId}:${itemId}`]: true,
+      },
+    })),
+
+  closeBotDetail: () => set({ activeDetailBotId: null, focusItemId: null }),
 
   setDetailTab: (tab) => set({ detailTab: tab }),
 
@@ -472,6 +564,13 @@ export const useBotStore = create<BotState>((set, get) => ({
       delete nextItems[id];
       const nextCounts = { ...s.needsYouCounts };
       delete nextCounts[id];
+      const nextSummaries = { ...s.needsYouSummariesByBot };
+      delete nextSummaries[id];
+      const nextDismissed = { ...s.dismissedNeedsYouBannerIds };
+      const prefix = `${id}:`;
+      for (const k of Object.keys(nextDismissed)) {
+        if (k.startsWith(prefix)) delete nextDismissed[k];
+      }
       const nextLastActive = { ...s.lastActiveChatByBot };
       delete nextLastActive[id];
       return {
@@ -480,8 +579,11 @@ export const useBotStore = create<BotState>((set, get) => ({
         homeFilesByBot: nextFiles,
         itemsByBot: nextItems,
         needsYouCounts: nextCounts,
+        needsYouSummariesByBot: nextSummaries,
+        dismissedNeedsYouBannerIds: nextDismissed,
         lastActiveChatByBot: nextLastActive,
         activeDetailBotId: s.activeDetailBotId === id ? null : s.activeDetailBotId,
+        focusItemId: s.activeDetailBotId === id ? null : s.focusItemId,
       };
     });
   },
@@ -674,7 +776,7 @@ export const useBotStore = create<BotState>((set, get) => ({
     useSessionStore.getState().applyContextReset(res.session.id, res.dividerMessage);
   },
 
-  handleBotEvent: (botId, kind) => {
+  handleBotEvent: (botId, kind, needsYou) => {
     const flushPending = () => {
       const doBots = pendingReloadBots;
       const doNeedsYou = pendingReloadNeedsYou && !doBots;
@@ -691,7 +793,7 @@ export const useBotStore = create<BotState>((set, get) => ({
       if (doBots) {
         void state.loadBots();
       } else if (doNeedsYou) {
-        void state.loadNeedsYouCounts();
+        void state.loadNeedsYouSummaries();
       }
       for (const bid of sessionBotIds) {
         void state.loadBotSessions(bid);
@@ -726,6 +828,36 @@ export const useBotStore = create<BotState>((set, get) => ({
         pendingReloadFilesForBots.add(botId);
         scheduleBotEventFlush(flushPending);
       }
+      return;
+    }
+
+    if (kind === "needs-you" && needsYou) {
+      set((s) => {
+        const prev = s.needsYouSummariesByBot[needsYou.botId] ?? EMPTY_NEEDS_YOU_SUMMARIES;
+        const nextList = [needsYou, ...prev.filter((x) => x.id !== needsYou.id)];
+        const dismissKey = `${needsYou.botId}:${needsYou.id}`;
+        let nextDismissed = s.dismissedNeedsYouBannerIds;
+        if (dismissKey in nextDismissed) {
+          nextDismissed = { ...nextDismissed };
+          delete nextDismissed[dismissKey];
+        }
+        return {
+          needsYouSummariesByBot: {
+            ...s.needsYouSummariesByBot,
+            [needsYou.botId]: nextList,
+          },
+          needsYouCounts: {
+            ...s.needsYouCounts,
+            [needsYou.botId]: nextList.length,
+          },
+          dismissedNeedsYouBannerIds: nextDismissed,
+        };
+      });
+      pendingReloadNeedsYou = true;
+      if (get().activeDetailBotId === needsYou.botId) {
+        pendingReloadItemsForBots.add(needsYou.botId);
+      }
+      scheduleBotEventFlush(flushPending);
       return;
     }
 

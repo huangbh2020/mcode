@@ -2,11 +2,11 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { cn } from "@renderer/lib/cn.js";
-import { IconArrowBackUp, IconX, SpinnerIcon } from "@renderer/lib/icons.js";
+import { IconAlertCircle, IconArrowBackUp, IconX, SpinnerIcon } from "@renderer/lib/icons.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { useBotStore } from "@renderer/stores/botStore.js";
+import { EMPTY_NEEDS_YOU_SUMMARIES, useBotStore } from "@renderer/stores/botStore.js";
 import { BotAvatarView } from "@renderer/components/bots/BotAvatarView.js";
 import {
   getBotAttentionSummary,
@@ -81,14 +81,26 @@ function useBotTabPendingCount(botId: string | null): number {
   ]);
 }
 
+function useBotTabNeedsYou(botId: string | null): { count: number; firstTitle: string | null } {
+  const count = useBotStore((s) => (botId ? (s.needsYouCounts[botId] ?? 0) : 0));
+  const firstTitle = useBotStore((s) => {
+    if (!botId || count === 0) return null;
+    const list = s.needsYouSummariesByBot[botId] ?? EMPTY_NEEDS_YOU_SUMMARIES;
+    return list[0]?.title ?? null;
+  });
+  return { count, firstTitle };
+}
+
 function BotTabAvatar({
   botId,
   running,
   botPendingCount,
+  botNeedsYouCount,
 }: {
   botId: string;
   running: boolean;
   botPendingCount: number;
+  botNeedsYouCount: number;
 }) {
   const botContact = useBotStore((s) => s.bots.find((b) => b.id === botId));
 
@@ -106,6 +118,11 @@ function BotTabAvatar({
           aria-hidden
           className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500 ring-1 ring-surface animate-pulse"
         />
+      ) : botNeedsYouCount > 0 ? (
+        <span
+          aria-hidden
+          className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500 ring-1 ring-surface"
+        />
       ) : running ? (
         <span
           aria-hidden
@@ -117,11 +134,17 @@ function BotTabAvatar({
 }
 
 function BotTabTrailing({
+  botName,
   botPendingCount,
+  botNeedsYouCount,
+  botNeedsYouTitle,
   isActive,
   unreadCount,
 }: {
+  botName: string;
   botPendingCount: number;
+  botNeedsYouCount: number;
+  botNeedsYouTitle: string | null;
   isActive: boolean;
   unreadCount: number;
 }) {
@@ -133,6 +156,24 @@ function BotTabTrailing({
         title={t("bots.approval.sidebarTooltip", { n: botPendingCount })}
       >
         {botPendingCount}
+      </span>
+    );
+  }
+  if (botNeedsYouCount > 0) {
+    const tooltip = botNeedsYouTitle
+      ? t("bots.needsYou.tabTooltip", {
+          name: botName,
+          n: botNeedsYouCount,
+          title: botNeedsYouTitle,
+        })
+      : t("bots.needsYouBadge", { n: botNeedsYouCount });
+    return (
+      <span
+        className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-500/15 px-1 text-center text-[9px] font-semibold leading-[13px] text-amber-500 min-w-[14px] group-hover:hidden"
+        title={tooltip}
+      >
+        <IconAlertCircle size={9} className="shrink-0" aria-hidden />
+        {botNeedsYouCount}
       </span>
     );
   }
@@ -256,6 +297,9 @@ export function SortableSessionTab({
   );
   const hasBotContact = botContactName !== undefined;
   const botPendingCount = useBotTabPendingCount(
+    hasBotContact && session?.botId ? session.botId : null,
+  );
+  const botNeedsYou = useBotTabNeedsYou(
     hasBotContact && session?.botId ? session.botId : null,
   );
   const project = session
@@ -443,7 +487,12 @@ export function SortableSessionTab({
           in-place so starting a turn never shrinks the title by another 18px.
           Background-only work adds a tiny corner dot over the provider icon. */}
       {hasBotContact && session?.botId ? (
-        <BotTabAvatar botId={session.botId} running={running} botPendingCount={botPendingCount} />
+        <BotTabAvatar
+          botId={session.botId}
+          running={running}
+          botPendingCount={botPendingCount}
+          botNeedsYouCount={botNeedsYou.count}
+        />
       ) : running ? (
         <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
       ) : (
@@ -488,7 +537,10 @@ export function SortableSessionTab({
           never subscribe to Bot session/worker/approval slices. */}
       {hasBotContact && session?.botId ? (
         <BotTabTrailing
+          botName={botContactName ?? "Bot"}
           botPendingCount={botPendingCount}
+          botNeedsYouCount={botNeedsYou.count}
+          botNeedsYouTitle={botNeedsYou.firstTitle}
           isActive={isActive}
           unreadCount={unreadCount}
         />

@@ -23,7 +23,10 @@ import {
 } from "@contracts/ipc";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { getMainWindow, sendToRenderer } from "@main/window.js";
+import type { BotNeedsYouSummary } from "@contracts/bot";
 import { ProjectRepo, SessionRepo, SettingRepo } from "@main/store/repositories.js";
+import { BotRepo } from "@main/store/botRepositories.js";
+import { registerNeedsYouCreatedListener } from "@main/bots/botItemService.js";
 import { log } from "@main/lib/logger.js";
 import { dispatchSessionWebhook } from "./webhooks/registry.js";
 
@@ -78,7 +81,32 @@ class NotificationManager {
     this.started = true;
     this.reloadPrefs();
     runtimeManager.setObserver((e) => this.onEvent(e));
+    registerNeedsYouCreatedListener((summary) => this.onBotNeedsYou(summary));
     log.info("NotificationManager started");
+  }
+
+  /** OS notification for newly entered Bot `needs-you` work items when the window is unfocused.
+   *  Reuses the existing `osEnabled && blocking` gate so no extra setting is needed. */
+  private onBotNeedsYou(summary: BotNeedsYouSummary): void {
+    if (!this.prefs.osEnabled || !this.prefs.blocking) return;
+    const win = getMainWindow();
+    if (!win || win.isDestroyed()) return;
+    const windowFocused = Boolean(win.isFocused() && !win.isMinimized());
+    if (windowFocused) return;
+    if (!this.checkWebhookCooldown(summary.id, "bot_needs_you")) return;
+
+    let botName = "Bot";
+    try {
+      botName = BotRepo.get(summary.botId)?.name || "Bot";
+    } catch {
+      // keep fallback
+    }
+    const title = `${botName} 需要你确认`;
+    const body = `#${summary.number} ${summary.title}${summary.firstQuestion ? `: ${summary.firstQuestion}` : ""}`;
+    this.showNotification(title, body, summary.sourceSessionId, {
+      botId: summary.botId,
+      itemId: summary.id,
+    });
   }
 
   /** Reload prefs from the settings table. Called on boot and after the user
@@ -438,8 +466,13 @@ class NotificationManager {
   }
 
   /** Show an OS notification. Clicking it focuses the window + navigates the
-   *  renderer to the session. */
-  private showNotification(title: string, body: string, sessionId: string): void {
+   *  renderer to the session (or opens the Bot `needs-you` item directly). */
+  private showNotification(
+    title: string,
+    body: string,
+    sessionId: string,
+    extra?: { botId?: string; itemId?: string },
+  ): void {
     if (!this.prefs.osEnabled) return;
     if (!Notification.isSupported()) return;
 
@@ -453,6 +486,8 @@ class NotificationManager {
       sendToRenderer(IPC.NOTIFICATION_FOCUS_SESSION, {
         channel: IPC.NOTIFICATION_FOCUS_SESSION,
         sessionId,
+        ...(extra?.botId ? { botId: extra.botId } : {}),
+        ...(extra?.itemId ? { itemId: extra.itemId } : {}),
       });
     });
     notif.show();

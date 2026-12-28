@@ -13,9 +13,10 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
-import type { Bot } from "@contracts/bot";
+import type { Bot, BotNeedsYouSummary } from "@contracts/bot";
 import { cn } from "@renderer/lib/cn.js";
 import {
+  IconAlertCircle,
   IconCheck,
   IconChevronRight,
   IconDots,
@@ -31,7 +32,11 @@ import {
 } from "@renderer/lib/icons.js";
 import { isWebTransport } from "@renderer/lib/api.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { getBotChatSessions, useBotStore } from "@renderer/stores/botStore.js";
+import {
+  EMPTY_NEEDS_YOU_SUMMARIES,
+  getBotChatSessions,
+  useBotStore,
+} from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { BotAvatarView, type BotAvatarStatus } from "./BotAvatarView.js";
@@ -55,6 +60,7 @@ export function BotsSidebarSection() {
   const collapsedGroups = useBotStore((s) => s.collapsedGroups);
   const sessionsByBot = useBotStore((s) => s.sessionsByBot);
   const needsYouCounts = useBotStore((s) => s.needsYouCounts);
+  const needsYouSummariesByBot = useBotStore((s) => s.needsYouSummariesByBot);
   const loadBots = useBotStore((s) => s.loadBots);
   const toggleSectionOpen = useBotStore((s) => s.toggleSectionOpen);
   const addGroup = useBotStore((s) => s.addGroup);
@@ -65,6 +71,7 @@ export function BotsSidebarSection() {
   const openCreateDialog = useBotStore((s) => s.openCreateDialog);
   const openBotLastChat = useBotStore((s) => s.openBotLastChat);
   const openBotDetail = useBotStore((s) => s.openBotDetail);
+  const openBotNeedsYou = useBotStore((s) => s.openBotNeedsYou);
   const setPinned = useBotStore((s) => s.setPinned);
 
   const projects = useSessionStore((s) => s.projects);
@@ -122,10 +129,12 @@ export function BotsSidebarSection() {
         isAnyRunning: boolean;
         unreadCount: number;
         botNeedsYou: number;
+        needsYouSummaries: BotNeedsYouSummary[];
         avatarStatus: BotAvatarStatus;
       }
     >();
     let pendingSum = 0;
+    let needsSum = 0;
     for (const bot of bots) {
       const attention = getBotAttentionSummaryFromIndex(
         bot.id,
@@ -150,7 +159,9 @@ export function BotsSidebarSection() {
       const pendingApprovalCount = attention.totalPending;
       const isAnyRunning = isHomeRunning || runningWorkerCount > 0;
       const unreadCount = ownChatIds.reduce((sum, sid) => sum + (unreadBySession[sid] ?? 0), 0);
-      const botNeedsYou = needsYouCounts[bot.id] ?? 0;
+      const needsYouSummaries = needsYouSummariesByBot[bot.id] ?? EMPTY_NEEDS_YOU_SUMMARIES;
+      const botNeedsYou = needsYouCounts[bot.id] ?? needsYouSummaries.length;
+      needsSum += botNeedsYou;
       const avatarStatus: BotAvatarStatus =
         pendingApprovalCount > 0
           ? "approval"
@@ -166,10 +177,10 @@ export function BotsSidebarSection() {
         isAnyRunning,
         unreadCount,
         botNeedsYou,
+        needsYouSummaries,
         avatarStatus,
       });
     }
-    const needsSum = Object.values(needsYouCounts).reduce((sum, n) => sum + n, 0);
     return { botMetaById: metaMap, totalNeedsYou: needsSum, totalPendingApprovals: pendingSum };
   }, [
     bots,
@@ -179,6 +190,7 @@ export function BotsSidebarSection() {
     runningBySession,
     unreadBySession,
     needsYouCounts,
+    needsYouSummariesByBot,
     pendingApprovals,
     pendingPlanApprovalBySession,
     pendingQuestionBySession,
@@ -215,8 +227,22 @@ export function BotsSidebarSection() {
       isAnyRunning: false,
       unreadCount: 0,
       botNeedsYou: 0,
+      needsYouSummaries: EMPTY_NEEDS_YOU_SUMMARIES,
       avatarStatus: (bot.paused ? "paused" : "online") as BotAvatarStatus,
     };
+
+  const formatNeedsYouTooltip = (summaries: BotNeedsYouSummary[], count: number): string => {
+    if (summaries.length === 0) return t("bots.needsYouBadge", { n: count });
+    const lines = summaries.slice(0, 2).map((item) => {
+      const head = t("bots.needsYou.sidebarTooltipItem", { number: item.number, title: item.title });
+      return item.firstQuestion ? `${head} — ${item.firstQuestion}` : head;
+    });
+    const remaining = Math.max(count, summaries.length) - Math.min(2, summaries.length);
+    if (remaining > 0) {
+      lines.push(t("bots.needsYou.sidebarTooltipMore", { n: remaining }));
+    }
+    return lines.join("\n");
+  };
 
   const normalizedQuery = search.trim().toLowerCase();
   const filteredBots = bots.filter((bot) => {
@@ -280,6 +306,9 @@ export function BotsSidebarSection() {
 
   const renderBotRow = (bot: Bot) => {
     const m = getBotMeta(bot);
+    const firstNeedsYou = m.needsYouSummaries[0] ?? null;
+    const needsYouTooltip =
+      m.botNeedsYou > 0 ? formatNeedsYouTooltip(m.needsYouSummaries, m.botNeedsYou) : "";
     return (
       <div
         key={bot.id}
@@ -296,17 +325,23 @@ export function BotsSidebarSection() {
           "group relative flex items-center gap-2 rounded-[9px] px-2 py-1.5 transition-colors",
           m.pendingApprovalCount > 0 && !m.isContactActive
             ? "bg-amber-500/[0.08] text-content hover:bg-amber-500/[0.13]"
-            : m.isContactActive
-              ? "bg-accent/[0.13] text-content"
-              : "text-content-muted hover:bg-surface-hover/55 hover:text-content",
+            : m.botNeedsYou > 0 && !m.isContactActive
+              ? "bg-amber-500/[0.05] text-content hover:bg-amber-500/[0.1]"
+              : m.isContactActive
+                ? "bg-accent/[0.13] text-content"
+                : "text-content-muted hover:bg-surface-hover/55 hover:text-content",
         )}
       >
-        {(m.isContactActive || m.pendingApprovalCount > 0) && (
+        {(m.isContactActive || m.pendingApprovalCount > 0 || m.botNeedsYou > 0) && (
           <span
             aria-hidden
             className={cn(
-              "pointer-events-none absolute bottom-2 left-0.5 top-2 w-[2.5px] rounded-full",
-              m.pendingApprovalCount > 0 && !m.isContactActive ? "bg-amber-500" : "bg-accent",
+              "pointer-events-none absolute bottom-2 left-0.5 top-2 w-[2px] rounded-full",
+              m.pendingApprovalCount > 0 && !m.isContactActive
+                ? "bg-amber-500"
+                : m.botNeedsYou > 0 && !m.isContactActive
+                  ? "bg-amber-500/75"
+                  : "bg-accent",
             )}
           />
         )}
@@ -314,6 +349,7 @@ export function BotsSidebarSection() {
         <button
           type="button"
           onClick={() => void openBotLastChat(bot.id)}
+          title={needsYouTooltip || undefined}
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
           <BotAvatarView
@@ -344,7 +380,7 @@ export function BotsSidebarSection() {
             <div
               className={cn(
                 "truncate text-[10.5px]",
-                m.pendingApprovalCount > 0
+                m.pendingApprovalCount > 0 || m.botNeedsYou > 0
                   ? "font-medium text-amber-500"
                   : m.runningWorkerCount > 0
                     ? "text-accent-strong"
@@ -353,35 +389,51 @@ export function BotsSidebarSection() {
             >
               {m.pendingApprovalCount > 0
                 ? t("bots.approval.sidebarWaiting", { n: m.pendingApprovalCount })
-                : m.runningWorkerCount > 0
-                  ? t("bots.contact.workersActive", { n: m.runningWorkerCount })
-                  : describeSubtitle(bot)}
+                : m.botNeedsYou > 0
+                  ? firstNeedsYou
+                    ? t("bots.needsYou.sidebarLine", { title: firstNeedsYou.title })
+                    : t("bots.needsYou.sidebarCount", { n: m.botNeedsYou })
+                  : m.runningWorkerCount > 0
+                    ? t("bots.contact.workersActive", { n: m.runningWorkerCount })
+                    : describeSubtitle(bot)}
             </div>
           </div>
         </button>
 
-        {/* Priority badges */}
-        {m.pendingApprovalCount > 0 && (
-          <button
-            type="button"
-            onClick={() => void openBotLastChat(bot.id)}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500 hover:bg-amber-500/30 group-hover:hidden group-has-[[data-popup-open]]:hidden"
-            title={t("bots.approval.sidebarTooltip", { n: m.pendingApprovalCount })}
-          >
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" aria-hidden />
-            {m.pendingApprovalCount}
-          </button>
-        )}
-
-        {m.botNeedsYou > 0 && m.pendingApprovalCount === 0 && (
-          <button
-            type="button"
-            onClick={() => openBotDetail(bot.id, "items")}
-            className="shrink-0 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500 hover:bg-amber-500/30 group-hover:hidden group-has-[[data-popup-open]]:hidden"
-            title={t("bots.needsYouBadge", { n: m.botNeedsYou })}
-          >
-            {m.botNeedsYou}
-          </button>
+        {/* Priority badges — approval and needs-you coexist without swallowing each other */}
+        {(m.pendingApprovalCount > 0 || m.botNeedsYou > 0) && (
+          <div className="flex shrink-0 items-center gap-1 group-hover:hidden group-has-[[data-popup-open]]:hidden">
+            {m.pendingApprovalCount > 0 && (
+              <button
+                type="button"
+                onClick={() => void openBotLastChat(bot.id)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500 hover:bg-amber-500/30"
+                title={
+                  m.botNeedsYou > 0
+                    ? `${t("bots.approval.sidebarTooltip", { n: m.pendingApprovalCount })}\n${needsYouTooltip}`
+                    : t("bots.approval.sidebarTooltip", { n: m.pendingApprovalCount })
+                }
+              >
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" aria-hidden />
+                {m.pendingApprovalCount}
+              </button>
+            )}
+            {m.botNeedsYou > 0 && (
+              <button
+                type="button"
+                onClick={() => void openBotNeedsYou(bot.id, firstNeedsYou?.id)}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-500/15 py-0.5 text-[10px] font-semibold text-amber-500 hover:bg-amber-500/25",
+                  m.pendingApprovalCount > 0 ? "px-1" : "px-1.5",
+                )}
+                title={needsYouTooltip}
+                aria-label={needsYouTooltip}
+              >
+                <IconAlertCircle size={10.5} className="shrink-0" />
+                {m.pendingApprovalCount === 0 && <span>{m.botNeedsYou}</span>}
+              </button>
+            )}
+          </div>
         )}
 
         {m.unreadCount > 0 &&
@@ -477,6 +529,7 @@ export function BotsSidebarSection() {
     const isCollapsed = Boolean(collapsedGroups[groupKey]);
     const isDragOver = droppableKey != null && dragOverKey === droppableKey;
     const gPending = items.reduce((s, b) => s + getBotMeta(b).pendingApprovalCount, 0);
+    const gNeedsYou = items.reduce((s, b) => s + getBotMeta(b).botNeedsYou, 0);
     const gRunning = items.filter((b) => getBotMeta(b).isAnyRunning).length;
 
     return (
@@ -542,10 +595,19 @@ export function BotsSidebarSection() {
               {isPinned && <IconPinnedFilled size={10} className="shrink-0 text-accent/85" />}
               <span className="truncate">{title}</span>
               <span className="text-[10px] font-medium tabular-nums opacity-65">{items.length}</span>
-              {isCollapsed && (gPending > 0 || gRunning > 0) && (
+              {isCollapsed && (gPending > 0 || gNeedsYou > 0 || gRunning > 0) && (
                 <span className="ml-0.5 inline-flex items-center gap-1">
                   {gPending > 0 && (
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
+                    <span
+                      className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500"
+                      title={t("bots.approval.sidebarTooltip", { n: gPending })}
+                    />
+                  )}
+                  {gNeedsYou > 0 && (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-amber-500/80 ring-1 ring-amber-500/40"
+                      title={t("bots.needsYou.sidebarCount", { n: gNeedsYou })}
+                    />
                   )}
                   {gRunning > 0 && <span className="h-1.5 w-1.5 rounded-full bg-accent" />}
                 </span>
@@ -639,17 +701,26 @@ export function BotsSidebarSection() {
           {(totalPendingApprovals > 0 || totalNeedsYou > 0) && (
             <span
               className={cn(
-                "ml-1 inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-1.5 text-[10px] font-semibold text-amber-500",
-                totalPendingApprovals > 0 && "ring-1 ring-amber-500/40",
+                "ml-1 inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-1.5 text-[10px] font-semibold text-amber-500",
+                totalPendingApprovals > 0
+                  ? "ring-1 ring-amber-500/40"
+                  : "border border-amber-500/35",
               )}
               title={
-                totalPendingApprovals > 0
-                  ? t("bots.approval.sidebarTooltip", { n: totalPendingApprovals })
-                  : t("bots.needsYouBadge", { n: totalNeedsYou })
+                totalPendingApprovals > 0 && totalNeedsYou > 0
+                  ? t("bots.needsYou.sectionTooltipBoth", {
+                      approvals: totalPendingApprovals,
+                      needsYou: totalNeedsYou,
+                    })
+                  : totalPendingApprovals > 0
+                    ? t("bots.approval.sidebarTooltip", { n: totalPendingApprovals })
+                    : t("bots.needsYou.sidebarCount", { n: totalNeedsYou })
               }
             >
-              {totalPendingApprovals > 0 && (
+              {totalPendingApprovals > 0 ? (
                 <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" aria-hidden />
+              ) : (
+                <IconAlertCircle size={10} className="shrink-0" aria-hidden />
               )}
               {totalPendingApprovals + totalNeedsYou}
             </span>

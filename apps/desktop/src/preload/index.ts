@@ -960,6 +960,8 @@ const api = {
       ipcRenderer.invoke(IPC.BOT_ITEMS_LIST, input)) as RpcMap["bot.listItems"],
     needsYouCounts: (() =>
       ipcRenderer.invoke(IPC.BOT_ITEMS_COUNTS)) as RpcMap["bot.needsYouCounts"],
+    needsYouSummaries: (() =>
+      ipcRenderer.invoke(IPC.BOT_ITEMS_SUMMARIES)) as RpcMap["bot.needsYouSummaries"],
     answerItem: ((input) =>
       ipcRenderer.invoke(IPC.BOT_ITEM_ANSWER, input)) as RpcMap["bot.answerItem"],
     setItemStatus: ((input) =>

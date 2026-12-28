@@ -65,6 +65,8 @@ export function registerNotificationHandlers(ipc: IpcMain): void {
     sendToRenderer(IPC.NOTIFICATION_FOCUS_SESSION, {
       channel: IPC.NOTIFICATION_FOCUS_SESSION,
       sessionId: input.sessionId,
+      ...(input.botId ? { botId: input.botId } : {}),
+      ...(input.itemId ? { itemId: input.itemId } : {}),
     });
   });
 

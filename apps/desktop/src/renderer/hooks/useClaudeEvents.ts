@@ -4,8 +4,10 @@ import {
   notifyMobileForegroundWake,
   notifyMobileOffline,
 } from "@renderer/lib/webApi.js";
+import { translate } from "@renderer/lib/i18n/core.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { useBotStore } from "@renderer/stores/botStore.js";
+import { getBotChatSessions, useBotStore } from "@renderer/stores/botStore.js";
+import { useToastStore } from "@renderer/stores/toastStore.js";
 
 /** Subscribe to the main->renderer push channels for the app's lifetime.
  * Mount once, at the root. Routes each event into the session store.
@@ -87,18 +89,55 @@ export function useClaudeEvents(): void {
   }, [setWindowFocused]);
 
   // OS notification click - main has already focused the window; navigate to
-  // the session that generated the notification.
+  // the session (or directly to the Bot `needs-you` item card).
   useEffect(() => {
     const off = api.on.notificationFocusSession((msg) => {
-      void openTab(msg.sessionId);
+      if (msg.botId) {
+        void useBotStore.getState().openBotNeedsYou(msg.botId, msg.itemId);
+      } else {
+        void openTab(msg.sessionId);
+      }
     });
     return off;
   }, [openTab]);
 
-  // Bot lifecycle / files / items / channel updates pushed from main.
+  // Bot lifecycle / files / items / channel / needs-you updates pushed from main.
   useEffect(() => {
     const off = api.on.botEvent((msg) => {
-      useBotStore.getState().handleBotEvent(msg.botId, msg.kind);
+      const botState = useBotStore.getState();
+      botState.handleBotEvent(msg.botId, msg.kind, msg.needsYou);
+
+      if (msg.kind === "needs-you" && msg.needsYou) {
+        const ny = msg.needsYou;
+        const sessionState = useSessionStore.getState();
+        if (!sessionState.isWindowFocused) return;
+        const bot = botState.bots.find((b) => b.id === ny.botId);
+        const activeSid = sessionState.activeSessionId;
+        const botChats = getBotChatSessions(
+          bot,
+          botState.sessionsByBot[ny.botId],
+          sessionState.orchWorkersById,
+        );
+        const isViewingThisBot =
+          activeSid != null &&
+          (activeSid === ny.sourceSessionId ||
+            activeSid === bot?.homeSessionId ||
+            botChats.some((c) => c.id === activeSid));
+        if (isViewingThisBot) return;
+
+        const botName = bot?.name ?? "Bot";
+        const body = `#${ny.number} ${ny.title}${ny.firstQuestion ? ` — ${ny.firstQuestion}` : ""}`;
+        useToastStore.getState().push({
+          kind: "warning",
+          title: translate(sessionState.locale, "bots.needsYou.toastTitle", { name: botName }),
+          body,
+          sessionId: ny.sourceSessionId,
+          dedupKey: `bot-needs-you:${ny.id}`,
+          onClick: () => {
+            void useBotStore.getState().openBotNeedsYou(ny.botId, ny.id);
+          },
+        });
+      }
     });
     return off;
   }, []);
