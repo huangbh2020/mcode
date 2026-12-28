@@ -130,6 +130,11 @@ import { QuickReplyBar } from "./QuickReplyBar.js";
 import { splitCursorPlaceholder } from "@renderer/lib/quickReplies.js";
 import type { QuickReplyItem, WebhookChannel } from "@contracts/ipc";
 import { StreamAnchorPauseContext } from "./streamAnchorPause.js";
+import type { Automation } from "@contracts/automation";
+import {
+  EMPTY_AUTOMATIONS,
+  filterAutomationsForScope,
+} from "@renderer/components/automation/automationScope.js";
 import { isInFlightAutomation } from "@renderer/components/automation/automationFormat.js";
 import { MessageTimeline, type UserItemIndexMap } from "./MessageTimeline.js";
 import { SelectionToolbar, type SelectionToolbarState } from "./SelectionToolbar.js";
@@ -2697,8 +2702,28 @@ function ChatPaneForSession({
     if (!automationsLoaded) void loadAutomations();
   }, [automationsLoaded, loadAutomations]);
 
-  const hasSessionSched = automations.some((a) => a.parentSessionId === sessionId);
-  const hasInFlightSched = automations.some(isInFlightAutomation);
+  const sessionBotId = effectiveBotSession?.botId ?? activeBotContact?.id ?? null;
+  const scopedProjectId = effectiveBotSession?.projectId ?? null;
+  const prevScopedAutomationsRef = useRef<Automation[]>(EMPTY_AUTOMATIONS);
+  const scopedAutomations = useMemo(() => {
+    const next = filterAutomationsForScope(automations, {
+      botId: sessionBotId,
+      projectId: scopedProjectId,
+    });
+    if (next.length === 0) {
+      prevScopedAutomationsRef.current = EMPTY_AUTOMATIONS;
+      return EMPTY_AUTOMATIONS;
+    }
+    const prev = prevScopedAutomationsRef.current;
+    if (prev.length === next.length && prev.every((a, i) => a === next[i])) {
+      return prev;
+    }
+    prevScopedAutomationsRef.current = next;
+    return next;
+  }, [automations, sessionBotId, scopedProjectId]);
+
+  const hasSessionSched = scopedAutomations.length > 0;
+  const hasInFlightSched = scopedAutomations.some(isInFlightAutomation);
 
   // Whether this session has anything for the activity cluster to show. The
   // cluster owns the per-kind empty checks; ChatPane needs only this aggregate
@@ -6814,7 +6839,7 @@ function ChatPaneForSession({
             st.openSideChatPanel();
             void st.selectSideChat(sc.id);
           }}
-          automations={automations}
+          automations={scopedAutomations}
           onOpenSchedPanel={() => openSchedPanel(sessionId)}
           onNewSched={() => setTaskScheduleEditorOpen(sessionId, true)}
           waiting={!!pendingQuestion}
