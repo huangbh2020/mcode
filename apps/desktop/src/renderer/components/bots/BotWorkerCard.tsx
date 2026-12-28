@@ -1,37 +1,52 @@
 /**
- * Lightweight inline Bot Worker disclosure bar rendered inside a Bot contact's
- * chat reply stream.
+ * Lightweight inline Bot Worker timeline row rendered inside a Bot contact's
+ * chat reply stream (`kind === "bot-worker"`).
  *
- * Designed to stay visually quiet so the contact conversation remains the star:
- *  - Running: compact single-line bar with subtle spinner, live activity text,
- *    elapsed timer, and quick "Inspect" / "Stop" buttons.
- *  - Completed: compact single-line bar, COLLAPSED BY DEFAULT — users can click
- *    the bar (or "Report") to expand the Worker's markdown report inline, or
- *    click "Inspect" to open the Worker's full session (Bot prompt + tool trace
- *    + output).
- *  - Failed / Interrupted: compact bar with subtle status color and expandable
- *    error details.
+ * Scheme B (轻时间轴阅读流):
+ *  - Completed / Interrupted / Failed: ~28px single-line borderless row that
+ *    blends directly into the Bot turn flow (aligned along the 1.5px left
+ *    guide line when rendered inside `.bot-worker-rail`). On hover/focus-within
+ *    or when expanded, a subtle 1px border, light surface fill, and secondary
+ *    actions (`汇报` / `↗`) fade in.
+ *  - Running: compact row with subtle spinner, live activity text, elapsed
+ *    timer, and reachable Stop / Inspect actions.
+ *  - Awaiting attention: keeps a soft amber tint + border and always-visible
+ *    "Go approve" button so urgent blockers are never missed.
  */
 import { memo, useEffect, useState } from "react";
 import type { BotWorkerCardPayload } from "@contracts/runtime";
 import { cn } from "@renderer/lib/cn.js";
 import {
+  IconAlertTriangle,
+  IconCheck,
   IconChevronDown,
   IconChevronUp,
   IconClock,
   IconExternalLink,
   IconFileCode,
+  IconLoader2,
   IconPlayerStop,
   IconShieldLock,
 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { toolDisplayName } from "@renderer/lib/toolNames.js";
 import { Markdown } from "@renderer/components/chat/Markdown.js";
 import { useBotStore } from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { useWorkerEngineLabel } from "./workerModelLabel.js";
-import { WorkerProviderBadge, type WorkerBadgeStatus } from "./WorkerProviderBadge.js";
+import { resolveWorkerProviderId } from "./WorkerProviderBadge.js";
+
+const MINI_PROVIDER_BG: Record<string, string> = {
+  "claude-sdk": "bg-[#D97757]/[0.14]",
+  "codex-sdk": "bg-[#10A37F]/[0.13]",
+  "pi-sdk": "bg-[#A78BFA]/[0.14]",
+  antigravity: "bg-[#3186FF]/[0.12]",
+  "antigravity-acp": "bg-[#3186FF]/[0.12]",
+  opencode: "bg-[#9CA3AF]/[0.13]",
+  "opencode-sdk": "bg-[#9CA3AF]/[0.13]",
+};
 
 function formatElapsed(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000));
@@ -43,8 +58,11 @@ function formatElapsed(ms: number): string {
 
 export const BotWorkerCard = memo(function BotWorkerCard({
   card,
+  inRail = false,
 }: {
   card: BotWorkerCardPayload;
+  /** True when rendered inside `.bot-worker-rail` — draws the aligned status dot on the left guide line. */
+  inRail?: boolean;
 }) {
   const { t } = useI18n();
   const openTab = useSessionStore((s) => s.openTab);
@@ -116,15 +134,15 @@ export const BotWorkerCard = memo(function BotWorkerCard({
     }
   };
 
-  const badgeStatus: WorkerBadgeStatus = awaitingApproval
-    ? "awaiting"
-    : isRunning
-      ? "running"
-      : isCompleted
-        ? "completed"
-        : isFailed
-          ? "failed"
-          : "interrupted";
+  const resolvedProviderId = resolveWorkerProviderId(
+    card.providerId,
+    engine.providerLabel,
+    providers,
+  );
+  const providerMeta = getProviderIcon(resolvedProviderId);
+  const ProviderIcon = providerMeta.Icon;
+  const miniBg =
+    (resolvedProviderId && MINI_PROVIDER_BG[resolvedProviderId]) || "bg-surface-muted/80";
 
   const engineTooltip =
     engine.combined && card.model && card.model !== "default"
@@ -134,27 +152,28 @@ export const BotWorkerCard = memo(function BotWorkerCard({
         : card.projectName;
 
   const timerTone = awaitingApproval
-    ? "font-medium text-amber-500"
+    ? "font-medium text-warning"
     : isRunning
       ? "font-medium text-accent-strong"
       : isFailed
-        ? "text-rose-400"
-        : "text-content-subtle";
+        ? "text-danger"
+        : "text-content-subtle opacity-80";
+
+  const railDotTone = awaitingApproval
+    ? "bg-warning animate-pulse"
+    : isRunning
+      ? "bg-accent"
+      : isCompleted
+        ? "bg-success"
+        : isFailed
+          ? "bg-danger"
+          : "bg-content-subtle";
+
+  // Keep actions immediately visible for actionable / expanded states; reveal on hover otherwise.
+  const keepActionsVisible = awaitingApproval || isRunning || expanded;
 
   return (
-    <div
-      className={cn(
-        "bot-inline-card my-1.5 overflow-hidden rounded-[10px] border transition-colors",
-        awaitingApproval
-          ? "border-amber-500/55 bg-amber-500/[0.08]"
-          : isRunning
-            ? "border-accent/40 bg-accent/[0.055]"
-            : isFailed
-              ? "border-rose-500/40 bg-rose-500/[0.055]"
-              : "border-edge/50 bg-surface-card/55 hover:border-edge/85 hover:bg-surface-card/90",
-      )}
-    >
-      {/* Scheme B · refined single-line fusion bar with provider icon anchor */}
+    <div className={cn("bot-inline-card", !inRail && "my-0.5")}>
       <div
         role={hasExpandableBody ? "button" : undefined}
         tabIndex={hasExpandableBody ? 0 : undefined}
@@ -170,34 +189,95 @@ export const BotWorkerCard = memo(function BotWorkerCard({
             : undefined
         }
         className={cn(
-          "flex min-h-[42px] items-center justify-between gap-2.5 py-[5px] pl-2.5 pr-2 text-xs",
+          "group/worker relative -mx-1.5 flex min-h-[28px] items-center justify-between gap-2 rounded-[7px] border px-[7px] py-[2px] text-xs transition-colors duration-150",
           hasExpandableBody && "cursor-pointer select-none",
+          awaitingApproval
+            ? "border-warning/45 bg-warning/[0.08] hover:border-warning/65 hover:bg-warning/[0.11]"
+            : isRunning
+              ? "border-transparent bg-transparent hover:border-accent/40 hover:bg-accent/[0.06]"
+              : isFailed
+                ? expanded
+                  ? "border-danger/35 bg-danger/[0.055]"
+                  : "border-transparent bg-transparent hover:border-danger/40 hover:bg-danger/[0.06]"
+                : expanded
+                  ? "border-edge/65 bg-surface-card/55"
+                  : "border-transparent bg-transparent hover:border-edge/70 hover:bg-surface-card/70",
         )}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <WorkerProviderBadge
-            providerId={card.providerId}
-            providerName={engine.providerLabel}
-            providers={providers}
-            status={badgeStatus}
-            size={24}
-            iconSize={13}
-            title={engineTooltip}
+        {inRail && (
+          <span
+            aria-hidden
+            className={cn(
+              "pointer-events-none absolute -left-[13px] top-1/2 h-[5px] w-[5px] -translate-y-1/2 rounded-full ring-[2.5px] ring-surface",
+              railDotTone,
+            )}
           />
+        )}
 
-          <span className="truncate text-[12.5px] font-medium text-content" title={card.title}>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {/* Compact status glyph */}
+          <span
+            aria-hidden
+            className={cn(
+              "inline-flex h-[15px] w-[15px] shrink-0 items-center justify-center",
+              awaitingApproval
+                ? "text-warning animate-pulse"
+                : isRunning
+                  ? "text-accent-strong"
+                  : isCompleted
+                    ? "text-success"
+                    : isFailed
+                      ? "text-danger"
+                      : "text-content-subtle",
+            )}
+          >
+            {awaitingApproval ? (
+              <IconShieldLock size={12.5} stroke={2.3} />
+            ) : isRunning ? (
+              <IconLoader2 size={12} stroke={2.5} className="animate-spin" />
+            ) : isCompleted ? (
+              <IconCheck size={12.5} stroke={2.8} />
+            ) : isFailed ? (
+              <IconAlertTriangle size={12} stroke={2.4} />
+            ) : (
+              <IconPlayerStop size={11} />
+            )}
+          </span>
+
+          {/* Borderless mini provider mark (16×16) */}
+          <span
+            className={cn(
+              "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4.5px]",
+              miniBg,
+            )}
+            title={engineTooltip}
+          >
+            <ProviderIcon size={10.5} className={cn("shrink-0", providerMeta.color)} />
+          </span>
+
+          <span
+            className={cn(
+              "truncate text-[12px] font-medium transition-colors",
+              awaitingApproval
+                ? "text-content"
+                : expanded
+                  ? "text-content"
+                  : "text-content-muted group-hover/worker:text-content",
+            )}
+            title={card.title}
+          >
             {card.title}
           </span>
 
           <span
-            className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-content-subtle"
+            className="inline-flex shrink-0 items-center gap-1 text-[11px] text-content-subtle opacity-75 transition-opacity group-hover/worker:opacity-100"
             title={engineTooltip}
           >
-            <span className="font-medium text-content-muted">{card.projectName}</span>
+            <span>{card.projectName}</span>
             {engine.modelLabel && (
               <>
                 <span aria-hidden className="bot-card-hide-sm opacity-45">·</span>
-                <span className="bot-card-hide-sm max-w-[160px] truncate font-mono text-[10.5px]">
+                <span className="bot-card-hide-sm max-w-[150px] truncate font-mono text-[10.5px]">
                   {engine.modelLabel}
                 </span>
               </>
@@ -206,7 +286,7 @@ export const BotWorkerCard = memo(function BotWorkerCard({
 
           {!card.isInit && card.executionMode === "local" && (
             <span
-              className="bot-card-hide-sm shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500"
+              className="bot-card-hide-sm shrink-0 rounded bg-warning/15 px-1 py-0.2 text-[10px] font-medium text-warning"
               title={t("bots.detail.workerModeLocalTip")}
             >
               {t("bots.detail.workerModeLocal")}
@@ -214,13 +294,13 @@ export const BotWorkerCard = memo(function BotWorkerCard({
           )}
 
           {card.isFollowUp && (
-            <span className="bot-card-hide-sm shrink-0 text-[10.5px] text-accent-strong/85">
+            <span className="bot-card-hide-sm shrink-0 text-[10px] text-accent-strong/85">
               {t("bots.workerCard.followUp")}
             </span>
           )}
 
           {awaitingApproval && waitingLabel ? (
-            <span className="bot-card-hide-sm min-w-0 truncate text-[11px] font-medium text-amber-500">
+            <span className="bot-card-hide-sm min-w-0 truncate text-[11px] font-medium text-warning">
               {waitingLabel}
             </span>
           ) : isRunning ? (
@@ -230,13 +310,13 @@ export const BotWorkerCard = memo(function BotWorkerCard({
           ) : null}
 
           {!isRunning && isFailed && card.errorMessage && (
-            <span className="bot-card-hide-sm min-w-0 truncate text-[11px] text-rose-400/90">
+            <span className="bot-card-hide-sm min-w-0 truncate text-[11px] text-danger/90">
               {card.errorMessage}
             </span>
           )}
 
           {!isRunning && modifiedCount > 0 && (
-            <span className="bot-card-hide-sm inline-flex shrink-0 items-center gap-0.5 text-[10.5px] text-content-subtle">
+            <span className="bot-card-hide-sm inline-flex shrink-0 items-center gap-0.5 text-[10.5px] text-content-subtle opacity-75 transition-opacity group-hover/worker:opacity-100">
               <IconFileCode size={11} />
               {modifiedCount}
             </span>
@@ -246,79 +326,86 @@ export const BotWorkerCard = memo(function BotWorkerCard({
         <div className="flex shrink-0 items-center gap-1.5 text-content-subtle">
           <span
             className={cn(
-              "inline-flex items-center gap-1 pr-1 font-mono text-[10.5px] tabular-nums",
+              "inline-flex items-center gap-1 font-mono text-[10.5px] tabular-nums transition-opacity group-hover/worker:opacity-100",
               timerTone,
             )}
           >
-            <IconClock size={11} className="shrink-0 opacity-75" />
+            <IconClock size={10.5} className="shrink-0 opacity-75" />
             {formatElapsed(elapsedMs)}
           </span>
 
-          <span aria-hidden className="h-3.5 w-px shrink-0 bg-edge/55" />
+          <div
+            className={cn(
+              "flex items-center gap-0.5 transition-[opacity,transform] duration-150",
+              keepActionsVisible
+                ? "translate-x-0 opacity-100"
+                : "pointer-events-none translate-x-0.5 opacity-0 group-hover/worker:pointer-events-auto group-hover/worker:translate-x-0 group-hover/worker:opacity-100 group-focus-within/worker:pointer-events-auto group-focus-within/worker:translate-x-0 group-focus-within/worker:opacity-100",
+            )}
+          >
+            {hasExpandableBody && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setExpanded((v) => !v);
+                }}
+                className="inline-flex h-5 items-center gap-0.5 rounded-[5px] px-1.5 text-[10.5px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+              >
+                <span>{expanded ? t("bots.workerCard.collapse") : t("bots.workerCard.expand")}</span>
+                {expanded ? <IconChevronUp size={11} /> : <IconChevronDown size={11} />}
+              </button>
+            )}
 
-          {hasExpandableBody && (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setExpanded((v) => !v);
+                void openTab(card.workerSessionId);
               }}
-              className="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-medium text-content-muted transition-colors hover:bg-surface-hover/70 hover:text-content"
+              className={cn(
+                "inline-flex h-5 items-center justify-center rounded-[5px] text-[10.5px] transition-colors",
+                awaitingApproval
+                  ? "gap-1 border border-warning/40 bg-warning/15 px-1.5 font-semibold text-warning hover:bg-warning/25"
+                  : "w-5 text-content-muted hover:bg-surface-hover hover:text-content",
+              )}
+              title={awaitingApproval ? t("bots.approval.cardGoApprove") : t("bots.workerCard.openSession")}
+              aria-label={awaitingApproval ? t("bots.approval.cardGoApprove") : t("bots.workerCard.openSession")}
             >
-              <span>{expanded ? t("bots.workerCard.collapse") : t("bots.workerCard.expand")}</span>
-              {expanded ? <IconChevronUp size={11.5} /> : <IconChevronDown size={11.5} />}
+              {awaitingApproval ? (
+                <>
+                  <IconShieldLock size={11} />
+                  <span>{t("bots.approval.cardGoApprove")}</span>
+                </>
+              ) : (
+                <IconExternalLink size={12} />
+              )}
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              void openTab(card.workerSessionId);
-            }}
-            className={cn(
-              "inline-flex h-6 items-center justify-center rounded-md text-[11px] transition-colors",
-              awaitingApproval
-                ? "gap-1 border border-amber-500/30 bg-amber-500/20 px-2 font-semibold text-amber-500 hover:bg-amber-500/30"
-                : "w-6 text-content-muted hover:bg-surface-hover/70 hover:text-content",
+            {isRunning && (
+              <button
+                type="button"
+                onClick={(e) => void handleStop(e)}
+                className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-danger transition-colors hover:bg-danger/15"
+                title={t("bots.workers.stop")}
+                aria-label={t("bots.workers.stop")}
+              >
+                <IconPlayerStop size={10.5} />
+              </button>
             )}
-            title={awaitingApproval ? t("bots.approval.cardGoApprove") : t("bots.workerCard.openSession")}
-            aria-label={awaitingApproval ? t("bots.approval.cardGoApprove") : t("bots.workerCard.openSession")}
-          >
-            {awaitingApproval ? (
-              <>
-                <IconShieldLock size={11.5} />
-                <span>{t("bots.approval.cardGoApprove")}</span>
-              </>
-            ) : (
-              <IconExternalLink size={12.5} />
-            )}
-          </button>
-
-          {isRunning && (
-            <button
-              type="button"
-              onClick={(e) => void handleStop(e)}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-rose-400 transition-colors hover:bg-rose-500/15"
-              title={t("bots.workers.stop")}
-              aria-label={t("bots.workers.stop")}
-            >
-              <IconPlayerStop size={11} />
-            </button>
-          )}
+          </div>
         </div>
       </div>
 
-      {/* On-demand expanded Worker report (never open by default) */}
+      {/* On-demand expanded Worker report (subordinate well inside the rail) */}
       {expanded && hasExpandableBody && (
-        <div className="border-t border-edge/45 bg-surface-card-well/75">
+        <div className="mb-1 mt-0.5 overflow-hidden rounded-lg border border-edge/45 bg-surface-card-well/70">
           {card.errorMessage && (
-            <div className="border-b border-rose-500/20 bg-rose-500/[0.06] px-3.5 py-2 text-xs text-rose-400">
+            <div className="border-b border-danger/20 bg-danger/[0.06] px-3 py-1.5 text-xs text-danger">
               {card.errorMessage}
             </div>
           )}
           {reportText.length > 0 && (
-            <div className="max-h-[420px] overflow-y-auto px-3.5 py-3 text-[var(--chat-fs-sm)]">
+            <div className="max-h-[420px] overflow-y-auto px-3 py-2.5 text-[var(--chat-fs-sm)]">
               <Markdown projectPath={projectPath}>{reportText}</Markdown>
             </div>
           )}

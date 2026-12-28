@@ -655,6 +655,12 @@ type RenderItem =
        *  LIVE_SPINE_SENTINEL_MESSAGE) kept only to satisfy the single-item
        *  shape. */
       liveSpine?: React.ReactNode;
+      /** Scheme B Bot Worker timeline rail metadata (computed at the end of
+       *  `groupMessagesForRender`): connects `TurnPanel → bot-worker row(s) →
+       *  following reply` with one continuous 1.5px left guide line. */
+      workerRail?: "worker" | "reply";
+      workerRailStart?: boolean;
+      workerRailEnd?: boolean;
     }
   | {
       // Live-turn cross-message fold run: contiguous FOLDABLE blocks
@@ -1674,6 +1680,68 @@ function groupMessagesForRender(
         ...(prevItemIsNonUserTurn() ? { followsAssistant: true } : {}),
       });
     }
+  }
+
+  // Scheme B visual rail pass: link each contiguous run of `bot-worker` system
+  // rows (plus any immediately following orphaned assistant reply rows without
+  // their own `turnMeta`) along one continuous 1.5px left guide line. Purely
+  // visual — does not change turn grouping, keys, or non-Bot sessions.
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (
+      it.kind !== "single" ||
+      it.msg.role !== "system" ||
+      it.msg.blocks.length !== 1 ||
+      it.msg.blocks[0]?.kind !== "bot-worker"
+    ) {
+      continue;
+    }
+    let runEnd = i;
+    it.workerRail = "worker";
+    it.workerRailStart = true;
+
+    // Absorb consecutive bot-worker rows.
+    let j = i + 1;
+    while (j < items.length) {
+      const next = items[j];
+      if (
+        next.kind === "single" &&
+        next.msg.role === "system" &&
+        next.msg.blocks.length === 1 &&
+        next.msg.blocks[0]?.kind === "bot-worker"
+      ) {
+        next.workerRail = "worker";
+        runEnd = j;
+        j++;
+        continue;
+      }
+      break;
+    }
+
+    // Absorb immediately following orphaned assistant reply rows (no turnMeta)
+    // so "思考步骤 → Worker → 正式回复" stays connected with zero ~22px gap.
+    while (j < items.length) {
+      const next = items[j];
+      if (
+        next.kind === "single" &&
+        !next.liveSpine &&
+        next.msg.role === "assistant" &&
+        !next.msg.turnMeta
+      ) {
+        next.workerRail = "reply";
+        next.tightTop = true;
+        runEnd = j;
+        j++;
+        continue;
+      }
+      break;
+    }
+
+    const tail = items[runEnd];
+    if (tail && tail.kind === "single") {
+      tail.workerRailEnd = true;
+    }
+    i = runEnd;
   }
 
   return items;
@@ -4041,6 +4109,20 @@ function ChatPaneForSession({
     }
   }, []);
 
+  /** Exit a scoped `@<prefix>:` or `@notify:` drill-in back to the top-level
+   *  mention tabs while preserving the active category tab inside the picker. */
+  const handleExitScopedMention = useCallback(() => {
+    const editor = editorRef.current;
+    const start = triggerStartRef.current;
+    const caret = editor?.getCaretOffset() ?? -1;
+    if (editor && start !== null && caret >= start) {
+      editor.replaceTextRange(start, caret, "@");
+      setValue(editor.getTextWithSkills());
+      setPickerQuery("");
+      setPickerKind("mention");
+    }
+  }, []);
+
   /** Confirm `@notify` (null = all enabled channels) or `@notify:<channel>`:
    *  attach a deduplicated `webhookNotify` tag chip and clear the `@` trigger token. */
   const handlePickWebhookNotify = useCallback(
@@ -5902,54 +5984,71 @@ function ChatPaneForSession({
         if (item.liveSpine) return <>{item.liveSpine}</>;
         const m = item.msg;
         const isUser = m.role === "user";
+        const rowNode = (
+          <RenderErrorBoundary>
+            <MessageRow
+              msg={m}
+              isStreamingTail={item.isStreamingTail}
+              liveTurn={item.live}
+              isTurnTail={item.isTurnTail}
+              isTurnLead={item.isTurnLead}
+              tightTop={item.tightTop}
+              inWorkerRail={Boolean(item.workerRail)}
+              beforeMap={beforeMap}
+              hideTurnStat={item.live}
+              leadingAvatar={botReplyAvatar}
+              turnFooterUsage={
+                !isUser && item.isTurnTail
+                  ? turnUsageDetail(
+                      usageHistory,
+                      m.turnMeta?.endedAt,
+                      sessionProviderId != null &&
+                        CUMULATIVE_USAGE_PROVIDER_IDS.has(sessionProviderId),
+                    )
+                  : undefined
+              }
+              canEdit={isUser && !sessionBusy && (sessionSupportsRevision || m.id === lastUserMessageId)}
+              canRetract={isUser && !sessionBusy && sessionSupportsRevision}
+              isEditing={editingMessageId === m.id}
+              onStartEdit={handleStartEdit}
+              onSubmitEdit={handleEditSubmit}
+              onCancelEdit={handleCancelEdit}
+              onRetract={handleRetract}
+              onFork={isBotContact ? undefined : handleFork}
+              onScrollToTop={
+                !isUser && item.isTurnTail
+                  ? (el) => scrollToTurnTop(el, m.id)
+                  : undefined
+              }
+              onOpenPlan={handleOpenPlan}
+              projectPath={projectPath}
+            />
+          </RenderErrorBoundary>
+        );
         return (
           <div className="px-[var(--chat-gutter)]">
             <div className={cn("mx-auto max-w-5xl", item.live && "chat-enter")}>
-              {/* Row-level boundary: MessageBlocks already guards per segment,
-                  but MessageRow's own chrome (stat row, hover actions, edit
-                  form) renders outside them — one broken row must not unmount
-                  the whole stream. */}
-              {/* Live 行（支架外的尾随回复行）归属正在流式的回合，其台头在
-                  上方 spine 里——行自带的 turnMeta 不再渲染第二份 stat。非
-                  live 的单行（用户消息/孤儿 assistant）不受影响。 */}
-              <RenderErrorBoundary>
-                <MessageRow
-                  msg={m}
-                  isStreamingTail={item.isStreamingTail}
-                  liveTurn={item.live}
-                  isTurnTail={item.isTurnTail}
-                  isTurnLead={item.isTurnLead}
-                  tightTop={item.tightTop}
-                  beforeMap={beforeMap}
-                  hideTurnStat={item.live}
-                  leadingAvatar={botReplyAvatar}
-                  turnFooterUsage={
-                    !isUser && item.isTurnTail
-                      ? turnUsageDetail(
-                          usageHistory,
-                          m.turnMeta?.endedAt,
-                          sessionProviderId != null &&
-                            CUMULATIVE_USAGE_PROVIDER_IDS.has(sessionProviderId),
-                        )
-                      : undefined
-                  }
-                  canEdit={isUser && !sessionBusy && (sessionSupportsRevision || m.id === lastUserMessageId)}
-                  canRetract={isUser && !sessionBusy && sessionSupportsRevision}
-                  isEditing={editingMessageId === m.id}
-                  onStartEdit={handleStartEdit}
-                  onSubmitEdit={handleEditSubmit}
-                  onCancelEdit={handleCancelEdit}
-                  onRetract={handleRetract}
-                  onFork={isBotContact ? undefined : handleFork}
-                  onScrollToTop={
-                    !isUser && item.isTurnTail
-                      ? (el) => scrollToTurnTop(el, m.id)
-                      : undefined
-                  }
-                  onOpenPlan={handleOpenPlan}
-                  projectPath={projectPath}
-                />
-              </RenderErrorBoundary>
+              {item.workerRail ? (
+                <div
+                  className={cn(
+                    "bot-worker-rail",
+                    item.workerRail === "worker"
+                      ? item.workerRailStart
+                        ? "pt-[3px]"
+                        : "pt-[1px]"
+                      : "pt-1.5",
+                    item.workerRailEnd
+                      ? "pb-1"
+                      : item.workerRail === "worker"
+                        ? "pb-[1px]"
+                        : undefined,
+                  )}
+                >
+                  {rowNode}
+                </div>
+              ) : (
+                rowNode
+              )}
             </div>
           </div>
         );
@@ -7525,6 +7624,7 @@ function ChatPaneForSession({
             onPickPluginMention={handlePickPluginMention}
             onSelectWebhookNotifyPrefix={handleSelectWebhookNotifyPrefix}
             onPickWebhookNotify={handlePickWebhookNotify}
+            onExitScopedMention={handleExitScopedMention}
             onClose={closeInlinePicker}
           />
           {/* Inline /-slash skill picker. Anchored above the textarea;
@@ -7702,6 +7802,7 @@ const MessageRow = memo(function MessageRow({
   hideTurnStat,
   leadingAvatar,
   tightTop,
+  inWorkerRail,
   turnFooterMeta,
   turnFooterUsage,
   projectPath,
@@ -7747,6 +7848,9 @@ const MessageRow = memo(function MessageRow({
   leadingAvatar?: React.ReactNode;
   /** Tighten the row's top margin to the block-gap tier. */
   tightTop?: boolean;
+  /** True when rendered inside `.bot-worker-rail` — suppresses outer top margin
+   *  so the vertical 1.5px guide line stays continuous. */
+  inWorkerRail?: boolean;
   /** Turn-level model + timing metadata rendered in the completed turn footer. */
   turnFooterMeta?: TurnMeta;
   /** Per-turn token usage breakdown rendered in the completed turn footer. */
@@ -7977,7 +8081,7 @@ const MessageRow = memo(function MessageRow({
   ) {
     return (
       <div data-message-id={msg.id}>
-        <BotWorkerCard card={msg.blocks[0]} />
+        <BotWorkerCard card={msg.blocks[0]} inRail={inWorkerRail} />
       </div>
     );
   }
@@ -8011,9 +8115,11 @@ const MessageRow = memo(function MessageRow({
           ? isTurnLead
             ? "mt-[var(--chat-row-gap-turn-lead)] flex justify-end"
             : "mt-[var(--chat-row-gap-user)] flex justify-end"
-          : tightTop
-            ? "mt-[var(--chat-block-gap)]"
-            : "mt-[var(--chat-row-gap-assistant)]",
+          : inWorkerRail
+            ? "mt-0"
+            : tightTop
+              ? "mt-[var(--chat-block-gap)]"
+              : "mt-[var(--chat-row-gap-assistant)]",
       )}
     >
       <div className={isUser ? "max-w-[85%] min-w-0" : "w-full min-w-0"}>

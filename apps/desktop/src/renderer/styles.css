@@ -4384,5 +4384,16 @@ html.sketch.dark body::after {
   }
 }
 
+/* ───────────── Bot Worker Timeline Rail (Scheme B · 轻时间轴阅读流) ─────────────
+ * Aligns dead-center under the 20px Bot leading avatar inside `.chat-ledger-head`,
+ * matching `.chat-ledger`'s 1.5px vertical guide language so
+ * "已思考步骤 → Worker 行（含多条堆叠） → 正式回复" reads as one continuous turn. */
+.bot-worker-rail {
+  position: relative;
+  margin-left: 10px;
+  padding-left: 15px;
+  border-left: 1.5px solid rgb(var(--edge) / 0.55);
+}
+
 
 
