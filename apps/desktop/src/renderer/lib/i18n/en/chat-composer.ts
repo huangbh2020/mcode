@@ -289,6 +289,13 @@ export const en = {
   "chat.mention.confirm": "confirm",
   "chat.mention.select": "select",
   "chat.mention.count": "{n} items",
+  "chat.mention.back": "Back",
+  "chat.mention.switchTab": "switch tab",
+  "chat.mention.tabAll": "All",
+  "chat.mention.tabFiles": "Files",
+  "chat.mention.tabPlugins": "Plugins",
+  "chat.mention.tabNotify": "Notify",
+  "chat.mention.noMatchCategory": "No matches in this category",
   "chat.pluginMention.resolveFailedConfirm": "Failed to load extension mention context: {items}. Send message anyway?",
 
   // ── narrow-composer toolbar toggle ──

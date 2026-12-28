@@ -295,6 +295,13 @@ export const zh = {
   "chat.mention.confirm": "确认",
   "chat.mention.select": "选择",
   "chat.mention.count": "{n} 项",
+  "chat.mention.back": "返回",
+  "chat.mention.switchTab": "切 Tab",
+  "chat.mention.tabAll": "全部",
+  "chat.mention.tabFiles": "文件",
+  "chat.mention.tabPlugins": "插件",
+  "chat.mention.tabNotify": "通知",
+  "chat.mention.noMatchCategory": "当前分类下无匹配项",
   "chat.pluginMention.resolveFailedConfirm": "扩展提及上下文获取失败：{items}。是否仍然继续发送消息？",
 
   // ── narrow-composer toolbar toggle ──
