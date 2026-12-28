@@ -636,7 +636,8 @@ function ActiveWorktreeChip() {
     if (!s.activeSessionId) return null;
     const sess =
       s.sessions.find((x) => x.id === s.activeSessionId) ??
-      s.pinnedSessions.find((x) => x.id === s.activeSessionId);
+      s.pinnedSessions.find((x) => x.id === s.activeSessionId) ??
+      s.orchWorkersById[s.activeSessionId];
     if (sess) return sess.worktreePath ?? null;
     for (const list of Object.values(s.sessionsByProject)) {
       const hit = list?.find((x) => x.id === s.activeSessionId);

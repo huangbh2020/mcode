@@ -212,6 +212,12 @@ export const en: Record<keyof typeof zh, string> = {
   "bots.workers.openSession": "Open session",
   "bots.workers.stop": "Stop",
   "bots.workers.stoppedToast": "Requested worker stop",
+  "bots.workers.merge": "Merge",
+  "bots.workers.mergeRunningTip": "Worker is running — stop it before merging",
+  "bots.workers.wtDirty": "Uncommitted changes",
+  "bots.workers.wtUnmerged": "Unmerged",
+  "bots.workers.wtMerged": "Merged",
+  "bots.workers.wtMissing": "Directory missing",
   // Contact-first UX
   "bots.contact.placeholder": "Message {name}…",
   "bots.contact.soulShort": "Soul",
