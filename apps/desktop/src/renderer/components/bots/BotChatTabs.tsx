@@ -8,7 +8,7 @@
  * global titlebar (`openBotTab`) so multiple conversations per Bot never flood
  * the main window tab strip.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Bot } from "@contracts/bot";
 import type { Session } from "@contracts/session";
@@ -38,7 +38,7 @@ interface ContextMenuState {
   y: number;
 }
 
-export function BotChatTabs({
+export const BotChatTabs = memo(function BotChatTabs({
   bot,
   activeSessionId,
 }: {
@@ -226,7 +226,7 @@ export function BotChatTabs({
   return (
     <>
       <div
-        className="bot-contact-pill-track bot-contact-center-tabs inline-flex min-w-0 items-center gap-0.5 rounded-full border border-edge/55 bg-surface-muted/85 p-[3px] backdrop-blur-sm"
+        className="bot-contact-pill-track bot-contact-center-tabs inline-flex min-w-0 items-center gap-0.5 rounded-full border border-edge/55 bg-surface-muted p-[3px]"
         role="tablist"
         aria-label={t("bots.tabs.ariaLabel", { name: bot.name })}
       >
@@ -510,4 +510,4 @@ export function BotChatTabs({
       />
     </>
   );
-}
+});

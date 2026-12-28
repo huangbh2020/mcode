@@ -5,7 +5,7 @@
  * contact (`session.kind === "bot"`), giving direct one-click access to the
  * contact's Items/Needs You, active Worktree Workers, Soul/Memory, and Settings.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { cn } from "@renderer/lib/cn.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
@@ -25,14 +25,20 @@ import {
 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { EMPTY_BOT_SESSIONS, getBotChatSessions, useBotStore } from "@renderer/stores/botStore.js";
-import { EMPTY_MESSAGES, useSessionStore } from "@renderer/stores/sessionStore.js";
+import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { BotAvatarView } from "./BotAvatarView.js";
 import { BotChatTabs } from "./BotChatTabs.js";
 import { useWorkerEngineLabel } from "./workerModelLabel.js";
 import { collectBotWorkerSessions, getBotAttentionSummary } from "./botPendingAttention.js";
 
-export function BotContactHeader({ botId, sessionId }: { botId: string; sessionId: string }) {
+export const BotContactHeader = memo(function BotContactHeader({
+  botId,
+  sessionId,
+}: {
+  botId: string;
+  sessionId: string;
+}) {
   const { t } = useI18n();
   const bots = useBotStore((s) => s.bots);
   const sessionsByBot = useBotStore((s) => s.sessionsByBot);
@@ -48,7 +54,16 @@ export function BotContactHeader({ botId, sessionId }: { botId: string; sessionI
   const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
   const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
   const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
-  const messages = useSessionStore((s) => s.messagesBySession[sessionId] ?? EMPTY_MESSAGES);
+  const hasResettableMessages = useSessionStore((s) => {
+    const list = s.messagesBySession[sessionId];
+    if (!list || list.length === 0) return false;
+    const last = list[list.length - 1];
+    return !(
+      last?.role === "system" &&
+      last.blocks.length === 1 &&
+      last.blocks[0]?.kind === "context-divider"
+    );
+  });
   const [resetting, setResetting] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuPopupRef = useRef<HTMLDivElement>(null);
@@ -76,15 +91,7 @@ export function BotContactHeader({ botId, sessionId }: { botId: string; sessionI
     return { parentSessionId: parentId, callerBot };
   }, [currentSession, orchWorkersById, sessionsByBot, bots]);
   const isSessionRunning = Boolean(runningBySession[sessionId]);
-  const canStartNewTopic = useMemo(() => {
-    if (isSessionRunning || resetting || messages.length === 0) return false;
-    const last = messages[messages.length - 1];
-    return !(
-      last?.role === "system" &&
-      last.blocks.length === 1 &&
-      last.blocks[0]?.kind === "context-divider"
-    );
-  }, [isSessionRunning, resetting, messages]);
+  const canStartNewTopic = !isSessionRunning && !resetting && hasResettableMessages;
 
   const handleNewTopic = async () => {
     if (!bot || !canStartNewTopic) return;
@@ -157,14 +164,9 @@ export function BotContactHeader({ botId, sessionId }: { botId: string; sessionI
         ? t("bots.selectedProjectsTag", { n: bot.allowedProjectIds.length })
         : t("bots.noProjectTag");
 
-  const hasMessages = messages.length > 0;
-
   return (
     <div
-      className={cn(
-        "bot-contact-hdr relative shrink-0 px-4 py-2 transition-colors",
-        hasMessages ? "bg-surface/90 backdrop-blur-md" : "bg-surface",
-      )}
+      className="bot-contact-hdr relative shrink-0 bg-surface px-4 py-2 transition-colors"
       style={{
         backgroundImage: `radial-gradient(280px 80px at 36px 50%, color-mix(in srgb, ${bot.avatar.color} 10%, transparent), transparent 72%)`,
       }}
@@ -387,7 +389,7 @@ export function BotContactHeader({ botId, sessionId }: { botId: string; sessionI
       />
     </div>
   );
-}
+});
 
 /** Slim top bar shown when inspecting a Bot Worker session (`kind === "bot-worker"`),
  *  giving 1-click navigation back to the parent Bot contact chat and showing
@@ -444,7 +446,7 @@ export function BotWorkerHeader({
   });
 
   return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge/70 bg-surface/80 px-4 py-1.5 backdrop-blur-sm">
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge/70 bg-surface px-4 py-1.5">
       <div className="flex min-w-0 items-center gap-2">
         {bot && (
           <button

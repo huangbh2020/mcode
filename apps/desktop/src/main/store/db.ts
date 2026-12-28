@@ -404,6 +404,14 @@ function migrate(database: Database.Database): void {
     "CREATE INDEX IF NOT EXISTS idx_sessions_kind_role_status ON sessions(kind, bot_role, status, id)",
   );
 
+  // Partial covering index for `SessionRepo.listWorktreeRoots()`
+  // (`SELECT DISTINCT worktree_path FROM sessions WHERE worktree_path IS NOT NULL`),
+  // invoked by pathGuard on file/git IPCs. Keeps the query an index-only scan
+  // instead of walking the full sessions table heap (often 90MB+ of inline JSON).
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS idx_sessions_worktree_path ON sessions(worktree_path) WHERE worktree_path IS NOT NULL",
+  );
+
   // One-time legacy hygiene (2026-09-14 migration): sql.js never actually
   // enforced `PRAGMA foreign_keys = ON`, so hard-deleting a session left its
   // messages behind. This database held 358 such orphans — rows no UI path

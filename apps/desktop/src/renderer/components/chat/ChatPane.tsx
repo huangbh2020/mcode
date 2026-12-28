@@ -44,7 +44,7 @@ import { findNormalizedTextRange, highlightRange } from "@renderer/lib/textFind.
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useNow } from "@renderer/hooks/useNow.js";
 import { useComposerRowFit } from "@renderer/hooks/useComposerRowFit.js";
-import type { SubagentSnapshot } from "@contracts/runtime";
+import type { ApprovalRequestEvent, SubagentSnapshot } from "@contracts/runtime";
 import { CLAUDE_CLI_CONFIG_ID, CLAUDE_CLI_DEFAULT_MODEL } from "@contracts/customModel";
 import type { Session, SessionBookmark } from "@contracts/session";
 import {
@@ -110,7 +110,11 @@ import { BotAvatarView } from "@renderer/components/bots/BotAvatarView.js";
 import { BotWorkerCard } from "@renderer/components/bots/BotWorkerCard.js";
 import { BotDelegationCard } from "@renderer/components/bots/BotDelegationCard.js";
 import { TurnReplyQuoteBar } from "@renderer/components/bots/TurnReplyQuoteBar.js";
-import { getWorkerPendingPromptsForBot } from "@renderer/components/bots/botPendingAttention.js";
+import {
+  getWorkerPendingPromptsForBot,
+  type PendingPlanMap,
+  type PendingQuestionMap,
+} from "@renderer/components/bots/botPendingAttention.js";
 import type { TurnReplyQuote } from "@contracts/runtime";
 import type { Bot } from "@contracts/bot";
 import type { Project } from "@contracts/session";
@@ -191,6 +195,11 @@ interface PendingImage {
 const MAX_PENDING_IMAGES = 20;
 
 const EMPTY_LIVE_BEFORE: Record<string, string> = {};
+const EMPTY_BOT_SESSIONS_BY_BOT: Record<string, Session[]> = {};
+const EMPTY_ORCH_WORKERS: Record<string, Session> = {};
+const EMPTY_PENDING_APPROVALS: ApprovalRequestEvent[] = [];
+const EMPTY_PENDING_PLANS: PendingPlanMap = {};
+const EMPTY_PENDING_QUESTIONS: PendingQuestionMap = {};
 
 /** Stable empty reference for the timeline's bookmark items (memo stability —
  *  never return a fresh [] from the derivation when there's nothing to show). */
@@ -2067,33 +2076,31 @@ function ChatPaneForSession({
     Boolean(automationForSession) ||
     resolvedSession?.kind === "automation" ||
     resolvedSession?.automationId != null;
-  const bots = useBotStore((s) => s.bots);
   const botsLoaded = useBotStore((s) => s.loaded);
-  const botSessionsByBot = useBotStore((s) => s.sessionsByBot);
-  const fallbackBotSession = useMemo(() => {
+  const fallbackBotSession = useBotStore((s) => {
     if (resolvedSession) return undefined;
-    for (const list of Object.values(botSessionsByBot)) {
+    for (const list of Object.values(s.sessionsByBot)) {
       const hit = list.find((x) => x.id === sessionId);
       if (hit) return hit;
     }
     return undefined;
-  }, [resolvedSession, botSessionsByBot, sessionId]);
+  });
   const effectiveBotSession = resolvedSession ?? fallbackBotSession;
-  const activeBotContact = useMemo(() => {
+  const activeBotContact = useBotStore((s) => {
     if (
       effectiveBotSession?.kind === "bot" &&
       effectiveBotSession.botId &&
       effectiveBotSession.botRole !== "init"
     ) {
-      return bots.find((b) => b.id === effectiveBotSession.botId) ?? null;
+      return s.bots.find((b) => b.id === effectiveBotSession.botId) ?? null;
     }
     // Cold-start fallback: match directly by homeSessionId before session
     // metadata hydration lands so Bot UI & @project picker work on frame 0.
     if (!effectiveBotSession) {
-      return bots.find((b) => b.homeSessionId === sessionId) ?? null;
+      return s.bots.find((b) => b.homeSessionId === sessionId) ?? null;
     }
     return null;
-  }, [effectiveBotSession, bots, sessionId]);
+  });
   const isBotContact =
     (effectiveBotSession?.kind === "bot" &&
       Boolean(effectiveBotSession.botId) &&
@@ -2367,12 +2374,13 @@ function ChatPaneForSession({
   // (No sessionId filter needed — the bucket lookup above already scopes
   // to this session.)
   const activeQuestion = pendingQuestion?.questions ?? null;
-  // Pending tool-approval queue. The store holds approvals for all
-  // sessions in one flat array; filter to this one before rendering.
-  // Head = element 0 of the filtered sub-array.
-  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
+  // Pending tool-approval queue. Select this session's head approval directly
+  // so tabs without a pending approval don't re-render when other sessions'
+  // approvals churn.
+  const headApproval = useSessionStore(
+    (s) => s.pendingApprovals.find((p) => p.sessionId === sessionId) ?? null,
+  );
   const decideApproval = useSessionStore((s) => s.decideApproval);
-  const headApproval = pendingApprovals.find((p) => p.sessionId === sessionId) ?? null;
   // Pending ExitPlanMode plan approval (one-at-a-time per session). The
   // model drafted a plan in plan mode and is awaiting the user's
   // approve/reject decision before executing.
@@ -2384,14 +2392,31 @@ function ChatPaneForSession({
   const dismissQuestionFor = useSessionStore((s) => s.dismissQuestionFor);
   const openTab = useSessionStore((s) => s.openTab);
   const allProjects = useSessionStore((s) => s.projects);
-  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
-  const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
-  const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
+  // Only subscribe to cross-session worker/approval maps while this tab is an
+  // active Bot contact (or needs queue position/total for its own headApproval).
+  // Hidden background tabs and non-Bot tabs return stable empty constants so
+  // global worker/approval churn never re-renders them.
+  const watchWorkerPrompts = isActive && isBotContact && Boolean(activeBotContact);
+  const botSessionsByBot = useBotStore((s) =>
+    watchWorkerPrompts ? s.sessionsByBot : EMPTY_BOT_SESSIONS_BY_BOT,
+  );
+  const orchWorkersById = useSessionStore((s) =>
+    watchWorkerPrompts ? s.orchWorkersById : EMPTY_ORCH_WORKERS,
+  );
+  const pendingApprovals = useSessionStore((s) =>
+    watchWorkerPrompts || headApproval !== null ? s.pendingApprovals : EMPTY_PENDING_APPROVALS,
+  );
+  const pendingPlanApprovalBySession = useSessionStore((s) =>
+    watchWorkerPrompts ? s.pendingPlanApprovalBySession : EMPTY_PENDING_PLANS,
+  );
+  const pendingQuestionBySession = useSessionStore((s) =>
+    watchWorkerPrompts ? s.pendingQuestionBySession : EMPTY_PENDING_QUESTIONS,
+  );
   // Bot contact chats surface pending tool approvals / plan approvals /
   // AskUserQuestion prompts from their dispatched Workers right inside the
   // Bot chat so users can approve in 1 click without hunting down a Worker tab.
   const workerPendingPrompts = useMemo(() => {
-    if (!isBotContact || !activeBotContact) return [];
+    if (!watchWorkerPrompts || !activeBotContact) return [];
     return getWorkerPendingPromptsForBot(
       activeBotContact.id,
       botSessionsByBot,
@@ -2401,7 +2426,7 @@ function ChatPaneForSession({
       pendingQuestionBySession,
     );
   }, [
-    isBotContact,
+    watchWorkerPrompts,
     activeBotContact,
     botSessionsByBot,
     orchWorkersById,
@@ -7435,6 +7460,7 @@ function ChatPaneForSession({
           </div>
           {sessionProviderId === "antigravity-acp" &&
             !effectiveHideComposer &&
+            !unloadComposer &&
             !(hasPendingPrompt && !composerPortalTarget) && (
               <AntigravityUsageBar sessionId={sessionId} sessionModel={sessionModel} />
             )}

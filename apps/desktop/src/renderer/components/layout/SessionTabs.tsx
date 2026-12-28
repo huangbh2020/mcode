@@ -8,51 +8,77 @@ import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useBotStore } from "@renderer/stores/botStore.js";
 import { BotAvatarView } from "@renderer/components/bots/BotAvatarView.js";
-import { getBotAttentionSummary } from "@renderer/components/bots/botPendingAttention.js";
+import {
+  getBotAttentionSummary,
+  type PendingPlanMap,
+  type PendingQuestionMap,
+} from "@renderer/components/bots/botPendingAttention.js";
+import type { ApprovalRequestEvent } from "@contracts/runtime";
 import type { Session } from "@contracts/session";
 import { ProjectAvatar } from "./ProjectAvatar.js";
 import { TabInverseCorners } from "./TabBarChrome.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 
-function useBotTabPendingCount(botId: string): number {
-  const botHomeSessionId = useBotStore(
-    (s) => s.bots.find((b) => b.id === botId)?.homeSessionId,
-  );
-  const botSessionsByBot = useBotStore((s) => s.sessionsByBot);
-  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
-  const runningBySession = useSessionStore((s) => s.runningBySession);
-  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
-  const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
-  const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
+const EMPTY_BOT_SESSIONS_BY_BOT: Record<string, Session[]> = {};
+const EMPTY_ORCH_WORKERS: Record<string, Session> = {};
+const EMPTY_RUNNING_BY_SESSION: Record<string, boolean> = {};
+const EMPTY_PENDING_APPROVALS: ApprovalRequestEvent[] = [];
+const EMPTY_PENDING_PLANS: PendingPlanMap = {};
+const EMPTY_PENDING_QUESTIONS: PendingQuestionMap = {};
 
-  return useMemo(
-    () =>
-      getBotAttentionSummary(
-        botId,
-        botHomeSessionId,
-        botSessionsByBot,
-        orchWorkersById,
-        runningBySession,
-        pendingApprovals,
-        pendingPlanApprovalBySession,
-        pendingQuestionBySession,
-      ).totalPending,
-    [
+function useBotTabPendingCount(botId: string | null): number {
+  const botHomeSessionId = useBotStore((s) =>
+    botId ? s.bots.find((b) => b.id === botId)?.homeSessionId : undefined,
+  );
+  const botSessionsByBot = useBotStore((s) =>
+    botId ? s.sessionsByBot : EMPTY_BOT_SESSIONS_BY_BOT,
+  );
+  const orchWorkersById = useSessionStore((s) =>
+    botId ? s.orchWorkersById : EMPTY_ORCH_WORKERS,
+  );
+  const pendingApprovals = useSessionStore((s) =>
+    botId ? s.pendingApprovals : EMPTY_PENDING_APPROVALS,
+  );
+  const pendingPlanApprovalBySession = useSessionStore((s) =>
+    botId ? s.pendingPlanApprovalBySession : EMPTY_PENDING_PLANS,
+  );
+  const pendingQuestionBySession = useSessionStore((s) =>
+    botId ? s.pendingQuestionBySession : EMPTY_PENDING_QUESTIONS,
+  );
+
+  return useMemo(() => {
+    if (!botId) return 0;
+    return getBotAttentionSummary(
       botId,
       botHomeSessionId,
       botSessionsByBot,
       orchWorkersById,
-      runningBySession,
+      EMPTY_RUNNING_BY_SESSION,
       pendingApprovals,
       pendingPlanApprovalBySession,
       pendingQuestionBySession,
-    ],
-  );
+    ).totalPending;
+  }, [
+    botId,
+    botHomeSessionId,
+    botSessionsByBot,
+    orchWorkersById,
+    pendingApprovals,
+    pendingPlanApprovalBySession,
+    pendingQuestionBySession,
+  ]);
 }
 
-function BotTabAvatar({ botId, running }: { botId: string; running: boolean }) {
+function BotTabAvatar({
+  botId,
+  running,
+  botPendingCount,
+}: {
+  botId: string;
+  running: boolean;
+  botPendingCount: number;
+}) {
   const botContact = useBotStore((s) => s.bots.find((b) => b.id === botId));
-  const botPendingCount = useBotTabPendingCount(botId);
 
   if (!botContact) return null;
   return (
@@ -79,16 +105,15 @@ function BotTabAvatar({ botId, running }: { botId: string; running: boolean }) {
 }
 
 function BotTabTrailing({
-  botId,
+  botPendingCount,
   isActive,
   unreadCount,
 }: {
-  botId: string;
+  botPendingCount: number;
   isActive: boolean;
   unreadCount: number;
 }) {
   const { t } = useI18n();
-  const botPendingCount = useBotTabPendingCount(botId);
   if (botPendingCount > 0) {
     return (
       <span
@@ -218,6 +243,9 @@ export function SortableSessionTab({
     isBotTab && session?.botId ? s.bots.find((b) => b.id === session.botId)?.name : undefined,
   );
   const hasBotContact = botContactName !== undefined;
+  const botPendingCount = useBotTabPendingCount(
+    hasBotContact && session?.botId ? session.botId : null,
+  );
   const project = session
     ? projects.find((p) => p.id === session.projectId)
     : undefined;
@@ -403,7 +431,7 @@ export function SortableSessionTab({
           in-place so starting a turn never shrinks the title by another 18px.
           Background-only work adds a tiny corner dot over the provider icon. */}
       {hasBotContact && session?.botId ? (
-        <BotTabAvatar botId={session.botId} running={running} />
+        <BotTabAvatar botId={session.botId} running={running} botPendingCount={botPendingCount} />
       ) : running ? (
         <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
       ) : (
@@ -447,7 +475,11 @@ export function SortableSessionTab({
       {/* Bot pending approval badge + unread badge: isolated so non-Bot tabs
           never subscribe to Bot session/worker/approval slices. */}
       {hasBotContact && session?.botId ? (
-        <BotTabTrailing botId={session.botId} isActive={isActive} unreadCount={unreadCount} />
+        <BotTabTrailing
+          botPendingCount={botPendingCount}
+          isActive={isActive}
+          unreadCount={unreadCount}
+        />
       ) : (
         !isActive &&
         unreadCount > 0 && (

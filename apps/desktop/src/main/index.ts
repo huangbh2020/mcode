@@ -48,6 +48,12 @@ import { log } from "@main/lib/logger.js";
 import { killDescendants } from "@main/lib/procTree.js";
 import { resolve } from "node:path";
 
+// Expand libuv's default 4-thread I/O pool before async fs/dns/crypto work starts
+// so concurrent skills/file/git scans don't starve each other on Windows.
+if (!process.env.UV_THREADPOOL_SIZE) {
+  process.env.UV_THREADPOOL_SIZE = "16";
+}
+
 // App identity for OS-level surfaces (desktop notifications, taskbar grouping,
 // Windows AUMID). setName("Mcode") makes the system notification card title
 // read "Mcode" instead of the raw executable name ("electron" in dev, or

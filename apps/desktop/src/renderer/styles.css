@@ -4375,11 +4375,10 @@ html.sketch.dark body::after {
 }
 
 /* ───────────── Bot Inline Card (Scheme B · refined single-line fusion) ───────────── */
-.bot-inline-card {
-  container-type: inline-size;
-  container-name: bot-card;
-}
-@container bot-card (max-width: 520px) {
+/* Query the ancestor [data-chat-root] inline-size container rather than putting
+   container-type: inline-size on every virtualized card item — per-item size
+   containment fights LegendList's ResizeObserver measurements during scrolling. */
+@container (max-width: 560px) {
   .bot-card-hide-sm {
     display: none;
   }

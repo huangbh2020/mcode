@@ -235,48 +235,50 @@ export function FileLink({
         </span>
       )}
 
-      <Menu.Root open={menuOpen} onOpenChange={(open) => setMenuOpen(open)}>
-        <Menu.Portal>
-          <Menu.Positioner
-            anchor={anchor}
-            side="bottom"
-            align="start"
-            sideOffset={4}
-            collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}
-            className="z-50"
-          >
-            <Menu.Popup className={MENU_POPUP_CLASS}>
-              {candidates === null ? null : candidates.length === 0 ? (
-                <div className={cn(MENU_ITEM_CLASS, "cursor-default opacity-70")}>
-                  <IconAlertTriangle size={14} className="shrink-0 text-content-subtle" />
-                  <span>{t("chatStream.fileLink.noMatch")}</span>
-                </div>
-              ) : (
-                <>
-                  <div className="shrink-0 px-2.5 py-1 text-[10px] uppercase tracking-wide text-content-subtle">
-                    {t("chatStream.fileLink.matchCount", { n: candidates.length })}
+      {(menuOpen || candidates !== null) && (
+        <Menu.Root open={menuOpen} onOpenChange={(open) => setMenuOpen(open)}>
+          <Menu.Portal>
+            <Menu.Positioner
+              anchor={anchor}
+              side="bottom"
+              align="start"
+              sideOffset={4}
+              collisionPadding={{ top: 12, right: 8, bottom: 12, left: 8 }}
+              className="z-50"
+            >
+              <Menu.Popup className={MENU_POPUP_CLASS}>
+                {candidates === null ? null : candidates.length === 0 ? (
+                  <div className={cn(MENU_ITEM_CLASS, "cursor-default opacity-70")}>
+                    <IconAlertTriangle size={14} className="shrink-0 text-content-subtle" />
+                    <span>{t("chatStream.fileLink.noMatch")}</span>
                   </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-                    {candidates.map((c) => (
-                      <Menu.Item
-                        key={c.path}
-                        className={MENU_ITEM_CLASS}
-                        onClick={() => openCandidate(c)}
-                      >
-                        <FileTypeIcon path={c.path} size={14} className="shrink-0" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium text-content">{basename(c.path)}</span>
-                          <span className="block truncate text-[10px] text-content-subtle">{c.relativePath}</span>
-                        </span>
-                      </Menu.Item>
-                    ))}
-                  </div>
-                </>
-              )}
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
+                ) : (
+                  <>
+                    <div className="shrink-0 px-2.5 py-1 text-[10px] uppercase tracking-wide text-content-subtle">
+                      {t("chatStream.fileLink.matchCount", { n: candidates.length })}
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                      {candidates.map((c) => (
+                        <Menu.Item
+                          key={c.path}
+                          className={MENU_ITEM_CLASS}
+                          onClick={() => openCandidate(c)}
+                        >
+                          <FileTypeIcon path={c.path} size={14} className="shrink-0" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-medium text-content">{basename(c.path)}</span>
+                            <span className="block truncate text-[10px] text-content-subtle">{c.relativePath}</span>
+                          </span>
+                        </Menu.Item>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      )}
     </>
   );
 }

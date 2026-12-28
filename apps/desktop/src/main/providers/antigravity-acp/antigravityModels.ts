@@ -20,7 +20,7 @@ import { join } from "node:path";
 import type { AntigravityModelOption } from "@contracts/ipc";
 import {
   probeAntigravityCliVersion,
-  resolveAntigravityExecutable,
+  resolveAntigravityExecutableAsync,
   MIN_ANTIGRAVITY_CLI_VERSION,
 } from "@main/lib/antigravityExecutable.js";
 import { compareVersions } from "@main/lib/claudeExecutable.js";
@@ -482,7 +482,7 @@ async function fetchAntigravityModels(
   force: boolean,
   targetAccountId: string,
 ): Promise<AntigravityModelListResult> {
-  const exePath = resolveAntigravityExecutable();
+  const exePath = await resolveAntigravityExecutableAsync();
   if (!exePath) {
     return { installed: false, models: [], loggedIn: false, accountId: targetAccountId };
   }

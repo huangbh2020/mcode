@@ -84,24 +84,26 @@ function listBotHomeRoots(): string[] {
   return out;
 }
 
-/** True if `path` is a registered project root, some session's materialized
- *  worktree root, or a registered bot's home directory. */
+/** True if `path` is a registered project root, a registered bot's home
+ *  directory, or some session's materialized worktree root.
+ *  Check bots (tiny table) before worktree roots (sessions table) so Bot
+ *  workspace checks avoid touching the much larger sessions table. */
 export function isKnownWorkspaceRoot(path: string): boolean {
   if (isKnownProjectPath(path)) return true;
-  if (SessionRepo.listWorktreeRoots().some((r) => samePath(r, path))) return true;
-  return listBotHomeRoots().some((r) => samePath(r, path));
+  if (listBotHomeRoots().some((r) => samePath(r, path))) return true;
+  return SessionRepo.listWorktreeRoots().some((r) => samePath(r, path));
 }
 
 /** The workspace root containing `absPath` — the matching project root if
- *  any, otherwise the first worktree root or bot home directory that
+ *  any, otherwise the first bot home directory or worktree root that
  *  contains it, else null. */
 export function findContainingWorkspaceRoot(absPath: string): string | null {
   const project = findContainingProject(absPath);
   if (project) return project;
-  const wt = SessionRepo.listWorktreeRoots().find((r) => pathWithin(r, absPath));
-  if (wt) return wt;
   const botHome = listBotHomeRoots().find((r) => pathWithin(r, absPath));
-  return botHome ?? null;
+  if (botHome) return botHome;
+  const wt = SessionRepo.listWorktreeRoots().find((r) => pathWithin(r, absPath));
+  return wt ?? null;
 }
 
 /** True if `abs` lives under the app-owned paste-temp dir (temp/mcode-pastes,

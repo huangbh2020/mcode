@@ -17,7 +17,7 @@ import type {
 import {
   MIN_ANTIGRAVITY_CLI_VERSION,
   probeAntigravityCliVersion,
-  resolveAntigravityExecutable,
+  resolveAntigravityExecutableAsync,
 } from "@main/lib/antigravityExecutable.js";
 import { compareVersions } from "@main/lib/claudeExecutable.js";
 import { log } from "@main/lib/logger.js";
@@ -278,7 +278,7 @@ async function fetchAntigravityUsage(
         };
       }
 
-      const exePath = resolveAntigravityExecutable();
+      const exePath = await resolveAntigravityExecutableAsync();
       if (!exePath) {
         return {
           revision: profileRev,

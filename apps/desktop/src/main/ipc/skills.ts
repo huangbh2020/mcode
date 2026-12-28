@@ -188,42 +188,45 @@ async function scanSkillsRoot(
   } catch {
     return; // not present / unreadable — nothing to list
   }
-  for (const entry of entries) {
-    // A skill is a directory — either a real one or a symlink pointing at a
-    // directory (common when linking a shared checkout like gstack). NOTE:
-    // `Dirent.isDirectory()` does NOT follow symlinks — a symlink reports
-    // `isSymbolicLink()` and `isDirectory() === false` — so we must accept
-    // both and let `safeRealPath` resolve the link to its real target. Plain
-    // files (e.g. .DS_Store) fall through and are skipped.
-    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-    const skillPath = path.join(root, entry.name);
-    const real = await safeRealPath(skillPath);
-    if (!real) continue;
-    // Guard against symlinks that resolve to a file (not a dir) — `realpath`
-    // follows the link, so a stat on the resolved path tells the true type.
-    let isDir = true;
-    try {
-      const st = await fs.stat(real);
-      isDir = st.isDirectory();
-    } catch {
-      isDir = false;
-    }
-    if (!isDir) continue;
+  // A skill is a directory — either a real one or a symlink pointing at a
+  // directory (common when linking a shared checkout like gstack). NOTE:
+  // `Dirent.isDirectory()` does NOT follow symlinks — a symlink reports
+  // `isSymbolicLink()` and `isDirectory() === false` — so we must accept
+  // both and let `safeRealPath` resolve the link to its real target. Plain
+  // files (e.g. .DS_Store) fall through and are skipped.
+  const candidates = entries.filter((e) => e.isDirectory() || e.isSymbolicLink());
+  const resolved = await Promise.all(
+    candidates.map(async (entry): Promise<SkillInfo | null> => {
+      const skillPath = path.join(root, entry.name);
+      const real = await safeRealPath(skillPath);
+      if (!real) return null;
+      // Guard against symlinks that resolve to a file (not a dir) — `realpath`
+      // follows the link, so a stat on the resolved path tells the true type.
+      try {
+        const st = await fs.stat(real);
+        if (!st.isDirectory()) return null;
+      } catch {
+        return null;
+      }
 
-    let md = await readTextHead(path.join(real, "SKILL.md"));
-    if (md == null) {
-      md = await readTextHead(path.join(real, "skill.md"));
-    }
-    const fm = md ? parseSkillFrontmatter(md) : {};
-    // Dedupe by name: later-scoped roots are scanned after earlier ones, so a
-    // project/agent skill naturally overrides a same-named global skill.
-    const name = (opts?.nameFromDir ? undefined : fm.name?.trim()) || entry.name;
-    into.set(name, {
-      name,
-      description: fm.description?.trim() ?? "",
-      argumentHint: fm.argumentHint?.trim() || undefined,
-      source,
-    });
+      let md = await readTextHead(path.join(real, "SKILL.md"));
+      if (md == null) {
+        md = await readTextHead(path.join(real, "skill.md"));
+      }
+      const fm = md ? parseSkillFrontmatter(md) : {};
+      const name = (opts?.nameFromDir ? undefined : fm.name?.trim()) || entry.name;
+      return {
+        name,
+        description: fm.description?.trim() ?? "",
+        argumentHint: fm.argumentHint?.trim() || undefined,
+        source,
+      };
+    }),
+  );
+  // Insert in deterministic `entries` order so later-set-wins dedupe matches
+  // the original sequential scan.
+  for (const item of resolved) {
+    if (item) into.set(item.name, item);
   }
 }
 
@@ -424,6 +427,15 @@ async function scanZcodePluginSkillDirs(): Promise<string[]> {
   return result;
 }
 
+const SKILLS_LIST_CACHE_TTL_MS = 10_000;
+const skillsListCache = new Map<string, { at: number; skills: SkillInfo[] }>();
+const skillsListInFlight = new Map<string, Promise<SkillInfo[]>>();
+
+/** Drop cached `skills:list` snapshots after any mutation (save / delete / import). */
+export function invalidateSkillsListCache(): void {
+  skillsListCache.clear();
+}
+
 /** Shared skills-list core — used by both the desktop IPC handler and the
  *  mobile RPC whitelist. `projectPath` is optional: when omitted (or when it
  *  isn't a persisted Project root), only the user-global root is scanned —
@@ -432,37 +444,77 @@ async function scanZcodePluginSkillDirs(): Promise<string[]> {
 export async function listSkillsForProject(projectPath: string | undefined): Promise<SkillInfo[]> {
   const project = projectPath ? findKnownProject(projectPath) : null;
   const targetProjectPath = project?.path ?? (projectPath && (await safeRealPath(projectPath)) ? projectPath : undefined);
+  const cacheKey = targetProjectPath ?? "";
 
-  const byName = new Map<string, SkillInfo>();
-  try {
-    // Global → project → agent, so a later root overrides a same-named
-    // earlier entry (agent is the dedicated drop-in convention and wins over
-    // the generic `.claude/skills` mirror). The two drop-in roots scan in
-    // REVERSE priority order (scanSkillsRoot's later-set-wins semantics):
-    // scanning `.agent` first and `.agents` last makes the plural — the
-    // cross-tool convention — win a same-name collision.
-    await scanSkillsRoot(resolveSkillRoot("global", ""), "global", byName);
-    for (const root of [...agentSkillsRoots(homedir())].reverse()) {
-      await scanSkillsRoot(root, "agent", byName, { nameFromDir: true });
-    }
-    if (targetProjectPath) {
-      await scanSkillsRoot(resolveSkillRoot("project", targetProjectPath), "project", byName);
-      for (const root of [...agentSkillsRoots(targetProjectPath)].reverse()) {
-        await scanSkillsRoot(root, "agent", byName, { nameFromDir: true });
-      }
-    }
-  } catch (err) {
-    // Should be unreachable (scanSkillsRoot never throws), but be defensive:
-    // a broken skills dir must never break the composer.
-    log.warn(`skills.list scan failed: ${(err as Error).message}`);
+  const cached = skillsListCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < SKILLS_LIST_CACHE_TTL_MS) {
+    return cached.skills;
   }
-  // Stable ordering: project → agent → global, alphabetical within each
-  // source, so the menu doesn't reshuffle between renders.
-  const sourceRank: Record<SkillSource, number> = { project: 0, agent: 1, global: 2, plugin: 3 };
-  return [...byName.values()].sort((a, b) => {
-    if (a.source !== b.source) return sourceRank[a.source] - sourceRank[b.source];
-    return a.name.localeCompare(b.name);
+  const inFlight = skillsListInFlight.get(cacheKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const scanPromise = (async (): Promise<SkillInfo[]> => {
+    const byName = new Map<string, SkillInfo>();
+    try {
+      // Global → home agent → project → project agent, so a later root
+      // overrides a same-named earlier entry (agent is the dedicated drop-in
+      // convention and wins over the generic `.claude/skills` mirror). The two
+      // drop-in roots sit in REVERSE priority order (later-set-wins semantics):
+      // `.agent` before `.agents` makes the plural win a same-name collision.
+      // Scan all roots concurrently into per-root maps, then merge in strict
+      // precedence order so wall-clock I/O overlaps without changing semantics.
+      const tasks: Array<{
+        dir: string;
+        source: SkillSource;
+        opts?: { nameFromDir?: boolean };
+      }> = [
+        { dir: resolveSkillRoot("global", ""), source: "global" },
+        ...[...agentSkillsRoots(homedir())].reverse().map((dir) => ({
+          dir,
+          source: "agent" as const,
+          opts: { nameFromDir: true },
+        })),
+      ];
+      if (targetProjectPath) {
+        tasks.push({ dir: resolveSkillRoot("project", targetProjectPath), source: "project" });
+        for (const dir of [...agentSkillsRoots(targetProjectPath)].reverse()) {
+          tasks.push({ dir, source: "agent", opts: { nameFromDir: true } });
+        }
+      }
+      const perRootMaps = await Promise.all(
+        tasks.map(async (task) => {
+          const map = new Map<string, SkillInfo>();
+          await scanSkillsRoot(task.dir, task.source, map, task.opts);
+          return map;
+        }),
+      );
+      for (const map of perRootMaps) {
+        for (const [name, info] of map) {
+          byName.set(name, info);
+        }
+      }
+    } catch (err) {
+      // Should be unreachable (scanSkillsRoot never throws), but be defensive:
+      // a broken skills dir must never break the composer.
+      log.warn(`skills.list scan failed: ${(err as Error).message}`);
+    }
+    // Stable ordering: project → agent → global, alphabetical within each
+    // source, so the menu doesn't reshuffle between renders.
+    const sourceRank: Record<SkillSource, number> = { project: 0, agent: 1, global: 2, plugin: 3 };
+    const result = [...byName.values()].sort((a, b) => {
+      if (a.source !== b.source) return sourceRank[a.source] - sourceRank[b.source];
+      return a.name.localeCompare(b.name);
+    });
+    skillsListCache.set(cacheKey, { at: Date.now(), skills: result });
+    return result;
+  })().finally(() => {
+    skillsListInFlight.delete(cacheKey);
   });
+
+  skillsListInFlight.set(cacheKey, scanPromise);
+  return scanPromise;
 }
 
 /** Shared skills-read core — used by both the desktop IPC handler and the
@@ -570,6 +622,7 @@ export function registerSkillsHandlers(ipcMain: IpcMain): void {
       // project-scoped skill). recursive:true is a no-op if it already exists.
       await fs.mkdir(targetDir, { recursive: true });
       await fs.writeFile(path.join(targetDir, "SKILL.md"), input.content, "utf-8");
+      invalidateSkillsListCache();
       return { ok: true };
     } catch (err) {
       return { ok: false, error: (err as Error).message };
@@ -600,6 +653,7 @@ export function registerSkillsHandlers(ipcMain: IpcMain): void {
         // file type (defensive; the lister only ever surfaces directories).
         return { ok: false, error: "目标不是 skill 目录" };
       }
+      invalidateSkillsListCache();
       return { ok: true };
     } catch (err) {
       return { ok: false, error: (err as Error).message };
@@ -717,6 +771,9 @@ export function registerSkillsHandlers(ipcMain: IpcMain): void {
       } catch (err) {
         errors.push({ name: item.name, error: (err as Error).message });
       }
+    }
+    if (imported.length > 0) {
+      invalidateSkillsListCache();
     }
     return { imported, skipped, errors };
   });

@@ -58,6 +58,7 @@ import type {
   FileGrepResult,
 } from "@contracts/ipc";
 import { log } from "@main/lib/logger.js";
+import { logSlowIpcAsync } from "@main/lib/perfLog.js";
 import { resolveRg, rgListFiles, rgGrep } from "@main/lib/rgSearch.js";
 import {
   isKnownWorkspaceRoot,
@@ -661,7 +662,11 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
   /* ── file:listDir — one-level directory listing for the file tree ── */
   ipcMain.handle(IPC.FILE_LIST_DIR, async (_evt, raw) => {
     const input = FileListDirSchema.parse(raw);
-    return listDirGuarded(input.projectPath, input.dirPath);
+    return logSlowIpcAsync(
+      IPC.FILE_LIST_DIR,
+      () => listDirGuarded(input.projectPath, input.dirPath),
+      (res) => `entries=${res.entries.length}`,
+    );
   });
 
   /* ── file:search — recursive file search for composer @ / add-context ── */

@@ -91,7 +91,11 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
       raw && typeof raw === "object" && typeof (raw as { accountId?: unknown }).accountId === "string"
         ? (raw as { accountId: string }).accountId
         : undefined;
-    return getAntigravityUsage(force, accountId);
+    return logSlowIpcAsync(
+      IPC.ANTIGRAVITY_USAGE,
+      () => getAntigravityUsage(force, accountId),
+      (res) => `force=${force ? 1 : 0} ok=${res.ok ? 1 : 0}`,
+    );
   });
 
   ipcMain.handle(IPC.ANTIGRAVITY_LIST_ACCOUNTS, () => {
