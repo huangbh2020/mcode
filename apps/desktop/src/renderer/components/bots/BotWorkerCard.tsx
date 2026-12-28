@@ -5,11 +5,11 @@
  * Scheme B (轻时间轴阅读流):
  *  - Completed / Interrupted / Failed: ~28px single-line borderless row that
  *    blends directly into the Bot turn flow (aligned along the 1.5px left
- *    guide line when rendered inside `.bot-worker-rail`). On hover/focus-within
- *    or when expanded, a subtle 1px border, light surface fill, and secondary
- *    actions (`汇报` / `↗`) fade in.
+ *    guide line when rendered inside `.bot-worker-rail`). Clicking anywhere on
+ *    the row jumps directly to the Worker's full session. On hover/focus-within,
+ *    a subtle 1px border, light surface fill, and trailing `↗` affordance fade in.
  *  - Running: compact row with subtle spinner, live activity text, elapsed
- *    timer, and reachable Stop / Inspect actions.
+ *    timer, and reachable Stop / Open actions.
  *  - Awaiting attention: keeps a soft amber tint + border and always-visible
  *    "Go approve" button so urgent blockers are never missed.
  */
@@ -19,8 +19,6 @@ import { cn } from "@renderer/lib/cn.js";
 import {
   IconAlertTriangle,
   IconCheck,
-  IconChevronDown,
-  IconChevronUp,
   IconClock,
   IconExternalLink,
   IconFileCode,
@@ -31,7 +29,6 @@ import {
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { toolDisplayName } from "@renderer/lib/toolNames.js";
-import { Markdown } from "@renderer/components/chat/Markdown.js";
 import { useBotStore } from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
@@ -105,12 +102,6 @@ export const BotWorkerCard = memo(function BotWorkerCard({
           : null;
 
   const [now, setNow] = useState(() => Date.now());
-  // Collapsed by default once finished so the Bot's conversational reply stays
-  // clean and scannable; user clicks to peek at the raw Worker report.
-  const [expanded, setExpanded] = useState(false);
-  const projectPath = useSessionStore((s) =>
-    expanded ? (s.projects.find((p) => p.id === card.projectId)?.path ?? null) : null,
-  );
 
   useEffect(() => {
     if (!isRunning) return;
@@ -120,9 +111,11 @@ export const BotWorkerCard = memo(function BotWorkerCard({
   }, [isRunning]);
 
   const elapsedMs = (card.finishedAt ?? now) - card.startedAt;
-  const reportText = card.report?.trim() ?? "";
-  const hasExpandableBody = !isRunning && (reportText.length > 0 || Boolean(card.errorMessage));
   const modifiedCount = card.modifiedFiles?.length ?? 0;
+
+  const handleOpenSession = () => {
+    void openTab(card.workerSessionId);
+  };
 
   const handleStop = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -151,6 +144,10 @@ export const BotWorkerCard = memo(function BotWorkerCard({
         ? `${card.projectName} · ${engine.combined}`
         : card.projectName;
 
+  const openActionLabel = awaitingApproval
+    ? t("bots.approval.cardGoApprove")
+    : t("bots.workerCard.openSession");
+
   const timerTone = awaitingApproval
     ? "font-medium text-warning"
     : isRunning
@@ -169,39 +166,33 @@ export const BotWorkerCard = memo(function BotWorkerCard({
           ? "bg-danger"
           : "bg-content-subtle";
 
-  // Keep actions immediately visible for actionable / expanded states; reveal on hover otherwise.
-  const keepActionsVisible = awaitingApproval || isRunning || expanded;
+  // Keep actions immediately visible for actionable states; reveal on hover otherwise.
+  const keepActionsVisible = awaitingApproval || isRunning;
 
   return (
     <div className={cn("bot-inline-card", !inRail && "my-0.5")}>
       <div
-        role={hasExpandableBody ? "button" : undefined}
-        tabIndex={hasExpandableBody ? 0 : undefined}
-        onClick={hasExpandableBody ? () => setExpanded((v) => !v) : undefined}
-        onKeyDown={
-          hasExpandableBody
-            ? (e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  setExpanded((v) => !v);
-                }
-              }
-            : undefined
-        }
+        role="button"
+        tabIndex={0}
+        onClick={handleOpenSession}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            handleOpenSession();
+          }
+        }}
+        title={openActionLabel}
+        aria-label={`${card.title} — ${openActionLabel}`}
         className={cn(
-          "group/worker relative -mx-1.5 flex min-h-[28px] items-center justify-between gap-2 rounded-[7px] border px-[7px] py-[2px] text-xs transition-colors duration-150",
-          hasExpandableBody && "cursor-pointer select-none",
+          "group/worker relative -mx-1.5 flex min-h-[28px] cursor-pointer select-none items-center justify-between gap-2 rounded-[7px] border px-[7px] py-[2px] text-xs transition-colors duration-150",
           awaitingApproval
             ? "border-warning/45 bg-warning/[0.08] hover:border-warning/65 hover:bg-warning/[0.11]"
             : isRunning
               ? "border-transparent bg-transparent hover:border-accent/40 hover:bg-accent/[0.06]"
               : isFailed
-                ? expanded
-                  ? "border-danger/35 bg-danger/[0.055]"
-                  : "border-transparent bg-transparent hover:border-danger/40 hover:bg-danger/[0.06]"
-                : expanded
-                  ? "border-edge/65 bg-surface-card/55"
-                  : "border-transparent bg-transparent hover:border-edge/70 hover:bg-surface-card/70",
+                ? "border-transparent bg-transparent hover:border-danger/40 hover:bg-danger/[0.06]"
+                : "border-transparent bg-transparent hover:border-edge/70 hover:bg-surface-card/70",
         )}
       >
         {inRail && (
@@ -260,9 +251,7 @@ export const BotWorkerCard = memo(function BotWorkerCard({
               "truncate text-[12px] font-medium transition-colors",
               awaitingApproval
                 ? "text-content"
-                : expanded
-                  ? "text-content"
-                  : "text-content-muted group-hover/worker:text-content",
+                : "text-content-muted group-hover/worker:text-content",
             )}
             title={card.title}
           >
@@ -310,7 +299,10 @@ export const BotWorkerCard = memo(function BotWorkerCard({
           ) : null}
 
           {!isRunning && isFailed && card.errorMessage && (
-            <span className="bot-card-hide-sm min-w-0 truncate text-[11px] text-danger/90">
+            <span
+              className="bot-card-hide-sm min-w-0 truncate text-[11px] text-danger/90"
+              title={card.errorMessage}
+            >
               {card.errorMessage}
             </span>
           )}
@@ -342,25 +334,11 @@ export const BotWorkerCard = memo(function BotWorkerCard({
                 : "pointer-events-none translate-x-0.5 opacity-0 group-hover/worker:pointer-events-auto group-hover/worker:translate-x-0 group-hover/worker:opacity-100 group-focus-within/worker:pointer-events-auto group-focus-within/worker:translate-x-0 group-focus-within/worker:opacity-100",
             )}
           >
-            {hasExpandableBody && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setExpanded((v) => !v);
-                }}
-                className="inline-flex h-5 items-center gap-0.5 rounded-[5px] px-1.5 text-[10.5px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
-              >
-                <span>{expanded ? t("bots.workerCard.collapse") : t("bots.workerCard.expand")}</span>
-                {expanded ? <IconChevronUp size={11} /> : <IconChevronDown size={11} />}
-              </button>
-            )}
-
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                void openTab(card.workerSessionId);
+                handleOpenSession();
               }}
               className={cn(
                 "inline-flex h-5 items-center justify-center rounded-[5px] text-[10.5px] transition-colors",
@@ -368,13 +346,13 @@ export const BotWorkerCard = memo(function BotWorkerCard({
                   ? "gap-1 border border-warning/40 bg-warning/15 px-1.5 font-semibold text-warning hover:bg-warning/25"
                   : "w-5 text-content-muted hover:bg-surface-hover hover:text-content",
               )}
-              title={awaitingApproval ? t("bots.approval.cardGoApprove") : t("bots.workerCard.openSession")}
-              aria-label={awaitingApproval ? t("bots.approval.cardGoApprove") : t("bots.workerCard.openSession")}
+              title={openActionLabel}
+              aria-label={openActionLabel}
             >
               {awaitingApproval ? (
                 <>
                   <IconShieldLock size={11} />
-                  <span>{t("bots.approval.cardGoApprove")}</span>
+                  <span>{openActionLabel}</span>
                 </>
               ) : (
                 <IconExternalLink size={12} />
@@ -395,22 +373,6 @@ export const BotWorkerCard = memo(function BotWorkerCard({
           </div>
         </div>
       </div>
-
-      {/* On-demand expanded Worker report (subordinate well inside the rail) */}
-      {expanded && hasExpandableBody && (
-        <div className="mb-1 mt-0.5 overflow-hidden rounded-lg border border-edge/45 bg-surface-card-well/70">
-          {card.errorMessage && (
-            <div className="border-b border-danger/20 bg-danger/[0.06] px-3 py-1.5 text-xs text-danger">
-              {card.errorMessage}
-            </div>
-          )}
-          {reportText.length > 0 && (
-            <div className="max-h-[420px] overflow-y-auto px-3 py-2.5 text-[var(--chat-fs-sm)]">
-              <Markdown projectPath={projectPath}>{reportText}</Markdown>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 });
