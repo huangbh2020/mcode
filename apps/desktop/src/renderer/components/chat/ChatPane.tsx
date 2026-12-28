@@ -8235,10 +8235,15 @@ const MessageRow = memo(function MessageRow({
           ) : (
             <div className="relative">
               <MessageBlocks blocks={renderBlocks} beforeMap={beforeMap} isStreamingTail={isStreamingTail} liveTurn={liveTurn} onOpenPlan={onOpenPlan} projectPath={projectPath} />
-              {/* Streaming caret at the bottom of the content while this message
-                  is still receiving deltas — 方案A replaces the spinner glyph
-                  with a blinking caret (the reply is being typed). */}
-              {isStreamingTail && (
+              {/* Streaming caret fallback — only shown when the tail block does
+                  not already render Markdown's inline `.chat-streaming-tail`
+                  caret (e.g. empty message or trailing tool/thinking card), so
+                  two carets never stack. */}
+              {isStreamingTail &&
+                !(
+                  renderBlocks[renderBlocks.length - 1]?.kind === "text" &&
+                  (renderBlocks[renderBlocks.length - 1] as Extract<Block, { kind: "text" }>).text.trim().length > 0
+                ) && (
                 <div className="mt-1 flex items-center gap-1.5">
                   <span className="chat-caret" aria-hidden />
                 </div>

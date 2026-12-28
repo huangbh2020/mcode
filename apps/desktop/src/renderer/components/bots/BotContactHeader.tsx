@@ -166,24 +166,24 @@ export const BotContactHeader = memo(function BotContactHeader({
 
   return (
     <div
-      className="bot-contact-hdr relative shrink-0 bg-surface px-4 py-2 transition-colors"
+      className="bot-contact-hdr relative flex h-10 shrink-0 items-center border-b border-edge bg-surface px-3 transition-colors"
       style={{
         backgroundImage: `radial-gradient(280px 80px at 36px 50%, color-mix(in srgb, ${bot.avatar.color} 10%, transparent), transparent 72%)`,
       }}
     >
-      <div className="bot-contact-hdr-grid min-h-[38px]">
+      <div className="bot-contact-hdr-grid w-full min-w-0">
         {/* Left: Bot identity & clickable scope */}
-        <div className="flex min-w-0 items-center gap-2.5">
-          <BotAvatarView avatar={bot.avatar} name={bot.name} size={28} radius={9} />
-          <div className="bot-contact-meta min-w-0 leading-tight">
-            <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <BotAvatarView avatar={bot.avatar} name={bot.name} size={26} radius={8} />
+          <div className="bot-contact-meta flex min-w-0 flex-col justify-center">
+            <div className="flex min-w-0 items-center gap-1.5 leading-[15px]">
               {delegatedParentInfo && (
                 <button
                   type="button"
                   onClick={() => void openTab(delegatedParentInfo.parentSessionId)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-indigo-400 transition-colors hover:bg-indigo-500/20"
+                  className="inline-flex h-4 shrink-0 items-center gap-1 rounded border border-indigo-500/35 bg-indigo-500/10 px-1.5 text-[10px] font-medium leading-none text-indigo-400 transition-colors hover:bg-indigo-500/20"
                 >
-                  <IconArrowLeft size={10.5} />
+                  <IconArrowLeft size={10} />
                   <span>
                     {t("bots.delegationHeader.backToCaller", {
                       name: delegatedParentInfo.callerBot?.name ?? "Bot",
@@ -191,11 +191,11 @@ export const BotContactHeader = memo(function BotContactHeader({
                   </span>
                 </button>
               )}
-              <span className="truncate text-[12.5px] font-semibold tracking-[-0.01em] text-content">
+              <span className="truncate text-[12.5px] font-semibold leading-[15px] tracking-[-0.01em] text-content">
                 {bot.name}
               </span>
               {bot.paused && (
-                <span className="shrink-0 rounded bg-surface-muted px-1.5 py-0.5 text-[10px] text-content-subtle">
+                <span className="shrink-0 rounded bg-surface-muted px-1 py-0 text-[9.5px] leading-[14px] text-content-subtle">
                   {t("bots.paused")}
                 </span>
               )}
@@ -204,7 +204,7 @@ export const BotContactHeader = memo(function BotContactHeader({
               type="button"
               onClick={() => openBotDetail(bot.id, "settings")}
               title={bot.description ? `${bot.description} · ${t("bots.contact.scopeTooltip")}` : t("bots.contact.scopeTooltip")}
-              className="mt-0.5 inline-flex max-w-full items-center gap-1 rounded px-0.5 text-[10.5px] text-content-subtle transition-colors hover:text-content"
+              className="mt-px inline-flex max-w-full items-center gap-1 self-start rounded px-0.5 text-[10px] leading-[13px] text-content-subtle transition-colors hover:text-content"
             >
               <IconFolder size={10} className="shrink-0 opacity-80" />
               <span className="truncate">{scopeLabel}</span>
@@ -219,7 +219,7 @@ export const BotContactHeader = memo(function BotContactHeader({
 
         {/* Right: Merged status + profile overflow capsule */}
         <div className="flex shrink-0 items-center justify-end">
-          <div className="inline-flex items-center gap-0.5 rounded-full border border-edge/50 bg-surface-muted/75 p-1">
+          <div className="inline-flex items-center gap-0.5 rounded-full border border-edge/50 bg-surface-muted/75 p-[2px]">
             <button
               type="button"
               onClick={() => openBotDetail(bot.id, "items")}
@@ -381,12 +381,6 @@ export const BotContactHeader = memo(function BotContactHeader({
           </div>
         </div>
       </div>
-
-      {/* Subtle tapered bottom divider instead of a harsh full-width rule */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-4 bottom-0 h-px bg-gradient-to-r from-transparent via-edge/50 to-transparent"
-      />
     </div>
   );
 });

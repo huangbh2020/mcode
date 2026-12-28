@@ -930,7 +930,11 @@ function SubagentView({
                     </div>
                   )}
 
-                  {running && (
+                  {running &&
+                    !(
+                      replyBlocks[replyBlocks.length - 1]?.kind === "text" &&
+                      (replyBlocks[replyBlocks.length - 1] as Extract<Block, { kind: "text" }>).text.trim().length > 0
+                    ) && (
                     <div className="mt-1.5 flex items-center gap-1.5">
                       <span className="chat-caret" aria-hidden />
                     </div>

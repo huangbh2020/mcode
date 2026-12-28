@@ -229,7 +229,7 @@ export const BotChatTabs = memo(function BotChatTabs({
   return (
     <>
       <div
-        className="bot-contact-pill-track bot-contact-center-tabs inline-flex min-w-0 items-center gap-0.5 rounded-full border border-edge/55 bg-surface-muted p-[3px]"
+        className="bot-contact-pill-track bot-contact-center-tabs inline-flex min-w-0 items-center gap-0.5 rounded-full border border-edge/55 bg-surface-muted p-[2px]"
         role="tablist"
         aria-label={t("bots.tabs.ariaLabel", { name: bot.name })}
       >
@@ -279,7 +279,7 @@ export const BotChatTabs = memo(function BotChatTabs({
                 }}
                 title={label}
                 className={cn(
-                  "group relative flex h-[26px] max-w-[160px] shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full px-2.5 text-[11.5px] transition-all duration-150",
+                  "group relative flex h-[22px] max-w-[160px] shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-full px-2.5 text-[11.5px] transition-all duration-150",
                   isActive
                     ? "bot-contact-pill-active bg-surface-card font-semibold text-content"
                     : "font-medium text-content-subtle hover:bg-surface-hover/40 hover:text-content",
@@ -387,7 +387,7 @@ export const BotChatTabs = memo(function BotChatTabs({
           title={t("bots.tabs.newChat")}
           aria-label={t("bots.tabs.newChat")}
           className={cn(
-            "flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-content-subtle transition-colors",
+            "flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full text-content-subtle transition-colors",
             creating
               ? "cursor-wait opacity-60"
               : "hover:bg-surface-hover/70 hover:text-content",
