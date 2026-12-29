@@ -12,7 +12,6 @@
  *     custom provider API keys (`pi.registerProvider`), and Mcode MCP servers
  *     (`pi.registerMcpServer` over `hostMcpHttp`).
  */
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import type {
@@ -49,7 +48,9 @@ import {
 } from "@main/lib/systemPrompt.js";
 import { BROWSER_MCP_SERVER, buildBrowserMcpTools } from "@main/providers/browserMcpTools.js";
 import {
+  getActivePluginToolNames,
   PLUGIN_TOOLS_MCP_SERVER,
+  prebootPluginToolWorkers,
   preparePluginToolsMcpForSession,
 } from "@main/pluginApp/aiBridge.js";
 import { DESKTOP_MCP_SERVER } from "@main/desktop/desktopMcpNames.js";
@@ -68,6 +69,7 @@ import { ensurePiMcodeExtensionFile } from "./piMcodeExtension.js";
 import { startPiHostBridge, type PiBridgeProviderEntry, type PiHostBridge } from "./piHostBridge.js";
 import { PiRpcTransport } from "./piRpcTransport.js";
 import { SubagentCoordinator, type SpawnChild } from "./piSubagentRunner.js";
+import { computePiTransportFingerprint } from "./piTransportFingerprint.js";
 import type {
   PiImageContent,
   PiRpcSessionState,
@@ -428,29 +430,35 @@ export class PiAgentSdkProvider implements AgentProvider {
       customPrompt: mergedCustomPrompt,
     });
 
-    const fingerprint = createHash("sha256")
-      .update(
-        JSON.stringify({
-          cli: executable.path,
-          cwd: req.cwd,
-          strict,
-          isolated,
-          modelSpec,
-          noSkills: skillPlan.noSkills,
-          skillPaths: skillPlan.skillPaths,
-          browserEnabled,
-          desktopEnabled,
-          pluginsMcpEnabled,
-          automationMcpEnabled,
-          notifyMcpEnabled,
-          botMcpUrl: req.botMcpUrl ?? null,
-          botSystemAppend: req.botSystemAppend ?? null,
-          providers: providerEntries.map((p) => [p.name, p.config]),
-          mcpDisabled: mcpManagement.userDisabled,
-          mcpProjectEnabled: mcpManagement.projectEnabled,
-        }),
-      )
-      .digest("hex");
+    const ac = new AbortController();
+    const activePluginToolKeys = req.activePluginToolKeys ?? [];
+    if (pluginsMcpEnabled) {
+      await prebootPluginToolWorkers(activePluginToolKeys, { signal: ac.signal });
+    }
+    const activePluginToolNames = pluginsMcpEnabled
+      ? getActivePluginToolNames(activePluginToolKeys)
+      : [];
+
+    const fingerprint = computePiTransportFingerprint({
+      cli: executable.path,
+      cwd: req.cwd,
+      strict,
+      isolated,
+      modelSpec,
+      noSkills: skillPlan.noSkills,
+      skillPaths: skillPlan.skillPaths,
+      browserEnabled,
+      desktopEnabled,
+      pluginsMcpEnabled,
+      activePluginToolNames,
+      automationMcpEnabled,
+      notifyMcpEnabled,
+      botMcpUrl: req.botMcpUrl ?? null,
+      botSystemAppend: req.botSystemAppend ?? null,
+      providers: providerEntries.map((p) => [p.name, p.config]),
+      mcpDisabled: mcpManagement.userDisabled,
+      mcpProjectEnabled: mcpManagement.projectEnabled,
+    });
 
     let live = this.liveTransports.get(req.sessionId);
     if (live && (live.fingerprint !== fingerprint || !live.transport.isWritable())) {
@@ -459,7 +467,6 @@ export class PiAgentSdkProvider implements AgentProvider {
       live = undefined;
     }
 
-    const ac = new AbortController();
     const snapshots = getFileSnapshot(req.sessionId);
     const gitBash = process.platform === "win32" ? resolveGitBash() : null;
 

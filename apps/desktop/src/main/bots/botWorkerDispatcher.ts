@@ -25,9 +25,11 @@ import { providerRegistry } from "@main/providers/registry.js";
 import { sendToRenderer } from "@main/window.js";
 import { uid } from "@main/utils.js";
 import { log } from "@main/lib/logger.js";
+import { getEnabledPluginApps } from "@main/pluginApp/store.js";
 import { botManager } from "./BotManager.js";
 import { botItemService } from "./botItemService.js";
 import { reconcileBotHomeAfterTurn } from "./botMemoryService.js";
+import { resolveWorkerForwardedPlugins } from "./botPluginForwarding.js";
 import { patchTidyState } from "./botTidyService.js";
 import { getDb } from "@main/store/db.js";
 import {
@@ -79,6 +81,7 @@ export interface DispatchWorkerInput {
   providerId?: string;
   model?: string;
   effort?: string;
+  pluginKeys?: string[];
 }
 
 export interface DispatchWorkerResult {
@@ -92,6 +95,7 @@ export interface DispatchWorkerResult {
   executionMode: "worktree" | "local";
   status: "running";
   itemNumber?: number;
+  pluginKeys?: string[];
 }
 
 export interface BotWorkerSummary {
@@ -123,8 +127,36 @@ interface PendingWakeupEntry {
 
 const activeWorkers = new Map<string, ActiveWorkerTrack>();
 const pendingParentWakeups = new Map<string, PendingWakeupEntry[]>();
+/** In-memory record of `on-mention` plugin keys activated on each Worker
+ *  session so follow-up `bot_worker_send` calls keep them active even after
+ *  `WORKER_IDLE_DISPOSE_MS` tears down `RuntimeManager` state. (Zero SQLite
+ *  migration — cleared on bot cleanup or app restart.) */
+const workerActivatedPluginKeys = new Map<string, Set<string>>();
 let observerAttached = false;
 let detachObserver: (() => void) | null = null;
+
+function listEnabledApprovedPluginKeys(): Set<string> {
+  return new Set(
+    getEnabledPluginApps()
+      .filter((entry) => entry.info.approved)
+      .map((entry) => entry.info.key),
+  );
+}
+
+function recordWorkerPluginKeys(workerSessionId: string, pluginKeys: readonly string[]): void {
+  if (pluginKeys.length === 0) return;
+  const set = workerActivatedPluginKeys.get(workerSessionId) ?? new Set<string>();
+  for (const key of pluginKeys) {
+    if (key) set.add(key);
+  }
+  if (set.size > 0) {
+    workerActivatedPluginKeys.set(workerSessionId, set);
+  }
+}
+
+export function clearWorkerPluginState(workerSessionId: string): void {
+  workerActivatedPluginKeys.delete(workerSessionId);
+}
 
 interface WorkerObserverBridge {
   onWorkerActivity?: (parentSessionId: string, workerTitle: string, activity: string) => void;
@@ -160,6 +192,7 @@ export function cleanupWorkersForBot(botId: string): void {
     if (track.botId === botId) {
       track.settled = true;
       activeWorkers.delete(workerSessionId);
+      workerActivatedPluginKeys.delete(workerSessionId);
       try {
         runtimeManager.interrupt(workerSessionId);
       } catch {
@@ -170,6 +203,7 @@ export function cleanupWorkersForBot(botId: string): void {
   const ownedSessionIds = new Set(SessionRepo.listByBot(botId, true, true).map((s) => s.id));
   for (const sid of ownedSessionIds) {
     pendingParentWakeups.delete(sid);
+    workerActivatedPluginKeys.delete(sid);
   }
 }
 
@@ -895,6 +929,7 @@ export function disposeBotRuntimeObservers(): void {
   observerAttached = false;
   activeWorkers.clear();
   pendingParentWakeups.clear();
+  workerActivatedPluginKeys.clear();
 }
 
 export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<DispatchWorkerResult> {
@@ -1074,6 +1109,15 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
     true,
   );
 
+  const parentPluginState = runtimeManager.getSessionPluginMentionState(input.parentSessionId);
+  const forwardedPlugins = resolveWorkerForwardedPlugins({
+    requestedPluginKeys: input.pluginKeys,
+    parentMentionedPluginKeys: parentPluginState.mentionedPluginKeys,
+    parentLastTurnPluginMentions: parentPluginState.lastTurnPluginMentions,
+    parentLastMentionsByPluginKey: parentPluginState.lastMentionsByPluginKey,
+    enabledPluginKeys: listEnabledApprovedPluginKeys(),
+  });
+
   try {
     // Persist the Bot's task specification as a standard user message inside
     // the Worker session so inspecting the Worker shows both Bot→Worker input
@@ -1101,7 +1145,19 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
         },
       },
       "bot-worker",
+      forwardedPlugins.pluginKeys.length > 0 || forwardedPlugins.pluginMentions.length > 0
+        ? {
+            activePluginToolKeys: forwardedPlugins.pluginKeys,
+            pluginMentions: forwardedPlugins.pluginMentions,
+          }
+        : undefined,
     );
+    if (forwardedPlugins.pluginKeys.length > 0) {
+      recordWorkerPluginKeys(workerSession.id, forwardedPlugins.pluginKeys);
+      log.info(
+        `bot-worker plugins forwarded: ${workerSession.id} keys=[${forwardedPlugins.pluginKeys.join(",")}] mentions=${forwardedPlugins.pluginMentions.length}`,
+      );
+    }
     const executionMode: "worktree" | "local" =
       started.envMode === "worktree" && started.worktreePath ? "worktree" : "local";
     if (executionMode === "local") {
@@ -1141,6 +1197,7 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
       executionMode,
       status: "running",
       ...(input.itemNumber !== undefined ? { itemNumber: input.itemNumber } : {}),
+      ...(forwardedPlugins.pluginKeys.length > 0 ? { pluginKeys: forwardedPlugins.pluginKeys } : {}),
     };
   } catch (err) {
     activeWorkers.delete(workerSession.id);
@@ -1174,7 +1231,8 @@ export async function sendMessageToBotWorker(input: {
   parentSessionId: string;
   workerSessionId: string;
   message: string;
-}): Promise<{ workerSessionId: string; status: "running" }> {
+  pluginKeys?: string[];
+}): Promise<{ workerSessionId: string; status: "running"; pluginKeys?: string[] }> {
   const bot = BotRepo.get(input.botId);
   if (!bot) throw new Error(`Bot not found: ${input.botId}`);
   if (bot.paused) throw new Error(`Bot "${bot.name}" is currently paused.`);
@@ -1259,6 +1317,17 @@ export async function sendMessageToBotWorker(input: {
     true,
   );
 
+  const parentPluginState = runtimeManager.getSessionPluginMentionState(input.parentSessionId);
+  const existingWorkerPluginKeys = Array.from(workerActivatedPluginKeys.get(worker.id) ?? []);
+  const forwardedPlugins = resolveWorkerForwardedPlugins({
+    requestedPluginKeys: input.pluginKeys,
+    parentMentionedPluginKeys: parentPluginState.mentionedPluginKeys,
+    parentLastTurnPluginMentions: parentPluginState.lastTurnPluginMentions,
+    parentLastMentionsByPluginKey: parentPluginState.lastMentionsByPluginKey,
+    existingWorkerPluginKeys,
+    enabledPluginKeys: listEnabledApprovedPluginKeys(),
+  });
+
   try {
     const followUpId = `u_${uid()}`;
     const followUpAt = Date.now();
@@ -1283,9 +1352,25 @@ export async function sendMessageToBotWorker(input: {
         },
       },
       "bot-worker-followup",
+      forwardedPlugins.pluginKeys.length > 0 || forwardedPlugins.pluginMentions.length > 0
+        ? {
+            activePluginToolKeys: forwardedPlugins.pluginKeys,
+            pluginMentions: forwardedPlugins.pluginMentions,
+          }
+        : undefined,
     );
+    if (forwardedPlugins.addedPluginKeys.length > 0) {
+      recordWorkerPluginKeys(worker.id, forwardedPlugins.addedPluginKeys);
+      log.info(
+        `bot-worker plugins added: ${worker.id} added=[${forwardedPlugins.addedPluginKeys.join(",")}] total=[${forwardedPlugins.pluginKeys.join(",")}] mentions=${forwardedPlugins.pluginMentions.length}`,
+      );
+    }
     emitBotUpdated(input.botId);
-    return { workerSessionId: worker.id, status: "running" };
+    return {
+      workerSessionId: worker.id,
+      status: "running",
+      ...(forwardedPlugins.pluginKeys.length > 0 ? { pluginKeys: forwardedPlugins.pluginKeys } : {}),
+    };
   } catch (err) {
     activeWorkers.delete(worker.id);
     publishWorkerCard(
