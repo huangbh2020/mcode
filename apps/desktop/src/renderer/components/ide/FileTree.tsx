@@ -34,6 +34,7 @@ import { localPathToFileUrl } from "@renderer/lib/browserUrl.js";
 import { ConfirmDialog } from "@renderer/components/ui/confirm-dialog.js";
 import { MiddleEllipsis } from "@renderer/components/ui/middle-ellipsis.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { useFilesScope } from "./FilesWorkspaceContext.js";
 
 /** Stable empty array for the expanded-dirs selector (Zustand Object.is). */
 const EMPTY_EXPANDED: string[] = [];
@@ -522,13 +523,23 @@ function InlineRenameRow({
  * session's `turnFilesBySession` gets a colored dot so the user can spot
  * what the agent just changed without scanning every node.
  */
-export function FileTree({ projectPath }: { projectPath: string }) {
+export function FileTree({
+  projectPath,
+  onRootLoadError,
+}: {
+  projectPath: string;
+  onRootLoadError?: (failed: boolean) => void;
+}) {
   const { t } = useI18n();
-  const pid = useSessionStore((s) => s.activeProjectId);
+  const { bucketKey: pid, forceSidebar } = useFilesScope();
   const activeFile = useSessionStore((s) =>
     pid ? s.ideActiveFileByProject[pid] ?? null : null,
   );
-  const setDirExpanded = useSessionStore((s) => s.setDirExpanded);
+  const setDirExpandedStore = useSessionStore((s) => s.setDirExpanded);
+  const setDirExpanded = useCallback(
+    (dirPath: string, open: boolean) => setDirExpandedStore(dirPath, open, pid ?? undefined),
+    [setDirExpandedStore, pid],
+  );
   const openFileInIde = useSessionStore((s) => s.openFileInIde);
   const clearIdeTreeReveal = useSessionStore((s) => s.clearIdeTreeReveal);
 
@@ -549,18 +560,20 @@ export function FileTree({ projectPath }: { projectPath: string }) {
         if (!cancelled) {
           setEntries(entries);
           setLoading(false);
+          onRootLoadError?.(false);
         }
       })
       .catch(() => {
         if (!cancelled) {
           setEntries([]);
           setLoading(false);
+          onRootLoadError?.(true);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [projectPath, reloadSignal]);
+  }, [projectPath, reloadSignal, onRootLoadError]);
 
   // Root-level inline new-entry row, opened by the blank-area context menu.
   // Lives at the top of the entries list (depth 0 == project root). After a
@@ -573,9 +586,14 @@ export function FileTree({ projectPath }: { projectPath: string }) {
       setCreating(null);
       bumpReload();
       // Open files in the center editor (VS Code parity); folders just appear.
-      if (wasFile) openFileInIde(newPath);
+      if (wasFile) {
+        openFileInIde(newPath, {
+          bucketKey: pid ?? undefined,
+          forceSidebar: forceSidebar || undefined,
+        });
+      }
     },
-    [bumpReload, creating, openFileInIde],
+    [bumpReload, creating, openFileInIde, pid, forceSidebar],
   );
 
   // Shared clipboard for the 复制/粘贴 pair (see FileClipboardContext).
@@ -921,8 +939,8 @@ function TreeNode({
   depth: number;
   projectPath: string;
 }) {
-  // Expanded dirs + active file are scoped to the active project.
-  const pid = useSessionStore((s) => s.activeProjectId);
+  // Expanded dirs + active file are scoped to the active workspace bucket.
+  const { bucketKey: pid, forceSidebar } = useFilesScope();
   // Select membership as a primitive instead of the array reference: the old
   // array selector returned a fresh bucket per toggle, and since Zustand
   // compares selector results with Object.is, EVERY node re-rendered whenever
@@ -932,9 +950,13 @@ function TreeNode({
   const isOpen = useSessionStore((s) =>
     pid ? (s.ideExpandedDirsByProject[pid] ?? EMPTY_EXPANDED).some((d) => normalizePathKey(d) === entryKey) : false,
   );
-  const toggleDirExpanded = useSessionStore((s) => s.toggleDirExpanded);
-  const setDirExpanded = useSessionStore((s) => s.setDirExpanded);
+  const toggleDirExpandedStore = useSessionStore((s) => s.toggleDirExpanded);
+  const setDirExpandedStore = useSessionStore((s) => s.setDirExpanded);
   const openFileInIde = useSessionStore((s) => s.openFileInIde);
+  const setDirExpanded = useCallback(
+    (dirPath: string, open: boolean) => setDirExpandedStore(dirPath, open, pid ?? undefined),
+    [setDirExpandedStore, pid],
+  );
   const activeFile = useSessionStore((s) =>
     pid ? s.ideActiveFileByProject[pid] ?? null : null,
   );
@@ -948,7 +970,7 @@ function TreeNode({
         depth={depth}
         projectPath={projectPath}
         isOpen={isOpen}
-        onToggle={() => toggleDirExpanded(entry.path)}
+        onToggle={() => toggleDirExpandedStore(entry.path, pid ?? undefined)}
         setDirExpanded={setDirExpanded}
       />
     );
@@ -960,7 +982,12 @@ function TreeNode({
       path={entry.path}
       depth={depth}
       active={isActiveFile}
-      onClick={() => openFileInIde(entry.path)}
+      onClick={() =>
+        openFileInIde(entry.path, {
+          bucketKey: pid ?? undefined,
+          forceSidebar: forceSidebar || undefined,
+        })
+      }
       projectPath={projectPath}
     />
   );
@@ -1059,10 +1086,10 @@ function DirNode({
   // endPath is in the store's expandedDirs so the reveal effect can descend.
   // Compaction means the intermediate dirs in the chain don't have their own
   // DirNode rows, so the store wouldn't otherwise know to expand them.
-  const activeFile = useSessionStore((s) => {
-    const pid = s.activeProjectId;
-    return pid ? s.ideActiveFileByProject[pid] ?? null : null;
-  });
+  const { bucketKey: scopePid, forceSidebar } = useFilesScope();
+  const activeFile = useSessionStore((s) =>
+    scopePid ? s.ideActiveFileByProject[scopePid] ?? null : null,
+  );
   useEffect(() => {
     if (!isOpen || !activeFile) return;
     if (endPath !== entry.path && isPathUnderDir(activeFile, endPath)) {
@@ -1089,9 +1116,14 @@ function DirNode({
     (newPath: string) => {
       setCreating(null);
       actions?.bumpReload();
-      if (creating === "file") openFileInIde(newPath);
+      if (creating === "file") {
+        openFileInIde(newPath, {
+          bucketKey: scopePid ?? undefined,
+          forceSidebar: forceSidebar || undefined,
+        });
+      }
     },
-    [actions, creating, openFileInIde],
+    [actions, creating, openFileInIde, scopePid, forceSidebar],
   );
 
   // Rename the directory. On success: exit rename mode, re-scan the tree, and
@@ -1101,9 +1133,9 @@ function DirNode({
     (newPath: string) => {
       setRenaming(false);
       actions?.bumpReload();
-      renamePathInIde(endPath, newPath, true);
+      renamePathInIde(endPath, newPath, true, scopePid ?? undefined);
     },
-    [actions, endPath, renamePathInIde],
+    [actions, endPath, renamePathInIde, scopePid],
   );
 
   // Confirm-approved delete: trash the dir, re-scan, and close any editor tabs
@@ -1115,8 +1147,11 @@ function DirNode({
     deletingRef.current = false;
     if (!result.ok) return;
     actions?.bumpReload();
-    closeFilesUnderDir(endPath);
-  }, [actions, endPath, closeFilesUnderDir]);
+    closeFilesUnderDir(endPath, {
+      bucketKey: scopePid ?? undefined,
+      forceSidebar: forceSidebar || undefined,
+    });
+  }, [actions, endPath, closeFilesUnderDir, scopePid, forceSidebar]);
 
   // Paste the tree's stashed file into this directory. On success the row is
   // expanded (a collapsed dir would otherwise swallow the result silently)
@@ -1337,6 +1372,7 @@ function FileNodeRow({
   // Sibling names (lowercased) for the rename clash check; provided by the
   // containing DirNode / FileTree root. Null outside a tree.
   const siblingNames = useContext(SiblingNamesContext);
+  const { bucketKey: scopePid, forceSidebar } = useFilesScope();
   const closeFileInIde = useSessionStore((s) => s.closeFileInIde);
   const renamePathInIde = useSessionStore((s) => s.renamePathInIde);
   // Inline rename mode and pending-delete confirmation dialog.
@@ -1349,9 +1385,9 @@ function FileNodeRow({
     (newPath: string) => {
       setRenaming(false);
       actions?.bumpReload();
-      renamePathInIde(path, newPath, false);
+      renamePathInIde(path, newPath, false, scopePid ?? undefined);
     },
-    [actions, path, renamePathInIde],
+    [actions, path, renamePathInIde, scopePid],
   );
 
   const handleDelete = useCallback(async () => {
@@ -1363,8 +1399,11 @@ function FileNodeRow({
     const store = useSessionStore.getState();
     if (store.ideCopiedFile === path) store.setIdeCopiedFile(null);
     actions?.bumpReload();
-    closeFileInIde(path);
-  }, [actions, path, closeFileInIde]);
+    closeFileInIde(path, {
+      bucketKey: scopePid ?? undefined,
+      forceSidebar: forceSidebar || undefined,
+    });
+  }, [actions, path, closeFileInIde, scopePid, forceSidebar]);
 
   // Paste the tree's stashed file into this file's parent dir (VS Code parity:
   // pasting on a file targets its containing folder). The parent is necessarily

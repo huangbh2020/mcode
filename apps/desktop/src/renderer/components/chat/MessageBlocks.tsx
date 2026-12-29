@@ -50,6 +50,11 @@ import {
 } from "@renderer/lib/icons.js";
 import { useNow } from "@renderer/hooks/useNow.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import {
+  getActiveFilesWorkspaceSnapshot,
+  openBotWorkspaceInFilesPanel,
+  openFileInBotRightPanel,
+} from "@renderer/lib/activeFilesWorkspace.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { api } from "@renderer/lib/api.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
@@ -1215,6 +1220,7 @@ function AttachmentRow({ blocks }: { blocks: Extract<Block, { kind: "attachment"
             filePath={b.filePath}
             referencedSessionId={b.referencedSessionId}
             referencedProviderId={b.referencedProviderId}
+            referencedProjectId={b.referencedProjectId}
             untilMessageId={b.untilMessageId}
           />
         ))}
@@ -2329,6 +2335,7 @@ const BlockView = memo(function BlockView({
           content={block.content}
           attachmentKind={block.attachmentKind}
           filePath={block.filePath}
+          referencedProjectId={block.referencedProjectId}
         />
       );;
 
@@ -2535,6 +2542,7 @@ function AttachmentCard({
   filePath,
   referencedSessionId,
   referencedProviderId,
+  referencedProjectId,
   untilMessageId,
 }: {
   preview: string;
@@ -2546,6 +2554,7 @@ function AttachmentCard({
   filePath?: string;
   referencedSessionId?: string;
   referencedProviderId?: string;
+  referencedProjectId?: string;
   untilMessageId?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -2581,10 +2590,18 @@ function AttachmentCard({
   };
 
   const handleClick = () => {
-    if (isWebhookNotify || isBot || isProject) return;
+    if (isWebhookNotify || isBot) return;
+    if (isProject) {
+      if (!referencedProjectId) return;
+      const snap = getActiveFilesWorkspaceSnapshot();
+      if (snap.isBotContext && snap.bot) {
+        openBotWorkspaceInFilesPanel(snap.bot.id, referencedProjectId);
+      }
+      return;
+    }
     if (isFile && filePath && !isImage) {
       void api.file.isViewable({ filePath }).then((res) => {
-        if (res.viewable) useSessionStore.getState().openFileInIde(filePath);
+        if (res.viewable) openFileInBotRightPanel(filePath);
         else refuseExternal();
       });
       return;
@@ -2644,7 +2661,7 @@ function AttachmentCard({
     <div className="[font-size:var(--chat-fs-sm)]">
       <button
         ref={btnRef}
-        onClick={isProject || isBot ? undefined : handleClick}
+        onClick={isBot ? undefined : handleClick}
         title={
           isBot || isProject
             ? preview
@@ -2746,10 +2763,18 @@ function AttachmentDrawerItem({ block }: { block: Extract<Block, { kind: "attach
   };
 
   const handleClick = () => {
-    if (isWebhookNotify || isBot || isProject) return;
+    if (isWebhookNotify || isBot) return;
+    if (isProject) {
+      if (!block.referencedProjectId) return;
+      const snap = getActiveFilesWorkspaceSnapshot();
+      if (snap.isBotContext && snap.bot) {
+        openBotWorkspaceInFilesPanel(snap.bot.id, block.referencedProjectId);
+      }
+      return;
+    }
     if (isFile && block.filePath && !isImage) {
       void api.file.isViewable({ filePath: block.filePath }).then((res) => {
-        if (res.viewable) useSessionStore.getState().openFileInIde(block.filePath!);
+        if (res.viewable) openFileInBotRightPanel(block.filePath!);
         else refuseExternal();
       });
       return;

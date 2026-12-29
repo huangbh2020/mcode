@@ -36,6 +36,7 @@ import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
 import { ConfirmDialog } from "@renderer/components/ui/index.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
+import { useFilesScope } from "./FilesWorkspaceContext.js";
 
 /** Stable empty array so the selector never returns a fresh [] (Zustand
  *  Object.is rule — a new [] every render causes an infinite loop). */
@@ -95,9 +96,7 @@ export function OpenTabsBar({
 } = {}) {
 
   const { t, locale } = useI18n();
-  // Open files are scoped to the active project — switching projects swaps
-  // the tab bar to that project's open files.
-  const pid = useSessionStore((s) => s.activeProjectId);
+  const { bucketKey: pid, forceSidebar } = useFilesScope();
   const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
   const activePluginPanelTab = useSessionStore((s) => s.activePluginPanelTab);
   const setActivePluginPanelTab = useSessionStore((s) => s.setActivePluginPanelTab);
@@ -109,9 +108,29 @@ export function OpenTabsBar({
   const activeFile = useSessionStore((s) =>
     pid ? s.ideActiveFileByProject[pid] ?? null : null,
   );
-  const setActive = useSessionStore((s) => s.setIdeActiveFile);
-  const reorderFile = useSessionStore((s) => s.reorderIdeFile);
-  const clearIdeActiveFile = useSessionStore((s) => s.clearIdeActiveFile);
+  const setActiveStore = useSessionStore((s) => s.setIdeActiveFile);
+  const reorderFileStore = useSessionStore((s) => s.reorderIdeFile);
+  const clearIdeActiveFileStore = useSessionStore((s) => s.clearIdeActiveFile);
+  const setActive = useCallback(
+    (path: string) =>
+      setActiveStore(path, {
+        bucketKey: pid ?? undefined,
+        forceSidebar: forceSidebar || undefined,
+      }),
+    [setActiveStore, pid, forceSidebar],
+  );
+  const reorderFile = useCallback(
+    (from: number, to: number) => reorderFileStore(from, to, pid ?? undefined),
+    [reorderFileStore, pid],
+  );
+  const clearIdeActiveFile = useCallback(
+    () =>
+      clearIdeActiveFileStore({
+        bucketKey: pid ?? undefined,
+        forceSidebar: forceSidebar || undefined,
+      }),
+    [clearIdeActiveFileStore, pid, forceSidebar],
+  );
   const enqueueChatFile = useSessionStore((s) => s.enqueueChatFile);
   const dirtySet = useDirtyFiles();
   // Every close entry (×, middle-click, context menu) funnels through the
@@ -910,23 +929,34 @@ export type IdeCloseTarget =
 
 export function useIdeCloseGuard() {
   const { t } = useI18n();
+  const { bucketKey: scopePid, forceSidebar } = useFilesScope();
   const [pending, setPending] = useState<IdeCloseTarget | null>(null);
 
-  const resolvePaths = useCallback((target: IdeCloseTarget): string[] => {
-    const s = useSessionStore.getState();
-    const pid = s.activeProjectId;
-    const open = (pid ? s.ideOpenFilesByProject[pid] : null) ?? [];
-    if (target.kind === "one") return [target.path];
-    if (target.kind === "others") return open.filter((p) => p !== target.keep);
-    return [...open];
-  }, []);
+  const resolvePaths = useCallback(
+    (target: IdeCloseTarget): string[] => {
+      const s = useSessionStore.getState();
+      const pid = scopePid ?? s.activeProjectId;
+      const open = (pid ? s.ideOpenFilesByProject[pid] : null) ?? [];
+      if (target.kind === "one") return [target.path];
+      if (target.kind === "others") return open.filter((p) => p !== target.keep);
+      return [...open];
+    },
+    [scopePid],
+  );
 
-  const runClose = useCallback((target: IdeCloseTarget) => {
-    const s = useSessionStore.getState();
-    if (target.kind === "one") s.closeFileInIde(target.path);
-    else if (target.kind === "others") s.closeOtherFilesInIde(target.keep);
-    else s.closeAllFilesInIde();
-  }, []);
+  const runClose = useCallback(
+    (target: IdeCloseTarget) => {
+      const s = useSessionStore.getState();
+      const opts = {
+        bucketKey: scopePid ?? undefined,
+        forceSidebar: forceSidebar || undefined,
+      };
+      if (target.kind === "one") s.closeFileInIde(target.path, opts);
+      else if (target.kind === "others") s.closeOtherFilesInIde(target.keep, opts.bucketKey);
+      else s.closeAllFilesInIde(opts);
+    },
+    [scopePid, forceSidebar],
+  );
 
   const requestClose = useCallback(
     (target: IdeCloseTarget) => {

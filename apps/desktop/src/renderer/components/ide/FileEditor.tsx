@@ -87,6 +87,7 @@ import {
 } from "@renderer/lib/editorModelCache.js";
 import { WysiwygMarkdownEditor } from "./markdown/WysiwygMarkdownEditor.js";
 import { languageForExt, useMonacoTheme } from "@renderer/lib/monacoHelpers.js";
+import { useFilesScope } from "./FilesWorkspaceContext.js";
 export { languageForExt, useMonacoTheme };
 
 /**
@@ -115,8 +116,10 @@ export function FileEditor({
   filePath: string;
   projectPath: string;
 }) {
-  // View mode is scoped to the active project's bucket.
-  const pid = useSessionStore((s) => s.activeProjectId);
+  // View mode is scoped to the active workspace bucket (projectId in normal chats,
+  // or explicit bucketKey inside Bot's FilesPanel).
+  const { bucketKey: scopePid, forceSidebar } = useFilesScope();
+  const pid = scopePid;
   const { t } = useI18n();
   const markdown = isMarkdown(filePath);
   const image = isImage(filePath);
@@ -148,7 +151,11 @@ export function FileEditor({
   const viewMode = useSessionStore((s) =>
     pid ? s.ideFileViewModeByProject[pid]?.[filePath] ?? defaultViewMode : defaultViewMode,
   );
-  const setViewMode = useSessionStore((s) => s.setIdeFileViewMode);
+  const setViewModeStore = useSessionStore((s) => s.setIdeFileViewMode);
+  const setViewMode = useCallback(
+    (fp: string, mode: FileViewMode) => setViewModeStore(fp, mode, pid ?? undefined),
+    [setViewModeStore, pid],
+  );
   const editorMode = useSessionStore((s) => s.ideEditorMode);
   const setEditorMode = useSessionStore((s) => s.setIdeEditorMode);
 
@@ -365,15 +372,31 @@ function EditorToolbar({
   // Navigation-history (Alt+←/→) back/forward state — enabled iff the active
   // project's stacks are non-empty. The buttons live here (not in a global
   // toolbar) because they act on the editor column.
-  const navPid = useSessionStore((s) => s.activeProjectId);
+  const { bucketKey: navPid, forceSidebar } = useFilesScope();
   const canBack = useSessionStore((s) =>
     navPid ? (s.navBackByProject[navPid] ?? EMPTY_NAV).length > 0 : false,
   );
   const canForward = useSessionStore((s) =>
     navPid ? (s.navForwardByProject[navPid] ?? EMPTY_NAV).length > 0 : false,
   );
-  const navigateBack = useSessionStore((s) => s.navigateBack);
-  const navigateForward = useSessionStore((s) => s.navigateForward);
+  const navigateBackStore = useSessionStore((s) => s.navigateBack);
+  const navigateForwardStore = useSessionStore((s) => s.navigateForward);
+  const navigateBack = useCallback(
+    () =>
+      navigateBackStore({
+        bucketKey: navPid ?? undefined,
+        forceSidebar: forceSidebar || undefined,
+      }),
+    [navigateBackStore, navPid, forceSidebar],
+  );
+  const navigateForward = useCallback(
+    () =>
+      navigateForwardStore({
+        bucketKey: navPid ?? undefined,
+        forceSidebar: forceSidebar || undefined,
+      }),
+    [navigateForwardStore, navPid, forceSidebar],
+  );
   // Language-server status for THIS file's language (active project's
   // workspace): "starting" shows a loading pill (jdtls can take minutes),
   // "stopped" with an error shows a failure notice that re-launches the
@@ -382,8 +405,7 @@ function EditorToolbar({
   const lspStatus = useSessionStore((s) => {
     const lspLang = monacoLanguageToLsp(languageForExt(extname(filePath)));
     if (!lspLang) return null;
-    const pid = s.activeProjectId;
-    const projPath = pid ? s.projects.find((p) => p.id === pid)?.path : undefined;
+    const projPath = projectPath || (navPid ? s.projects.find((p) => p.id === navPid)?.path : undefined);
     if (!projPath) return null;
     return s.lspPhasesByWorkspace[`${projPath}::${lspLang}`] ?? null;
   });
@@ -395,8 +417,7 @@ function EditorToolbar({
   const restartLsp = useCallback(async () => {
     if (!lspLanguageId || restartingLsp) return;
     const s = useSessionStore.getState();
-    const pid = s.activeProjectId;
-    const projPath = pid ? s.projects.find((p) => p.id === pid)?.path : undefined;
+    const projPath = projectPath || (navPid ? s.projects.find((p) => p.id === navPid)?.path : undefined);
     if (!projPath) return;
     setRestartingLsp(true);
     let failure: string | undefined;
@@ -415,7 +436,7 @@ function EditorToolbar({
         body: failure,
       });
     }
-  }, [lspLanguageId, restartingLsp, t]);
+  }, [lspLanguageId, restartingLsp, t, projectPath, navPid]);
   // Tooltip = label + the EFFECTIVE chord (user override or Alt+←/→ default),
   // so a rebind in settings is reflected here immediately.
   const shortcutOverrides = useSessionStore((s) => s.shortcutOverrides);
@@ -452,7 +473,10 @@ function EditorToolbar({
           body: relDest,
         });
         const store = useSessionStore.getState();
-        store.openFileInIde(res.destPath);
+        store.openFileInIde(res.destPath, {
+          bucketKey: navPid ?? undefined,
+          forceSidebar: forceSidebar || undefined,
+        });
         store.revealInFileTree(res.destPath);
       } else {
         useToastStore.getState().push({
@@ -730,6 +754,7 @@ function EditorActionsMenu({
   onCopyToProject: () => void;
 }) {
   const { t } = useI18n();
+  const { bucketKey: scopePid, forceSidebar } = useFilesScope();
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
   const setTabsFilePreviewPlacement = useSessionStore((s) => s.setTabsFilePreviewPlacement);
   const closeFileInIde = useSessionStore((s) => s.closeFileInIde);
@@ -752,7 +777,10 @@ function EditorActionsMenu({
   };
 
   const handleClose = () => {
-    closeFileInIde(filePath);
+    closeFileInIde(filePath, {
+      bucketKey: scopePid ?? undefined,
+      forceSidebar: forceSidebar || undefined,
+    });
   };
 
   return (
@@ -1038,6 +1066,7 @@ function EditPane({
   // jumps). One collection per editor instance; `set()` replaces wholesale,
   // so the next range reveal MOVES the highlight instead of stacking another.
   const revealDecorationsRef = useRef<editor.IEditorDecorationsCollection | null>(null);
+  const { bucketKey: scopePid } = useFilesScope();
   // Reveal nonce consumer - re-runs when the store requests a goto-def reveal.
   const ideRevealNonce = useSessionStore((s) => s.ideRevealNonce);
   const idePendingReveal = useSessionStore((s) => s.idePendingReveal);
@@ -1049,7 +1078,7 @@ function EditPane({
     readyCtxRef.current = {
       path: readyPath,
       projectPath,
-      pid: useSessionStore.getState().activeProjectId,
+      pid: scopePid,
       external: !isUnderKnownProject(readyPath, projectPath),
     };
     setDisplayedPath(readyPath);
@@ -1239,7 +1268,7 @@ function EditPane({
     readyCtxRef.current = {
       path,
       projectPath: forProjectPath,
-      pid: useSessionStore.getState().activeProjectId,
+      pid: scopePid,
       external: !isUnderKnownProject(path, forProjectPath),
     };
     setDisplayedPath(path);
@@ -1996,7 +2025,16 @@ function ImagePreviewPane({
   /* ── sibling-image gallery ── */
   // null = listing not (yet) available; empty = no siblings → no nav chrome.
   const [siblings, setSiblings] = useState<string[] | null>(null);
-  const replaceIdeFile = useSessionStore((s) => s.replaceIdeFile);
+  const { bucketKey: scopePid, forceSidebar } = useFilesScope();
+  const replaceIdeFileStore = useSessionStore((s) => s.replaceIdeFile);
+  const replaceIdeFile = useCallback(
+    (prevPath: string, nextPath: string) =>
+      replaceIdeFileStore(prevPath, nextPath, {
+        bucketKey: scopePid ?? undefined,
+        forceSidebar: forceSidebar || undefined,
+      }),
+    [replaceIdeFileStore, scopePid, forceSidebar],
+  );
   // Root of the pane — used to prove visibility before honoring ←/→ (the
   // editor column survives focus flips as a hidden keep-alive in wide mode;
   // `offsetParent` is null under `display:none`).
@@ -2776,7 +2814,7 @@ function useTurnFileFor(filePath: string): TurnFileEntry | undefined {
 function useGitDiffPair(
   filePath: string,
 ): { before: string; after?: string } | undefined {
-  const pid = useSessionStore((s) => s.activeProjectId);
+  const { bucketKey: pid } = useFilesScope();
   const projMap = useSessionStore((s) =>
     pid ? s.gitDiffByProject[pid] : undefined,
   );

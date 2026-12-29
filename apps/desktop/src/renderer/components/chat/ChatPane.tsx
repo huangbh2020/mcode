@@ -108,6 +108,7 @@ import { SessionReferencePicker } from "./SessionReferencePicker.js";
 import { EmptyThreadWelcome } from "./EmptyThreadWelcome.js";
 import { BotContactHeader, BotContactWelcome, BotWorkerHeader } from "@renderer/components/bots/BotContactHeader.js";
 import { BotNeedsYouBanner } from "@renderer/components/bots/BotNeedsYouBanner.js";
+import { useActiveFilesWorkspace } from "@renderer/lib/activeFilesWorkspace.js";
 import { BotAvatarView } from "@renderer/components/bots/BotAvatarView.js";
 import { BotWorkerCard } from "@renderer/components/bots/BotWorkerCard.js";
 import { BotDelegationCard } from "@renderer/components/bots/BotDelegationCard.js";
@@ -2461,12 +2462,18 @@ function ChatPaneForSession({
   );
   // Project metadata for this session (derived from resolvedSession.projectId
   // in O(projects) instead of re-scanning all sessionsByProject buckets).
+  // In Bot contact sessions, `resolvedSession.projectId` is the hidden
+  // BOT_HOME_PROJECT_ID (absent from `s.projects`), so fall back to the Bot's
+  // effective file workspace root so relative/bare FileLink tokens resolve.
+  const activeFilesWs = useActiveFilesWorkspace();
   const sessionProjectId = resolvedSession?.projectId ?? null;
   const sessionProject = useSessionStore((s) =>
     sessionProjectId ? s.projects.find((p) => p.id === sessionProjectId) : undefined,
   );
-  const projectPath = sessionProject?.path ?? null;
-  const projectName = sessionProject?.name ?? "";
+  const projectPath =
+    sessionProject?.path ?? (isActive && isBotContact ? activeFilesWs.path : null);
+  const projectName =
+    sessionProject?.name ?? (isActive && isBotContact ? (activeFilesWs.name ?? "") : "");
   // Pending AskUserQuestion (per-session bucket — another tab's question
   // does not clobber this one).
   const pendingQuestion = useSessionStore((s) => s.pendingQuestionBySession[sessionId] ?? null);

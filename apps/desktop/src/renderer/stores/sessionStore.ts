@@ -229,6 +229,7 @@ import {
   type AntigravityAccountPublic,
 } from "@contracts/ipc";
 import type { ThemeStyle, SketchPalette } from "@contracts/theme";
+import { isEphemeralWorkspaceBucketKey } from "@renderer/lib/botFileWorkspaces.js";
 
 /** Session-scoped right-panel tabs. Unlike the global rail tabs (files/git/
  *  orch — one active value for the whole app, persisted), these are opened
@@ -486,8 +487,8 @@ function projectBrowserSwitchPatch(
  *  pending not-yet-consumed reveal targeting the active file wins: during a
  *  rapid Alt+← Alt+← sequence the EditPane hasn't mounted/consumed the first
  *  reveal yet, and that reveal target is the location being left. */
-function currentNavEntryFor(get: () => SessionState): NavEntry | null {
-  const pid = get().activeProjectId;
+function currentNavEntryFor(get: () => SessionState, bucketKey?: string): NavEntry | null {
+  const pid = bucketKey ?? get().activeProjectId;
   if (!pid) return null;
   const file = get().ideActiveFileByProject[pid] ?? null;
   if (!file) return null;
@@ -2160,6 +2161,9 @@ export interface SessionState {
    *  in the settings table; read/written by the terminal toolbar's commands
    *  menu and the settings → terminal panel. */
   customCommandsByProject: Record<string, CustomCommand[]>;
+  /** Per-Bot selected workspace id for the right-hand `FilesPanel` switcher
+   *  (project.id, `worktree:<norm>`, or `__mcode_bots_home__:<botId>`). */
+  botFileWorkspaceByBot: Record<string, string>;
   /** Per-project ordered list of absolute file paths open in the Monaco
    *  editor area. Drives the OpenTabsBar. Persisted as a JSON object keyed
    *  by projectId. */
@@ -3339,6 +3343,11 @@ export interface SessionState {
    *  editor and shouldn't drag the right panel (files tab + tree reveal) into
    *  view. `opts.viewMode` explicitly overrides the initial/remembered view mode
    *  when neither `diff` nor `line` is requested. */
+  /** Remember the selected workspace id for a Bot's right-panel `FilesPanel`. */
+  setBotFileWorkspace: (botId: string, workspaceId: string | null) => void;
+  /** Reveal the right-hand `files` tab (or peek drawer when collapsed) without
+   *  altering `centerTabFocus`. Used by Bot `@project` mentions & workspace jumps. */
+  revealRightFilesPanel: () => void;
   openFileInIde: (
     filePath: string,
     opts?: {
@@ -3348,6 +3357,10 @@ export interface SessionState {
       column?: number;
       endLine?: number;
       viewMode?: FileViewMode;
+      /** Explicit bucket key override (reused project id, worktree bucket, or Bot-home bucket). */
+      bucketKey?: string;
+      /** Keep preview strictly inside the right sidebar/peek drawer without changing `centerTabFocus`. */
+      forceSidebar?: boolean;
     },
   ) => void;
   /** Clear a consumed pending reveal (called by EditPane after applying it). */
@@ -3357,16 +3370,16 @@ export interface SessionState {
    *  Called by openFileInIde/setIdeActiveFile when the user navigates away,
    *  and by the LSP providers for same-file jumps (Monaco navigates those
    *  natively, bypassing the store). */
-  pushNavHistory: (entry: NavEntry) => void;
+  pushNavHistory: (entry: NavEntry, bucketKey?: string) => void;
   /** Alt+← — go back to the previous editor location (cross-file or
    *  same-file). No-op when the back stack is empty. */
-  navigateBack: () => void;
+  navigateBack: (opts?: { bucketKey?: string; forceSidebar?: boolean }) => void;
   /** Alt+→ — go forward again after one or more navigateBack calls. No-op
    *  when the forward stack is empty. */
-  navigateForward: () => void;
+  navigateForward: (opts?: { bucketKey?: string; forceSidebar?: boolean }) => void;
   /** Remove a file from the editor's open list; active shifts to the
    *  previous file (or next, or null). */
-  closeFileInIde: (filePath: string) => void;
+  closeFileInIde: (filePath: string, opts?: { bucketKey?: string; forceSidebar?: boolean }) => void;
   /** Replace an open file with another one AT THE SAME TAB POSITION (used by
    *  the image preview's prev/next gallery stepping, so flipping through a
    *  folder's images doesn't litter one tab per image). The replaced file's
@@ -3378,33 +3391,33 @@ export interface SessionState {
    *  Alt+← stack with one entry per image. Falls back to openFileInIde when
    *  prevPath isn't in the open list (e.g. opened through a path that never
    *  registered). */
-  replaceIdeFile: (prevPath: string, nextPath: string) => void;
+  replaceIdeFile: (prevPath: string, nextPath: string, opts?: { bucketKey?: string; forceSidebar?: boolean }) => void;
   /** Remove every open file that lives under `dirPath` (prefix match), and
    *  drop expanded-dir records under it too. Used by the file-tree "删除"
    *  action when a directory is trashed, so stale editor tabs disappear. */
-  closeFilesUnderDir: (dirPath: string) => void;
+  closeFilesUnderDir: (dirPath: string, opts?: { bucketKey?: string; forceSidebar?: boolean }) => void;
   /** Migrate editor state after a rename. For a file, the single open path is
    *  rewritten oldPath -> newPath (active / view-mode / diff-before keys too).
    *  For a directory, every open path and expanded-dir record under it is
    *  re-prefixed. Used by the file-tree "重命名" action. */
-  renamePathInIde: (oldPath: string, newPath: string, isDir: boolean) => void;
+  renamePathInIde: (oldPath: string, newPath: string, isDir: boolean, bucketKey?: string) => void;
   /** Close every open file EXCEPT the given one; the given file becomes
    *  active. Used by the tab context menu's "关闭其他". */
-  closeOtherFilesInIde: (keepFilePath: string) => void;
+  closeOtherFilesInIde: (keepFilePath: string, bucketKey?: string) => void;
   /** Close all open files; active becomes null (editor column hides). Used
    *  by the tab context menu's "关闭全部". */
-  closeAllFilesInIde: () => void;
+  closeAllFilesInIde: (opts?: { bucketKey?: string; forceSidebar?: boolean }) => void;
   /** Set the active file (must already be open). */
-  setIdeActiveFile: (filePath: string) => void;
+  setIdeActiveFile: (filePath: string, opts?: { bucketKey?: string; forceSidebar?: boolean }) => void;
   /** Hide the editor column by clearing the active file, WITHOUT removing it
    *  from the open-files list. The editor column disappears; re-opening any
    *  file restores it. Used by the toolbar's editor-column toggle button. */
-  clearIdeActiveFile: () => void;
+  clearIdeActiveFile: (opts?: { bucketKey?: string; forceSidebar?: boolean }) => void;
   /** Move an open file within the editor's tab strip (drag-to-reorder).
    *  No-op for out-of-range / same index. Persists. */
-  reorderIdeFile: (from: number, to: number) => void;
+  reorderIdeFile: (from: number, to: number, bucketKey?: string) => void;
   /** Set a file's view mode (edit/diff). */
-  setIdeFileViewMode: (filePath: string, mode: FileViewMode) => void;
+  setIdeFileViewMode: (filePath: string, mode: FileViewMode, bucketKey?: string) => void;
   /** Switch the editor open-mode (tabs vs replace). Persists. When switching
    *  to "replace", if more than one file is open, keeps only the active one. */
   setIdeEditorMode: (mode: IdeEditorMode) => void;
@@ -3428,9 +3441,9 @@ export interface SessionState {
    *  "single" (file list only, no tab strip). Ephemeral (not persisted). */
   setGitDiffDialogViewMode: (mode: "tabs" | "single") => void;
   /** Toggle a directory's expanded state in the file tree. Persists. */
-  toggleDirExpanded: (dirPath: string) => void;
+  toggleDirExpanded: (dirPath: string, bucketKey?: string) => void;
   /** Explicitly set a directory's expanded state. Persists. */
-  setDirExpanded: (dirPath: string, open: boolean) => void;
+  setDirExpanded: (dirPath: string, open: boolean, bucketKey?: string) => void;
   /** Write content to disk via file.writeFile. Returns ok. Does NOT touch
    *  editor state — the caller (FileEditor) keeps its own dirty tracking. */
   saveFileContent: (filePath: string, content: string) => Promise<boolean>;
@@ -3891,15 +3904,23 @@ let ideBucketsLastWritten: {
   activeFile: string;
   expandedDirs: string;
 } | null = null;
+function stripEphemeralBuckets<T>(map: Record<string, T>): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [k, v] of Object.entries(map)) {
+    if (!isEphemeralWorkspaceBucketKey(k)) out[k] = v;
+  }
+  return out;
+}
+
 function persistIdeBuckets(get: () => SessionState): void {
   if (ideBucketsPersistTimer) clearTimeout(ideBucketsPersistTimer);
   ideBucketsPersistTimer = setTimeout(() => {
     ideBucketsPersistTimer = null;
     const s = get();
     const next = {
-      openFiles: JSON.stringify(s.ideOpenFilesByProject),
-      activeFile: JSON.stringify(s.ideActiveFileByProject),
-      expandedDirs: JSON.stringify(s.ideExpandedDirsByProject),
+      openFiles: JSON.stringify(stripEphemeralBuckets(s.ideOpenFilesByProject)),
+      activeFile: JSON.stringify(stripEphemeralBuckets(s.ideActiveFileByProject)),
+      expandedDirs: JSON.stringify(stripEphemeralBuckets(s.ideExpandedDirsByProject)),
     };
     const last = ideBucketsLastWritten;
     if (last?.openFiles !== next.openFiles) {
@@ -8297,6 +8318,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   rightPanelRailConfig: DEFAULT_RIGHT_PANEL_RAIL_CONFIG,
   sessionRightTabsBySession: {},
   customCommandsByProject: {},
+  botFileWorkspaceByBot: {},
   ideOpenFilesByProject: {},
   ideActiveFileByProject: {},
   ideFileViewModeByProject: {},
@@ -18719,6 +18741,51 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     );
   },
 
+  setBotFileWorkspace: (botId, workspaceId) => {
+    set((s) => {
+      if (!workspaceId) {
+        if (!(botId in s.botFileWorkspaceByBot)) return s;
+        const next = { ...s.botFileWorkspaceByBot };
+        delete next[botId];
+        return { botFileWorkspaceByBot: next };
+      }
+      if (s.botFileWorkspaceByBot[botId] === workspaceId) return s;
+      return {
+        botFileWorkspaceByBot: { ...s.botFileWorkspaceByBot, [botId]: workspaceId },
+      };
+    });
+  },
+
+  revealRightFilesPanel: () => {
+    const pre = get();
+    const rightDrawerMode =
+      !pre.rightOpen &&
+      !pre.settingsOpen &&
+      !pre.schedPageOpen &&
+      !pre.browserPanelOpen &&
+      !pre.widePanelOpen;
+    set((s) => {
+      const sid = s.activeSessionId;
+      const curSessionTabs = sid ? s.sessionRightTabsBySession[sid] : undefined;
+      const sessionTabsPatch =
+        sid && curSessionTabs && curSessionTabs.active !== null
+          ? {
+              sessionRightTabsBySession: {
+                ...s.sessionRightTabsBySession,
+                [sid]: { ...curSessionTabs, active: null },
+              },
+            }
+          : {};
+      return {
+        ...(rightDrawerMode
+          ? { rightPeekOpen: true, leftPeekOpen: false }
+          : { rightOpen: true }),
+        rightPanelTab: "files" as const,
+        ...sessionTabsPatch,
+      };
+    });
+  },
+
   openFileInIde: (filePath, opts) => {
     if (!isElectron) {
       const segs = filePath.split(/[/\\]/);
@@ -18730,10 +18797,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       });
       return;
     }
-    const pid = get().activeProjectId;
+    const pid = opts?.bucketKey ?? get().activeProjectId;
     if (!pid) return; // no active project - nothing to scope to
     const prev = get().ideOpenFilesByProject[pid] ?? [];
     const mode = get().ideEditorMode;
+    const forceSidebar = opts?.forceSidebar === true;
     // Normalize for case-insensitive dedup on Windows/macOS: if the file is
     // already open under a different case (e.g. LSP returns `d:\foo` but the
     // file tree stored `D:\foo`), reuse the existing path string so we don't
@@ -18741,32 +18809,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const lowerFile = filePath.toLowerCase();
     const existing = prev.find((p) => p.toLowerCase() === lowerFile);
     const canonicalPath = existing ?? filePath;
-    // Navigation history: record the location being LEFT (goto-definition
-    // invocation, chat link, file-tree open...) so Alt+← can come back to it.
-    // Only meaningful navigation — switching to another file or an explicit
-    // line reveal; re-opening the same file without a reveal doesn't move the
-    // cursor and would only pollute the stack. History-driven reveals
-    // (navigateBack/Forward) manage the stacks themselves.
     if (
       !navHistoryRevealing &&
       (opts?.line != null || canonicalPath !== (get().ideActiveFileByProject[pid] ?? null))
     ) {
-      const outgoing = currentNavEntryFor(get);
-      if (outgoing) get().pushNavHistory(outgoing);
+      const outgoing = currentNavEntryFor(get, pid);
+      if (outgoing) get().pushNavHistory(outgoing, pid);
     }
-    // In "replace" mode, opening a file discards everything else - at most
-    // one file is open at a time. In "tabs" mode, files accumulate (dedup:
-    // re-opening an already-open file just activates it).
     const open =
       mode === "replace"
         ? [canonicalPath]
         : existing
           ? prev
           : [...prev, canonicalPath];
-    // Replace mode discards every other tab — drop their cached models now
-    // (background tabs get no unmount event). The currently DISPLAYED file
-    // is skipped: its model is attached to the live editor; EditPane's swap
-    // bookkeeping disposes it once the swap lands.
     if (mode === "replace") {
       const displayed = getDisplayedPath();
       for (const p of prev) {
@@ -18775,42 +18830,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
     const prevViewMode = get().ideFileViewModeByProject[pid] ?? {};
     const viewMode = { ...prevViewMode };
-    // A review/diff request is an explicit intent -> force diff mode (don't
-    // leave a stale "edit" the user may have toggled for a different purpose).
     if (opts?.diff) viewMode[canonicalPath] = "diff";
-    // A line reveal (goto-definition / navigation history) targets source code
-    // and is only consumed by the EditPane — force "edit" so a stale "diff"
-    // or "preview" view-mode for this file doesn't swallow the reveal.
     else if (opts?.line != null) viewMode[canonicalPath] = "edit";
-    // Caller-requested view mode (e.g. clicking a Markdown link in chat prose
-    // explicitly intends Document/WYSIWYG mode even if the file was previously
-    // viewed in diff or source).
     else if (opts?.viewMode) viewMode[canonicalPath] = opts.viewMode;
-    // Files that render as a read-only preview default to "preview" on FIRST
-    // open (no prior view-mode for this file): Markdown (rendered), images
-    // (data-URL `<img>`), videos (`<video>` via app-resource://), PDFs
-    // (pdf.js pane), and unsupported binary types (Office docs, archives,
-    // etc. - shown as a "can't preview" notice). Re-opening respects the
-    // user's earlier choice (e.g. they switched to "edit") since the entry
-    // already exists. A diff request above takes precedence over this default.
     else if (
       !(canonicalPath in prevViewMode) &&
       (isMarkdownPath(canonicalPath) || isImagePath(canonicalPath) || isVideoPath(canonicalPath) || isPdfPath(canonicalPath) || isUnsupportedPath(canonicalPath))
     ) {
       viewMode[canonicalPath] = isMarkdownPath(canonicalPath) ? "wysiwyg" : "preview";
     }
-    // A before-snapshot passed by a turn-files card (works for HISTORICAL
-    // turns whose snapshot is gone from turnFilesByProject). Stashed
-    // per-file so FileEditor can use it as the diff's left pane.
     const prevDiffBefore = get().ideDiffBeforeByProject[pid] ?? {};
     const diffBefore =
       opts?.diff && opts.before != null
         ? { ...prevDiffBefore, [canonicalPath]: opts.before }
         : prevDiffBefore;
-    // Hover-peek drawer mode (right panel closed, workspace visible): a file
-    // open must never pin the panel — it surfaces through the peeked drawer
-    // instead (auto-peeking it when it isn't showing; see the sidebar branch
-    // below and the nonce skip).
     const pre = get();
     const rightDrawerMode =
       !pre.rightOpen &&
@@ -18818,67 +18851,61 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       !pre.schedPageOpen &&
       !pre.browserPanelOpen &&
       !pre.widePanelOpen;
-    set((s) => ({
-      ideOpenFilesByProject: { ...s.ideOpenFilesByProject, [pid]: open },
-      ideActiveFileByProject: { ...s.ideActiveFileByProject, [pid]: canonicalPath },
-      ideFileViewModeByProject: { ...s.ideFileViewModeByProject, [pid]: viewMode },
-      ideDiffBeforeByProject: { ...s.ideDiffBeforeByProject, [pid]: diffBefore },
-      // Yield any active plugin mainTab so the newly opened file takes over the
-      // center / center-split editor (sidebar placement hosts files in the right
-      // panel, leaving the center plugin tab untouched).
-      ...(s.tabsFilePreviewPlacement !== "sidebar"
-        ? { activePluginPanelTab: null }
-        : {}),
-      // Bump the focus nonce so App opens the right panel if collapsed — but
-      // only for real file opens. A diff review renders in the CENTER editor;
-      // forcing the right panel (files tab + tree reveal) open for it is pure
-      // noise and cost, so diff opens leave the panel untouched. Drawer mode
-      // skips it too: the nonce's only consumer pins the panel, and a drawer
-      // presenting the file must stay a drawer.
-      ...(opts?.diff || rightDrawerMode ? {} : { ideFocusNonce: s.ideFocusNonce + 1 }),
-      // Unified center bar (tabs displayMode): opening a file focuses the
-      // editor so it gets the full center width UNLESS user configured
-      // sidebar preview placement.
-      ...(s.tabsFilePreviewPlacement === "center"
-        ? { centerTabFocus: "editor" as const }
-        : {}),
-      // Sidebar preview: file opens inside FilesPanel dual-column preview;
-      // automatically widen the right sidebar and switch to files tab.
-      // Drawer mode: open the file INSIDE the hover-peek drawer —
-      // auto-peek it if not already showing (App arms an idle dismissal for
-      // store-driven peeks, since the mouse may never have entered the
-      // drawer) and keep the panel closed; the user pins it explicitly.
-      ...(s.tabsFilePreviewPlacement === "sidebar"
-        ? {
-            ...(rightDrawerMode
-              ? { rightPeekOpen: true, leftPeekOpen: false }
-              : { rightOpen: true }),
-            rightPanelTab: "files" as const,
-            normalRightWidth: s.isRightPreviewExpanded ? s.normalRightWidth : s.rightWidth,
-            rightWidth: clampRightWidth(
-              Math.max(s.previewRightWidth, 950),
-              centerRightRowWidth(s.leftOpen, s.leftWidthPct),
-            ),
-            isRightPreviewExpanded: true,
-          }
-        : {}),
-
-      // If a line was requested (goto-definition), stash a reveal target +
-      // bump the nonce so the EditPane scrolls to it once mounted/active.
-      ...(opts?.line != null
-        ? {
-            idePendingReveal: {
-              filePath: canonicalPath,
-              line: opts.line,
-              column: opts.column ?? 1,
-              ...(opts.endLine != null && opts.endLine > opts.line
-                ? { endLine: opts.endLine }
-                : {}),
-            },
-            ideRevealNonce: s.ideRevealNonce + 1,
-          }
-        : {}),
-    }));
+    const useSidebarPreview = forceSidebar || pre.tabsFilePreviewPlacement === "sidebar";
+    set((s) => {
+      const sid = s.activeSessionId;
+      const curSessionTabs = sid ? s.sessionRightTabsBySession[sid] : undefined;
+      const clearSessionTabPatch =
+        useSidebarPreview && sid && curSessionTabs && curSessionTabs.active !== null
+          ? {
+              sessionRightTabsBySession: {
+                ...s.sessionRightTabsBySession,
+                [sid]: { ...curSessionTabs, active: null },
+              },
+            }
+          : {};
+      return {
+        ideOpenFilesByProject: { ...s.ideOpenFilesByProject, [pid]: open },
+        ideActiveFileByProject: { ...s.ideActiveFileByProject, [pid]: canonicalPath },
+        ideFileViewModeByProject: { ...s.ideFileViewModeByProject, [pid]: viewMode },
+        ideDiffBeforeByProject: { ...s.ideDiffBeforeByProject, [pid]: diffBefore },
+        ...(!useSidebarPreview
+          ? { activePluginPanelTab: null }
+          : {}),
+        ...(opts?.diff || rightDrawerMode ? {} : { ideFocusNonce: s.ideFocusNonce + 1 }),
+        ...(!forceSidebar && s.tabsFilePreviewPlacement === "center"
+          ? { centerTabFocus: "editor" as const }
+          : {}),
+        ...(useSidebarPreview
+          ? {
+              ...(rightDrawerMode
+                ? { rightPeekOpen: true, leftPeekOpen: false }
+                : { rightOpen: true }),
+              rightPanelTab: "files" as const,
+              ...clearSessionTabPatch,
+              normalRightWidth: s.isRightPreviewExpanded ? s.normalRightWidth : s.rightWidth,
+              rightWidth: clampRightWidth(
+                Math.max(s.previewRightWidth, 950),
+                centerRightRowWidth(s.leftOpen, s.leftWidthPct),
+              ),
+              isRightPreviewExpanded: true,
+            }
+          : {}),
+        ...(opts?.line != null
+          ? {
+              idePendingReveal: {
+                filePath: canonicalPath,
+                line: opts.line,
+                column: opts.column ?? 1,
+                ...(opts.endLine != null && opts.endLine > opts.line
+                  ? { endLine: opts.endLine }
+                  : {}),
+              },
+              ideRevealNonce: s.ideRevealNonce + 1,
+            }
+          : {}),
+      };
+    });
     persistIdeBuckets(get);
   },
 
@@ -18886,8 +18913,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (get().idePendingReveal) set({ idePendingReveal: null });
   },
 
-  pushNavHistory: (entry) => {
-    const pid = get().activeProjectId;
+  pushNavHistory: (entry, bucketKey) => {
+    const pid = bucketKey ?? get().activeProjectId;
     if (!pid) return;
     const back = get().navBackByProject[pid] ?? [];
     // Dedup a consecutive identical entry (guards against double-pushes when
@@ -18901,16 +18928,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }));
   },
 
-  navigateBack: () => {
-    const pid = get().activeProjectId;
+  navigateBack: (opts) => {
+    const pid = opts?.bucketKey ?? get().activeProjectId;
     if (!pid) return;
     const back = get().navBackByProject[pid] ?? [];
     if (back.length === 0) return;
     const target = back[back.length - 1];
-    // Snapshot the location being LEFT onto the forward stack so
-    // navigateForward can return here (skip when it equals the target —
-    // nothing visually changes).
-    const cur = currentNavEntryFor(get);
+    const cur = currentNavEntryFor(get, pid);
     const prevForward = get().navForwardByProject[pid] ?? [];
     const forward =
       cur && !sameNavEntry(cur, target)
@@ -18922,21 +18946,24 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }));
     navHistoryRevealing = true;
     try {
-      get().openFileInIde(target.filePath, { line: target.line, column: target.column });
+      get().openFileInIde(target.filePath, {
+        line: target.line,
+        column: target.column,
+        bucketKey: opts?.bucketKey,
+        forceSidebar: opts?.forceSidebar,
+      });
     } finally {
       navHistoryRevealing = false;
     }
   },
 
-  navigateForward: () => {
-    const pid = get().activeProjectId;
+  navigateForward: (opts) => {
+    const pid = opts?.bucketKey ?? get().activeProjectId;
     if (!pid) return;
     const forward = get().navForwardByProject[pid] ?? [];
     if (forward.length === 0) return;
     const target = forward[forward.length - 1];
-    // Mirror of navigateBack: push the location being left back onto the
-    // back stack so the next Alt+← undoes this forward.
-    const cur = currentNavEntryFor(get);
+    const cur = currentNavEntryFor(get, pid);
     const prevBack = get().navBackByProject[pid] ?? [];
     const back =
       cur && !sameNavEntry(cur, target)
@@ -18948,90 +18975,72 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }));
     navHistoryRevealing = true;
     try {
-      get().openFileInIde(target.filePath, { line: target.line, column: target.column });
+      get().openFileInIde(target.filePath, {
+        line: target.line,
+        column: target.column,
+        bucketKey: opts?.bucketKey,
+        forceSidebar: opts?.forceSidebar,
+      });
     } finally {
       navHistoryRevealing = false;
     }
   },
 
-  closeFileInIde: (filePath) => {
-    const pid = get().activeProjectId;
+  closeFileInIde: (filePath, opts) => {
+    const pid = opts?.bucketKey ?? get().activeProjectId;
     if (!pid) return;
     const prev = get().ideOpenFilesByProject[pid] ?? [];
     const idx = prev.indexOf(filePath);
     if (idx === -1) return; // not open — nothing to do
     const open = prev.filter((p) => p !== filePath);
-    // Active shifts to the previous file (or next, or null).
     let active = get().ideActiveFileByProject[pid] ?? null;
     if (active === filePath) {
       active = open[idx - 1] ?? open[idx] ?? null;
     }
-    // Model cache: never dispose the DISPLAYED file's model here — it is
-    // attached to the live editor (which may briefly differ from the active
-    // file while a newly-activated file is still loading). EditPane's swap
-    // bookkeeping disposes it once the swap lands and it has left the open
-    // list. Background tabs get no unmount event, so dispose them here.
     if (getDisplayedPath() !== filePath) disposeModel(filePath);
-    // Clean up the per-file view mode for the closed file.
     const prevViewMode = get().ideFileViewModeByProject[pid] ?? {};
     const viewMode = { ...prevViewMode };
     delete viewMode[filePath];
-    // Clean up the per-file before-snapshot override too.
     const prevDiffBefore = get().ideDiffBeforeByProject[pid] ?? {};
     const diffBefore = { ...prevDiffBefore };
     delete diffBefore[filePath];
+    const touchCenterFocus = !opts?.forceSidebar && pid === get().activeProjectId;
     set((s) => {
-      // Unified center bar: when the closed file was the last one and no
-      // plan tab is active, fall back to the chat view.
       const sid = s.activeSessionId;
       const planActive = !!(sid && s.planTabActiveBySession[sid]);
-      // Deliberately NO width change when the last file closes: the sidebar
-      // keeps its staged (preview) width and stays isRightPreviewExpanded, so
-      // the empty editor column just shows its placeholder instead of the
-      // panel snapping back to normalRightWidth. Width-linked state must stay
-      // consistent too — while expanded, divider drags tune previewRightWidth
-      // and openFileInIde leaves normalRightWidth untouched.
       return {
         ideOpenFilesByProject: { ...s.ideOpenFilesByProject, [pid]: open },
         ideActiveFileByProject: { ...s.ideActiveFileByProject, [pid]: active },
         ideFileViewModeByProject: { ...s.ideFileViewModeByProject, [pid]: viewMode },
         ideDiffBeforeByProject: { ...s.ideDiffBeforeByProject, [pid]: diffBefore },
-        centerTabFocus: active == null && !planActive ? ("chat" as const) : s.centerTabFocus,
+        ...(touchCenterFocus && active == null && !planActive
+          ? { centerTabFocus: "chat" as const }
+          : {}),
       };
     });
 
     persistIdeBuckets(get);
   },
 
-  replaceIdeFile: (prevPath, nextPath) => {
-    const pid = get().activeProjectId;
+  replaceIdeFile: (prevPath, nextPath, opts) => {
+    const pid = opts?.bucketKey ?? get().activeProjectId;
     if (!pid) return;
     const prev = get().ideOpenFilesByProject[pid] ?? [];
-    // Case-insensitive match mirrors openFileInIde's dedup (Windows/macOS path
-    // casing can differ between producer and store).
     const lowerPrev = prevPath.toLowerCase();
     const idx = prev.findIndex((p) => p.toLowerCase() === lowerPrev);
     if (idx === -1) {
-      // Not open as a tab (registered through some other path) — degrade to a
-      // plain open instead of dropping the navigation on the floor.
-      get().openFileInIde(nextPath);
+      get().openFileInIde(nextPath, {
+        bucketKey: opts?.bucketKey,
+        forceSidebar: opts?.forceSidebar,
+      });
       return;
     }
-    // Canonicalize next against an existing entry so we don't create a
-    // case-variant duplicate tab.
     const lowerNext = nextPath.toLowerCase();
     const existing = prev.find((p) => p.toLowerCase() === lowerNext);
     const canonicalNext = existing ?? nextPath;
-    // Replace at the same position; if next was already open elsewhere, splice
-    // that duplicate out so the moved entry is the only one.
     const open = prev.filter((p, i) => i !== idx && p !== canonicalNext);
     open.splice(Math.min(idx, open.length), 0, canonicalNext);
-    // Model cache: images have no Monaco model, but the action is generic —
-    // same displayed-file guard as closeFileInIde for the outgoing path.
     if (getDisplayedPath() !== prevPath) disposeModel(prevPath);
-    // Clean up the outgoing file's per-file state (mirrors closeFileInIde) and
-    // force the incoming file into preview — gallery stepping is a viewing
-    // intent; a stale "edit" view-mode would show raw bytes over the preview.
     const prevViewMode = get().ideFileViewModeByProject[pid] ?? {};
     const viewMode = { ...prevViewMode };
     delete viewMode[prevPath];
@@ -19049,33 +19058,22 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     persistIdeBuckets(get);
   },
 
-  closeFilesUnderDir: (dirPath) => {
-    const pid = get().activeProjectId;
+  closeFilesUnderDir: (dirPath, opts) => {
+    const pid = opts?.bucketKey ?? get().activeProjectId;
     if (!pid) return;
-    // Prefix used to match descendants: a trailing separator so a dir "/a/b"
-    // doesn't match siblings like "/a/bb/x" (the dir itself is never an open
-    // file, so we only need the descendant form here).
     const prefix = dirPath.endsWith("/") ? dirPath : dirPath + "/";
     const prevOpen = get().ideOpenFilesByProject[pid] ?? [];
     const removed = new Set(prevOpen.filter((p) => p.startsWith(prefix)));
-    if (removed.size === 0 && !(get().ideExpandedDirsByProject[pid] ?? []).some((d) => d.startsWith(prefix))) {
-      // Nothing to close and no expanded dirs under it — still fall through to
-      // the (possibly empty) expanded-dirs cleanup below, which is cheap.
-    }
     const open = prevOpen.filter((p) => !removed.has(p));
-    // Active shifts away if it was under the removed dir.
     let active = get().ideActiveFileByProject[pid] ?? null;
     if (active && removed.has(active)) {
       const idx = prevOpen.indexOf(active);
       active = open[idx - 1] ?? open[idx] ?? null;
     }
-    // Model cache: same displayed-file rule as closeFileInIde — dispose the
-    // rest here, EditPane's swap bookkeeping owns the displayed one.
     const displayed = getDisplayedPath();
     for (const p of removed) {
       if (p !== displayed) disposeModel(p);
     }
-    // Clean up per-file view-mode + diff-before for the removed paths.
     const prevViewMode = get().ideFileViewModeByProject[pid] ?? {};
     const viewMode: Record<string, FileViewMode> = {};
     for (const [k, v] of Object.entries(prevViewMode)) {
@@ -19086,16 +19084,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     for (const [k, v] of Object.entries(prevDiffBefore)) {
       if (!removed.has(k)) diffBefore[k] = v;
     }
-    // Drop expanded-dir records under the removed dir too (normalized so
-    // drive-letter case / slash differences never leave orphan expanded keys).
     const dirKey = normalizeIdePathKey(dirPath);
     const prevExpanded = get().ideExpandedDirsByProject[pid] ?? [];
     const expanded = prevExpanded.filter((d) => {
       const dk = normalizeIdePathKey(d);
       return dk !== dirKey && !dk.startsWith(dirKey + "/");
     });
+    const touchCenterFocus = !opts?.forceSidebar && pid === get().activeProjectId;
     set((s) => {
-      // Same unified-bar fallback as closeFileInIde (see there).
       const sid = s.activeSessionId;
       const planActive = !!(sid && s.planTabActiveBySession[sid]);
       return {
@@ -19104,17 +19100,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         ideFileViewModeByProject: { ...s.ideFileViewModeByProject, [pid]: viewMode },
         ideDiffBeforeByProject: { ...s.ideDiffBeforeByProject, [pid]: diffBefore },
         ideExpandedDirsByProject: { ...s.ideExpandedDirsByProject, [pid]: expanded },
-        centerTabFocus: active == null && !planActive ? ("chat" as const) : s.centerTabFocus,
+        ...(touchCenterFocus && active == null && !planActive
+          ? { centerTabFocus: "chat" as const }
+          : {}),
       };
     });
     persistIdeBuckets(get);
   },
 
-  renamePathInIde: (oldPath, newPath, isDir) => {
-    const pid = get().activeProjectId;
+  renamePathInIde: (oldPath, newPath, isDir, bucketKey) => {
+    const pid = bucketKey ?? get().activeProjectId;
     if (!pid) return;
     if (isDir) {
-      // Re-prefix every open file and expanded dir that lives under oldPath.
       const prefix = oldPath.endsWith("/") ? oldPath : oldPath + "/";
       const prevOpen = get().ideOpenFilesByProject[pid] ?? [];
       const hadDescendant = prevOpen.some((p) => p === oldPath || p.startsWith(prefix));
@@ -19124,10 +19121,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         const dk = normalizeIdePathKey(d);
         return dk === oldKey || dk.startsWith(oldKey + "/");
       });
-      if (!hadDescendant && !hadExpanded) return; // nothing under it
-      // Model cache: models are keyed by the OLD paths — dispose every one
-      // except the DISPLAYED file's (its live editor swaps away first, then
-      // EditPane's swap bookkeeping disposes the stale-path model).
+      if (!hadDescendant && !hadExpanded) return;
       const displayedDir = getDisplayedPath();
       for (const p of prevOpen) {
         if (p !== displayedDir) disposeModel(p);
@@ -19164,12 +19158,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       persistIdeBuckets(get);
       return;
     }
-    // Single file rename: rewrite the single path if it's open.
     const prevOpen = get().ideOpenFilesByProject[pid] ?? [];
     const idx = prevOpen.indexOf(oldPath);
     if (idx === -1) return;
-    // Model cache: dispose the old-path model unless it's the DISPLAYED file
-    // (owned by EditPane's swap bookkeeping).
     if (getDisplayedPath() !== oldPath) disposeModel(oldPath);
     const open = prevOpen.slice();
     open[idx] = newPath;
@@ -19194,19 +19185,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     persistIdeBuckets(get);
   },
 
-  closeOtherFilesInIde: (keepFilePath) => {
-    const pid = get().activeProjectId;
+  closeOtherFilesInIde: (keepFilePath, bucketKey) => {
+    const pid = bucketKey ?? get().activeProjectId;
     if (!pid) return;
     const prev = get().ideOpenFilesByProject[pid] ?? [];
     if (!prev.includes(keepFilePath)) return;
     const open = [keepFilePath];
-    // Model cache: dispose the dropped background models; the DISPLAYED one
-    // (if among the dropped) is owned by EditPane's swap bookkeeping.
     const displayed = getDisplayedPath();
     for (const p of prev) {
       if (p !== keepFilePath && p !== displayed) disposeModel(p);
     }
-    // Clean up per-file view-mode + diff-before for the dropped paths.
     const prevViewMode = get().ideFileViewModeByProject[pid] ?? {};
     const viewMode: Record<string, FileViewMode> = {};
     if (keepFilePath in prevViewMode) viewMode[keepFilePath] = prevViewMode[keepFilePath];
@@ -19222,20 +19210,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     persistIdeBuckets(get);
   },
 
-  closeAllFilesInIde: () => {
-    const pid = get().activeProjectId;
+  closeAllFilesInIde: (opts) => {
+    const pid = opts?.bucketKey ?? get().activeProjectId;
     if (!pid) return;
     const prev = get().ideOpenFilesByProject[pid] ?? [];
     if (prev.length === 0) return;
-    // Model cache: dispose all background models; the DISPLAYED one is
-    // owned by EditPane's swap/teardown bookkeeping.
     const displayed = getDisplayedPath();
     for (const p of prev) {
       if (p !== displayed) disposeModel(p);
     }
+    const touchCenterFocus = !opts?.forceSidebar && pid === get().activeProjectId;
     set((s) => {
-      // Unified-bar fallback: no files left — the plan tab may still own the
-      // editor view; otherwise return to the chat.
       const sid = s.activeSessionId;
       const planActive = !!(sid && s.planTabActiveBySession[sid]);
       return {
@@ -19243,46 +19228,40 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         ideActiveFileByProject: { ...s.ideActiveFileByProject, [pid]: null },
         ideFileViewModeByProject: { ...s.ideFileViewModeByProject, [pid]: {} },
         ideDiffBeforeByProject: { ...s.ideDiffBeforeByProject, [pid]: {} },
-        centerTabFocus: !planActive ? ("chat" as const) : s.centerTabFocus,
+        ...(touchCenterFocus && !planActive ? { centerTabFocus: "chat" as const } : {}),
       };
     });
     persistIdeBuckets(get);
   },
 
-  setIdeActiveFile: (filePath) => {
-    const pid = get().activeProjectId;
+  setIdeActiveFile: (filePath, opts) => {
+    const pid = opts?.bucketKey ?? get().activeProjectId;
     if (!pid) return;
-    // Navigation history: switching the active file via a tab click records
-    // where the user is leaving. Same-file activation (a re-click on the
-    // current tab) moves nothing and must not pollute the stack; history-
-    // driven reveals are excluded via the flag.
     if (
       !navHistoryRevealing &&
       filePath !== (get().ideActiveFileByProject[pid] ?? null)
     ) {
-      const outgoing = currentNavEntryFor(get);
-      if (outgoing) get().pushNavHistory(outgoing);
+      const outgoing = currentNavEntryFor(get, pid);
+      if (outgoing) get().pushNavHistory(outgoing, pid);
     }
+    const forceSidebar = opts?.forceSidebar === true;
     set((s) => ({
       ideActiveFileByProject: { ...s.ideActiveFileByProject, [pid]: filePath },
-      activePluginPanelTab: null,
-      // Clicking a file tab (unified bar) focuses the editor view in center placement mode.
-      ...(s.displayMode === "tabs" && s.tabsFilePreviewPlacement === "center"
+      ...(!forceSidebar ? { activePluginPanelTab: null } : {}),
+      ...(!forceSidebar && s.displayMode === "tabs" && s.tabsFilePreviewPlacement === "center"
         ? { centerTabFocus: "editor" as const }
         : {}),
     }));
     persistIdeBuckets(get);
   },
 
-  clearIdeActiveFile: () => {
-    const pid = get().activeProjectId;
+  clearIdeActiveFile: (opts) => {
+    const pid = opts?.bucketKey ?? get().activeProjectId;
     if (!pid) return;
+    const touchCenterFocus = !opts?.forceSidebar && pid === get().activeProjectId;
     set((s) => ({
       ideActiveFileByProject: { ...s.ideActiveFileByProject, [pid]: null },
-      // Semantically a "hide the editor" move (titlebar toggle; the plan-tab
-      // click overrides it right after by activating the plan tab). In tabs
-      // displayMode this pulls the center back to the chat view.
-      centerTabFocus: "chat",
+      ...(touchCenterFocus ? { centerTabFocus: "chat" as const } : {}),
       ...(s.isRightPreviewExpanded
         ? {
             rightWidth: s.normalRightWidth,
@@ -19296,8 +19275,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   /** Move an open file within the active project's editor tab strip.
    *  Mirrors `reorderTab` but scoped to ideOpenFilesByProject. */
-  reorderIdeFile: (from, to) => {
-    const pid = get().activeProjectId;
+  reorderIdeFile: (from, to, bucketKey) => {
+    const pid = bucketKey ?? get().activeProjectId;
     if (!pid) return;
     const open = get().ideOpenFilesByProject[pid] ?? [];
     if (
@@ -19318,8 +19297,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     persistIdeBuckets(get);
   },
 
-  setIdeFileViewMode: (filePath, mode) => {
-    const pid = get().activeProjectId;
+  setIdeFileViewMode: (filePath, mode, bucketKey) => {
+    const pid = bucketKey ?? get().activeProjectId;
     if (!pid) return;
     const prevViewMode = get().ideFileViewModeByProject[pid] ?? {};
     const viewMode = { ...prevViewMode, [filePath]: mode };
@@ -19415,8 +19394,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set({ gitDiffDialogViewMode: mode });
   },
 
-  toggleDirExpanded: (dirPath) => {
-    const pid = get().activeProjectId;
+  toggleDirExpanded: (dirPath, bucketKey) => {
+    const pid = bucketKey ?? get().activeProjectId;
     if (!pid) return;
     const targetKey = normalizeIdePathKey(dirPath);
     const prev = get().ideExpandedDirsByProject[pid] ?? [];
@@ -19430,8 +19409,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     persistIdeBuckets(get);
   },
 
-  setDirExpanded: (dirPath, open) => {
-    const pid = get().activeProjectId;
+  setDirExpanded: (dirPath, open, bucketKey) => {
+    const pid = bucketKey ?? get().activeProjectId;
     if (!pid) return;
     const targetKey = normalizeIdePathKey(dirPath);
     const prev = get().ideExpandedDirsByProject[pid] ?? [];

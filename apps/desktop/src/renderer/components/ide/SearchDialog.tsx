@@ -3,7 +3,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { api } from "@renderer/lib/api.js";
 import { Dialog } from "@renderer/components/ui/index.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
-import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
+import { useActiveFilesWorkspace } from "@renderer/lib/activeFilesWorkspace.js";
 import type { FileSearchEntry, FileGrepEntry } from "@contracts/ipc";
 import { SEARCH_FILE_TYPES_SETTING_KEY } from "@contracts/ipc";
 import {
@@ -80,7 +80,12 @@ export function SearchDialog() {
   const { t } = useI18n();
   const open = useSessionStore((s) => s.searchDialogOpen);
   const setOpen = useSessionStore((s) => s.setSearchDialogOpen);
-  const { path: projectPath } = useActiveFileWorkspace();
+  const {
+    path: projectPath,
+    name: workspaceName,
+    bucketKey,
+    isBotContext,
+  } = useActiveFilesWorkspace();
   const openFileInIde = useSessionStore((s) => s.openFileInIde);
 
   // Search state. The query / case sensitivity / file-type filter survive a
@@ -268,7 +273,12 @@ export function SearchDialog() {
   // Open a result and close the dialog - picking a target ends the search. For
   // content matches the hit line is passed so the editor reveals it.
   const openResult = (path: string, line?: number) => {
-    openFileInIde(path, line != null ? { line } : undefined);
+    openFileInIde(path, {
+      ...(line != null ? { line } : {}),
+      ...(isBotContext
+        ? { bucketKey: bucketKey ?? undefined, forceSidebar: true }
+        : {}),
+    });
     setOpen(false);
   };
 
@@ -426,6 +436,19 @@ export function SearchDialog() {
               </button>
             ) : null}
           </div>
+
+          {isBotContext && workspaceName && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge bg-surface-muted/45 px-3 py-1 text-[11px] text-content-subtle">
+              <span className="truncate font-medium text-content-muted">
+                {t("ide.files.workspace.searchScopeLabel", { name: workspaceName })}
+              </span>
+              {projectPath && (
+                <span className="min-w-0 truncate font-mono text-[10px]" title={projectPath}>
+                  {projectPath}
+                </span>
+              )}
+            </div>
+          )}
 
           {/* ripgrep missing banner: searches still work through the JS
               fallback, but a one-click install restores the fast C path. */}

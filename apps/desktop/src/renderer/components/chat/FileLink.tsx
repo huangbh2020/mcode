@@ -20,6 +20,10 @@ import { useI18n } from "@renderer/lib/i18n/index.js";
 import { basename } from "@renderer/lib/path.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import {
+  getActiveFilesWorkspaceSnapshot,
+  openFileInBotRightPanel,
+} from "@renderer/lib/activeFilesWorkspace.js";
 import { localPathToFileUrl } from "@renderer/lib/browserUrl.js";
 import { isElectron } from "@renderer/lib/platform.js";
 import {
@@ -137,7 +141,7 @@ export function FileLink({
           !plain && line == null && /\.(?:md|markdown)$/i.test(c.path)
             ? ("wysiwyg" as const)
             : undefined;
-        store.openFileInIde(c.path, { line, endLine, column, viewMode });
+        openFileInBotRightPanel(c.path, { line, endLine, column, viewMode });
       }
     } else {
       // Mobile viewer has no editor gutter to jump to.
@@ -150,7 +154,9 @@ export function FileLink({
     setLoading(true);
     setCandidates(null);
     try {
-      const result = await resolveFilePathToken(token, projectPath);
+      const effectiveProjectPath =
+        projectPath ?? getActiveFilesWorkspaceSnapshot().path;
+      const result = await resolveFilePathToken(token, effectiveProjectPath);
       setCandidates(result);
       if (result.length === 1) {
         // Unique match - open immediately, no menu.

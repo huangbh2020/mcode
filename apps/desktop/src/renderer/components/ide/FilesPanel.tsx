@@ -1,12 +1,18 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { EMPTY_TURN_FILES, useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useBotStore } from "@renderer/stores/botStore.js";
-import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
+import { useActiveFilesWorkspace } from "@renderer/lib/activeFilesWorkspace.js";
+import type { BotFileWorkspaceOption } from "@renderer/lib/botFileWorkspaces.js";
 import type { TurnFileEntry } from "@renderer/lib/turnFiles.js";
 import { FileTree } from "./FileTree.js";
+import { BotWorkspaceSwitcher } from "./BotWorkspaceSwitcher.js";
+import { FilesWorkspaceProvider, type FilesWorkspaceScope } from "./FilesWorkspaceContext.js";
 import { cn } from "@renderer/lib/cn.js";
 import {
+  IconAlertTriangle,
+  IconFolder,
   IconFolderPlus,
+  IconHome,
   IconRefresh,
   IconSearch,
   IconLayoutSidebarRight,
@@ -47,18 +53,27 @@ const FileEditor = lazy(() =>
  */
 export function FilesPanel() {
   const { t } = useI18n();
-  const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const { path: projectPath, name: projectName, botId } = useActiveFileWorkspace();
+  const {
+    isBotContext,
+    bot,
+    path: projectPath,
+    name: projectName,
+    bucketKey,
+    options: botWorkspaceOptions,
+    activeOption: activeBotOption,
+  } = useActiveFilesWorkspace();
+  const botId = bot?.id ?? null;
+  const setBotFileWorkspace = useSessionStore((s) => s.setBotFileWorkspace);
   const botFilesRevision = useBotStore((s) => (botId ? (s.filesRevisionByBot[botId] ?? 0) : 0));
   const setSearchDialogOpen = useSessionStore((s) => s.setSearchDialogOpen);
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
   const fileTreeHidden = useSessionStore((s) => s.fileTreeHidden);
   const toggleFileTreeHidden = useSessionStore((s) => s.toggleFileTreeHidden);
   const activeFile = useSessionStore((s) =>
-    activeProjectId ? s.ideActiveFileByProject[activeProjectId] ?? null : null,
+    bucketKey ? s.ideActiveFileByProject[bucketKey] ?? null : null,
   );
   const openFiles = useSessionStore((s) =>
-    activeProjectId ? s.ideOpenFilesByProject[activeProjectId] ?? EMPTY_OPEN_FILES : EMPTY_OPEN_FILES,
+    bucketKey ? s.ideOpenFilesByProject[bucketKey] ?? EMPTY_OPEN_FILES : EMPTY_OPEN_FILES,
   );
   const editorMode = useSessionStore((s) => s.ideEditorMode);
   const fileTreeSplitPct = useSessionStore((s) => s.fileTreeSplitPct);
@@ -68,6 +83,11 @@ export function FilesPanel() {
 
   // Bumped on refresh to remount <FileTree> and re-scan the filesystem.
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [rootLoadFailed, setRootLoadFailed] = useState(false);
+
+  useEffect(() => {
+    setRootLoadFailed(false);
+  }, [projectPath, refreshNonce]);
 
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const turnFiles = useSessionStore((s) =>
@@ -106,17 +126,38 @@ export function FilesPanel() {
     adjustFileTreeSplitPct((deltaPx / w) * 100);
   };
 
+  const scope = useMemo<FilesWorkspaceScope>(
+    () => ({
+      bucketKey,
+      rootPath: projectPath,
+      forceSidebar: isBotContext,
+      isBotContext,
+      botId,
+    }),
+    [bucketKey, projectPath, isBotContext, botId],
+  );
+
+  const handleSelectBotWorkspace = (opt: BotFileWorkspaceOption) => {
+    if (!botId) return;
+    setRootLoadFailed(false);
+    setBotFileWorkspace(botId, opt.id);
+  };
+
   if (!projectPath) {
     return <EmptyState />;
   }
 
-  const isSplitLayout = tabsFilePreviewPlacement === "sidebar";
+  const isSplitLayout = tabsFilePreviewPlacement === "sidebar" || isBotContext;
+  const showBrokenWorkspaceFallback =
+    isBotContext && (rootLoadFailed || activeBotOption?.worktreeStatus === "missing");
 
-  // The tree-visibility toggle (2026-11-17, repurposed from the placement
-  // toggle). ONE element shared by every hosting header — the tree header
-  // when the tree is shown, the editor header when it's hidden — so the
-  // affordance is always one click away in both states. Active styling while
-  // the tree is hidden; neutral otherwise (green is reserved for attention).
+  const botHomeOpt = isBotContext
+    ? (botWorkspaceOptions.find((o) => o.kind === "bot-home") ?? null)
+    : null;
+  const altProjectOpt = isBotContext
+    ? (botWorkspaceOptions.find((o) => o.kind === "project" && o.id !== activeBotOption?.id) ?? null)
+    : null;
+
   const treeToggleBtn = (
     <button
       type="button"
@@ -135,20 +176,50 @@ export function FilesPanel() {
     </button>
   );
 
-  // Editor column header, per tree-visibility state:
-  //  - hidden: the toggle MUST always be reachable (the tree's own header is
-  //    gone), so every shape without a tab strip gets the compact bar hosting
-  //    the button — placeholder text when nothing is open, the file's name
-  //    otherwise (FileEditor draws its own path header below; this bar is the
-  //    button's home).
-  //  - visible (split layout): the original semantics — tab strip, or the
-  //    compact placeholder bar when no file is open (the tree header next
-  //    door already hosts the toggle).
+  const switcherBar =
+    isBotContext && bot ? (
+      <BotWorkspaceSwitcher
+        options={botWorkspaceOptions}
+        activeOption={activeBotOption}
+        onSelect={handleSelectBotWorkspace}
+        onSearch={() => setSearchDialogOpen(true)}
+        trailing={
+          <>
+            <button
+              type="button"
+              onClick={() => setRefreshNonce((n) => n + 1)}
+              title={t("ide.files.refreshDir")}
+              aria-label={t("ide.files.refreshDir")}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-edge/75 bg-surface text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+            >
+              <IconRefresh size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={toggleFileTreeHidden}
+              title={fileTreeHidden ? t("ide.files.showTree") : t("ide.files.hideTree")}
+              aria-label={fileTreeHidden ? t("ide.files.showTree") : t("ide.files.hideTree")}
+              aria-pressed={fileTreeHidden}
+              className={cn(
+                "flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-edge/75 transition-colors",
+                fileTreeHidden
+                  ? "bg-surface-hover text-content"
+                  : "bg-surface text-content-muted hover:bg-surface-hover hover:text-content",
+              )}
+            >
+              <IconLayoutSidebarRight size={13} />
+            </button>
+          </>
+        }
+      />
+    ) : null;
+
   const editorHeaderFor = (hidden: boolean) => {
     if (editorMode === "tabs" && openFiles.length > 0) {
-      return <OpenTabsBar trailing={hidden ? treeToggleBtn : undefined} />;
+      return <OpenTabsBar trailing={hidden && !isBotContext ? treeToggleBtn : undefined} />;
     }
     if (hidden) {
+      if (isBotContext && !activeFile) return null;
       return (
         <div className="flex h-8 shrink-0 items-center gap-2 border-b border-edge bg-surface-muted/30 pl-2.5 pr-1.5">
           <span
@@ -157,7 +228,7 @@ export function FilesPanel() {
           >
             {activeFile ? basename(activeFile) : t("ide.files.editorPlaceholder")}
           </span>
-          {treeToggleBtn}
+          {!isBotContext && treeToggleBtn}
         </div>
       );
     }
@@ -173,7 +244,6 @@ export function FilesPanel() {
     return null;
   };
 
-  // Editor column body: active file editor or empty placeholder.
   const editorBody = activeFile ? (
     <div className="ide-empty-fade-in min-h-0 flex-1 overflow-hidden">
       <RenderErrorBoundary resetKey={activeFile} fullPane>
@@ -196,68 +266,114 @@ export function FilesPanel() {
     </div>
   );
 
-  // Single-column tree content
   const treeColumn = (
     <div data-files-panel="true" className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge px-2 py-1.5">
-        <span
-          className="flex min-w-0 flex-1 items-center gap-1.5 px-1 text-[12px] font-medium text-content-muted"
-          title={projectPath}
-        >
-          <FolderTypeIcon path={projectPath} open size={15} />
+      {!isBotContext && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge px-2 py-1.5">
+          <span
+            className="flex min-w-0 flex-1 items-center gap-1.5 px-1 text-[12px] font-medium text-content-muted"
+            title={projectPath}
+          >
+            <FolderTypeIcon path={projectPath} open size={15} />
+            {projectName && <MiddleEllipsis text={projectName} />}
+          </span>
+          <button
+            type="button"
+            onClick={() => setRefreshNonce((n) => n + 1)}
+            title={t("ide.files.refreshDir")}
+            aria-label={t("ide.files.refreshDir")}
+            className={cn(
+              "flex shrink-0 items-center justify-center rounded p-0.5 transition-colors",
+              "text-content-subtle hover:bg-surface-hover hover:text-content",
+            )}
+          >
+            <IconRefresh size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSearchDialogOpen(true)}
+            title={t("ide.files.searchFilesHint")}
+            aria-label={t("ide.files.searchFiles")}
+            className={cn(
+              "flex shrink-0 items-center justify-center rounded p-0.5 transition-colors",
+              "text-content-subtle hover:bg-surface-hover hover:text-content",
+            )}
+          >
+            <IconSearch size={14} />
+          </button>
+          {treeToggleBtn}
+        </div>
+      )}
+
+      {isBotContext && (
+        <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-edge px-2 text-[11px] font-medium text-content-muted">
+          <FolderTypeIcon path={projectPath} open size={14} />
           {projectName && <MiddleEllipsis text={projectName} />}
-        </span>
-        <button
-          type="button"
-          onClick={() => setRefreshNonce((n) => n + 1)}
-          title={t("ide.files.refreshDir")}
-          aria-label={t("ide.files.refreshDir")}
-          className={cn(
-            "flex shrink-0 items-center justify-center rounded p-0.5 transition-colors",
-            "text-content-subtle hover:bg-surface-hover hover:text-content",
-          )}
-        >
-          <IconRefresh size={14} />
-        </button>
-        <button
-          type="button"
-          onClick={() => setSearchDialogOpen(true)}
-          title={t("ide.files.searchFilesHint")}
-          aria-label={t("ide.files.searchFiles")}
-          className={cn(
-            "flex shrink-0 items-center justify-center rounded p-0.5 transition-colors",
-            "text-content-subtle hover:bg-surface-hover hover:text-content",
-          )}
-        >
-          <IconSearch size={14} />
-        </button>
-        {treeToggleBtn}
-      </div>
+        </div>
+      )}
 
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-        <FileTree key={`${projectPath}:${refreshNonce}`} projectPath={projectPath} />
+        <FileTree
+          key={`${projectPath}:${refreshNonce}`}
+          projectPath={projectPath}
+          onRootLoadError={isBotContext ? setRootLoadFailed : undefined}
+        />
       </div>
     </div>
   );
 
-  // Tree hidden (2026-11-17): the editor column takes the whole panel — no
-  // divider, no tree, regardless of the center/sidebar placement.
-  if (fileTreeHidden) {
-    return (
-      <div data-files-panel="true" className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface">
-        {editorHeaderFor(true)}
-        {editorBody}
+  const body = showBrokenWorkspaceFallback ? (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 p-6 text-center">
+      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-danger/15 text-danger">
+        <IconAlertTriangle size={20} />
       </div>
-    );
-  }
-
-  if (!isSplitLayout) {
-    return treeColumn;
-  }
-
-  return (
-    <div ref={containerRef} data-files-panel="true" className="flex h-full min-h-0 w-full overflow-hidden">
-      {/* Left column: File Preview / Editor (or Empty Placeholder) */}
+      <p className="text-xs font-semibold text-content">{t("ide.files.workspace.readFailedTitle")}</p>
+      <p className="max-w-full truncate rounded border border-edge bg-surface-muted px-2 py-1 font-mono text-[10.5px] text-danger">
+        {projectPath}
+      </p>
+      <p className="max-w-[320px] text-[11px] leading-relaxed text-content-subtle">
+        {t("ide.files.workspace.readFailedDesc")}
+      </p>
+      <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+        {botHomeOpt && activeBotOption?.id !== botHomeOpt.id && (
+          <button
+            type="button"
+            onClick={() => handleSelectBotWorkspace(botHomeOpt)}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[11.5px] font-medium text-white transition-opacity hover:opacity-90"
+          >
+            <IconHome size={12} />
+            {t("ide.files.workspace.backToBotHome")}
+          </button>
+        )}
+        {altProjectOpt && (
+          <button
+            type="button"
+            onClick={() => handleSelectBotWorkspace(altProjectOpt)}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-edge bg-surface-card px-2.5 text-[11.5px] font-medium text-content transition-colors hover:bg-surface-hover"
+          >
+            <IconFolder size={12} />
+            {t("ide.files.workspace.switchOtherProject", { name: altProjectOpt.name })}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setRefreshNonce((n) => n + 1)}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-edge bg-surface-card px-2.5 text-[11.5px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+        >
+          <IconRefresh size={12} />
+          {t("ide.files.workspace.retry")}
+        </button>
+      </div>
+    </div>
+  ) : fileTreeHidden ? (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">
+      {editorHeaderFor(true)}
+      {editorBody}
+    </div>
+  ) : !isSplitLayout ? (
+    treeColumn
+  ) : (
+    <div ref={containerRef} className="flex min-h-0 flex-1 w-full overflow-hidden">
       <div
         className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-surface"
         style={{ flexGrow: 0, flexBasis: `${fileTreeSplitPct}%` }}
@@ -266,14 +382,12 @@ export function FilesPanel() {
         {editorBody}
       </div>
 
-      {/* Resizable Divider between file preview and tree */}
       <Divider
         orientation="vertical"
         onResize={handleSplitResize}
         onDoubleClick={resetFileTreeSplitPct}
       />
 
-      {/* Right column: File Tree */}
       <div
         className="flex min-h-0 min-w-0 flex-col overflow-hidden border-l border-edge bg-surface"
         style={{ flexGrow: 0, flexBasis: `${100 - fileTreeSplitPct}%` }}
@@ -281,6 +395,15 @@ export function FilesPanel() {
         {treeColumn}
       </div>
     </div>
+  );
+
+  return (
+    <FilesWorkspaceProvider value={scope}>
+      <div data-files-panel="true" className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface">
+        {switcherBar}
+        {body}
+      </div>
+    </FilesWorkspaceProvider>
   );
 }
 

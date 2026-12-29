@@ -14,6 +14,8 @@ import type { GitWorktreeInfo } from "@contracts/ipc";
 import { Dialog, Button, Input, ConfirmDialog } from "@renderer/components/ui/index.js";
 import { ComposerToolbar } from "@renderer/components/chat/ComposerToolbar.js";
 import { ProviderDropdown } from "@renderer/components/chat/ProviderDropdown.js";
+import { openBotWorkspaceInFilesPanel } from "@renderer/lib/activeFilesWorkspace.js";
+import { buildWorktreeBucketKey } from "@renderer/lib/botFileWorkspaces.js";
 import { WorktreeMergeBackDialog } from "@renderer/components/chat/WorktreeMergeBack.js";
 import { cn } from "@renderer/lib/cn.js";
 import { normWorktreeKey } from "@renderer/lib/worktree.js";
@@ -775,6 +777,33 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
                               >
                                 <IconGitMerge size={12} />
                                 {t("bots.workers.merge")}
+                              </Button>
+                            )}
+                            {!isLocalMode && w.worktreePath && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                title={t("ide.files.workspace.openWorktreeFiles")}
+                                aria-label={t("ide.files.workspace.openWorktreeFiles")}
+                                onClick={() => {
+                                  const s = useSessionStore.getState();
+                                  const cur = s.activeSessionId ? s.getSessionById(s.activeSessionId) : null;
+                                  const wtId = buildWorktreeBucketKey(w.worktreePath!);
+                                  closeBotDetail();
+                                  if (cur?.kind === "bot" && cur.botId === bot.id) {
+                                    openBotWorkspaceInFilesPanel(bot.id, wtId);
+                                  } else {
+                                    s.setBotFileWorkspace(bot.id, wtId);
+                                    void useBotStore
+                                      .getState()
+                                      .openBotLastChat(bot.id)
+                                      .then(() => {
+                                        openBotWorkspaceInFilesPanel(bot.id, wtId);
+                                      });
+                                  }
+                                }}
+                              >
+                                <IconFolderOpen size={12} />
                               </Button>
                             )}
                             <Button

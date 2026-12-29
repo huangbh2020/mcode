@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { getAuthorizedBotProjects } from "@renderer/lib/botFileWorkspaces.js";
 import { api } from "@renderer/lib/api.js";
 import {
   IconBell,
@@ -340,26 +341,7 @@ export function FileMentionPicker({
   // Completely empty for regular non-Bot chats (`botMode === false`).
   const authorizedBotProjects = useMemo<Project[]>(() => {
     if (!botMode || mode !== "mention" || !bot) return [];
-    const active = allProjects.filter((p) => !p.archived);
-    let scoped: Project[];
-    if (bot.projectScope === "all") {
-      scoped = active;
-    } else if (bot.projectScope === "selected") {
-      const allowed = new Set(bot.allowedProjectIds);
-      if (bot.defaultProjectId) allowed.add(bot.defaultProjectId);
-      scoped = active.filter((p) => allowed.has(p.id));
-    } else {
-      scoped = bot.defaultProjectId
-        ? active.filter((p) => p.id === bot.defaultProjectId)
-        : [];
-    }
-    if (bot.defaultProjectId) {
-      const defId = bot.defaultProjectId;
-      return [...scoped].sort((a, b) =>
-        a.id === defId ? -1 : b.id === defId ? 1 : a.name.localeCompare(b.name),
-      );
-    }
-    return scoped;
+    return getAuthorizedBotProjects(bot, allProjects);
   }, [botMode, mode, bot, allProjects]);
 
   const matchingBotProjects = useMemo<Project[]>(() => {
