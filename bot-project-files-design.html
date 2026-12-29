@@ -1,0 +1,2859 @@
+<!doctype html>
+<html lang="zh-CN" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mcode 设计评审稿 — Bot 对话中直接查看项目文件（方案 A）</title>
+<style>
+/* ═══════════════════════════════════════════════════════════════════════
+ * 真实视觉令牌（提取自 apps/desktop/src/renderer/styles.css）
+ * Light (:root) / Dark (.dark · 方案 4 通透雾灰)
+ * 零外链：纯内联 CSS / SVG / Vanilla JS
+ * ═══════════════════════════════════════════════════════════════════════ */
+:root {
+  --surface: 255 255 255;
+  --surface-muted: 240 242 246;
+  --surface-hover: 226 229 235;
+  --surface-card: 249 250 252;
+  --surface-card-header: 243 245 249;
+  --surface-card-well: 244 246 250;
+  --surface-card-item: 255 255 255;
+  --shadow-card: 0 1px 3px rgb(15 23 42 / 0.06), 0 1px 2px rgb(15 23 42 / 0.04);
+  --shadow-pop: 0 12px 32px rgb(15 23 42 / 0.14), 0 2px 8px rgb(15 23 42 / 0.08);
+  --content: 9 9 11;
+  --content-muted: 63 63 70;
+  --content-subtle: 92 97 108;
+  --edge: 208 212 220;
+  --panel-edge: 216 220 227;
+  --input-edge: 202 205 212;
+  --accent: 2 132 199;
+  --accent-strong: 3 105 161;
+  --danger: 220 38 38;
+  --warning: 180 83 9;
+  --info: 124 58 237;
+  --success: 4 120 87;
+  --user-bubble: 82 82 91;
+  --user-bubble-alpha: 0.15;
+  --app-font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --mono-font: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* 语法高亮（浅色） */
+  --syn-kw: #0369a1;
+  --syn-str: #047857;
+  --syn-num: #b45309;
+  --syn-fn: #6d28d9;
+  --syn-type: #0f766e;
+  --syn-com: #64748b;
+  --syn-punc: #52525b;
+
+  /* 顶部评审条专属视觉（与产品 UI 明显区分） */
+  --rv-bg: #eef2ff;
+  --rv-surface: #ffffff;
+  --rv-border: #c7d2fe;
+  --rv-text: #1e1b4b;
+  --rv-muted: #4338ca;
+  --rv-pill: #e0e7ff;
+  --rv-active: #4f46e5;
+  --rv-active-fg: #ffffff;
+  color-scheme: light;
+}
+
+.dark {
+  --surface: 42 46 55;
+  --surface-muted: 32 35 42;
+  --surface-hover: 63 69 82;
+  --surface-card: 51 56 67;
+  --surface-card-header: 57 63 75;
+  --surface-card-well: 36 40 48;
+  --surface-card-item: 59 65 78;
+  --shadow-card: 0 2px 10px rgb(0 0 0 / 0.24), 0 1px 2px rgb(0 0 0 / 0.16);
+  --shadow-pop: 0 16px 40px rgb(0 0 0 / 0.45), 0 4px 12px rgb(0 0 0 / 0.28);
+  --content: 244 246 250;
+  --content-muted: 204 209 219;
+  --content-subtle: 156 163 178;
+  --edge: 75 82 98;
+  --panel-edge: 75 82 98;
+  --input-edge: 93 101 120;
+  --accent: 56 189 248;
+  --accent-strong: 56 189 248;
+  --danger: 248 113 113;
+  --warning: 251 191 36;
+  --info: 167 139 250;
+  --success: 16 185 129;
+  --user-bubble: 113 113 122;
+  --user-bubble-alpha: 0.25;
+
+  /* 语法高亮（深色） */
+  --syn-kw: #7dd3fc;
+  --syn-str: #86efac;
+  --syn-num: #fcd34d;
+  --syn-fn: #c4b5fd;
+  --syn-type: #5eead4;
+  --syn-com: #7f899c;
+  --syn-punc: #9ca3b2;
+
+  /* 顶部评审条专属视觉（深色） */
+  --rv-bg: #171923;
+  --rv-surface: #232635;
+  --rv-border: #3d4360;
+  --rv-text: #e2e8f0;
+  --rv-muted: #a5b4fc;
+  --rv-pill: #2b3044;
+  --rv-active: #6366f1;
+  --rv-active-fg: #ffffff;
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: var(--app-font);
+  font-size: 13px;
+  color: rgb(var(--content));
+  background: rgb(var(--surface-muted));
+  -webkit-font-smoothing: antialiased;
+}
+button {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+button:disabled { cursor: not-allowed; opacity: 0.5; }
+.mono { font-family: var(--mono-font); }
+
+/* 滚动条 */
+* { scrollbar-width: thin; scrollbar-color: rgb(var(--surface-hover)) transparent; }
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-thumb { background: rgb(var(--surface-hover)); border-radius: 999px; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ═══ 页面总容器 ═══ */
+.page-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+}
+
+/* ═══ 顶部独立设计评审控制条 ═══ */
+.review-bar {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 7px 12px;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      transparent,
+      transparent 10px,
+      rgb(99 102 241 / 0.04) 10px,
+      rgb(99 102 241 / 0.04) 20px
+    ),
+    var(--rv-bg);
+  border-bottom: 1.5px dashed var(--rv-border);
+  color: var(--rv-text);
+  font-size: 11.5px;
+  z-index: 40;
+}
+.rv-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.rv-badge {
+  font-family: var(--mono-font);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--rv-active);
+  color: var(--rv-active-fg);
+  letter-spacing: 0.05em;
+}
+.rv-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--rv-border);
+  flex-shrink: 0;
+}
+.rv-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.rv-label {
+  font-size: 11px;
+  color: var(--rv-muted);
+  font-weight: 600;
+}
+.rv-seg {
+  display: inline-flex;
+  align-items: center;
+  background: var(--rv-surface);
+  border: 1px solid var(--rv-border);
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+.rv-seg button {
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--rv-text);
+  transition: background-color 0.12s, color 0.12s;
+  white-space: nowrap;
+}
+.rv-seg button:hover { background: var(--rv-pill); }
+.rv-seg button.active {
+  background: var(--rv-active);
+  color: var(--rv-active-fg);
+  font-weight: 600;
+}
+.rv-note {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--rv-muted);
+  max-width: 340px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ═══ Mcode 三栏工作区外壳（3px 呼吸缝 + 12px 圆角独立分舱） ═══ */
+.mcode-frame {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  background: rgb(var(--surface-muted));
+  overflow: hidden;
+}
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: rgb(var(--surface));
+  border: 1px solid rgb(var(--edge));
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+/* ═══ 严守 40px（h-10）顶栏约束 ═══ */
+.hdr-40 {
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid rgb(var(--edge));
+  background: rgb(var(--surface));
+  padding: 0 10px;
+}
+
+/* ═══ 左栏：简化 Bot 联系人列表 ═══ */
+.pane-left {
+  width: 218px;
+  min-width: 196px;
+  flex-shrink: 0;
+}
+.left-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgb(var(--content));
+  min-width: 0;
+}
+.left-brand-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  background: rgb(var(--accent));
+}
+.left-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 10px 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: rgb(var(--content-subtle));
+  text-transform: uppercase;
+}
+.bot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 7px 8px;
+  overflow-y: auto;
+}
+.bot-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  text-align: left;
+  transition: background-color 0.12s;
+  border: 1px solid transparent;
+}
+.bot-item:hover { background: rgb(var(--surface-hover) / 0.55); }
+.bot-item.active {
+  background: rgb(var(--surface-card));
+  border-color: rgb(var(--edge) / 0.8);
+  box-shadow: var(--shadow-card);
+}
+.bot-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 12px;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+.bot-avatar.sm { width: 24px; height: 24px; border-radius: 7px; font-size: 11px; }
+.bot-item-meta { min-width: 0; flex: 1; }
+.bot-item-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgb(var(--content));
+}
+.bot-item-sub {
+  font-size: 11px;
+  color: rgb(var(--content-subtle));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+.worker-dot-pill {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgb(var(--accent) / 0.15);
+  color: rgb(var(--accent-strong));
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.left-proj-summary {
+  margin-top: auto;
+  border-top: 1px solid rgb(var(--edge) / 0.7);
+  padding: 9px 10px 10px;
+  font-size: 11px;
+  color: rgb(var(--content-subtle));
+}
+.left-proj-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  margin-top: 4px;
+  border-radius: 6px;
+  background: rgb(var(--surface-muted) / 0.65);
+  color: rgb(var(--content-muted));
+  font-size: 11px;
+  width: 100%;
+  text-align: left;
+}
+.left-proj-chip:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+.left-proj-chip .tag {
+  margin-left: auto;
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgb(var(--accent) / 0.14);
+  color: rgb(var(--accent-strong));
+}
+.left-proj-chip .tag.err {
+  background: rgb(var(--danger) / 0.14);
+  color: rgb(var(--danger));
+}
+
+/* ═══ 中栏：Bot 对话区 ═══ */
+.pane-center {
+  position: relative;
+  flex: 1;
+  min-width: 340px;
+}
+.bot-hdr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 10px;
+  padding: 0 12px;
+}
+.bot-hdr-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bot-hdr-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bot-hdr-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  line-height: 13px;
+  color: rgb(var(--content-subtle));
+  margin-top: 1px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bot-pill-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: rgb(var(--surface-muted));
+  border: 1px solid rgb(var(--edge) / 0.55);
+  border-radius: 999px;
+  padding: 2px;
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.14);
+}
+.bot-pill-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgb(var(--content-subtle));
+  white-space: nowrap;
+}
+.bot-pill-tab.active {
+  background: rgb(var(--surface-card));
+  color: rgb(var(--content));
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.22);
+}
+.bot-hdr-right {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+}
+.hdr-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 999px;
+  border: 1px solid rgb(var(--edge) / 0.55);
+  background: rgb(var(--surface-muted) / 0.75);
+  padding: 2px;
+}
+.hdr-cap-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: rgb(var(--content-muted));
+  white-space: nowrap;
+}
+.hdr-cap-btn:hover { background: rgb(var(--surface-card)); color: rgb(var(--content)); }
+.hdr-cap-sep { width: 1px; height: 13px; background: rgb(var(--edge) / 0.6); margin: 0 1px; }
+.hdr-cap-cnt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  background: rgb(var(--accent) / 0.2);
+  color: rgb(var(--accent-strong));
+}
+
+/* 对话流 */
+.chat-stream {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.msg-user-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.msg-user-bubble {
+  max-width: 82%;
+  padding: 9px 13px;
+  border-radius: 14px 14px 4px 14px;
+  background: rgb(var(--user-bubble) / var(--user-bubble-alpha));
+  color: rgb(var(--content));
+  font-size: 13px;
+  line-height: 1.55;
+}
+.msg-assistant {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: rgb(var(--content));
+}
+.msg-asst-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgb(var(--content-muted));
+}
+.msg-asst-body p { margin: 0 0 7px; }
+.msg-asst-body p:last-child { margin-bottom: 0; }
+.msg-asst-body ul { margin: 4px 0 8px 18px; padding: 0; color: rgb(var(--content-muted)); }
+.msg-asst-body li { margin-bottom: 4px; }
+
+/* 可点击 @项目 引用胶囊 */
+.mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  margin: 0 1px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgb(var(--accent) / 0.14);
+  color: rgb(var(--accent-strong));
+  border: 1px solid rgb(var(--accent) / 0.35);
+  transition: background-color 0.12s, transform 0.08s;
+  vertical-align: baseline;
+}
+.mention-chip:hover {
+  background: rgb(var(--accent) / 0.24);
+  transform: translateY(-0.5px);
+}
+.mention-chip.invalid {
+  background: rgb(var(--danger) / 0.12);
+  color: rgb(var(--danger));
+  border-color: rgb(var(--danger) / 0.35);
+}
+
+/* 可点击 FileLink（对齐 FileLink.tsx 虚线下划线强调样式） */
+.file-link {
+  display: inline;
+  font-family: var(--mono-font);
+  font-size: 12px;
+  color: rgb(var(--accent-strong));
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: rgb(var(--accent) / 0.65);
+  text-underline-offset: 2px;
+  border-radius: 3px;
+  padding: 0 2px;
+  transition: background-color 0.12s;
+  word-break: break-all;
+}
+.file-link:hover { background: rgb(var(--accent) / 0.12); }
+
+/* 28px 轻时间轴 Worker 卡片（Scheme B，无「汇报」展开面板） */
+.worker-rail {
+  position: relative;
+  margin: 4px 0 4px 6px;
+  padding-left: 12px;
+  border-left: 1.5px solid rgb(var(--edge));
+}
+.worker-row {
+  position: relative;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 7px;
+  margin-left: -6px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  transition: background-color 0.12s, border-color 0.12s;
+}
+.worker-row:hover {
+  background: rgb(var(--surface-card));
+  border-color: rgb(var(--edge) / 0.8);
+}
+.worker-row-dot {
+  position: absolute;
+  left: -10.5px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  transform: translateY(-50%);
+  background: rgb(var(--warning));
+  box-shadow: 0 0 0 2.5px rgb(var(--surface));
+}
+.worker-row-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.worker-row-title {
+  font-weight: 600;
+  color: rgb(var(--content));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.worker-row-meta {
+  font-size: 11px;
+  color: rgb(var(--content-subtle));
+  white-space: nowrap;
+}
+.worker-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.worker-act-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgb(var(--accent-strong));
+  background: rgb(var(--accent) / 0.12);
+  border: 1px solid rgb(var(--accent) / 0.25);
+  white-space: nowrap;
+}
+.worker-act-btn:hover { background: rgb(var(--accent) / 0.22); }
+.worker-act-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: rgb(var(--content-subtle));
+}
+.worker-act-icon:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+
+/* 状态微标 */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.status-pill.accent { background: rgb(var(--accent) / 0.15); color: rgb(var(--accent-strong)); }
+.status-pill.warn { background: rgb(var(--warning) / 0.16); color: rgb(var(--warning)); }
+.status-pill.ok { background: rgb(var(--success) / 0.15); color: rgb(var(--success)); }
+.status-pill.danger { background: rgb(var(--danger) / 0.15); color: rgb(var(--danger)); }
+.status-pill.muted { background: rgb(var(--surface-hover) / 0.85); color: rgb(var(--content-muted)); }
+
+/* 底部输入框 */
+.composer-wrap {
+  flex-shrink: 0;
+  padding: 8px 14px 12px;
+  border-top: 1px solid rgb(var(--edge) / 0.45);
+}
+.composer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: rgb(var(--surface-card));
+  border: 1px solid rgb(var(--input-edge));
+}
+.composer-placeholder {
+  font-size: 12.5px;
+  color: rgb(var(--content-subtle));
+  min-height: 20px;
+}
+.composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: rgb(var(--content-subtle));
+}
+.composer-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: rgb(var(--accent));
+  color: #ffffff;
+}
+
+/* 「中栏覆盖（现状对照）」演示浮层 */
+.center-editor-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: none;
+  flex-direction: column;
+  background: rgb(var(--surface));
+}
+.center-editor-overlay.open { display: flex; }
+.center-overlay-banner {
+  height: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px;
+  background: rgb(var(--warning) / 0.10);
+  border-bottom: 1px solid rgb(var(--warning) / 0.35);
+  font-size: 11.5px;
+  color: rgb(var(--content));
+}
+.center-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgb(var(--surface-card));
+  border: 1px solid rgb(var(--edge));
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgb(var(--content));
+}
+.center-back-btn:hover { background: rgb(var(--surface-hover)); }
+
+/* ═══ 右栏：FilesPanel 重点设计区 ═══ */
+.pane-right {
+  position: relative;
+  width: 49%;
+  max-width: 660px;
+  min-width: 390px;
+  flex-shrink: 0;
+  transition: width 0.18s ease, opacity 0.18s ease;
+}
+.pane-right.collapsed {
+  display: none;
+}
+
+/* 40px RightPanelRail */
+.rp-rail {
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 6px;
+}
+.rp-rail-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+.rp-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgb(var(--content-muted));
+  white-space: nowrap;
+  transition: background-color 0.12s, color 0.12s;
+}
+.rp-tab:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+.rp-tab.active {
+  background: rgb(var(--accent) / 0.16);
+  color: rgb(var(--accent-strong));
+  font-weight: 600;
+}
+.rp-tab-icon-only { width: 28px; padding: 0; justify-content: center; }
+.rp-rail-end {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: rgb(var(--content-muted));
+  transition: background-color 0.12s, color 0.12s;
+}
+.icon-btn:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+
+/* 右栏主体 */
+.rp-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ★ 新增：FilesPanel 顶部工作区切换器 Bar（放在内容区，不占 40px 顶栏） */
+.ws-bar {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid rgb(var(--edge));
+  background: rgb(var(--surface-card) / 0.72);
+}
+.ws-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgb(var(--edge));
+  background: rgb(var(--surface));
+  text-align: left;
+  transition: border-color 0.12s, background-color 0.12s;
+}
+.ws-trigger:hover, .ws-trigger.open {
+  border-color: rgb(var(--accent) / 0.6);
+  background: rgb(var(--surface-card-item));
+}
+.ws-trigger.broken {
+  border-color: rgb(var(--danger) / 0.6);
+  background: rgb(var(--danger) / 0.06);
+}
+.ws-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgb(var(--content));
+  white-space: nowrap;
+}
+.ws-sub-path {
+  font-family: var(--mono-font);
+  font-size: 10.5px;
+  color: rgb(var(--content-subtle));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
+}
+.ws-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.ws-search-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgb(var(--edge) / 0.7);
+  background: rgb(var(--surface));
+  font-size: 10.5px;
+  color: rgb(var(--content-muted));
+}
+.ws-search-btn:hover { background: rgb(var(--surface-hover)); color: rgb(var(--content)); }
+.ws-search-btn kbd {
+  font-family: var(--mono-font);
+  font-size: 9.5px;
+  opacity: 0.75;
+}
+
+/* 来源 / 分桶状态提示细条 */
+.ws-context-strip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: 10.5px;
+  color: rgb(var(--content-subtle));
+  background: rgb(var(--surface-muted) / 0.55);
+  border-bottom: 1px solid rgb(var(--edge) / 0.65);
+}
+.ws-context-strip.bot-home {
+  background: rgb(var(--info) / 0.08);
+  color: rgb(var(--content-muted));
+}
+.ws-context-strip.worktree {
+  background: rgb(var(--warning) / 0.08);
+  color: rgb(var(--content-muted));
+}
+.ws-bucket-tag {
+  font-family: var(--mono-font);
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgb(var(--edge) / 0.8);
+  background: rgb(var(--surface));
+  color: rgb(var(--content-muted));
+  white-space: nowrap;
+}
+.ws-bucket-tag.temp {
+  border-color: rgb(var(--info) / 0.45);
+  color: rgb(var(--info));
+  background: rgb(var(--info) / 0.08);
+}
+
+/* 分组下拉菜单 */
+.ws-menu {
+  position: absolute;
+  top: calc(100% - 2px);
+  left: 8px;
+  right: 8px;
+  z-index: 60;
+  display: none;
+  flex-direction: column;
+  padding: 6px;
+  border-radius: 10px;
+  background: rgb(var(--surface));
+  border: 1px solid rgb(var(--edge));
+  box-shadow: var(--shadow-pop);
+  max-height: 360px;
+  overflow-y: auto;
+}
+.ws-menu.open { display: flex; }
+.ws-menu-group {
+  padding: 5px 8px 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: rgb(var(--content-subtle));
+}
+.ws-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  text-align: left;
+  transition: background-color 0.1s;
+}
+.ws-menu-item:hover { background: rgb(var(--surface-hover) / 0.7); }
+.ws-menu-item.selected { background: rgb(var(--accent) / 0.12); }
+.ws-menu-item-main { min-width: 0; flex: 1; }
+.ws-menu-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgb(var(--content));
+}
+.ws-menu-item-path {
+  font-family: var(--mono-font);
+  font-size: 10px;
+  color: rgb(var(--content-subtle));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+.ws-menu-sep {
+  height: 1px;
+  background: rgb(var(--edge) / 0.6);
+  margin: 5px 4px;
+}
+.ws-menu-empty {
+  padding: 7px 9px;
+  font-size: 11px;
+  color: rgb(var(--content-subtle));
+  font-style: italic;
+}
+
+/* 文件浏览器分栏（左预览 / 右文件树，对齐 FilesPanel.tsx 布局） */
+.files-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.files-editor-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: rgb(var(--surface));
+}
+.files-tree-col {
+  width: 198px;
+  min-width: 160px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid rgb(var(--edge));
+  background: rgb(var(--surface));
+  overflow: hidden;
+}
+.files-tree-col.hidden { display: none; }
+
+/* OpenTabsBar */
+.open-tabs {
+  height: 32px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+  border-bottom: 1px solid rgb(var(--edge));
+  background: rgb(var(--surface-muted) / 0.55);
+  overflow-x: auto;
+}
+.ftab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px 0 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: rgb(var(--content-muted));
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+.ftab:hover { background: rgb(var(--surface-hover) / 0.7); color: rgb(var(--content)); }
+.ftab.active {
+  background: rgb(var(--surface));
+  color: rgb(var(--content));
+  border-color: rgb(var(--edge));
+  font-weight: 600;
+}
+.ftab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  opacity: 0.55;
+}
+.ftab-close:hover { opacity: 1; background: rgb(var(--surface-hover)); }
+
+/* 代码 / Markdown 预览区 */
+.editor-head {
+  height: 28px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid rgb(var(--edge) / 0.65);
+  font-size: 11px;
+  color: rgb(var(--content-subtle));
+  background: rgb(var(--surface-card-header) / 0.6);
+}
+.editor-head-path {
+  font-family: var(--mono-font);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.editor-mode-btn {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid rgb(var(--edge));
+  background: rgb(var(--surface));
+  color: rgb(var(--content-muted));
+}
+.editor-mode-btn:hover { color: rgb(var(--content)); border-color: rgb(var(--accent) / 0.6); }
+.code-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 0;
+  font-family: var(--mono-font);
+  font-size: 11.5px;
+  line-height: 1.65;
+  background: rgb(var(--surface-card-well) / 0.45);
+}
+.code-line {
+  display: flex;
+  padding: 0 12px 0 0;
+  white-space: pre;
+}
+.code-line:hover { background: rgb(var(--surface-hover) / 0.35); }
+.code-line.hl { background: rgb(var(--accent) / 0.12); }
+.code-ln {
+  width: 38px;
+  padding-right: 10px;
+  text-align: right;
+  color: rgb(var(--content-subtle) / 0.65);
+  user-select: none;
+  flex-shrink: 0;
+}
+.syn-kw { color: var(--syn-kw); font-weight: 600; }
+.syn-str { color: var(--syn-str); }
+.syn-num { color: var(--syn-num); }
+.syn-fn { color: var(--syn-fn); }
+.syn-type { color: var(--syn-type); }
+.syn-com { color: var(--syn-com); font-style: italic; }
+
+.md-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 18px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: rgb(var(--content));
+}
+.md-view h1 { font-size: 16px; margin: 0 0 10px; border-bottom: 1px solid rgb(var(--edge) / 0.7); padding-bottom: 6px; }
+.md-view h2 { font-size: 13.5px; margin: 14px 0 6px; color: rgb(var(--content)); }
+.md-view ul { margin: 4px 0 10px 18px; padding: 0; color: rgb(var(--content-muted)); }
+.md-view li { margin-bottom: 4px; }
+.md-view code {
+  font-family: var(--mono-font);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgb(var(--surface-muted));
+}
+.md-callout {
+  padding: 8px 11px;
+  border-radius: 7px;
+  background: rgb(var(--accent) / 0.09);
+  border-left: 2.5px solid rgb(var(--accent));
+  font-size: 11.5px;
+  margin: 10px 0;
+  color: rgb(var(--content-muted));
+}
+
+/* 文件树 */
+.tree-hdr {
+  height: 32px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  border-bottom: 1px solid rgb(var(--edge));
+  font-size: 11px;
+  font-weight: 600;
+  color: rgb(var(--content-muted));
+}
+.tree-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 5px 4px;
+}
+.tree-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding-right: 6px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: rgb(var(--content-muted));
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tree-row:hover { background: rgb(var(--surface-hover) / 0.55); color: rgb(var(--content)); }
+.tree-row.active {
+  background: rgb(var(--accent) / 0.16);
+  color: rgb(var(--accent-strong));
+  font-weight: 600;
+}
+.tree-row-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tree-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgb(var(--warning));
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.tree-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 11px;
+  color: rgb(var(--content-subtle));
+}
+
+/* 失效路径 / 空态降级 */
+.fallback-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 24px;
+  text-align: center;
+  gap: 10px;
+}
+.fallback-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(var(--danger) / 0.12);
+  color: rgb(var(--danger));
+}
+.fallback-icon.info {
+  background: rgb(var(--accent) / 0.12);
+  color: rgb(var(--accent-strong));
+}
+.fallback-title { font-size: 13.5px; font-weight: 600; color: rgb(var(--content)); }
+.fallback-desc {
+  max-width: 340px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: rgb(var(--content-subtle));
+}
+.fallback-path {
+  font-family: var(--mono-font);
+  font-size: 10.5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgb(var(--surface-muted));
+  border: 1px solid rgb(var(--edge));
+  color: rgb(var(--danger));
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid rgb(var(--edge));
+  background: rgb(var(--surface-card));
+  color: rgb(var(--content));
+}
+.btn:hover { background: rgb(var(--surface-hover)); }
+.btn.primary {
+  background: rgb(var(--accent));
+  border-color: rgb(var(--accent));
+  color: #ffffff;
+}
+.btn.primary:hover { filter: brightness(1.06); }
+
+/* 收起右栏后的右边缘悬浮触发条 */
+.peek-trigger {
+  position: fixed;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 45;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 6px;
+  border-radius: 10px 0 0 10px;
+  background: rgb(var(--surface-card));
+  border: 1px solid rgb(var(--edge));
+  border-right: 0;
+  box-shadow: var(--shadow-pop);
+  color: rgb(var(--content-muted));
+  font-size: 11px;
+  font-weight: 600;
+  writing-mode: vertical-rl;
+  letter-spacing: 0.08em;
+}
+.peek-trigger.show { display: flex; }
+.peek-trigger:hover { color: rgb(var(--accent-strong)); border-color: rgb(var(--accent) / 0.6); }
+.peek-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgb(var(--accent));
+}
+
+/* Ctrl+Shift+F 搜索浮层 */
+.search-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 86px;
+  background: rgb(0 0 0 / 0.35);
+}
+.search-backdrop.open { display: flex; }
+.search-dialog {
+  width: min(520px, calc(100vw - 32px));
+  border-radius: 12px;
+  background: rgb(var(--surface));
+  border: 1px solid rgb(var(--edge));
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+.search-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid rgb(var(--edge));
+}
+.search-input {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  outline: none;
+  color: rgb(var(--content));
+  font-size: 13px;
+  font-family: inherit;
+}
+.search-scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 12px;
+  background: rgb(var(--surface-muted) / 0.6);
+  border-bottom: 1px solid rgb(var(--edge) / 0.7);
+  font-size: 10.5px;
+  color: rgb(var(--content-subtle));
+}
+.search-results {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 6px;
+}
+.search-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  text-align: left;
+}
+.search-item:hover { background: rgb(var(--surface-hover) / 0.65); }
+.search-item-path {
+  font-family: var(--mono-font);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgb(var(--content));
+}
+.search-item-snip {
+  font-family: var(--mono-font);
+  font-size: 10.5px;
+  color: rgb(var(--content-subtle));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 轻提示 Toast */
+.toast {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: 90;
+  padding: 8px 13px;
+  border-radius: 9px;
+  background: rgb(var(--surface-card));
+  border: 1px solid rgb(var(--accent) / 0.45);
+  box-shadow: var(--shadow-pop);
+  font-size: 11.5px;
+  color: rgb(var(--content));
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: opacity 0.16s, transform 0.16s;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+
+@media (max-width: 1120px) {
+  .pane-left { width: 182px; min-width: 168px; }
+  .files-tree-col { width: 162px; min-width: 144px; }
+  .rv-note { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="page-shell">
+
+  <!-- ═══ 顶部独立设计评审控制条 ═══ -->
+  <header class="review-bar" role="region" aria-label="设计评审控制条">
+    <span class="rv-brand">
+      <span class="rv-badge">DESIGN REVIEW</span>
+      方案 A：FilesPanel 工作区切换器
+    </span>
+    <span class="rv-divider"></span>
+
+    <div class="rv-group">
+      <span class="rv-label">主题</span>
+      <div class="rv-seg" id="ctrl-theme">
+        <button data-val="dark" class="active">深色</button>
+        <button data-val="light">浅色</button>
+      </div>
+    </div>
+
+    <div class="rv-group">
+      <span class="rv-label">场景</span>
+      <div class="rv-seg" id="ctrl-scenario">
+        <button data-val="multi" class="active">多项目 + 活跃 Worker</button>
+        <button data-val="unbound">无绑定项目 Bot</button>
+        <button data-val="broken">项目路径失效</button>
+      </div>
+    </div>
+
+    <span class="rv-divider"></span>
+
+    <div class="rv-group">
+      <span class="rv-label">首次默认</span>
+      <div class="rv-seg" id="ctrl-default-target">
+        <button data-val="project" class="active">默认绑定项目</button>
+        <button data-val="botHome">Bot 主目录</button>
+      </div>
+    </div>
+
+    <div class="rv-group">
+      <span class="rv-label">分桶</span>
+      <div class="rv-seg" id="ctrl-bucket">
+        <button data-val="reuse" class="active">复用项目桶（推荐）</button>
+        <button data-val="botTemp">Bot 独立临时桶</button>
+      </div>
+    </div>
+
+    <div class="rv-group">
+      <span class="rv-label">点击文件</span>
+      <div class="rv-seg" id="ctrl-open-pos">
+        <button data-val="right" class="active">右栏预览（不遮对话）</button>
+        <button data-val="center">中栏覆盖（现状对照）</button>
+      </div>
+    </div>
+
+    <span class="rv-note" id="rv-decision-note"></span>
+  </header>
+
+  <!-- ═══ Mcode 三栏工作区 ═══ -->
+  <div class="mcode-frame">
+
+    <!-- 左栏：简化 Bot 列表（40px 顶栏） -->
+    <aside class="pane pane-left">
+      <div class="hdr-40" style="justify-content: space-between;">
+        <div class="left-brand">
+          <span class="left-brand-dot"></span>
+          <span>Mcode</span>
+          <span class="status-pill muted mono" style="font-size:9px;">40px</span>
+        </div>
+        <button class="icon-btn" title="新建 Bot（示意）" aria-label="新建 Bot">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
+      <div class="left-section-title">
+        <span>Bots</span>
+        <span id="left-bot-count">2</span>
+      </div>
+      <div class="bot-list" id="bot-list"></div>
+      <div class="left-proj-summary" id="left-proj-summary"></div>
+    </aside>
+
+    <!-- 中栏：Bot 对话区（40px BotContactHeader） -->
+    <main class="pane pane-center">
+      <div class="hdr-40 bot-hdr" id="bot-contact-header"></div>
+      <div class="chat-stream" id="chat-stream"></div>
+      <div class="composer-wrap">
+        <div class="composer-box">
+          <div class="composer-placeholder" id="composer-placeholder">向 Bot 提问，或输入 @ 引用项目 / 文件…</div>
+          <div class="composer-foot">
+            <span class="mono" style="font-size:10.5px;">提示：点击上方 @项目、文件路径或 Worker 按钮体验联动</span>
+            <button class="composer-send" title="发送（示意）" aria-label="发送">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 「中栏覆盖（现状对照）」浮层 -->
+      <div class="center-editor-overlay" id="center-overlay">
+        <div class="center-overlay-banner">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <span class="status-pill warn">现状对照：中栏覆盖</span>
+            <span class="mono" id="center-overlay-file" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></span>
+          </div>
+          <button class="center-back-btn" id="center-overlay-back">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+            返回对话
+          </button>
+        </div>
+        <div class="editor-head">
+          <span class="editor-head-path" id="center-overlay-sub"></span>
+          <span style="font-size:10.5px;color:rgb(var(--warning));">对话被遮挡 — 需手动切回</span>
+        </div>
+        <div class="code-view" id="center-overlay-body" style="flex:1;"></div>
+      </div>
+    </main>
+
+    <!-- 右栏：RightPanelRail(40px) + FilesPanel(工作区切换器 + 预览 + 文件树) -->
+    <aside class="pane pane-right" id="right-pane">
+      <div class="hdr-40 rp-rail">
+        <div class="rp-rail-tabs" id="rp-rail-tabs"></div>
+        <div class="rp-rail-end">
+          <span class="status-pill muted mono" style="font-size:9px;margin-right:2px;">40px</span>
+          <button class="icon-btn" id="btn-collapse-right" title="收起右栏（测试悬浮触发条）" aria-label="收起右栏">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="rp-body" id="rp-body"></div>
+    </aside>
+
+  </div>
+</div>
+
+<!-- 右栏收起后的悬浮触发条 -->
+<button class="peek-trigger" id="peek-trigger" title="展开右栏文件面板">
+  <span class="peek-dot"></span>
+  <span id="peek-label">文件 · Mcode</span>
+</button>
+
+<!-- Ctrl+Shift+F 当前工作区搜索浮层 -->
+<div class="search-backdrop" id="search-backdrop">
+  <div class="search-dialog" role="dialog" aria-modal="true" aria-label="当前工作区搜索">
+    <div class="search-head">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input class="search-input" id="search-input" placeholder="在当前工作区中搜索文件名或代码片段…" />
+      <button class="icon-btn" id="search-close" title="关闭 (Esc)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="search-scope">
+      <span id="search-scope-text">搜索范围：—</span>
+      <span class="mono">Esc 关闭 · 与右栏切换器同步</span>
+    </div>
+    <div class="search-results" id="search-results"></div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast"><span class="peek-dot"></span><span id="toast-text"></span></div>
+
+<script>
+(() => {
+  /* ═══ SVG 图标助手（纯内联，零外链） ═══ */
+  const I = {
+    folder: (s = 13) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`,
+    folderOpen: (s = 13) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1"/><path d="M3 17l2.5-7h15l-2.5 7a2 2 0 0 1-1.9 2H5"/></svg>`,
+    file: (s = 12) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>`,
+    git: (s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>`,
+    fork: (s = 12) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9M12 12v3"/></svg>`,
+    terminal: (s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>`,
+    globe: (s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>`,
+    home: (s = 13) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>`,
+    chevDown: (s = 12) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`,
+    chevRight: (s = 12) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`,
+    search: (s = 12) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`,
+    x: (s = 11) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+    check: (s = 12) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`,
+    alert: (s = 18) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>`,
+    ext: (s = 11) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`,
+    list: (s = 12) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>`,
+    dots: (s = 13) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>`,
+    sidebar: (s = 13) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>`,
+    refresh: (s = 12) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>`,
+  };
+
+  /* ═══ 模拟工作区与真实项目文件数据 ═══ */
+  const WORKSPACES = {
+    proj_mcode: {
+      id: "proj_mcode",
+      group: "default",
+      kind: "project",
+      name: "Mcode",
+      badge: "默认",
+      badgeTone: "accent",
+      path: "D:\\01-huangbh\\my-claude-gui",
+      shortPath: "my-claude-gui",
+      defaultFile: "apps/desktop/src/renderer/lib/activeWorkspace.ts",
+      tree: [
+        { name: "apps", type: "dir", path: "apps", children: [
+          { name: "desktop", type: "dir", path: "apps/desktop", children: [
+            { name: "src", type: "dir", path: "apps/desktop/src", children: [
+              { name: "renderer", type: "dir", path: "apps/desktop/src/renderer", children: [
+                { name: "lib", type: "dir", path: "apps/desktop/src/renderer/lib", children: [
+                  { name: "activeWorkspace.ts", type: "file", path: "apps/desktop/src/renderer/lib/activeWorkspace.ts" },
+                  { name: "fileLink.ts", type: "file", path: "apps/desktop/src/renderer/lib/fileLink.ts" },
+                ]},
+                { name: "components", type: "dir", path: "apps/desktop/src/renderer/components", children: [
+                  { name: "ide", type: "dir", path: "apps/desktop/src/renderer/components/ide", children: [
+                    { name: "FilesPanel.tsx", type: "file", path: "apps/desktop/src/renderer/components/ide/FilesPanel.tsx" },
+                    { name: "FileTree.tsx", type: "file", path: "apps/desktop/src/renderer/components/ide/FileTree.tsx" },
+                  ]},
+                  { name: "bots", type: "dir", path: "apps/desktop/src/renderer/components/bots", children: [
+                    { name: "BotContactHeader.tsx", type: "file", path: "apps/desktop/src/renderer/components/bots/BotContactHeader.tsx" },
+                  ]},
+                ]},
+              ]},
+            ]},
+          ]},
+        ]},
+        { name: "packages", type: "dir", path: "packages", children: [
+          { name: "contracts", type: "dir", path: "packages/contracts", children: [
+            { name: "src", type: "dir", path: "packages/contracts/src", children: [
+              { name: "bot.ts", type: "file", path: "packages/contracts/src/bot.ts" },
+            ]},
+          ]},
+        ]},
+        { name: "README.md", type: "file", path: "README.md" },
+      ],
+      files: {
+        "apps/desktop/src/renderer/lib/activeWorkspace.ts": {
+          lang: "ts",
+          lines: [
+            `// 解析当前右侧 FilesPanel / 搜索等面板使用的工作区根路径`,
+            `import { BOT_HOME_PROJECT_ID } from "@contracts/bot";`,
+            `import { useSessionStore } from "@renderer/stores/sessionStore.js";`,
+            `import { resolveBotHomePath, useBotStore } from "@renderer/stores/botStore.js";`,
+            ``,
+            `export interface ActiveFileWorkspace {`,
+            `  path: string | null;`,
+            `  name: string | null;`,
+            `  botId: string | null;`,
+            `  kind: "project" | "worktree" | "bot-home";`,
+            `}`,
+            ``,
+            `export function useActiveFileWorkspace(): ActiveFileWorkspace {`,
+            `  const activeProjectId = useSessionStore((s) => s.activeProjectId);`,
+            `  const isBotContext = activeProjectId === BOT_HOME_PROJECT_ID;`,
+            `  // 方案 A：Bot 会话优先读取用户选中的工作区根（默认绑定项目或 Bot 主目录）`,
+            `  if (isBotContext) {`,
+            `    return resolveSelectedBotWorkspace(activeProjectId);`,
+            `  }`,
+            `  return resolveRegularProjectWorkspace(activeProjectId);`,
+            `}`,
+          ],
+          hlLine: 17,
+        },
+        "packages/contracts/src/bot.ts": {
+          lang: "ts",
+          lines: [
+            `/** Bot 领域契约 — 跨 main / preload / renderer 共享 */`,
+            `export const BOT_HOME_PROJECT_ID = "__mcode_bots_home__";`,
+            `export type BotProjectScope = "bound" | "selected" | "all";`,
+            ``,
+            `export interface Bot {`,
+            `  id: string;`,
+            `  slug: string;`,
+            `  name: string;`,
+            `  /** 默认绑定项目 id（可选） */`,
+            `  defaultProjectId: string | null;`,
+            `  /** projectScope === "selected" 时的授权项目白名单 */`,
+            `  allowedProjectIds: string[];`,
+            `  projectScope: BotProjectScope;`,
+            `  homeSessionId: string | null;`,
+            `}`,
+          ],
+          hlLine: 10,
+        },
+        "apps/desktop/src/renderer/components/ide/FilesPanel.tsx": {
+          lang: "ts",
+          lines: [
+            `// RightPanel -> "files" Tab 内容区`,
+            `// 严守 RightPanelRail 40px 约束：工作区切换器仅放在 FilesPanel 顶部`,
+            `export function FilesPanel() {`,
+            `  const { path: projectPath, name, botId } = useActiveFileWorkspace();`,
+            `  // 复用项目桶时，直接使用目标项目 id 读写 ideOpenFilesByProject`,
+            `  return (`,
+            `    <div className="flex h-full flex-col">`,
+            `      {botId && <BotWorkspaceSwitcher botId={botId} />}`,
+            `      <OpenTabsBar />`,
+            `      <FileEditor filePath={activeFile} projectPath={projectPath} />`,
+            `    </div>`,
+            `  );`,
+            `}`,
+          ],
+          hlLine: 8,
+        },
+        "apps/desktop/src/renderer/lib/fileLink.ts": {
+          lang: "ts",
+          lines: [
+            `// 对话中路径链接解析：绝对路径 / file:// / 相对路径`,
+            `export async function resolveFilePathToken(token: string, projectPath?: string | null) {`,
+            `  // 方案 A 修复：Bot 会话不再传入 null，而是回退至当前工作区或默认绑定项目`,
+            `  if (!projectPath) return tryResolveExternal(token);`,
+            `  return api.terminal.resolvePath({ projectPath, path: token });`,
+            `}`,
+          ],
+          hlLine: 3,
+        },
+        "apps/desktop/src/renderer/components/ide/FileTree.tsx": {
+          lang: "ts",
+          lines: [
+            `// 懒加载目录树：调用 api.file.listDir({ projectPath, dirPath })`,
+            `export function FileTree({ projectPath, scopeKey }: Props) {`,
+            `  const bucketKey = scopeKey ?? activeProjectId;`,
+            `  // 避免所有 Bot 共用 __mcode_bots_home__ 导致展开状态互相覆盖`,
+            `  return <TreeBody root={projectPath} bucketKey={bucketKey} />;`,
+            `}`,
+          ],
+          hlLine: 3,
+        },
+        "apps/desktop/src/renderer/components/bots/BotContactHeader.tsx": {
+          lang: "ts",
+          lines: [
+            `// Bot 对话顶栏：固定 h-10（40px）三段 container-query grid`,
+            `export const BotContactHeader = memo(function BotContactHeader({ botId }) {`,
+            `  return <div className="bot-contact-hdr h-10">...</div>;`,
+            `});`,
+          ],
+          hlLine: 3,
+        },
+        "README.md": {
+          lang: "md",
+          lines: [
+            `# Mcode`,
+            ``,
+            `桌面端 Claude / Codex / Pi 多模型 IDE GUI。`,
+            ``,
+            `## Bot 文件查看改造目标`,
+            `- 在 Bot 对话右侧直接浏览授权项目与活跃 Worker worktree`,
+            `- 点击 @项目 引用和相对路径 FileLink 即开即看`,
+            `- 严守三栏 40px 顶栏高度约束`,
+          ],
+          mdHtml: `<h1>Mcode</h1><p>桌面端 Claude / Codex / Pi 多模型 IDE GUI。</p><h2>Bot 文件查看改造目标</h2><ul><li>在 Bot 对话右侧直接浏览授权项目与活跃 Worker worktree</li><li>点击 <code>@项目</code> 引用和相对路径 <code>FileLink</code> 即开即看</li><li>严守三栏 <code>40px</code> 顶栏高度约束</li></ul>`,
+        },
+      },
+    },
+
+    proj_docs: {
+      id: "proj_docs",
+      group: "authorized",
+      kind: "project",
+      name: "docs-site",
+      badge: "授权",
+      badgeTone: "muted",
+      path: "D:\\01-huangbh\\docs-site",
+      shortPath: "docs-site",
+      defaultFile: "docs/bot-guide.md",
+      tree: [
+        { name: "docs", type: "dir", path: "docs", children: [
+          { name: "bot-guide.md", type: "file", path: "docs/bot-guide.md" },
+          { name: "architecture.md", type: "file", path: "docs/architecture.md" },
+        ]},
+        { name: "site.config.json", type: "file", path: "site.config.json" },
+      ],
+      files: {
+        "docs/bot-guide.md": {
+          lang: "md",
+          lines: [
+            `# Bot 使用指南`,
+            ``,
+            `Bot 支持绑定默认项目、授权多个项目，并在独立 worktree 中派发 Worker。`,
+            `- 默认绑定项目会出现在文件工作区切换器首位`,
+            `- 点击对话中的 @项目 引用可直达该项目目录`,
+          ],
+          mdHtml: `<h1>Bot 使用指南</h1><p>Bot 支持绑定默认项目、授权多个项目，并在独立 worktree 中派发 Worker。</p><ul><li>默认绑定项目会出现在文件工作区切换器首位</li><li>点击对话中的 <code>@项目</code> 引用可直达该项目目录</li></ul>`,
+        },
+        "docs/architecture.md": {
+          lang: "md",
+          lines: [
+            `# 架构总览`,
+            ``,
+            `Renderer <-> Preload (zod) <-> Main IPC <-> pathGuard`,
+            `pathGuard.isKnownWorkspaceRoot() 已放行项目根、Bot 主目录与 Worker worktree。`,
+          ],
+          mdHtml: `<h1>架构总览</h1><div class="md-callout"><code>pathGuard.isKnownWorkspaceRoot()</code> 已同时放行项目根、Bot 主目录与 Worker worktree，后端 IPC 零阻碍。</div>`,
+        },
+        "site.config.json": {
+          lang: "json",
+          lines: [
+            `{`,
+            `  "name": "mcode-docs",`,
+            `  "locale": "zh-CN",`,
+            `  "sections": ["guide", "bots", "ipc"]`,
+            `}`,
+          ],
+        },
+      },
+    },
+
+    wt_master8: {
+      id: "wt_master8",
+      group: "worktree",
+      kind: "worktree",
+      name: "master-8",
+      branch: "bot/file-view-research",
+      badge: "dirty · unmerged",
+      badgeTone: "warn",
+      path: "D:\\01-huangbh\\my-claude-gui\\master-8",
+      shortPath: "bot/file-view-research",
+      defaultFile: "apps/desktop/src/renderer/components/ide/FilesPanel.tsx",
+      dirtyFiles: ["apps/desktop/src/renderer/components/ide/FilesPanel.tsx", "bot-research-notes.md"],
+      tree: [
+        { name: "apps", type: "dir", path: "apps", children: [
+          { name: "desktop", type: "dir", path: "apps/desktop", children: [
+            { name: "src", type: "dir", path: "apps/desktop/src", children: [
+              { name: "renderer", type: "dir", path: "apps/desktop/src/renderer", children: [
+                { name: "components", type: "dir", path: "apps/desktop/src/renderer/components", children: [
+                  { name: "ide", type: "dir", path: "apps/desktop/src/renderer/components/ide", children: [
+                    { name: "FilesPanel.tsx", type: "file", path: "apps/desktop/src/renderer/components/ide/FilesPanel.tsx" },
+                  ]},
+                ]},
+              ]},
+            ]},
+          ]},
+        ]},
+        { name: "bot-research-notes.md", type: "file", path: "bot-research-notes.md" },
+      ],
+      files: {
+        "apps/desktop/src/renderer/components/ide/FilesPanel.tsx": {
+          lang: "ts",
+          lines: [
+            `// [Worktree: master-8 · 未提交改动]`,
+            `// 为 FilesPanel 顶部增加工作区切换器原型验证`,
+            `export function BotWorkspaceSwitcher({ botId }: { botId: string }) {`,
+            `  const options = useBotWorkspaceOptions(botId);`,
+            `  // 分组：默认绑定项目 / 授权项目 / Worker Worktree / Bot 主目录`,
+            `  return <GroupedWorkspaceMenu options={options} />;`,
+            `}`,
+          ],
+          hlLine: 5,
+        },
+        "bot-research-notes.md": {
+          lang: "md",
+          lines: [
+            `# Worktree 变更说明`,
+            ``,
+            `- 状态：dirty · unmerged（尚未合回主分支）`,
+            `- 在 Bot 对话的 Worker 轻时间轴卡片中，可一键切换右栏到此 worktree 查看最新文件。`,
+          ],
+          mdHtml: `<h1>Worktree 变更说明</h1><div class="md-callout">当前分支 <code>bot/file-view-research</code> 存在未提交修改（<strong>dirty · unmerged</strong>）。</div><p>在 Bot 对话的 Worker 轻时间轴卡片中，可一键切换右栏到此 worktree 查看最新文件。</p>`,
+        },
+      },
+    },
+
+    bot_home_mcode: {
+      id: "bot_home_mcode",
+      group: "botHome",
+      kind: "bot-home",
+      name: "mcode",
+      badge: "Bot 目录",
+      badgeTone: "muted",
+      path: "C:\\Users\\demo\\.mcode\\bots\\mcode",
+      shortPath: "~/.mcode/bots/mcode",
+      defaultFile: "MEMORY.md",
+      tree: [
+        { name: "SOUL.md", type: "file", path: "SOUL.md" },
+        { name: "MEMORY.md", type: "file", path: "MEMORY.md" },
+        { name: "skills", type: "dir", path: "skills", children: [
+          { name: "code-review.md", type: "file", path: "skills/code-review.md" },
+        ]},
+      ],
+      files: {
+        "MEMORY.md": {
+          lang: "md",
+          lines: [
+            `# Mcode开发 · 长期记忆`,
+            ``,
+            `- Owner 痛点：Bot 对话看项目文件无需再切回项目会话`,
+            `- 顶栏约束：LeftBar / BotContactHeader / RightPanelRail 均严守 40px`,
+            `- 推荐策略：右栏预览不遮对话，复用项目文件标签桶`,
+          ],
+          mdHtml: `<h1>Mcode开发 · 长期记忆</h1><ul><li><strong>Owner 痛点</strong>：Bot 对话看项目文件无需再切回项目会话</li><li><strong>顶栏约束</strong>：<code>LeftBar</code> / <code>BotContactHeader</code> / <code>RightPanelRail</code> 均严守 <code>40px</code></li><li><strong>推荐策略</strong>：右栏预览不遮对话，复用项目文件标签桶</li></ul>`,
+        },
+        "SOUL.md": {
+          lang: "md",
+          lines: [
+            `# Mcode开发`,
+            ``,
+            `你负责协助开发与评审 Mcode 桌面端，保持方案简洁、贴合真实代码。`,
+          ],
+          mdHtml: `<h1>Mcode开发</h1><p>你负责协助开发与评审 Mcode 桌面端，保持方案简洁、贴合真实代码。</p>`,
+        },
+        "skills/code-review.md": {
+          lang: "md",
+          lines: [
+            `# Code Review Skill`,
+            ``,
+            `- 优先核查 IPC zod schema 与 pathGuard 安全边界`,
+            `- 检查 Zustand selector 是否返回稳定引用`,
+          ],
+          mdHtml: `<h1>Code Review Skill</h1><ul><li>优先核查 IPC zod schema 与 <code>pathGuard</code> 安全边界</li><li>检查 Zustand selector 是否返回稳定引用</li></ul>`,
+        },
+      },
+    },
+
+    bot_home_helper: {
+      id: "bot_home_helper",
+      group: "botHome",
+      kind: "bot-home",
+      name: "helper",
+      badge: "Bot 目录",
+      badgeTone: "muted",
+      path: "C:\\Users\\demo\\.mcode\\bots\\helper",
+      shortPath: "~/.mcode/bots/helper",
+      defaultFile: "SOUL.md",
+      tree: [
+        { name: "SOUL.md", type: "file", path: "SOUL.md" },
+        { name: "MEMORY.md", type: "file", path: "MEMORY.md" },
+      ],
+      files: {
+        "SOUL.md": {
+          lang: "md",
+          lines: [
+            `# 小助理`,
+            ``,
+            `未绑定任何代码项目，专注于日常日程、资料整理与写作辅助。`,
+          ],
+          mdHtml: `<h1>小助理</h1><p>未绑定任何代码项目，专注于日常日程、资料整理与写作辅助。</p>`,
+        },
+        "MEMORY.md": {
+          lang: "md",
+          lines: [
+            `# 小助理 · 记忆`,
+            ``,
+            `- 目前未授权任何项目仓库`,
+            `- 如需在右侧浏览项目代码，可在「Bot 设置 → 项目范围」中绑定`,
+          ],
+          mdHtml: `<h1>小助理 · 记忆</h1><ul><li>目前未授权任何项目仓库</li><li>如需在右侧浏览项目代码，可在「Bot 设置 → 项目范围」中绑定</li></ul>`,
+        },
+      },
+    },
+  };
+
+  const BOTS = {
+    mcode: {
+      id: "mcode",
+      name: "Mcode开发",
+      color: "#0284c7",
+      initial: "M",
+      scopeText: "默认 · Mcode (+1 授权)",
+      defaultProjectId: "proj_mcode",
+      authorizedIds: ["proj_docs"],
+      worktreeIds: ["wt_master8"],
+      homeWsId: "bot_home_mcode",
+    },
+    helper: {
+      id: "helper",
+      name: "小助理",
+      color: "#7c3aed",
+      initial: "小",
+      scopeText: "未绑定项目",
+      defaultProjectId: null,
+      authorizedIds: [],
+      worktreeIds: [],
+      homeWsId: "bot_home_helper",
+    },
+  };
+
+  /* ═══ 全局原型状态 ═══ */
+  const state = {
+    theme: "dark",
+    scenario: "multi",          // multi | unbound | broken
+    defaultTarget: "project",   // project | botHome
+    bucketMode: "reuse",        // reuse | botTemp
+    openPos: "right",           // right | center
+    activeBotId: "mcode",
+    rightTab: "files",          // files | git | terminal | browser
+    rightCollapsed: false,
+    treeHidden: false,
+    menuOpen: false,
+    activeWsId: "proj_mcode",
+    mdRendered: true,
+    expandedDirs: {
+      "apps": true, "apps/desktop": true, "apps/desktop/src": true,
+      "apps/desktop/src/renderer": true, "apps/desktop/src/renderer/lib": true,
+      "apps/desktop/src/renderer/components": true,
+      "apps/desktop/src/renderer/components/ide": true,
+      "apps/desktop/src/renderer/components/bots": true,
+      "packages": true, "packages/contracts": true, "packages/contracts/src": true,
+      "docs": true, "skills": true,
+    },
+    // 两套分桶状态容器，用于直观对比「复用项目桶」vs「Bot 独立临时桶」
+    reuseBuckets: {
+      proj_mcode: { open: ["apps/desktop/src/renderer/lib/activeWorkspace.ts", "packages/contracts/src/bot.ts"], active: "apps/desktop/src/renderer/lib/activeWorkspace.ts" },
+      proj_docs: { open: ["docs/bot-guide.md"], active: "docs/bot-guide.md" },
+      wt_master8: { open: ["bot-research-notes.md"], active: "bot-research-notes.md" },
+      bot_home_mcode: { open: ["MEMORY.md"], active: "MEMORY.md" },
+      bot_home_helper: { open: ["SOUL.md"], active: "SOUL.md" },
+    },
+    tempBuckets: {
+      mcode: { open: [], active: null },
+      helper: { open: [], active: null },
+    },
+    centerOverlayFile: null,
+    centerOverlayWsId: null,
+    lastSourceNote: "",
+  };
+
+  /* ═══ 工具函数 ═══ */
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    document.getElementById("toast-text").textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  function escapeHtml(str) {
+    return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function highlightLine(raw, lang) {
+    let s = escapeHtml(raw);
+    if (lang === "json") {
+      return s
+        .replace(/(&quot;|")([^"]+)(")(?=\s*:)/g, `<span class="syn-type">$1$2$3</span>`)
+        .replace(/:\s*("[^"]*")/g, `: <span class="syn-str">$1</span>`);
+    }
+    if (lang === "md") {
+      if (/^#{1,3}\s/.test(raw)) return `<span class="syn-kw">${s}</span>`;
+      if (/^\s*-\s/.test(raw)) return `<span class="syn-str">-</span>${s.slice(s.indexOf("-") + 1)}`;
+      return s;
+    }
+    const trim = raw.trim();
+    if (trim.startsWith("//") || trim.startsWith("/*") || trim.startsWith("*")) {
+      return `<span class="syn-com">${s}</span>`;
+    }
+    const inlineCommentIdx = s.indexOf("//");
+    let code = s, com = "";
+    if (inlineCommentIdx >= 0 && !s.slice(0, inlineCommentIdx).includes(":")) {
+      code = s.slice(0, inlineCommentIdx);
+      com = `<span class="syn-com">${s.slice(inlineCommentIdx)}</span>`;
+    }
+    code = code
+      .replace(/("[^"]*"|'[^']*'|`[^`]*`)/g, `<span class="syn-str">$1</span>`)
+      .replace(/\b(import|export|from|const|let|function|return|if|async|await|interface|type)\b/g, `<span class="syn-kw">$1</span>`)
+      .replace(/\b(ActiveFileWorkspace|BotProjectScope|Bot|Props|string|null|boolean)\b/g, `<span class="syn-type">$1</span>`);
+    return code + com;
+  }
+
+  function isWsBroken(wsId) {
+    return state.scenario === "broken" && wsId === "proj_mcode";
+  }
+
+  function getBot() { return BOTS[state.activeBotId]; }
+
+  function getBucket() {
+    if (state.bucketMode === "reuse") {
+      if (!state.reuseBuckets[state.activeWsId]) {
+        const ws = WORKSPACES[state.activeWsId];
+        state.reuseBuckets[state.activeWsId] = { open: ws?.defaultFile ? [ws.defaultFile] : [], active: ws?.defaultFile || null };
+      }
+      return state.reuseBuckets[state.activeWsId];
+    }
+    const bid = state.activeBotId;
+    if (!state.tempBuckets[bid]) state.tempBuckets[bid] = { open: [], active: null };
+    return state.tempBuckets[bid];
+  }
+
+  function getBucketLabel() {
+    if (state.bucketMode === "reuse") return `bucket: ${state.activeWsId}`;
+    return `temp-bucket: bot_${state.activeBotId}`;
+  }
+
+  function resolveInitialWsForBot(bot) {
+    if (state.defaultTarget === "botHome" || !bot.defaultProjectId) {
+      return bot.homeWsId;
+    }
+    return bot.defaultProjectId;
+  }
+
+  function basename(p) {
+    const idx = p.lastIndexOf("/");
+    return idx >= 0 ? p.slice(idx + 1) : p;
+  }
+
+  function openFile(wsId, filePath, opts = {}) {
+    const ws = WORKSPACES[wsId];
+    if (!ws) return;
+
+    if (state.openPos === "center") {
+      state.centerOverlayWsId = wsId;
+      state.centerOverlayFile = filePath;
+      renderCenterOverlay();
+      showToast(`现状对照：已在「中栏覆盖」打开 ${basename(filePath)}（对话被遮挡）`);
+      return;
+    }
+
+    // 右栏预览（推荐）：展开右栏、切到文件 Tab、切换到对应工作区并高亮文件树
+    state.centerOverlayFile = null;
+    state.rightCollapsed = false;
+    state.rightTab = "files";
+    state.activeWsId = wsId;
+    state.menuOpen = false;
+    state.lastSourceNote = opts.sourceNote || (ws.kind === "bot-home" ? "来源：Bot 主目录" : ws.kind === "worktree" ? `来源：Worktree ${ws.name}` : `来源：项目 ${ws.name}`);
+
+    // 自动展开父目录
+    const parts = filePath.split("/");
+    let acc = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      acc = acc ? `${acc}/${parts[i]}` : parts[i];
+      state.expandedDirs[acc] = true;
+    }
+
+    if (!isWsBroken(wsId)) {
+      const bucket = getBucket();
+      const key = state.bucketMode === "botTemp" ? `${wsId}:${filePath}` : filePath;
+      if (!bucket.open.includes(key)) bucket.open.push(key);
+      bucket.active = key;
+    }
+
+    renderAll();
+    showToast(`已打开 ${basename(filePath)} · ${state.lastSourceNote}`);
+  }
+
+  function switchWorkspace(wsId, note) {
+    state.activeWsId = wsId;
+    state.menuOpen = false;
+    state.rightCollapsed = false;
+    state.rightTab = "files";
+    state.lastSourceNote = note || "";
+    const ws = WORKSPACES[wsId];
+    if (ws && !isWsBroken(wsId) && state.bucketMode === "reuse") {
+      const b = getBucket();
+      if (!b.active && ws.defaultFile) {
+        if (!b.open.includes(ws.defaultFile)) b.open.push(ws.defaultFile);
+        b.active = ws.defaultFile;
+      }
+    }
+    renderAll();
+    if (ws) showToast(`已切换工作区：${ws.name}${isWsBroken(wsId) ? "（路径失效）" : ""}`);
+  }
+
+  /* ═══ 渲染：顶栏评审提示 ═══ */
+  function renderReviewNote() {
+    const note = document.getElementById("rv-decision-note");
+    const parts = [];
+    parts.push(state.defaultTarget === "project" ? "进入 Bot 默认看绑定项目" : "进入 Bot 默认看 Bot 主目录");
+    parts.push(state.bucketMode === "reuse" ? "切回项目会话标签一致" : "Bot 内独立临时标签，不改动项目会话");
+    parts.push(state.openPos === "right" ? "点文件不遮对话" : "点文件将盖住对话");
+    note.textContent = parts.join(" · ");
+  }
+
+  /* ═══ 渲染：左栏 ═══ */
+  function renderLeft() {
+    const listEl = document.getElementById("bot-list");
+    listEl.innerHTML = Object.values(BOTS).map((bot) => {
+      const active = bot.id === state.activeBotId;
+      const isBrokenBot = state.scenario === "broken" && bot.id === "mcode";
+      return `
+        <button class="bot-item ${active ? "active" : ""}" data-bot="${bot.id}">
+          <span class="bot-avatar" style="background:${bot.color};">${bot.initial}</span>
+          <span class="bot-item-meta">
+            <span class="bot-item-name">
+              <span>${bot.name}</span>
+              ${bot.worktreeIds.length ? `<span class="worker-dot-pill">1w</span>` : ""}
+            </span>
+            <span class="bot-item-sub">${isBrokenBot ? "默认项目路径失效" : bot.scopeText}</span>
+          </span>
+        </button>`;
+    }).join("");
+
+    listEl.querySelectorAll("[data-bot]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextId = btn.dataset.bot;
+        state.activeBotId = nextId;
+        state.scenario = nextId === "helper" ? "unbound" : (state.scenario === "unbound" ? "multi" : state.scenario);
+        syncSeg("ctrl-scenario", state.scenario);
+        state.activeWsId = resolveInitialWsForBot(BOTS[nextId]);
+        state.centerOverlayFile = null;
+        state.menuOpen = false;
+        state.lastSourceNote = "";
+        renderAll();
+      });
+    });
+
+    const bot = getBot();
+    const sum = document.getElementById("left-proj-summary");
+    if (!bot.defaultProjectId && bot.authorizedIds.length === 0) {
+      sum.innerHTML = `<div style="font-weight:600;color:rgb(var(--content-muted));">已绑定项目</div><div style="margin-top:4px;opacity:0.8;">暂无绑定项目（仅可浏览 Bot 主目录）</div>`;
+    } else {
+      const items = [bot.defaultProjectId, ...bot.authorizedIds].filter(Boolean);
+      sum.innerHTML = `<div style="font-weight:600;color:rgb(var(--content-muted));">Bot 授权项目</div>` +
+        items.map((id) => {
+          const w = WORKSPACES[id];
+          const broken = isWsBroken(id);
+          return `<button class="left-proj-chip" data-quick-ws="${id}">
+            ${I.folder(12)}
+            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;">${w.name}</span>
+            <span class="tag ${broken ? "err" : ""}">${broken ? "失效" : (id === bot.defaultProjectId ? "默认" : "授权")}</span>
+          </button>`;
+        }).join("");
+      sum.querySelectorAll("[data-quick-ws]").forEach((b) => {
+        b.addEventListener("click", () => switchWorkspace(b.dataset.quickWs, "从左侧授权列表直达"));
+      });
+    }
+  }
+
+  /* ═══ 渲染：中栏 BotContactHeader + 对话流 ═══ */
+  function renderCenter() {
+    const bot = getBot();
+    const broken = state.scenario === "broken" && bot.id === "mcode";
+    const hdr = document.getElementById("bot-contact-header");
+    hdr.style.backgroundImage = `radial-gradient(260px 80px at 36px 50%, color-mix(in srgb, ${bot.color} 12%, transparent), transparent 72%)`;
+    hdr.innerHTML = `
+      <div class="bot-hdr-left">
+        <span class="bot-avatar sm" style="background:${bot.color};">${bot.initial}</span>
+        <div style="min-width:0;">
+          <div class="bot-hdr-name">${bot.name}</div>
+          <div class="bot-hdr-scope">${I.folder(10)}<span>${broken ? "默认 · Mcode (路径失效)" : bot.scopeText}</span></div>
+        </div>
+      </div>
+      <div class="bot-pill-track">
+        <button class="bot-pill-tab">${I.home(11)}<span>主页</span></button>
+        <button class="bot-pill-tab active"><span>文件查看方案</span></button>
+      </div>
+      <div class="bot-hdr-right">
+        <div class="hdr-capsule">
+          <button class="hdr-cap-btn">${I.list(12)}<span>待办</span></button>
+          <button class="hdr-cap-btn">${I.fork(12)}${bot.worktreeIds.length ? `<span class="hdr-cap-cnt">1</span>` : ""}</button>
+          <span class="hdr-cap-sep"></span>
+          <button class="hdr-cap-btn" style="padding:0 5px;" title="SOUL / MEMORY / 设置">${I.dots(13)}</button>
+        </div>
+      </div>`;
+
+    const stream = document.getElementById("chat-stream");
+    if (bot.id === "helper") {
+      stream.innerHTML = `
+        <div class="msg-user-wrap">
+          <div class="msg-user-bubble">帮我整理一下今天的产品评审清单，顺便看看我的 <code>SOUL.md</code> 里写了哪些原则？</div>
+        </div>
+        <div class="msg-assistant">
+          <div class="msg-asst-head"><span class="bot-avatar sm" style="background:${bot.color};width:20px;height:20px;font-size:10px;">${bot.initial}</span><span>小助理</span></div>
+          <div class="msg-asst-body">
+            <p>我当前没有绑定任何代码项目，但你可以直接在右侧浏览我的主目录文件，例如 <button class="file-link" data-ws="bot_home_helper" data-file="SOUL.md" data-src="来源：Bot 主目录">~/.mcode/bots/helper/SOUL.md</button> 与 <button class="file-link" data-ws="bot_home_helper" data-file="MEMORY.md" data-src="来源：Bot 主目录">~/.mcode/bots/helper/MEMORY.md</button>。</p>
+            <p style="color:rgb(var(--content-subtle));font-size:12px;">打开右侧「文件」工作区切换器可以看到：未绑定项目时只展示 Bot 主目录，并给出清晰的配置引导。</p>
+          </div>
+        </div>`;
+    } else {
+      stream.innerHTML = `
+        <div class="msg-user-wrap">
+          <div class="msg-user-bubble">在 <button class="mention-chip ${broken ? "invalid" : ""}" data-open-ws="proj_mcode">${I.folder(11)}@Mcode</button> 里确认一下，为什么 Bot 对话右侧的文件面板看不到项目代码？</div>
+        </div>
+        <div class="msg-assistant">
+          <div class="msg-asst-head"><span class="bot-avatar sm" style="background:${bot.color};width:20px;height:20px;font-size:10px;">${bot.initial}</span><span>Mcode开发</span></div>
+          <div class="msg-asst-body">
+            <p>已经定位到原因了，右侧面板其实一直在渲染，只是数据源固定落在了 Bot 主目录：</p>
+            <ul>
+              <li>工作区解析 <button class="file-link" data-ws="proj_mcode" data-file="apps/desktop/src/renderer/lib/activeWorkspace.ts">apps/desktop/src/renderer/lib/activeWorkspace.ts</button> 在 Bot 上下文中返回了 <code>~/.mcode/bots/mcode</code>。</li>
+              <li>项目绑定字段定义在 <button class="file-link" data-ws="proj_mcode" data-file="packages/contracts/src/bot.ts">packages/contracts/src/bot.ts</button>（<code>defaultProjectId</code> / <code>allowedProjectIds</code> / <code>projectScope</code>）。</li>
+              <li>切换器放在 <button class="file-link" data-ws="proj_mcode" data-file="apps/desktop/src/renderer/components/ide/FilesPanel.tsx">apps/desktop/src/renderer/components/ide/FilesPanel.tsx</button> 顶部，不会挤压 <code>RightPanelRail</code> 的 40px 高度。</li>
+              <li>另外，我在长期记忆 <button class="file-link" data-ws="bot_home_mcode" data-file="MEMORY.md" data-src="来源：Bot 主目录">~/.mcode/bots/mcode/MEMORY.md</button> 里也记录了本次方案的约束条件；你可以点击对比切换到 Bot 主目录的来源提示。</li>
+            </ul>
+            <p>同时我派发了一个 Worker 在独立 worktree 中做原型验证，可直接打开它的 worktree 文件检查未提交改动：</p>
+            <div class="worker-rail">
+              <div class="worker-row">
+                <span class="worker-row-dot"></span>
+                <div class="worker-row-left">
+                  <span class="status-pill accent" style="font-size:9px;padding:0 4px;">Claude</span>
+                  <span class="worker-row-title">验证工作区切换器原型</span>
+                  <span class="worker-row-meta mono">master-8</span>
+                  <span class="status-pill warn">dirty</span>
+                </div>
+                <div class="worker-row-actions">
+                  <span class="worker-row-meta mono" style="margin-right:3px;">1m24s</span>
+                  <button class="worker-act-btn" data-open-ws="wt_master8" data-open-file="bot-research-notes.md">${I.folderOpen(11)}<span>查看 Worktree 文件</span></button>
+                  <button class="worker-act-icon" title="跳转到 Worker 会话（示意）" onclick="void 0">${I.ext(11)}</button>
+                </div>
+              </div>
+            </div>
+            <p style="font-size:12px;color:rgb(var(--content-subtle));">补充：授权项目 <button class="mention-chip" data-open-ws="proj_docs">${I.folder(11)}@docs-site</button> 里的文档也可以一键切过去查看。</p>
+          </div>
+        </div>`;
+    }
+
+    stream.querySelectorAll("[data-open-ws]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const wsId = el.dataset.openWs;
+        const f = el.dataset.openFile;
+        if (f) openFile(wsId, f, { sourceNote: `来源：Worktree ${WORKSPACES[wsId].name}` });
+        else switchWorkspace(wsId, `来自对话引用 @${WORKSPACES[wsId].name}`);
+      });
+    });
+    stream.querySelectorAll(".file-link").forEach((el) => {
+      el.addEventListener("click", () => {
+        openFile(el.dataset.ws, el.dataset.file, { sourceNote: el.dataset.src || "" });
+      });
+    });
+
+    renderCenterOverlay();
+  }
+
+  function renderCenterOverlay() {
+    const ov = document.getElementById("center-overlay");
+    if (state.openPos !== "center" || !state.centerOverlayFile || !state.centerOverlayWsId) {
+      ov.classList.remove("open");
+      return;
+    }
+    const ws = WORKSPACES[state.centerOverlayWsId];
+    const fileData = ws?.files?.[state.centerOverlayFile];
+    document.getElementById("center-overlay-file").textContent = state.centerOverlayFile;
+    document.getElementById("center-overlay-sub").textContent = `${ws?.name ?? ""} · ${state.centerOverlayFile}`;
+    const body = document.getElementById("center-overlay-body");
+    if (fileData) {
+      body.innerHTML = fileData.lines.map((line, i) =>
+        `<div class="code-line ${fileData.hlLine === i + 1 ? "hl" : ""}"><span class="code-ln">${i + 1}</span><span>${highlightLine(line, fileData.lang)}</span></div>`
+      ).join("");
+    } else {
+      body.innerHTML = `<div class="tree-empty">未找到文件内容</div>`;
+    }
+    ov.classList.add("open");
+  }
+
+  /* ═══ 渲染：右栏 40px RightPanelRail + FilesPanel ═══ */
+  function renderRight() {
+    const pane = document.getElementById("right-pane");
+    const peek = document.getElementById("peek-trigger");
+    const wsCur = WORKSPACES[state.activeWsId];
+    document.getElementById("peek-label").textContent = `文件 · ${wsCur ? wsCur.name : "Bot"}`;
+    pane.classList.toggle("collapsed", state.rightCollapsed);
+    peek.classList.toggle("show", state.rightCollapsed);
+
+    const railTabs = document.getElementById("rp-rail-tabs");
+    const tabs = [
+      { id: "files", label: "文件", icon: I.folder(14) },
+      { id: "git", label: "Git", icon: I.git(14) },
+      { id: "terminal", label: "终端", icon: I.terminal(14) },
+      { id: "browser", label: "浏览器", icon: I.globe(14) },
+    ];
+    railTabs.innerHTML = tabs.map((t) => {
+      const act = t.id === state.rightTab;
+      return `<button class="rp-tab ${act ? "active" : "rp-tab-icon-only"}" data-rtab="${t.id}" title="${t.label}">
+        ${t.icon}${act ? `<span>${t.label}</span>` : ""}
+      </button>`;
+    }).join("");
+    railTabs.querySelectorAll("[data-rtab]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.rightTab = b.dataset.rtab;
+        renderRight();
+      });
+    });
+
+    const body = document.getElementById("rp-body");
+    if (state.rightTab === "git") {
+      body.innerHTML = `
+        <div class="fallback-card">
+          <div class="fallback-icon info">${I.git(20)}</div>
+          <div class="fallback-title">Git 面板 · 二期联动</div>
+          <div class="fallback-desc">当前方案 A 一期聚焦「文件浏览与直达」。Bot 视图下 <code>GitPanel</code> 仍保持轻空态，避免打开 Bot 即触发大仓库 <code>git:discoverRepos</code> 扫盘。后续可按所选工作区联动变更与 Worktree Diff。</div>
+          <div class="fallback-actions">
+            <button class="btn primary" id="git-go-wt">${I.fork(12)} 去文件视图查看 master-8</button>
+          </div>
+        </div>`;
+      const go = document.getElementById("git-go-wt");
+      if (go) go.addEventListener("click", () => {
+        if (getBot().worktreeIds.length) switchWorkspace("wt_master8", "从 Git 引导跳转");
+        else switchWorkspace(getBot().homeWsId, "当前 Bot 无活跃 Worktree");
+      });
+      return;
+    }
+    if (state.rightTab === "terminal") {
+      const bot = getBot();
+      body.innerHTML = `
+        <div class="fallback-card">
+          <div class="fallback-icon info">${I.terminal(20)}</div>
+          <div class="fallback-title">终端（保持现状）</div>
+          <div class="fallback-desc">当前 cwd 仍绑定 Bot 主目录 <span class="mono">${WORKSPACES[bot.homeWsId].shortPath}</span>，不受文件工作区切换器影响，避免误操作仓库。</div>
+        </div>`;
+      return;
+    }
+    if (state.rightTab === "browser") {
+      body.innerHTML = `
+        <div class="fallback-card">
+          <div class="fallback-icon info">${I.globe(20)}</div>
+          <div class="fallback-title">内置浏览器预览</div>
+          <div class="fallback-desc">与项目会话共用现有 BrowserPanel，此处为轻量占位示意。</div>
+        </div>`;
+      return;
+    }
+
+    renderFilesPanel(body);
+  }
+
+  function wsTypeIcon(ws) {
+    if (ws.kind === "worktree") return I.fork(13);
+    if (ws.kind === "bot-home") return I.home(13);
+    return I.folder(13);
+  }
+
+  function renderMenuItems() {
+    const bot = getBot();
+    const row = (id) => {
+      const w = WORKSPACES[id];
+      const sel = id === state.activeWsId;
+      const broken = isWsBroken(id);
+      return `<button class="ws-menu-item ${sel ? "selected" : ""}" data-pick-ws="${id}">
+        <span style="color:${broken ? "rgb(var(--danger))" : w.kind === "worktree" ? "rgb(var(--warning))" : w.kind === "bot-home" ? "rgb(var(--info))" : "rgb(var(--accent-strong))"};flex-shrink:0;">${wsTypeIcon(w)}</span>
+        <span class="ws-menu-item-main">
+          <span class="ws-menu-item-top">
+            <span>${w.name}</span>
+            <span class="status-pill ${broken ? "danger" : w.badgeTone}">${broken ? "路径失效" : w.badge}</span>
+          </span>
+          <span class="ws-menu-item-path">${w.path}</span>
+        </span>
+        ${sel ? `<span style="color:rgb(var(--accent-strong));">${I.check(13)}</span>` : ""}
+      </button>`;
+    };
+
+    const parts = [];
+    if (bot.defaultProjectId) {
+      parts.push(`<div class="ws-menu-group">默认绑定项目</div>${row(bot.defaultProjectId)}`);
+    }
+    if (bot.authorizedIds.length) {
+      parts.push(`<div class="ws-menu-group">授权项目</div>${bot.authorizedIds.map(row).join("")}`);
+    }
+    if (bot.worktreeIds.length) {
+      parts.push(`<div class="ws-menu-group">Worker Worktree</div>${bot.worktreeIds.map(row).join("")}`);
+    }
+    if (!bot.defaultProjectId && !bot.authorizedIds.length) {
+      parts.push(`<div class="ws-menu-empty">未绑定项目 — 可在「Bot 设置 → 项目范围」中添加</div>`);
+    }
+    parts.push(`<div class="ws-menu-sep"></div><div class="ws-menu-group">Bot 主目录（SOUL.md / MEMORY.md）</div>${row(bot.homeWsId)}`);
+    return parts.join("");
+  }
+
+  function renderTreeNodes(nodes, ws, activeFilePath, depth = 0) {
+    return nodes.map((n) => {
+      const pad = 6 + depth * 12;
+      if (n.type === "dir") {
+        const open = !!state.expandedDirs[n.path];
+        return `<button class="tree-row" data-dir="${n.path}" style="padding-left:${pad}px;">
+          <span style="opacity:.65;flex-shrink:0;">${open ? I.chevDown(11) : I.chevRight(11)}</span>
+          <span style="color:rgb(var(--accent-strong));opacity:.85;flex-shrink:0;">${open ? I.folderOpen(12) : I.folder(12)}</span>
+          <span class="tree-row-name">${n.name}</span>
+        </button>${open && n.children ? renderTreeNodes(n.children, ws, activeFilePath, depth + 1) : ""}`;
+      }
+      const act = n.path === activeFilePath;
+      const dirty = ws.dirtyFiles?.includes(n.path);
+      return `<button class="tree-row ${act ? "active" : ""}" data-file="${n.path}" style="padding-left:${pad + 14}px;">
+        <span style="opacity:.8;flex-shrink:0;">${I.file(12)}</span>
+        <span class="tree-row-name">${n.name}</span>
+        ${dirty ? `<span class="tree-dirty-dot" title="未提交改动"></span>` : ""}
+      </button>`;
+    }).join("");
+  }
+
+  function renderFilesPanel(body) {
+    const bot = getBot();
+    const ws = WORKSPACES[state.activeWsId] || WORKSPACES[bot.homeWsId];
+    const broken = isWsBroken(ws.id);
+    const bucket = getBucket();
+    const stripClass = ws.kind === "bot-home" ? "bot-home" : ws.kind === "worktree" ? "worktree" : "";
+    const stripText = broken
+      ? "磁盘路径不可访问（可能已移动或删除）"
+      : state.lastSourceNote
+        ? state.lastSourceNote
+        : ws.kind === "bot-home"
+          ? "当前：Bot 主目录（SOUL.md / MEMORY.md）"
+          : ws.kind === "worktree"
+            ? `当前：Worker 隔离工作树（分支 ${ws.branch}）`
+            : `当前：项目仓库 ${ws.name}`;
+
+    const headerHtml = `
+      <div class="ws-bar">
+        <button class="ws-trigger ${state.menuOpen ? "open" : ""} ${broken ? "broken" : ""}" id="ws-trigger">
+          <span style="color:${broken ? "rgb(var(--danger))" : ws.kind === "worktree" ? "rgb(var(--warning))" : "rgb(var(--accent-strong))"};display:flex;flex-shrink:0;">${wsTypeIcon(ws)}</span>
+          <span class="ws-name">${ws.name}</span>
+          <span class="status-pill ${broken ? "danger" : ws.badgeTone}">${broken ? "失效" : ws.badge}</span>
+          <span class="ws-sub-path">${ws.shortPath}</span>
+          <span style="opacity:.65;display:flex;flex-shrink:0;">${I.chevDown(12)}</span>
+        </button>
+        <div class="ws-bar-actions">
+          <button class="ws-search-btn" id="btn-ws-search" title="搜索当前工作区 (Ctrl+Shift+F)">
+            ${I.search(11)}<kbd>Ctrl+Shift+F</kbd>
+          </button>
+          <button class="icon-btn" id="btn-toggle-tree" title="${state.treeHidden ? "显示文件树" : "隐藏文件树"}">
+            ${I.sidebar(13)}
+          </button>
+        </div>
+        <div class="ws-menu ${state.menuOpen ? "open" : ""}" id="ws-menu">${renderMenuItems()}</div>
+      </div>
+      <div class="ws-context-strip ${stripClass}">
+        <span>${stripText}</span>
+        <span class="ws-bucket-tag ${state.bucketMode === "botTemp" ? "temp" : ""}" title="${state.bucketMode === "reuse" ? "与普通项目会话共享打开文件标签桶" : "仅在当前 Bot 会话临时保存，切回项目会话互不影响"}">${getBucketLabel()}</span>
+      </div>`;
+
+    if (broken) {
+      const altId = bot.authorizedIds[0];
+      body.innerHTML = headerHtml + `
+        <div class="fallback-card">
+          <div class="fallback-icon">${I.alert(22)}</div>
+          <div class="fallback-title">无法读取工作区路径</div>
+          <div class="fallback-path">${ws.path}</div>
+          <div class="fallback-desc">该默认绑定项目目录不存在或已被移动。为避免阻塞当前 Bot 对话，你可以一键切回 Bot 主目录或浏览其他授权项目。</div>
+          <div class="fallback-actions">
+            <button class="btn primary" id="fb-go-home">${I.home(12)} 切回 Bot 主目录</button>
+            ${altId ? `<button class="btn" id="fb-go-alt">${I.folder(12)} 切换到 ${WORKSPACES[altId].name}</button>` : ""}
+            <button class="btn" id="fb-retry">${I.refresh(12)} 重试</button>
+          </div>
+        </div>`;
+      bindWsHeader(body);
+      document.getElementById("fb-go-home").addEventListener("click", () => switchWorkspace(bot.homeWsId, "路径失效后已自动回退到 Bot 主目录"));
+      const alt = document.getElementById("fb-go-alt");
+      if (alt) alt.addEventListener("click", () => switchWorkspace(altId, "已切换至其他授权项目"));
+      document.getElementById("fb-retry").addEventListener("click", () => showToast("已重新探测磁盘路径：仍未找到目录"));
+      return;
+    }
+
+    // 解析当前打开的文件条目（兼容 Bot 临时桶的 wsId:filePath key）
+    const parseKey = (k) => {
+      if (state.bucketMode === "botTemp" && k.includes(":")) {
+        const i = k.indexOf(":");
+        return { wsId: k.slice(0, i), path: k.slice(i + 1) };
+      }
+      return { wsId: ws.id, path: k };
+    };
+    const activeParsed = bucket.active ? parseKey(bucket.active) : null;
+    const activeWsForEditor = activeParsed ? WORKSPACES[activeParsed.wsId] : ws;
+    const activeFilePath = activeParsed ? activeParsed.path : null;
+    const fileData = activeFilePath ? activeWsForEditor?.files?.[activeFilePath] : null;
+
+    const tabsHtml = bucket.open.length
+      ? bucket.open.map((k) => {
+          const p = parseKey(k);
+          const tw = WORKSPACES[p.wsId];
+          const act = k === bucket.active;
+          const label = state.bucketMode === "botTemp" ? `${basename(p.path)}` : basename(p.path);
+          return `<button class="ftab ${act ? "active" : ""}" data-tab-key="${k}" title="${tw?.name ?? ""} · ${p.path}">
+            ${I.file(11)}
+            <span>${label}</span>
+            ${state.bucketMode === "botTemp" ? `<span class="status-pill muted" style="font-size:8.5px;padding:0 3px;">${tw?.name ?? ""}</span>` : ""}
+            <span class="ftab-close" data-close-key="${k}">${I.x(10)}</span>
+          </button>`;
+        }).join("")
+      : `<span style="font-size:11px;color:rgb(var(--content-subtle));padding:0 6px;">${state.bucketMode === "botTemp" ? "Bot 独立临时桶（空）— 点击右侧文件或对话链接打开" : "未打开文件"}</span>`;
+
+    let editorContentHtml = "";
+    if (!fileData) {
+      editorContentHtml = `<div class="fallback-card"><div class="fallback-icon info">${I.file(20)}</div><div class="fallback-title">选择文件进行预览</div><div class="fallback-desc">点击右侧文件树条目，或直接点击中栏对话中的文件路径链接。</div></div>`;
+    } else if (fileData.lang === "md" && state.mdRendered && fileData.mdHtml) {
+      editorContentHtml = `<div class="md-view">${fileData.mdHtml}</div>`;
+    } else {
+      editorContentHtml = `<div class="code-view">${fileData.lines.map((line, i) =>
+        `<div class="code-line ${fileData.hlLine === i + 1 ? "hl" : ""}"><span class="code-ln">${i + 1}</span><span>${highlightLine(line, fileData.lang)}</span></div>`
+      ).join("")}</div>`;
+    }
+
+    body.innerHTML = headerHtml + `
+      <div class="files-split">
+        <div class="files-editor-col">
+          <div class="open-tabs">${tabsHtml}</div>
+          ${activeFilePath ? `<div class="editor-head">
+            <span class="editor-head-path" title="${activeWsForEditor?.path ?? ""}\\${activeFilePath}">${activeWsForEditor?.name ?? ""} / ${activeFilePath}</span>
+            ${fileData?.lang === "md" ? `<button class="editor-mode-btn" id="btn-md-mode">${state.mdRendered ? "源码" : "预览"}</button>` : ""}
+          </div>` : ""}
+          ${editorContentHtml}
+        </div>
+        <div class="files-tree-col ${state.treeHidden ? "hidden" : ""}">
+          <div class="tree-hdr">
+            <span>${ws.name}</span>
+            <span style="font-size:10px;opacity:.7;">${ws.kind === "worktree" ? "WT" : ws.kind === "bot-home" ? "Home" : "Repo"}</span>
+          </div>
+          <div class="tree-scroll">
+            ${renderTreeNodes(ws.tree, ws, activeParsed?.wsId === ws.id ? activeFilePath : null)}
+          </div>
+        </div>
+      </div>`;
+
+    bindWsHeader(body);
+
+    const mdBtn = document.getElementById("btn-md-mode");
+    if (mdBtn) mdBtn.addEventListener("click", () => { state.mdRendered = !state.mdRendered; renderRight(); });
+
+    body.querySelectorAll("[data-tab-key]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        const close = e.target.closest("[data-close-key]");
+        if (close) {
+          e.stopPropagation();
+          const ck = close.dataset.closeKey;
+          const idx = bucket.open.indexOf(ck);
+          if (idx >= 0) bucket.open.splice(idx, 1);
+          if (bucket.active === ck) bucket.active = bucket.open[Math.max(0, idx - 1)] || null;
+          renderRight();
+          return;
+        }
+        const k = el.dataset.tabKey;
+        bucket.active = k;
+        const p = parseKey(k);
+        if (state.bucketMode === "botTemp" && p.wsId !== state.activeWsId) {
+          state.activeWsId = p.wsId;
+          state.lastSourceNote = `来自临时桶标签：${WORKSPACES[p.wsId].name}`;
+        }
+        renderRight();
+      });
+    });
+
+    body.querySelectorAll("[data-dir]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const dp = el.dataset.dir;
+        state.expandedDirs[dp] = !state.expandedDirs[dp];
+        renderRight();
+      });
+    });
+    body.querySelectorAll("[data-file]").forEach((el) => {
+      el.addEventListener("click", () => openFile(ws.id, el.dataset.file));
+    });
+  }
+
+  function bindWsHeader(body) {
+    document.getElementById("ws-trigger").addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.menuOpen = !state.menuOpen;
+      renderRight();
+    });
+    document.getElementById("btn-ws-search").addEventListener("click", () => openSearchDialog());
+    document.getElementById("btn-toggle-tree").addEventListener("click", () => {
+      state.treeHidden = !state.treeHidden;
+      renderRight();
+    });
+    body.querySelectorAll("[data-pick-ws]").forEach((el) => {
+      el.addEventListener("click", () => switchWorkspace(el.dataset.pickWs, ""));
+    });
+  }
+
+  /* ═══ Ctrl+Shift+F 当前工作区搜索 ═══ */
+  function openSearchDialog() {
+    const ws = WORKSPACES[state.activeWsId];
+    document.getElementById("search-scope-text").textContent =
+      `搜索范围：${ws.name}（${ws.shortPath}）${isWsBroken(ws.id) ? " · 路径失效" : ""}`;
+    document.getElementById("search-backdrop").classList.add("open");
+    const inp = document.getElementById("search-input");
+    inp.value = "";
+    inp.focus();
+    renderSearchResults("");
+  }
+
+  function renderSearchResults(q) {
+    const ws = WORKSPACES[state.activeWsId];
+    const box = document.getElementById("search-results");
+    if (isWsBroken(ws.id)) {
+      box.innerHTML = `<div class="tree-empty">当前工作区路径失效，请先切换工作区后再搜索。</div>`;
+      return;
+    }
+    const needle = q.trim().toLowerCase();
+    const hits = [];
+    for (const [fp, data] of Object.entries(ws.files)) {
+      const matchedLine = data.lines.find((l) => l.toLowerCase().includes(needle));
+      if (!needle || fp.toLowerCase().includes(needle) || matchedLine) {
+        hits.push({ path: fp, snippet: matchedLine || data.lines[0] || "" });
+      }
+    }
+    if (!hits.length) {
+      box.innerHTML = `<div class="tree-empty">在 ${ws.name} 中未找到匹配 “${escapeHtml(q)}” 的结果</div>`;
+      return;
+    }
+    box.innerHTML = hits.map((h) => `
+      <button class="search-item" data-sfile="${h.path}">
+        <span class="search-item-path">${h.path}</span>
+        <span class="search-item-snip">${escapeHtml(h.snippet.trim())}</span>
+      </button>`).join("");
+    box.querySelectorAll("[data-sfile]").forEach((b) => {
+      b.addEventListener("click", () => {
+        document.getElementById("search-backdrop").classList.remove("open");
+        openFile(ws.id, b.dataset.sfile, { sourceNote: `来自工作区搜索：${ws.name}` });
+      });
+    });
+  }
+
+  /* ═══ 评审控制条事件绑定 ═══ */
+  function syncSeg(id, val) {
+    document.querySelectorAll(`#${id} button`).forEach((b) => {
+      b.classList.toggle("active", b.dataset.val === val);
+    });
+  }
+
+  function bindSeg(id, cb) {
+    document.querySelectorAll(`#${id} button`).forEach((b) => {
+      b.addEventListener("click", () => {
+        syncSeg(id, b.dataset.val);
+        cb(b.dataset.val);
+      });
+    });
+  }
+
+  bindSeg("ctrl-theme", (v) => {
+    state.theme = v;
+    document.documentElement.classList.toggle("dark", v === "dark");
+  });
+
+  bindSeg("ctrl-scenario", (v) => {
+    state.scenario = v;
+    state.centerOverlayFile = null;
+    state.menuOpen = false;
+    if (v === "unbound") {
+      state.activeBotId = "helper";
+      state.activeWsId = "bot_home_helper";
+      state.lastSourceNote = "当前 Bot 未绑定项目，已回落至 Bot 主目录";
+    } else if (v === "broken") {
+      state.activeBotId = "mcode";
+      state.activeWsId = "proj_mcode";
+      state.rightCollapsed = false;
+      state.rightTab = "files";
+      state.lastSourceNote = "";
+    } else {
+      state.activeBotId = "mcode";
+      state.activeWsId = resolveInitialWsForBot(BOTS.mcode);
+      state.lastSourceNote = "";
+    }
+    renderAll();
+  });
+
+  bindSeg("ctrl-default-target", (v) => {
+    state.defaultTarget = v;
+    state.lastSourceNote = "";
+    state.activeWsId = resolveInitialWsForBot(getBot());
+    renderAll();
+    showToast(`首次打开默认目标已切为：${v === "project" ? "默认绑定项目" : "Bot 主目录"}`);
+  });
+
+  bindSeg("ctrl-bucket", (v) => {
+    state.bucketMode = v;
+    renderAll();
+    showToast(`分桶策略：${v === "reuse" ? "复用项目桶（与普通项目会话一致）" : "Bot 独立临时桶（不改动原项目标签）"}`);
+  });
+
+  bindSeg("ctrl-open-pos", (v) => {
+    state.openPos = v;
+    if (v === "right") state.centerOverlayFile = null;
+    renderAll();
+    showToast(`点击文件将：${v === "right" ? "右栏预览（不遮挡对话）" : "中栏覆盖（现状对照）"}`);
+  });
+
+  document.getElementById("center-overlay-back").addEventListener("click", () => {
+    state.centerOverlayFile = null;
+    renderCenterOverlay();
+  });
+
+  document.getElementById("btn-collapse-right").addEventListener("click", () => {
+    state.rightCollapsed = true;
+    state.menuOpen = false;
+    renderRight();
+  });
+
+  document.getElementById("peek-trigger").addEventListener("click", () => {
+    state.rightCollapsed = false;
+    renderRight();
+  });
+
+  document.getElementById("search-close").addEventListener("click", () => {
+    document.getElementById("search-backdrop").classList.remove("open");
+  });
+  document.getElementById("search-backdrop").addEventListener("click", (e) => {
+    if (e.target.id === "search-backdrop") e.currentTarget.classList.remove("open");
+  });
+  document.getElementById("search-input").addEventListener("input", (e) => {
+    renderSearchResults(e.target.value);
+  });
+
+  document.addEventListener("click", () => {
+    if (state.menuOpen) {
+      state.menuOpen = false;
+      renderRight();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      openSearchDialog();
+    } else if (e.key === "Escape") {
+      document.getElementById("search-backdrop").classList.remove("open");
+      if (state.menuOpen) {
+        state.menuOpen = false;
+        renderRight();
+      }
+    }
+  });
+
+  function renderAll() {
+    renderReviewNote();
+    renderLeft();
+    renderCenter();
+    renderRight();
+  }
+
+  renderAll();
+})();
+</script>
+</body>
+</html>
