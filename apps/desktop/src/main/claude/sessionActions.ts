@@ -17,6 +17,7 @@ import {
 } from "@contracts/ipc";
 import type { Session } from "@contracts/session";
 import type { TurnReplyQuote } from "@contracts/runtime";
+import type { PluginMentionRef } from "@contracts/pluginApp";
 import type { UserInputAnswers } from "@contracts/provider";
 import { SessionRepo, ProjectRepo, MessageRepo } from "@main/store/repositories.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
@@ -37,7 +38,12 @@ export class SessionActionError extends Error {
 export async function executeSendTurn(
   raw: unknown,
   sourceLabel?: string,
-  extras?: { replyTo?: TurnReplyQuote[] },
+  extras?: {
+    replyTo?: TurnReplyQuote[];
+    activePluginToolKeys?: string[];
+    pluginMentions?: PluginMentionRef[];
+    preserveLastTurnPluginMentions?: boolean;
+  },
 ): Promise<{ session: Session }> {
   const input = SendTurnSchema.parse(raw);
   const session = SessionRepo.get(input.sessionId);
@@ -83,13 +89,20 @@ export async function executeSendTurn(
     }
   }
   runtimeManager.bindSession(updated);
+  const pluginMentions = extras?.pluginMentions ?? input.pluginMentions;
+  const preserveLastTurnPluginMentions =
+    extras?.preserveLastTurnPluginMentions ?? (sourceLabel === "bot-wakeup" ? true : undefined);
   await runtimeManager.sendTurn(updated, {
     prompt: input.prompt,
     cwd,
     skills: input.skills,
     images: input.images,
     referencedSessions: input.referencedSessions,
-    pluginMentions: input.pluginMentions,
+    pluginMentions,
+    ...(extras?.activePluginToolKeys && extras.activePluginToolKeys.length > 0
+      ? { activePluginToolKeys: extras.activePluginToolKeys }
+      : {}),
+    ...(preserveLastTurnPluginMentions ? { preserveLastTurnPluginMentions } : {}),
     userMessage: input.userMessage,
     ...(extras?.replyTo && extras.replyTo.length > 0 ? { replyTo: extras.replyTo } : {}),
   });

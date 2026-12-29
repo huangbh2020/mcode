@@ -78,6 +78,11 @@ import {
   saveCodexBotContextEntry,
 } from "../../apps/desktop/src/main/providers/codex-sdk/codexBotContext.js";
 import { checkBotCoordinatorBoundary } from "../../apps/desktop/src/main/bots/botCoordinatorGuard.js";
+import {
+  applyTurnPluginMentions,
+  resolveWorkerForwardedPlugins,
+} from "../../apps/desktop/src/main/bots/botPluginForwarding.js";
+import { computePiTransportFingerprint } from "../../apps/desktop/src/main/providers/pi-sdk/piTransportFingerprint.js";
 import { createBotMcpServer } from "../../apps/desktop/src/main/bots/botMcpHost.js";
 import {
   formatCompactModelName,
@@ -445,6 +450,7 @@ async function main() {
 
     await check("createBotMcpServer serves Streamable-HTTP JSON-RPC 2.0 end-to-end", async () => {
       const dispatched: Array<Record<string, unknown>> = [];
+      const sentFollowUps: Array<Record<string, unknown>> = [];
       const delegations: Array<Record<string, unknown>> = [];
       const stoppedDelegations: string[] = [];
       const items: Array<{ number: number; title: string; status: string }> = [];
@@ -475,7 +481,10 @@ async function main() {
           dispatched.push(input as unknown as Record<string, unknown>);
           return { workerSessionId: "w-1", status: "running" };
         },
-        sendWorker: async (input) => ({ workerSessionId: input.workerSessionId, status: "running" }),
+        sendWorker: async (input) => {
+          sentFollowUps.push(input as unknown as Record<string, unknown>);
+          return { workerSessionId: input.workerSessionId, status: "running" };
+        },
         listWorkers: () => dispatched,
         stopWorker: () => {},
         listPeerBots: () => [
@@ -580,6 +589,7 @@ async function main() {
             providerId: "codex",
             model: "gpt-5.4",
             effort: "high",
+            pluginKeys: ["sshconsole"],
           },
         });
         assert.equal(workerRes.result?.isError, undefined);
@@ -590,6 +600,19 @@ async function main() {
         assert.equal(dispatched[0]!.providerId, "codex");
         assert.equal(dispatched[0]!.model, "gpt-5.4");
         assert.equal(dispatched[0]!.effort, "high");
+        assert.deepEqual(dispatched[0]!.pluginKeys, ["sshconsole"]);
+
+        const workerFollowUpRes = await rpc(40, "tools/call", {
+          name: "bot_worker_send",
+          arguments: {
+            workerSessionId: "w-1",
+            message: "Continue without attaching new plugins",
+            pluginKeys: [],
+          },
+        });
+        assert.equal(workerFollowUpRes.result?.isError, undefined);
+        assert.equal(sentFollowUps.length, 1);
+        assert.deepEqual(sentFollowUps[0]!.pluginKeys, []);
 
         const peerRes = await rpc(41, "tools/call", { name: "bot_peer_list", arguments: {} });
         assert.equal(peerRes.result?.isError, undefined);
@@ -1404,6 +1427,161 @@ async function main() {
       });
       assert.ok(enGreeting.includes("PR Reviewer"));
       assert.ok(enGreeting.includes("SOUL.md"));
+    });
+
+    await check("bot-to-worker plugin forwarding respects turn scope, auth intersection, wakeup preservation, and union", () => {
+      const sshMention = {
+        pluginKey: "sshconsole",
+        mentionId: "hosts",
+        itemId: "hm-site",
+        label: "黑马-官网",
+        prefix: "ssh",
+        contextText: "host=hm-site",
+        suggestedTools: ["plugin_sshconsole_exec"],
+      };
+      const todosMention = {
+        pluginKey: "todos",
+        mentionId: "tasks",
+        itemId: "t-1",
+        label: "上线清单",
+        prefix: "todos",
+        contextText: "task=t-1",
+      };
+
+      const tracker = {
+        mentionedPluginKeys: new Set<string>(),
+        lastTurnPluginMentions: [] as typeof sshMention[],
+        lastMentionsByPluginKey: new Map<string, Array<typeof sshMention>>(),
+      };
+
+      // Turn 1: user @-mentions sshconsole
+      applyTurnPluginMentions(tracker, { pluginMentions: [sshMention] });
+      assert.deepEqual(Array.from(tracker.mentionedPluginKeys), ["sshconsole"]);
+      assert.deepEqual(tracker.lastTurnPluginMentions, [sshMention]);
+
+      // Wakeup turn: must NOT clear lastTurnPluginMentions
+      applyTurnPluginMentions(tracker, { preserveLastTurnPluginMentions: true });
+      assert.deepEqual(tracker.lastTurnPluginMentions, [sshMention]);
+
+      // Default forwarding (omitted pluginKeys) forwards current turn's mention + key
+      const implicit = resolveWorkerForwardedPlugins({
+        parentMentionedPluginKeys: Array.from(tracker.mentionedPluginKeys),
+        parentLastTurnPluginMentions: tracker.lastTurnPluginMentions,
+        parentLastMentionsByPluginKey: tracker.lastMentionsByPluginKey,
+        enabledPluginKeys: new Set(["sshconsole", "todos", "evil"]),
+      });
+      assert.deepEqual(implicit.pluginKeys, ["sshconsole"]);
+      assert.deepEqual(implicit.addedPluginKeys, ["sshconsole"]);
+      assert.deepEqual(implicit.pluginMentions, [sshMention]);
+
+      // Explicit pluginKeys blocks unauthorized plugin & disabled plugin
+      const filtered = resolveWorkerForwardedPlugins({
+        requestedPluginKeys: ["sshconsole", "evil", "disabled-plugin"],
+        parentMentionedPluginKeys: Array.from(tracker.mentionedPluginKeys),
+        parentLastTurnPluginMentions: tracker.lastTurnPluginMentions,
+        parentLastMentionsByPluginKey: tracker.lastMentionsByPluginKey,
+        enabledPluginKeys: new Set(["sshconsole", "evil"]),
+      });
+      assert.deepEqual(filtered.pluginKeys, ["sshconsole"]);
+      assert.deepEqual(filtered.pluginMentions, [sshMention]);
+
+      // Explicit [] forwards NO new plugins
+      const none = resolveWorkerForwardedPlugins({
+        requestedPluginKeys: [],
+        parentMentionedPluginKeys: Array.from(tracker.mentionedPluginKeys),
+        parentLastTurnPluginMentions: tracker.lastTurnPluginMentions,
+        parentLastMentionsByPluginKey: tracker.lastMentionsByPluginKey,
+        enabledPluginKeys: new Set(["sshconsole", "todos"]),
+      });
+      assert.deepEqual(none.pluginKeys, []);
+      assert.deepEqual(none.addedPluginKeys, []);
+      assert.deepEqual(none.pluginMentions, []);
+
+      // Next normal user turn WITHOUT mentions clears lastTurnPluginMentions,
+      // while preserving mentionedPluginKeys and lastMentionsByPluginKey.
+      applyTurnPluginMentions(tracker, {});
+      assert.deepEqual(tracker.lastTurnPluginMentions, []);
+      assert.deepEqual(Array.from(tracker.mentionedPluginKeys), ["sshconsole"]);
+
+      const afterPlainTurn = resolveWorkerForwardedPlugins({
+        parentMentionedPluginKeys: Array.from(tracker.mentionedPluginKeys),
+        parentLastTurnPluginMentions: tracker.lastTurnPluginMentions,
+        parentLastMentionsByPluginKey: tracker.lastMentionsByPluginKey,
+        enabledPluginKeys: new Set(["sshconsole", "todos"]),
+      });
+      assert.deepEqual(afterPlainTurn.pluginKeys, []);
+
+      // Explicit re-attach of previously mentioned plugin pulls cached mention context
+      const reattached = resolveWorkerForwardedPlugins({
+        requestedPluginKeys: ["sshconsole"],
+        parentMentionedPluginKeys: Array.from(tracker.mentionedPluginKeys),
+        parentLastTurnPluginMentions: tracker.lastTurnPluginMentions,
+        parentLastMentionsByPluginKey: tracker.lastMentionsByPluginKey,
+        enabledPluginKeys: new Set(["sshconsole", "todos"]),
+      });
+      assert.deepEqual(reattached.pluginKeys, ["sshconsole"]);
+      assert.deepEqual(reattached.pluginMentions, [sshMention]);
+
+      // Post-dispose follow-up keeps existing worker plugin keys even on [] / plain turn,
+      // and unions newly mentioned plugins without duplicating existing keys.
+      const keptExisting = resolveWorkerForwardedPlugins({
+        requestedPluginKeys: [],
+        parentMentionedPluginKeys: Array.from(tracker.mentionedPluginKeys),
+        parentLastTurnPluginMentions: tracker.lastTurnPluginMentions,
+        existingWorkerPluginKeys: ["sshconsole"],
+        enabledPluginKeys: new Set(["sshconsole", "todos"]),
+      });
+      assert.deepEqual(keptExisting.pluginKeys, ["sshconsole"]);
+      assert.deepEqual(keptExisting.addedPluginKeys, []);
+      assert.deepEqual(keptExisting.pluginMentions, []);
+
+      applyTurnPluginMentions(tracker, { pluginMentions: [todosMention] });
+      const unioned = resolveWorkerForwardedPlugins({
+        parentMentionedPluginKeys: Array.from(tracker.mentionedPluginKeys),
+        parentLastTurnPluginMentions: tracker.lastTurnPluginMentions,
+        parentLastMentionsByPluginKey: tracker.lastMentionsByPluginKey,
+        existingWorkerPluginKeys: ["sshconsole"],
+        enabledPluginKeys: new Set(["sshconsole", "todos"]),
+      });
+      assert.deepEqual(unioned.pluginKeys, ["sshconsole", "todos"]);
+      assert.deepEqual(unioned.addedPluginKeys, ["todos"]);
+      assert.deepEqual(unioned.pluginMentions, [todosMention]);
+    });
+
+    await check("computePiTransportFingerprint reacts to activePluginToolNames changes deterministically", () => {
+      const base = {
+        cli: "pi",
+        cwd: "/repo",
+        strict: true,
+        isolated: false,
+        modelSpec: "m",
+        noSkills: false,
+        skillPaths: [],
+        browserEnabled: true,
+        desktopEnabled: false,
+        pluginsMcpEnabled: true,
+        automationMcpEnabled: true,
+        notifyMcpEnabled: true,
+        botMcpUrl: null,
+        botSystemAppend: null,
+        providers: [],
+      };
+      const fpEmpty = computePiTransportFingerprint({ ...base, activePluginToolNames: [] });
+      const fpSsh = computePiTransportFingerprint({
+        ...base,
+        activePluginToolNames: ["plugin_sshconsole_exec"],
+      });
+      const fpBothA = computePiTransportFingerprint({
+        ...base,
+        activePluginToolNames: ["plugin_todos_list", "plugin_sshconsole_exec", "plugin_todos_list"],
+      });
+      const fpBothB = computePiTransportFingerprint({
+        ...base,
+        activePluginToolNames: ["plugin_sshconsole_exec", "plugin_todos_list"],
+      });
+      assert.notEqual(fpEmpty, fpSsh);
+      assert.notEqual(fpSsh, fpBothA);
+      assert.equal(fpBothA, fpBothB);
     });
 
     console.log(`\nAll ${passed} Phase 1–4 Bot smoke checks passed.`);

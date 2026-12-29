@@ -83,12 +83,14 @@ export interface BotMcpRuntimeDeps {
     providerId?: string;
     model?: string;
     effort?: string;
+    pluginKeys?: string[];
   }) => Promise<unknown>;
   sendWorker: (input: {
     botId: string;
     parentSessionId: string;
     workerSessionId: string;
     message: string;
+    pluginKeys?: string[];
   }) => Promise<unknown>;
   listWorkers: (botId: string) => unknown[];
   stopWorker: (botId: string, workerSessionId: string) => void;
@@ -218,6 +220,12 @@ export const BOT_MCP_TOOL_DESCRIPTORS: ReadonlyArray<McpToolDescriptor> = [
           description:
             "Optional thinking/effort level supported by the chosen provider (e.g. 'low', 'medium', 'high'). Omit to use default.",
         },
+        pluginKeys: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional plugin keys to forward to this Worker (restricted to plugins the owner @-mentioned in this conversation and that are currently enabled). Omit to automatically forward the plugin(s) @-mentioned in the owner's current turn; pass [] to forward no new plugins.",
+        },
       },
     },
     _meta: { "anthropic/alwaysLoad": true },
@@ -231,6 +239,12 @@ export const BOT_MCP_TOOL_DESCRIPTORS: ReadonlyArray<McpToolDescriptor> = [
       properties: {
         workerSessionId: { type: "string", description: "Worker session id from bot_worker_start or bot_worker_list." },
         message: { type: "string", description: "Follow-up prompt or feedback for the worker." },
+        pluginKeys: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional plugin keys to add/forward on this follow-up (unioned with plugins already active on this Worker; restricted to plugins the owner @-mentioned in this conversation). Omit to automatically forward the plugin(s) @-mentioned in the owner's current turn; pass [] to forward no new plugins.",
+        },
       },
     },
     _meta: { "anthropic/alwaysLoad": true },
@@ -465,11 +479,13 @@ const WorkerStartSchema = z.object({
   providerId: z.string().trim().min(1).max(64).optional(),
   model: z.string().trim().min(1).max(256).optional(),
   effort: z.string().trim().min(1).max(64).optional(),
+  pluginKeys: z.array(z.string().trim().min(1)).max(20).optional(),
 });
 
 const WorkerSendSchema = z.object({
   workerSessionId: z.string().trim().min(1),
   message: z.string().trim().min(1).max(100_000),
+  pluginKeys: z.array(z.string().trim().min(1)).max(20).optional(),
 });
 
 const WorkerStopSchema = z.object({

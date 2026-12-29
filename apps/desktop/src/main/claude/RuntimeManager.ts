@@ -42,6 +42,7 @@ import { broadcastRuntimeEvent } from "@main/lib/sessionSync.js";
 import { invalidateUsageStats } from "@main/lib/usageStats.js";
 import { botManager } from "@main/bots/BotManager.js";
 import { getBotMcpUrlForSession, unregisterBotMcpSession } from "@main/bots/botMcpHost.js";
+import { applyTurnPluginMentions } from "@main/bots/botPluginForwarding.js";
 import { unregisterDesktopSession } from "@main/desktop/desktopService.js";
 import { closeHiddenAgentBrowserViewsForSession } from "@main/browser/agentBrowserTools.js";
 import {
@@ -152,6 +153,14 @@ interface SessionRuntime {
   /** Plugin keys mentioned at any point in this session (keeps `on-mention`
    *  tools active across follow-up turns in the same conversation). */
   mentionedPluginKeys: Set<string>;
+  /** Plugin `@` mentions attached to the latest non-wakeup (user) turn.
+   *  Cleared on any normal turn without plugin mentions; preserved across
+   *  `bot-wakeup` / internal automatic wakeups so a Bot coordinator can still
+   *  forward them when dispatching or continuing a Worker. */
+  lastTurnPluginMentions: PluginMentionRef[];
+  /** Most recent resolved mention list seen per `pluginKey` in this session
+   *  so explicit `pluginKeys` forwarding from a Bot can re-attach context. */
+  lastMentionsByPluginKey: Map<string, PluginMentionRef[]>;
   /** Set when a `compact.result` event occurs on a `kind === "bot"` session;
    *  consumed on the next turn to re-anchor the bot on its latest SOUL.md,
    *  MEMORY.md, and bound project context across all providers. */
@@ -673,8 +682,35 @@ class RuntimeManager {
       turnStartSeq: 0,
       interruptedBeforeStartSeq: 0,
       mentionedPluginKeys: new Set(),
+      lastTurnPluginMentions: [],
+      lastMentionsByPluginKey: new Map(),
       needsBotCompactionRefresh: false,
     });
+  }
+
+  /** Read-only snapshot of a session's plugin `@` mention state for Bot-to-Worker forwarding. */
+  getSessionPluginMentionState(sessionId: string): {
+    mentionedPluginKeys: string[];
+    lastTurnPluginMentions: PluginMentionRef[];
+    lastMentionsByPluginKey: Map<string, PluginMentionRef[]>;
+  } {
+    const rt = this.sessions.get(sessionId);
+    if (!rt) {
+      return {
+        mentionedPluginKeys: [],
+        lastTurnPluginMentions: [],
+        lastMentionsByPluginKey: new Map(),
+      };
+    }
+    const byKey = new Map<string, PluginMentionRef[]>();
+    for (const [k, list] of rt.lastMentionsByPluginKey.entries()) {
+      byKey.set(k, [...list]);
+    }
+    return {
+      mentionedPluginKeys: Array.from(rt.mentionedPluginKeys),
+      lastTurnPluginMentions: [...rt.lastTurnPluginMentions],
+      lastMentionsByPluginKey: byKey,
+    };
   }
 
   /** IDs of every session with a currently running turn. Used by the mobile
@@ -782,6 +818,9 @@ class RuntimeManager {
       /** Extra plugin keys whose `on-mention` tools should be activated for
        *  this turn (e.g. whole-plugin bindings on scheduled tasks). */
       activePluginToolKeys?: string[];
+      /** When true (e.g. `bot-wakeup` / internal auto-wakeup turns), do not
+       *  clear `rt.lastTurnPluginMentions` if this turn carries no mentions. */
+      preserveLastTurnPluginMentions?: boolean;
       /** Pre-built supplemental plugin context XML (e.g. `<plugin_binding>`
        *  or degraded-plugin warning notes from AutomationScheduler). */
       extraPluginContext?: string | null;
@@ -1153,16 +1192,13 @@ class RuntimeManager {
     }
 
     let pluginContextsSection: string | null = null;
-    if (input.activePluginToolKeys && input.activePluginToolKeys.length > 0) {
-      for (const pk of input.activePluginToolKeys) {
-        if (pk) rt.mentionedPluginKeys.add(pk);
-      }
-    }
+    applyTurnPluginMentions(rt, {
+      pluginMentions: input.pluginMentions,
+      activePluginToolKeys: input.activePluginToolKeys,
+      preserveLastTurnPluginMentions: input.preserveLastTurnPluginMentions,
+    });
     const pluginSectionParts: string[] = [];
     if (input.pluginMentions && input.pluginMentions.length > 0) {
-      for (const pm of input.pluginMentions) {
-        rt.mentionedPluginKeys.add(pm.pluginKey);
-      }
       const builtPlugin = await buildPluginContextSection(input.pluginMentions);
       if (builtPlugin.section) {
         pluginSectionParts.push(builtPlugin.section);
