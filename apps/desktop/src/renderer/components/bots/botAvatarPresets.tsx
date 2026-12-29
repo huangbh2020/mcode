@@ -29,18 +29,18 @@ export interface BotAvatarPreset {
 }
 
 export const BOT_AVATAR_PRESETS: readonly BotAvatarPreset[] = [
-  { id: "product-manager", labelKey: "bots.avatar.preset.product-manager", color: "#f59e72", url: productManagerUrl },
-  { id: "fullstack-dev", labelKey: "bots.avatar.preset.fullstack-dev", color: "#818cf8", url: fullstackDevUrl },
-  { id: "pr-reviewer", labelKey: "bots.avatar.preset.pr-reviewer", color: "#34d399", url: prReviewerUrl },
-  { id: "bug-hunter", labelKey: "bots.avatar.preset.bug-hunter", color: "#f59e0b", url: bugHunterUrl },
-  { id: "daily-ops", labelKey: "bots.avatar.preset.daily-ops", color: "#38bdf8", url: dailyOpsUrl },
-  { id: "uiux-designer", labelKey: "bots.avatar.preset.uiux-designer", color: "#f472b6", url: uiuxDesignerUrl },
-  { id: "architect", labelKey: "bots.avatar.preset.architect", color: "#a78bfa", url: architectUrl },
-  { id: "qa-tester", labelKey: "bots.avatar.preset.qa-tester", color: "#2dd4bf", url: qaTesterUrl },
-  { id: "devops-sre", labelKey: "bots.avatar.preset.devops-sre", color: "#94a3b8", url: devopsSreUrl },
-  { id: "data-analyst", labelKey: "bots.avatar.preset.data-analyst", color: "#22d3ee", url: dataAnalystUrl },
-  { id: "xiaohongshu-ops", labelKey: "bots.avatar.preset.xiaohongshu-ops", color: "#fb7185", url: xiaohongshuOpsUrl },
-  { id: "x-ops", labelKey: "bots.avatar.preset.x-ops", color: "#64748b", url: xOpsUrl },
+  { id: "product-manager", labelKey: "bots.avatar.preset.product-manager", color: "#2563eb", url: productManagerUrl },
+  { id: "fullstack-dev", labelKey: "bots.avatar.preset.fullstack-dev", color: "#6d28d9", url: fullstackDevUrl },
+  { id: "pr-reviewer", labelKey: "bots.avatar.preset.pr-reviewer", color: "#10b981", url: prReviewerUrl },
+  { id: "bug-hunter", labelKey: "bots.avatar.preset.bug-hunter", color: "#15803d", url: bugHunterUrl },
+  { id: "daily-ops", labelKey: "bots.avatar.preset.daily-ops", color: "#0ea5e9", url: dailyOpsUrl },
+  { id: "uiux-designer", labelKey: "bots.avatar.preset.uiux-designer", color: "#db2777", url: uiuxDesignerUrl },
+  { id: "architect", labelKey: "bots.avatar.preset.architect", color: "#4c1d95", url: architectUrl },
+  { id: "qa-tester", labelKey: "bots.avatar.preset.qa-tester", color: "#0f766e", url: qaTesterUrl },
+  { id: "devops-sre", labelKey: "bots.avatar.preset.devops-sre", color: "#ea580c", url: devopsSreUrl },
+  { id: "data-analyst", labelKey: "bots.avatar.preset.data-analyst", color: "#0891b2", url: dataAnalystUrl },
+  { id: "xiaohongshu-ops", labelKey: "bots.avatar.preset.xiaohongshu-ops", color: "#f43f5e", url: xiaohongshuOpsUrl },
+  { id: "x-ops", labelKey: "bots.avatar.preset.x-ops", color: "#334155", url: xOpsUrl },
 ] as const;
 
 const dataUrlCache = new Map<string, string>();
