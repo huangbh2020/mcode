@@ -276,7 +276,7 @@ export function SearchDialog() {
     openFileInIde(path, {
       ...(line != null ? { line } : {}),
       ...(isBotContext
-        ? { bucketKey: bucketKey ?? undefined, forceSidebar: true }
+        ? { bucketKey: bucketKey ?? undefined }
         : {}),
     });
     setOpen(false);

@@ -2,6 +2,7 @@ import { api } from "@renderer/lib/api.js";
 import { cn } from "@renderer/lib/cn.js";
 import { basename, joinPath } from "@renderer/lib/path.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { openFileInBotRightPanel } from "@renderer/lib/activeFilesWorkspace.js";
 import type { GitFileStatus } from "@contracts/ipc";
 
 /* ───────────────────────── path & partitioning helpers ───────────────────────── */
@@ -209,7 +210,7 @@ export async function openGitFileInMainEditor(
     // Still open with empty before so newly created files render as additions
     store.setGitDiffPair(absPath, { before: "" });
   }
-  store.openFileInIde(absPath, { diff: true });
+  openFileInBotRightPanel(absPath, { diff: true });
 }
 
 /** Open a working-tree or staged file in the floating GitDiffDialog using

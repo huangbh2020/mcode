@@ -3,8 +3,8 @@
  * `ChatPane` file links, and `@project` mention clicks.
  *
  * Deliberately separate from `lib/activeWorkspace.ts` (`useActiveFileWorkspace`),
- * whose global semantics stay unchanged so `TerminalPanel`, `GitPanel`,
- * `BrowserPanel`, `GitHubPanel`, and `CommandPalette` are unaffected.
+ * whose global semantics stay unchanged so `TerminalPanel`, `BrowserPanel`,
+ * `GitHubPanel`, and `CommandPalette` are unaffected.
  *
  * - Regular project sessions → identical to `useActiveFileWorkspace()`:
  *   `bucketKey = activeProjectId`, `path = project.path`.
@@ -236,10 +236,10 @@ export function openBotWorkspaceInFilesPanel(botId: string, workspaceId: string)
   return true;
 }
 
-/** Open a file from inside a Bot conversation in the right-hand `FilesPanel`
- *  (never obscuring the center chat), automatically switching the Bot's active
- *  file workspace if the file belongs to another authorized project / worktree
- *  / Bot home directory. */
+/** Open a file from inside a Bot conversation, honoring the configured
+ *  `tabsFilePreviewPlacement` (`center` / `center-split` / `sidebar`) just like
+ *  regular sessions. Automatically switches the Bot's active file workspace if
+ *  the file belongs to another authorized project / worktree / Bot home dir. */
 export function openFileInBotRightPanel(
   filePath: string,
   opts?: {
@@ -247,6 +247,8 @@ export function openFileInBotRightPanel(
     column?: number;
     endLine?: number;
     viewMode?: FileViewMode;
+    diff?: boolean;
+    before?: string;
     botId?: string | null;
   },
 ): void {
@@ -258,6 +260,8 @@ export function openFileInBotRightPanel(
       column: opts?.column,
       endLine: opts?.endLine,
       viewMode: opts?.viewMode,
+      diff: opts?.diff,
+      before: opts?.before,
     });
     return;
   }
@@ -276,7 +280,8 @@ export function openFileInBotRightPanel(
     column: opts?.column,
     endLine: opts?.endLine,
     viewMode: opts?.viewMode,
+    diff: opts?.diff,
+    before: opts?.before,
     bucketKey,
-    forceSidebar: true,
   });
 }

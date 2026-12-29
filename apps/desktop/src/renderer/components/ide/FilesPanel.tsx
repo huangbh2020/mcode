@@ -130,7 +130,7 @@ export function FilesPanel() {
     () => ({
       bucketKey,
       rootPath: projectPath,
-      forceSidebar: isBotContext,
+      forceSidebar: false,
       isBotContext,
       botId,
     }),
@@ -147,7 +147,7 @@ export function FilesPanel() {
     return <EmptyState />;
   }
 
-  const isSplitLayout = tabsFilePreviewPlacement === "sidebar" || isBotContext;
+  const isSplitLayout = tabsFilePreviewPlacement === "sidebar";
   const showBrokenWorkspaceFallback =
     isBotContext && (rootLoadFailed || activeBotOption?.worktreeStatus === "missing");
 

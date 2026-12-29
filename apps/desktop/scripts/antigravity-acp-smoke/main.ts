@@ -1518,6 +1518,139 @@ async function run(): Promise<void> {
     rmSync(bgRoot, { recursive: true, force: true });
   }
 
+  // ── `call_mcp_tool` unwrapping & reject_once preference ──
+  const normMcp = normalizeAgyToolCall({
+    kind: "execute",
+    name: "call_mcp_tool",
+    title: "Call MCP tool",
+    rawInput: {
+      ServerName: "mcode-bot",
+      ToolName: "bot_worker_start",
+      Arguments: { projectId: "proj_1", title: "Inspect", spec: "Read README" },
+    },
+  });
+  assert.equal(normMcp.toolName, "mcp__mcode-bot__bot_worker_start");
+  assert.deepEqual(normMcp.input, { projectId: "proj_1", title: "Inspect", spec: "Read README" });
+  assert.equal(normMcp.isMutation, false);
+  assert.equal(normMcp.isRead, false);
+
+  // Also unwrap when ACP replaces the wrapper name with `<server>/<tool>`
+  const normMcpTitled = normalizeAgyToolCall({
+    kind: "execute",
+    title: "mcode-bot/bot_worker_start",
+    rawInput: {
+      ServerName: "mcode-bot",
+      ToolName: "bot_worker_start",
+      Arguments: { projectId: "proj_1" },
+    },
+  });
+  assert.equal(normMcpTitled.toolName, "mcp__mcode-bot__bot_worker_start");
+  assert.deepEqual(normMcpTitled.input, { projectId: "proj_1" });
+
+  // Two-phase tool_call (kind=execute, no rawInput) -> tool_call_update with ServerName/ToolName
+  const mcpUnwrapEvents: RuntimeEvent[] = [];
+  const mcpApprovalCalls: Array<{ toolName: string; input: unknown }> = [];
+  const mcpUnwrapAdapter = new AntigravityMessageAdapter({
+    sessionId: "s-mcp-unwrap",
+    acpSessionId: "agy-sess-mcp",
+    cwd: process.cwd(),
+    model: "gemini-4-neon",
+    permissionMode: "default",
+    ctx: {
+      emit: (e) => mcpUnwrapEvents.push(e),
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      requestApproval: async (req) => {
+        mcpApprovalCalls.push({ toolName: req.toolName, input: req.input });
+        return { allow: false };
+      },
+    },
+    snapshot: new FileSnapshot(),
+    abortSignal: new AbortController().signal,
+  });
+  mcpUnwrapAdapter.handleSessionNotification({
+    sessionId: "agy-sess-mcp",
+    update: {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-mcp-1",
+      kind: "execute",
+      name: "call_mcp_tool",
+      title: "call_mcp_tool",
+      status: "in_progress",
+    },
+  });
+  mcpUnwrapAdapter.handleSessionNotification({
+    sessionId: "agy-sess-mcp",
+    update: {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-mcp-1",
+      kind: "execute",
+      status: "in_progress",
+      rawInput: {
+        ServerName: "mcode-bot",
+        ToolName: "bot_worker_start",
+        Arguments: { projectId: "proj_1", title: "Do work" },
+      },
+    },
+  });
+  const upgradedMcpCall = mcpUnwrapEvents.findLast(
+    (e): e is Extract<RuntimeEvent, { type: "tool.use.update" }> =>
+      e.type === "tool.use.update" && e.toolCallId === "tc-mcp-1",
+  );
+  assert.equal(upgradedMcpCall?.toolName, "mcp__mcode-bot__bot_worker_start");
+
+  // Even when `reject_always` appears before `reject_once`, single denial MUST select `reject_once`.
+  const denyDecision = await mcpUnwrapAdapter.handlePermissionRequest(
+    {
+      sessionId: "agy-sess-mcp",
+      toolCall: {
+        toolCallId: "tc-mcp-perm-1",
+        kind: "execute",
+        name: "call_mcp_tool",
+        title: "mcode-bot/bot_worker_start",
+        rawInput: {
+          ServerName: "mcode-bot",
+          ToolName: "bot_worker_start",
+          Arguments: { projectId: "proj_1", title: "Do work" },
+        },
+      },
+      options: [
+        { optionId: "deny-always", name: "Always deny", kind: "reject_always" },
+        { optionId: "deny-once", name: "Deny once", kind: "reject_once" },
+        { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+      ],
+    },
+    new AbortController().signal,
+  );
+  assert.deepEqual(denyDecision, { outcome: { outcome: "selected", optionId: "deny-once" } });
+  assert.equal(mcpApprovalCalls.length, 1);
+  assert.equal(mcpApprovalCalls[0]?.toolName, "mcp__mcode-bot__bot_worker_start");
+  assert.deepEqual(mcpApprovalCalls[0]?.input, { projectId: "proj_1", title: "Do work" });
+
+  // Auto-approved `mcode-bot` tool wrapped in `call_mcp_tool` bypasses approval prompt cleanly.
+  const autoDecision = await mcpUnwrapAdapter.handlePermissionRequest(
+    {
+      sessionId: "agy-sess-mcp",
+      toolCall: {
+        toolCallId: "tc-mcp-perm-2",
+        kind: "execute",
+        name: "call_mcp_tool",
+        title: "call_mcp_tool",
+        rawInput: {
+          ServerName: "mcode-bot",
+          ToolName: "bot_project_list",
+          Arguments: {},
+        },
+      },
+      options: [
+        { optionId: "deny-once", name: "Deny once", kind: "reject_once" },
+        { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+      ],
+    },
+    new AbortController().signal,
+  );
+  assert.deepEqual(autoDecision, { outcome: { outcome: "selected", optionId: "allow-once" } });
+  assert.equal(mcpApprovalCalls.length, 1, "auto-approved bot tool must not prompt");
+
   console.log("antigravity-acp-smoke: ALL ASSERTIONS PASSED");
 }
 

@@ -145,9 +145,9 @@ export const zh = {
   "bots.detail.staleDaysHint": "进行中或等待中的工作项超过该天数无更新时自动标为「已过期」。",
   "bots.detail.settingsScopeNote": "提示：修改默认引擎/权限会同步至主对话 (Home)。若在某个话题窗口工具栏单独切换了模型，该窗口及其派发的 Worker 将优先使用窗口设置。",
   "bots.detail.workersQuota": "并发 {active}/{max}",
-  "bots.detail.workerModeLocal": "原目录直改",
+  "bots.detail.workerModeLocal": "原目录",
   "bots.detail.workerModeWorktree": "隔离 Worktree",
-  "bots.detail.workerModeLocalTip": "目标项目不是 Git 仓库，Worker 将直接在原目录运行（无工作树隔离）",
+  "bots.detail.workerModeLocalTip": "直接在项目原目录运行（免建工作树；适合只读调研或非 Git 目录）",
   "bots.detail.delegationsTitle": "跨 Bot 委派记录",
   "bots.detail.delegationsEmpty": "暂无跨 Bot 委派记录",
   "bots.detail.delegationOutgoing": "委派给 {name}",
@@ -448,4 +448,6 @@ export const zh = {
   "bots.routines.savedToast": "例行任务已保存",
   "bots.routines.deletedToast": "已删除例行任务",
   "bots.routines.pausedNotice": "当前 Bot 已暂停，定时触发将被自动跳过，直到恢复运行。",
+  "bots.contact.switchBot": "切换 Bot",
+  "bots.contact.botCount": "{n} 个 Bot",
 } as const;

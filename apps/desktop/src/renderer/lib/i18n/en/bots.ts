@@ -147,9 +147,9 @@ export const en: Record<keyof typeof zh, string> = {
   "bots.detail.staleDaysHint": "In-progress or waiting items with no activity beyond this threshold are marked stale.",
   "bots.detail.settingsScopeNote": "Note: Changing default engine/permission updates the Home chat. If you override the model in a topic chat toolbar, that chat and its dispatched Workers will prefer the chat override.",
   "bots.detail.workersQuota": "Active {active}/{max}",
-  "bots.detail.workerModeLocal": "Local (direct)",
+  "bots.detail.workerModeLocal": "Local",
   "bots.detail.workerModeWorktree": "Worktree",
-  "bots.detail.workerModeLocalTip": "Project is not a Git repository; Worker runs directly in the project directory without worktree isolation",
+  "bots.detail.workerModeLocalTip": "Runs directly in the project directory without creating a worktree (lightweight read-only tasks or non-Git folders)",
   "bots.detail.delegationsTitle": "Peer Bot Delegations",
   "bots.detail.delegationsEmpty": "No peer Bot delegations yet",
   "bots.detail.delegationOutgoing": "To {name}",
@@ -450,4 +450,6 @@ export const en: Record<keyof typeof zh, string> = {
   "bots.routines.savedToast": "Routine saved",
   "bots.routines.deletedToast": "Routine deleted",
   "bots.routines.pausedNotice": "This Bot is paused. Scheduled runs are skipped until resumed.",
+  "bots.contact.switchBot": "Switch Bot",
+  "bots.contact.botCount": "{n} Bots",
 };

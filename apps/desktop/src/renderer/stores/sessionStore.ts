@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { BOT_HOME_PROJECT_ID } from "@contracts/bot";
 import type { Project, Session, MessageRecord, SessionTodoItem, SessionPlanDraft, SessionBookmark } from "@contracts/session";
 import {
   AUTOMATION_SESSION_PROTECTED_PREFIX,
@@ -557,12 +558,14 @@ export function isCenterEditorFocused(
     | "planTabActiveBySession"
     | "activePluginPanelTab"
   >,
+  bucketKeyOverride?: string | null,
 ): boolean {
   if (s.widePanelOpen || s.tabsFilePreviewPlacement === "center-split") return false;
   if (s.centerTabFocus !== "editor") return false;
   if (s.activePluginPanelTab) return true;
-  const activeFile = s.activeProjectId
-    ? s.ideActiveFileByProject[s.activeProjectId] ?? null
+  const pid = bucketKeyOverride ?? s.activeProjectId;
+  const activeFile = pid
+    ? s.ideActiveFileByProject[pid] ?? null
     : null;
   const planTabActive = s.activeSessionId
     ? s.planTabActiveBySession[s.activeSessionId] ?? false
@@ -1364,7 +1367,10 @@ export interface SessionState {
    *  tab bar ("center", default) or in the right sidebar's dual-column preview ("sidebar").
    *  Persisted in the `settings` table under `ui.tabsFilePreviewPlacement`. */
   tabsFilePreviewPlacement: TabsFilePreviewPlacement;
-  setTabsFilePreviewPlacement: (placement: TabsFilePreviewPlacement) => void;
+  setTabsFilePreviewPlacement: (
+    placement: TabsFilePreviewPlacement,
+    bucketKeyOverride?: string | null,
+  ) => void;
   toggleTabsFilePreviewPlacement: () => void;
   /** Whether the Files tab hides the directory tree and renders the editor/
    *  preview column full-width instead (toggled from the tree header's
@@ -7650,6 +7656,11 @@ function clearSessionDeltas(sessionId: string): void {
 
 const EVICT_BUDGET_BYTES = 192 * 1024 * 1024;
 const EVICT_TARGET_BYTES = 128 * 1024 * 1024;
+/** Maximum number of recently active transcripts kept warm across session
+ *  switches under single-tab mode. Older idle buckets are dropped immediately
+ *  on switch (no 10-minute wait) while active / pending / split sessions stay
+ *  strictly protected. */
+const EVICT_MAX_WARM_SESSIONS = 4;
 /** Idle grace: a session this recently active is never evicted, even
  *  off-screen — covers the "turn just ended, user is about to rewind/read"
  *  window and the transient chat-hidden states (editor overlay). */
@@ -7756,22 +7767,31 @@ function estimateMessagesBytes(messages: ChatMessage[] | undefined): number {
   return n;
 }
 
-/** A bucket may only be dropped when ALL of these hold: turn not running, no
- *  pending question dialog (the same two guards every existing prune path
- *  uses), not on screen (any display mode — isSessionChatOnScreen is the same
- *  predicate the badge/toast machinery uses), not the open side chat, no
- *  buffered deltas, no in-flight history fetch, and idle beyond the grace
- *  window. */
-function isEvictionEligible(sid: string, s: SessionState, now: number): boolean {
+/** Live-safety guards shared by both LRU count eviction and byte-budget
+ *  eviction: never drop a session with active work, pending prompts, visible
+ *  UI, active split-pane membership, buffered deltas, or an in-flight fetch. */
+function isEvictionSafe(sid: string, s: SessionState): boolean {
   if (s.runningBySession[sid] === true) return false;
   if (s.pendingQuestionBySession[sid]) return false;
+  if (s.pendingPlanApprovalBySession[sid]) return false;
+  if (s.pendingApprovals.some((a) => a.sessionId === sid)) return false;
   if (isSessionChatOnScreen(sid, s)) return false;
   if (s.activeSideChatId === sid) return false;
+  if (s.activeSplitRootId && s.splitGroupsBySession[s.activeSplitRootId]?.includes(sid)) {
+    return false;
+  }
   if (s.loadingMessagesBySession[sid] || s.loadingOlderBySession[sid]) return false;
   if (s.streamRateBySession[sid]) return false;
   for (const entry of deltaBuf.values()) {
     if (entry.sessionId === sid) return false;
   }
+  return true;
+}
+
+/** A bucket is eligible for byte-budget eviction when it passes all live
+ *  safety guards AND has been idle beyond EVICT_IDLE_MS. */
+function isEvictionEligible(sid: string, s: SessionState, now: number): boolean {
+  if (!isEvictionSafe(sid, s)) return false;
   const lastActive = evictActivityAt.get(sid);
   if (lastActive !== undefined && now - lastActive < EVICT_IDLE_MS) return false;
   return true;
@@ -7790,19 +7810,43 @@ function evictColdSessions(): void {
     sizes.set(id, n);
     total += n;
   }
-  if (total <= EVICT_BUDGET_BYTES) return;
 
-  const now = Date.now();
-  const candidates = ids
-    .filter((id) => isEvictionEligible(id, s, now))
-    .sort((a, b) => (sizes.get(b) ?? 0) - (sizes.get(a) ?? 0));
+  const dropped = new Set<string>();
   const drop: string[] = [];
   let freed = 0;
-  for (const id of candidates) {
-    if (total - freed <= EVICT_TARGET_BYTES) break;
-    drop.push(id);
-    freed += sizes.get(id) ?? 0;
+
+  // Pass 1 (LRU count cap): keep only the N most recently active sessions warm
+  // in memory so single-tab switching across many Bots/sessions releases old
+  // transcripts promptly instead of waiting for the 192MB byte ceiling.
+  if (ids.length > EVICT_MAX_WARM_SESSIONS) {
+    const byRecency = [...ids].sort(
+      (a, b) => (evictActivityAt.get(b) ?? 0) - (evictActivityAt.get(a) ?? 0),
+    );
+    for (let i = EVICT_MAX_WARM_SESSIONS; i < byRecency.length; i++) {
+      const id = byRecency[i]!;
+      if (!isEvictionSafe(id, s)) continue;
+      dropped.add(id);
+      drop.push(id);
+      freed += sizes.get(id) ?? 0;
+    }
   }
+
+  // Pass 2 (byte-budget backstop): if remaining resident transcripts still
+  // exceed EVICT_BUDGET_BYTES, drop the largest remaining cold sessions until
+  // under EVICT_TARGET_BYTES.
+  if (total - freed > EVICT_BUDGET_BYTES) {
+    const now = Date.now();
+    const candidates = ids
+      .filter((id) => !dropped.has(id) && isEvictionEligible(id, s, now))
+      .sort((a, b) => (sizes.get(b) ?? 0) - (sizes.get(a) ?? 0));
+    for (const id of candidates) {
+      if (total - freed <= EVICT_TARGET_BYTES) break;
+      dropped.add(id);
+      drop.push(id);
+      freed += sizes.get(id) ?? 0;
+    }
+  }
+
   if (drop.length === 0) return;
 
   // console.warn (not info) so the console-message bridge persists the event
@@ -10239,6 +10283,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         centerTabFocus: "chat" as const,
       };
     });
+    // Refresh LRU recency and schedule cold-transcript eviction on switch.
+    noteTranscriptActivity(sessionId);
     // Web transport: list rows are slim — pull the full row (heavy payloads)
     // for the hydrates below. Messages DON'T depend on the session row, and
     // on web the two fetches are SEQUENCED (messages first): they are the
@@ -10291,6 +10337,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         centerTabFocus: "chat" as const,
       };
     });
+    // Refresh LRU recency and schedule cold-transcript eviction on switch.
+    noteTranscriptActivity(sessionId);
     // Same split as selectSession: light-field config sync before the flip,
     // then the message first page and the full-row fetch (sequenced on web —
     // see selectSession), then (guarded against a switch-away) the payload
@@ -10382,6 +10430,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         centerTabFocus: "chat" as const,
       };
     });
+    // Refresh LRU recency and schedule cold-transcript eviction on Bot switch.
+    noteTranscriptActivity(sessionId);
     if (!get().historyLoadedBySession[sessionId]) {
       if (isWebTransport) await get().prefetchSessionMessages(sessionId);
       else void get().prefetchSessionMessages(sessionId);
@@ -15268,9 +15318,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set({ widePanelPct: WIDE_PANEL_PCT_DEFAULT });
   },
 
-  setTabsFilePreviewPlacement: (placement) => {
+  setTabsFilePreviewPlacement: (placement, bucketKeyOverride) => {
     set((s) => {
-      const pid = s.activeProjectId;
+      const pid = bucketKeyOverride ?? s.activeProjectId;
       const activeFile = pid ? s.ideActiveFileByProject[pid] ?? null : null;
       const openFiles = pid ? s.ideOpenFilesByProject[pid] ?? [] : [];
       const sid = s.activeSessionId;
@@ -19004,7 +19054,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const prevDiffBefore = get().ideDiffBeforeByProject[pid] ?? {};
     const diffBefore = { ...prevDiffBefore };
     delete diffBefore[filePath];
-    const touchCenterFocus = !opts?.forceSidebar && pid === get().activeProjectId;
+    const touchCenterFocus =
+      !opts?.forceSidebar &&
+      (pid === get().activeProjectId || get().activeProjectId === BOT_HOME_PROJECT_ID);
     set((s) => {
       const sid = s.activeSessionId;
       const planActive = !!(sid && s.planTabActiveBySession[sid]);
@@ -19090,7 +19142,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const dk = normalizeIdePathKey(d);
       return dk !== dirKey && !dk.startsWith(dirKey + "/");
     });
-    const touchCenterFocus = !opts?.forceSidebar && pid === get().activeProjectId;
+    const touchCenterFocus =
+      !opts?.forceSidebar &&
+      (pid === get().activeProjectId || get().activeProjectId === BOT_HOME_PROJECT_ID);
     set((s) => {
       const sid = s.activeSessionId;
       const planActive = !!(sid && s.planTabActiveBySession[sid]);
@@ -19219,7 +19273,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     for (const p of prev) {
       if (p !== displayed) disposeModel(p);
     }
-    const touchCenterFocus = !opts?.forceSidebar && pid === get().activeProjectId;
+    const touchCenterFocus =
+      !opts?.forceSidebar &&
+      (pid === get().activeProjectId || get().activeProjectId === BOT_HOME_PROJECT_ID);
     set((s) => {
       const sid = s.activeSessionId;
       const planActive = !!(sid && s.planTabActiveBySession[sid]);
@@ -19258,7 +19314,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   clearIdeActiveFile: (opts) => {
     const pid = opts?.bucketKey ?? get().activeProjectId;
     if (!pid) return;
-    const touchCenterFocus = !opts?.forceSidebar && pid === get().activeProjectId;
+    const touchCenterFocus =
+      !opts?.forceSidebar &&
+      (pid === get().activeProjectId || get().activeProjectId === BOT_HOME_PROJECT_ID);
     set((s) => ({
       ideActiveFileByProject: { ...s.ideActiveFileByProject, [pid]: null },
       ...(touchCenterFocus ? { centerTabFocus: "chat" as const } : {}),

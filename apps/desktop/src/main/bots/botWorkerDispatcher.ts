@@ -26,6 +26,7 @@ import { sendToRenderer } from "@main/window.js";
 import { uid } from "@main/utils.js";
 import { log } from "@main/lib/logger.js";
 import { getEnabledPluginApps } from "@main/pluginApp/store.js";
+import { removeWorktree } from "@main/lib/worktreeOps.js";
 import { botManager } from "./BotManager.js";
 import { botItemService } from "./botItemService.js";
 import { reconcileBotHomeAfterTurn } from "./botMemoryService.js";
@@ -77,6 +78,10 @@ export interface DispatchWorkerInput {
   projectId?: string;
   title: string;
   spec: string;
+  /** Execution isolation mode: `"local"` skips creating a Git worktree/branch
+   *  for lightweight read-only / browser / research tasks; `"worktree"` (default)
+   *  isolates edits on a dedicated `mcode/*` branch. */
+  mode?: "worktree" | "local";
   itemNumber?: number;
   providerId?: string;
   model?: string;
@@ -204,6 +209,7 @@ export function cleanupWorkersForBot(botId: string): void {
   for (const sid of ownedSessionIds) {
     pendingParentWakeups.delete(sid);
     workerActivatedPluginKeys.delete(sid);
+    cancelWorkerDispose(sid);
   }
 }
 
@@ -619,39 +625,132 @@ function settleWorker(
 
   void wakeBotSession(track.parentSessionId, reportLines.join("\n"), [replyQuote]);
   workerObserverBridge?.onWorkerSettled?.(track.parentSessionId);
-  scheduleWorkerDispose(workerSessionId);
+  scheduleWorkerDispose(workerSessionId, track.botId);
 }
 
 /** Grace period before tearing down a finished Bot Worker's live provider
  *  process, MCP servers, hidden browser views, and RuntimeManager buffers.
- *  Short enough that finished workers don't accumulate processes/RAM, long
- *  enough that an immediate `bot_worker_send` follow-up reuses the live host.
- *  The persisted session row & transcript stay intact for later resume. */
-const WORKER_IDLE_DISPOSE_MS = 60_000;
-const workerDisposeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+ *  Long enough that a normal read-report → follow-up reply reuses the warm
+ *  CLI process instead of cold-starting again; bounded by
+ *  `MAX_WARM_WORKERS_PER_BOT` so finished workers don't pile up in RAM. */
+const WORKER_IDLE_DISPOSE_MS = 5 * 60_000;
+const MAX_WARM_WORKERS_PER_BOT = 2;
+
+interface IdleWorkerTimerEntry {
+  timer: ReturnType<typeof setTimeout>;
+  botId: string;
+  scheduledAt: number;
+}
+
+const workerDisposeTimers = new Map<string, IdleWorkerTimerEntry>();
+const worktreeCleanupInFlight = new Set<string>();
 
 function cancelWorkerDispose(workerSessionId: string): void {
-  const timer = workerDisposeTimers.get(workerSessionId);
-  if (timer) {
-    clearTimeout(timer);
+  const entry = workerDisposeTimers.get(workerSessionId);
+  if (entry) {
+    clearTimeout(entry.timer);
     workerDisposeTimers.delete(workerSessionId);
   }
 }
 
-function scheduleWorkerDispose(workerSessionId: string): void {
-  cancelWorkerDispose(workerSessionId);
-  const timer = setTimeout(() => {
-    workerDisposeTimers.delete(workerSessionId);
+/** Check whether a now-disposed `bot-worker` worktree is completely untouched
+ *  (clean index/working tree AND HEAD still an ancestor of the main checkout's
+ *  HEAD, i.e., zero new commits) and safely remove it + its empty `mcode/*`
+ *  branch via `removeWorktree` (never with `force`). */
+async function cleanupUntouchedWorkerWorktree(workerSessionId: string): Promise<void> {
+  if (worktreeCleanupInFlight.has(workerSessionId)) return;
+  if (activeWorkers.has(workerSessionId)) return;
+  if (runtimeManager.runningSessionIds().includes(workerSessionId)) return;
+
+  const session = SessionRepo.getSlim(workerSessionId);
+  if (
+    !session ||
+    session.kind !== "bot-worker" ||
+    session.envMode !== "worktree" ||
+    !session.worktreePath
+  ) {
+    return;
+  }
+  const project = ProjectRepo.get(session.projectId);
+  if (!project?.path) return;
+  const worktreePath = session.worktreePath;
+
+  worktreeCleanupInFlight.add(workerSessionId);
+  try {
+    const simpleGit = (await import("simple-git")).default;
+    const wtGit = simpleGit(worktreePath);
+    const statusOut = await wtGit.raw(["--no-optional-locks", "status", "--porcelain"]);
+    const isDirty = statusOut.split("\n").some((l) => l.trim().length > 0);
+    if (isDirty) return;
+
+    const mainGit = simpleGit(project.path);
+    const [wtHead, mainHead] = await Promise.all([
+      wtGit.revparse(["HEAD"]).then((s) => s.trim()),
+      mainGit.revparse(["HEAD"]).then((s) => s.trim()),
+    ]);
+    if (!wtHead || !mainHead) return;
+    // Use merge-base equality instead of `--is-ancestor` (simple-git raw()
+    // resolves silently on exit 1 with empty stderr).
+    const mergeBase = (await mainGit.raw(["merge-base", wtHead, mainHead])).trim();
+    if (!mergeBase || mergeBase.toLowerCase() !== wtHead.toLowerCase()) return;
+
+    // Re-check before removing in case a follow-up turn started during probes.
     if (activeWorkers.has(workerSessionId)) return;
     if (runtimeManager.runningSessionIds().includes(workerSessionId)) return;
-    try {
-      runtimeManager.dispose(workerSessionId);
-    } catch {
-      // ignore disposal errors on background teardown
+
+    const res = await removeWorktree(project.path, worktreePath);
+    if (res.ok) {
+      log.info(
+        `bot-worker: auto-cleaned untouched worktree for ${workerSessionId} (${worktreePath})`,
+      );
     }
+  } catch (err) {
+    log.info(
+      `bot-worker: skipped auto-clean of worktree ${worktreePath}: ${(err as Error).message}`,
+    );
+  } finally {
+    worktreeCleanupInFlight.delete(workerSessionId);
+  }
+}
+
+function disposeIdleWorkerNow(workerSessionId: string): void {
+  cancelWorkerDispose(workerSessionId);
+  if (activeWorkers.has(workerSessionId)) return;
+  if (runtimeManager.runningSessionIds().includes(workerSessionId)) return;
+  try {
+    runtimeManager.dispose(workerSessionId);
+  } catch {
+    // ignore disposal errors on background teardown
+  }
+  // Safe post-dispose moment: no live CLI process holds locks on the directory,
+  // and any follow-up within the warm window already cancelled disposal.
+  void cleanupUntouchedWorkerWorktree(workerSessionId);
+}
+
+function scheduleWorkerDispose(workerSessionId: string, botId?: string): void {
+  cancelWorkerDispose(workerSessionId);
+  const resolvedBotId = botId ?? SessionRepo.getSlim(workerSessionId)?.botId ?? "";
+  const timer = setTimeout(() => {
+    disposeIdleWorkerNow(workerSessionId);
   }, WORKER_IDLE_DISPOSE_MS);
   timer.unref?.();
-  workerDisposeTimers.set(workerSessionId, timer);
+  workerDisposeTimers.set(workerSessionId, {
+    timer,
+    botId: resolvedBotId,
+    scheduledAt: Date.now(),
+  });
+
+  // Enforce per-Bot warm worker cap (evict oldest idle worker immediately).
+  if (resolvedBotId) {
+    const botWarm = Array.from(workerDisposeTimers.entries())
+      .filter(([, entry]) => entry.botId === resolvedBotId)
+      .sort((a, b) => a[1].scheduledAt - b[1].scheduledAt);
+    while (botWarm.length > MAX_WARM_WORKERS_PER_BOT) {
+      const oldest = botWarm.shift();
+      if (!oldest || oldest[0] === workerSessionId) continue;
+      disposeIdleWorkerNow(oldest[0]);
+    }
+  }
 }
 
 function handleRuntimeEvent(e: RuntimeEvent): void {
@@ -927,6 +1026,11 @@ export function disposeBotRuntimeObservers(): void {
   detachObserver?.();
   detachObserver = null;
   observerAttached = false;
+  for (const entry of workerDisposeTimers.values()) {
+    clearTimeout(entry.timer);
+  }
+  workerDisposeTimers.clear();
+  worktreeCleanupInFlight.clear();
   activeWorkers.clear();
   pendingParentWakeups.clear();
   workerActivatedPluginKeys.clear();
@@ -1011,6 +1115,7 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
     antigravityAccountId: launch.antigravityAccountId,
   });
 
+  const requestedMode: "worktree" | "local" = input.mode === "local" ? "local" : "worktree";
   const now = Date.now();
   const workerSession: Session = {
     id: uid(),
@@ -1041,10 +1146,11 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
     usageHistory: null,
     bookmarks: null,
     subagentTranscripts: null,
-    // Always isolate repository work in a dedicated named `mcode/*` worktree branch.
-    envMode: "worktree",
+    // Isolate edits in a dedicated `mcode/*` worktree branch by default;
+    // allow `mode: "local"` for lightweight read-only / research / browser tasks.
+    envMode: requestedMode,
     worktreePath: null,
-    wtStyle: "branch",
+    wtStyle: requestedMode === "worktree" ? "branch" : null,
     createdAt: now,
     updatedAt: now,
   };
@@ -1105,6 +1211,7 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
       ...(modelDisplay.modelLabel ? { modelLabel: modelDisplay.modelLabel } : {}),
       status: "running",
       startedAt,
+      ...(requestedMode === "local" ? { executionMode: "local" as const } : {}),
     },
     true,
   );
@@ -1160,7 +1267,7 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
     }
     const executionMode: "worktree" | "local" =
       started.envMode === "worktree" && started.worktreePath ? "worktree" : "local";
-    if (executionMode === "local") {
+    if (executionMode === "local" && requestedMode !== "local") {
       publishWorkerCard(
         input.parentSessionId,
         {

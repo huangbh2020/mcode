@@ -40,6 +40,7 @@ import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
+import { useActiveFilesWorkspace } from "@renderer/lib/activeFilesWorkspace.js";
 import {
   useSessionStore,
   orchRunningAnchors,
@@ -47,10 +48,15 @@ import {
   activeTabsModeSplitRoot,
   isCenterEditorFocused,
 } from "@renderer/stores/sessionStore.js";
+import { useBotStore } from "@renderer/stores/botStore.js";
+import {
+  getBotAttentionSummary,
+  hasAnyPendingAttention,
+} from "@renderer/components/bots/botPendingAttention.js";
 import { NewSessionMenu } from "./NewSessionMenu.js";
 import { ProjectAvatar } from "./ProjectAvatar.js";
 import { TabBarChevronButton } from "./TabBarChrome.js";
-import { SortableSessionTab, findSession } from "./SessionTabs.js";
+import { BotTabAvatar, SortableSessionTab, findSession } from "./SessionTabs.js";
 import {
   MENU_ITEM_CLASS,
   MENU_POPUP_CLASS,
@@ -78,8 +84,11 @@ export function useIsFirstTabActive(): boolean {
  *  never crowded by editor file tabs (file/plan tabs live in CenterFileSubbar
  *  inside the center pane and only appear on demand).
  *
+ *  Each tab has a fixed width (180px) and only shrinks equally (down to 104px,
+ *  then horizontal scroll with ‹/› chevrons) when space is insufficient.
+ *
  *  Layout:
- *   [‹] [floating session tabs (112~186px flex)] [›] [+ ⌄] [N ⌄] [min 44px drag zone] */
+ *   [‹] [floating session tabs (fixed 180px, shrink to 104px)] [›] [+ ⌄] [N ⌄] [min 44px drag zone] */
 export function UnifiedTabsBar() {
   const { t } = useI18n();
   const tabs = useSessionStore((s) => s.openTabs);
@@ -124,6 +133,7 @@ export function UnifiedTabsBar() {
     (id: string) => id === activeRootId,
     [activeRootId],
   );
+
   const editorFocused = useSessionStore(isCenterEditorFocused);
 
   const displayedIdFor = useCallback(
@@ -419,12 +429,71 @@ export function UnifiedTabsBar() {
     return projectIds.size <= 1;
   }, [resolvedTabs]);
 
-  const fewTabs = tabs.length <= 2;
-
   const hoveredEntry = useMemo(
     () => (hoverPreview ? resolvedTabs.find((r) => r.id === hoverPreview.id) ?? null : null),
     [hoverPreview, resolvedTabs],
   );
+
+  // Aggregate background Bot attention across OTHER sessions so collapsed
+  // sidebars never hide pending approvals or needs-you reminders.
+  const activeDisplayId = activeRootId ? displayedIdFor(activeRootId) : activeId;
+  const activeSession = useMemo(() => {
+    if (!activeDisplayId) return undefined;
+    return findSession(
+      sessionsByProject,
+      pinnedSessions,
+      streamSessions,
+      activeDisplayId,
+      orchWorkersById,
+    );
+  }, [activeDisplayId, sessionsByProject, pinnedSessions, streamSessions, orchWorkersById]);
+  const activeBotId =
+    activeSession?.kind === "bot" && activeSession.botId ? activeSession.botId : null;
+  const botHasAnyPending = useSessionStore((s) =>
+    hasAnyPendingAttention(
+      s.pendingApprovals,
+      s.pendingPlanApprovalBySession,
+      s.pendingQuestionBySession,
+    ),
+  );
+  const bots = useBotStore((s) => s.bots);
+  const botSessionsByBot = useBotStore((s) => s.sessionsByBot);
+  const needsYouCounts = useBotStore((s) => s.needsYouCounts);
+  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
+  const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
+  const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
+
+  const otherAttentionCount = useMemo(() => {
+    let total = 0;
+    for (const bot of bots) {
+      if (bot.id === activeBotId) continue;
+      if (botHasAnyPending) {
+        total += getBotAttentionSummary(
+          bot.id,
+          bot.homeSessionId,
+          botSessionsByBot,
+          orchWorkersById,
+          runningBySession,
+          pendingApprovals,
+          pendingPlanApprovalBySession,
+          pendingQuestionBySession,
+        ).totalPending;
+      }
+      total += needsYouCounts[bot.id] ?? 0;
+    }
+    return total;
+  }, [
+    bots,
+    activeBotId,
+    botHasAnyPending,
+    botSessionsByBot,
+    orchWorkersById,
+    runningBySession,
+    pendingApprovals,
+    pendingPlanApprovalBySession,
+    pendingQuestionBySession,
+    needsYouCounts,
+  ]);
 
   return (
     <div
@@ -440,8 +509,8 @@ export function UnifiedTabsBar() {
         />
       )}
 
-      {/* 弹性 Tab 轨道：最多占满除去固定按钮与最小拖拽留白外的空间 */}
-      <div className="relative flex h-full min-w-0 flex-[0_1_auto] max-w-[calc(100%-108px)] items-center">
+      {/* 弹性 Tab 轨道：有空余时每个 Tab 保持固定宽度，空间不足时等比收缩，触底后横向滚动 */}
+      <div className="relative flex h-full min-w-0 flex-[0_1_auto] items-center">
         <div
           ref={scrollRef}
           onScroll={recomputeScrollState}
@@ -479,7 +548,6 @@ export function UnifiedTabsBar() {
                     projectBadgeMode={
                       isSingleProjectStrip ? "none" : sameAsPrev ? "dot" : "avatar"
                     }
-                    fewTabs={fewTabs}
                     onHoverEnter={(node) => handleTabHoverEnter(id, node)}
                     onHoverLeave={handleTabHoverLeave}
                     session={sess}
@@ -534,11 +602,12 @@ export function UnifiedTabsBar() {
       {/* 紧随 Tab 后的新建会话分割按钮 (+ / ⌄) */}
       <NewSessionTabButton hasLeadingTabs={tabs.length > 0} />
 
-      {/* 全部已开会话计数速查弹窗 (N ⌄) */}
-      {tabs.length >= 2 && (
+      {/* 已打开会话 / 后台提醒速查弹窗 (N ⌄) */}
+      {(tabs.length >= 2 || otherAttentionCount > 0) && (
         <AllSessionTabsPopover
           tabs={tabs}
           activeRootId={activeRootId}
+          otherAttentionCount={otherAttentionCount}
           displayedIdFor={displayedIdFor}
           runningBySession={runningBySession}
           orchAnchors={orchAnchors}
@@ -553,7 +622,7 @@ export function UnifiedTabsBar() {
       )}
 
       {/* 强制保留的窗口拖拽留白区（继承 Titlebar 的 -webkit-app-region: drag） */}
-      <div className="h-full min-w-[44px] flex-1" aria-hidden />
+      <div className="h-full min-w-[44px] flex-[1_0_44px]" aria-hidden />
 
       <SessionTabContextMenu
         ctxMenu={sessionCtx}
@@ -673,6 +742,7 @@ function TabHoverPreviewCard({
 function AllSessionTabsPopover({
   tabs,
   activeRootId,
+  otherAttentionCount = 0,
   displayedIdFor,
   runningBySession,
   orchAnchors,
@@ -686,6 +756,7 @@ function AllSessionTabsPopover({
 }: {
   tabs: string[];
   activeRootId: string | null;
+  otherAttentionCount?: number;
   displayedIdFor: (id: string) => string;
   runningBySession: Record<string, boolean>;
   orchAnchors: Record<string, number>;
@@ -784,12 +855,20 @@ function AllSessionTabsPopover({
         title={t("layout.showAllTabs")}
         aria-label={t("layout.showAllTabs")}
         className={cn(
-          "inline-flex h-[26px] shrink-0 items-center gap-0.5 rounded-md border px-1.5 text-[11px] font-medium tabular-nums transition-colors focus:outline-none",
-          open
-            ? "border-edge bg-surface text-content shadow-sm"
-            : "border-edge/70 bg-surface-hover/55 text-content-muted hover:bg-surface-hover hover:text-content",
+          "relative inline-flex h-[26px] shrink-0 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium tabular-nums transition-colors focus:outline-none",
+          otherAttentionCount > 0
+            ? "border-amber-500/45 bg-amber-500/15 text-amber-600 hover:bg-amber-500/20 dark:text-amber-400"
+            : open
+              ? "border-edge bg-surface text-content shadow-sm"
+              : "border-edge/70 bg-surface-hover/55 text-content-muted hover:bg-surface-hover hover:text-content",
         )}
       >
+        {otherAttentionCount > 0 && (
+          <span
+            aria-hidden
+            className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-amber-500"
+          />
+        )}
         <span>{tabs.length}</span>
         <IconChevronDown size={11} className="shrink-0 opacity-75" />
       </Popover.Trigger>
@@ -914,7 +993,16 @@ function AllSessionTabsPopover({
                               color={projectDisplayColor(project, projectColors)}
                             />
                           )}
-                          <ProviderIcon size={12} className={cn("shrink-0", providerColor)} />
+                          {sess?.kind === "bot" && sess.botId ? (
+                            <BotTabAvatar
+                              botId={sess.botId}
+                              running={running}
+                              botPendingCount={0}
+                              botNeedsYouCount={0}
+                            />
+                          ) : (
+                            <ProviderIcon size={12} className={cn("shrink-0", providerColor)} />
+                          )}
                           <div className="min-w-0 flex-1">
                             <div className="truncate">{title}</div>
                             {!showGroupHeaders && project && (
@@ -1219,8 +1307,7 @@ export function CenterFileSubbar() {
   const { t, locale } = useI18n();
   const widePanelOpen = useSessionStore((s) => s.widePanelOpen);
   const tabsFilePreviewPlacement = useSessionStore((s) => s.tabsFilePreviewPlacement);
-  const pid = useSessionStore((s) => s.activeProjectId);
-  const { path: projectRoot } = useActiveFileWorkspace();
+  const { bucketKey: pid, path: projectRoot } = useActiveFilesWorkspace();
   const activeId = useSessionStore((s) => s.activeSessionId);
   const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
   const activePluginPanelTab = useSessionStore((s) => s.activePluginPanelTab);
@@ -1229,15 +1316,26 @@ export function CenterFileSubbar() {
   const pluginApps = useSessionStore((s) => s.pluginApps);
   const openFiles = useSessionStore((s) => {
     if (s.tabsFilePreviewPlacement !== "center" || s.widePanelOpen) return EMPTY_OPEN_FILES;
-    const p = s.activeProjectId;
-    return p ? s.ideOpenFilesByProject[p] ?? EMPTY_OPEN_FILES : EMPTY_OPEN_FILES;
+    return pid ? s.ideOpenFilesByProject[pid] ?? EMPTY_OPEN_FILES : EMPTY_OPEN_FILES;
   });
   const activeFile = useSessionStore((s) =>
     pid ? s.ideActiveFileByProject[pid] ?? null : null,
   );
-  const setActiveFile = useSessionStore((s) => s.setIdeActiveFile);
-  const reorderIdeFile = useSessionStore((s) => s.reorderIdeFile);
-  const clearIdeActiveFile = useSessionStore((s) => s.clearIdeActiveFile);
+  const setActiveFileStore = useSessionStore((s) => s.setIdeActiveFile);
+  const reorderIdeFileStore = useSessionStore((s) => s.reorderIdeFile);
+  const clearIdeActiveFileStore = useSessionStore((s) => s.clearIdeActiveFile);
+  const setActiveFile = useCallback(
+    (path: string) => setActiveFileStore(path, { bucketKey: pid ?? undefined }),
+    [setActiveFileStore, pid],
+  );
+  const reorderIdeFile = useCallback(
+    (from: number, to: number) => reorderIdeFileStore(from, to, pid ?? undefined),
+    [reorderIdeFileStore, pid],
+  );
+  const clearIdeActiveFile = useCallback(
+    () => clearIdeActiveFileStore({ bucketKey: pid ?? undefined }),
+    [clearIdeActiveFileStore, pid],
+  );
   const enqueueChatFile = useSessionStore((s) => s.enqueueChatFile);
   const multiRow = useSessionStore((s) => s.tabBarMultiRow);
   const setTabBarMultiRow = useSessionStore((s) => s.setTabBarMultiRow);
@@ -1267,7 +1365,7 @@ export function CenterFileSubbar() {
     tabsFilePreviewPlacement !== "center-split" &&
     (openFiles.length > 0 || showPlanTab || openPluginPanelTabs.length > 0);
 
-  const editorFocused = useSessionStore(isCenterEditorFocused);
+  const editorFocused = useSessionStore((s) => isCenterEditorFocused(s, pid));
 
   // Keep the inner bar mounted across the 180ms height collapse with a frozen
   // snapshot of the outgoing project/session's tabs so chips don't vanish on

@@ -3,6 +3,7 @@ import { api } from "@renderer/lib/api.js";
 import { cn } from "@renderer/lib/cn.js";
 import { joinPath, basename } from "@renderer/lib/path.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { openFileInBotRightPanel } from "@renderer/lib/activeFilesWorkspace.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { Button, Dialog, MiddleEllipsis } from "@renderer/components/ui/index.js";
 import { DiffPane, type DiffNavHandle, type DiffStats } from "./FileEditor.js";
@@ -52,7 +53,6 @@ export function GitDiffPreviewPane({ activeRepoPaths }: { activeRepoPaths?: Set<
   const { t } = useI18n();
   const selected = useSessionStore((s) => s.selectedGitDiffFile);
   const setSelected = useSessionStore((s) => s.setSelectedGitDiffFile);
-  const openFileInIde = useSessionStore((s) => s.openFileInIde);
   const diffShowLineNumbers = useSessionStore((s) => s.diffShowLineNumbers);
   const setDiffShowLineNumbers = useSessionStore((s) => s.setDiffShowLineNumbers);
 
@@ -405,7 +405,7 @@ export function GitDiffPreviewPane({ activeRepoPaths }: { activeRepoPaths?: Set<
           {selected.status !== "deleted" && (
             <button
               type="button"
-              onClick={() => openFileInIde(absPath)}
+              onClick={() => openFileInBotRightPanel(absPath)}
               title={t("ide.git.openSourceFile")}
               className="flex h-6 w-6 items-center justify-center rounded border border-edge bg-surface text-content-muted transition-colors hover:border-accent hover:text-accent"
             >

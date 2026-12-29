@@ -2208,13 +2208,15 @@ function ChatPaneForSession({
       Boolean(effectiveBotSession.botId) &&
       effectiveBotSession.botRole !== "init") ||
     Boolean(activeBotContact);
+  const isBotInitSession =
+    effectiveBotSession?.botRole === "init" && Boolean(effectiveBotSession.botId);
   const isBotWorkerSession =
     (effectiveBotSession?.kind === "bot-worker" || effectiveBotSession?.botRole === "init") &&
     Boolean(effectiveBotSession.botId);
-  // Bot worker sessions are read-only inspection views controlled by their
-  // parent Bot coordinator — hide the bottom input box so users steer the
-  // worker through the Bot chat instead of typing directly into the worker.
-  const effectiveHideComposer = hideComposer || isBotWorkerSession;
+  // One-shot SOUL init sessions are read-only inspection views. Bot-dispatched
+  // worker sessions keep the bottom composer visible so users can also send
+  // follow-up instructions directly inside the worker thread.
+  const effectiveHideComposer = hideComposer || isBotInitSession;
   // Ensure the Bot roster is loaded even if the sidebar wasn't mounted yet
   // (e.g. collapsed left bar on a restored Bot tab).
   useEffect(() => {
@@ -6805,7 +6807,9 @@ function ChatPaneForSession({
     <div className="relative flex h-full flex-col" data-chat-root>
       {activeBotContact && (
         <>
-          <BotContactHeader botId={activeBotContact.id} sessionId={sessionId} />
+          {chipsMode === "mobile" && (
+            <BotContactHeader botId={activeBotContact.id} sessionId={sessionId} />
+          )}
           <BotNeedsYouBanner botId={activeBotContact.id} />
         </>
       )}
@@ -7299,8 +7303,8 @@ function ChatPaneForSession({
               // stays in its cell while the composer stays visible in the bottom shared strip
               // but locked via `textareaLocked`.
               hasPendingPrompt && !composerPortalTarget && "hidden",
-              // View-only hosts (right-panel scheduled-task pane & read-only
-              // Bot worker inspection panes) hide the whole input box.
+              // View-only hosts (right-panel scheduled-task pane & one-shot
+              // Bot SOUL init inspection panes) hide the whole input box.
               effectiveHideComposer && "hidden",
             )}
             onDragOver={(e) => {
@@ -7631,7 +7635,7 @@ function ChatPaneForSession({
                 with the draft restored from composerDraftBySession. Tiptap
                 undo history is the only thing lost, and it dies on that
                 remount regardless. */}
-            {!(unloadComposer || isBotWorkerSession) && (
+            {!(unloadComposer || isBotInitSession) && (
               <RenderErrorBoundary>
                 <ComposerEditor
                   ref={editorRef}

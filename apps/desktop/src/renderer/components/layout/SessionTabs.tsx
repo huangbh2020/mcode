@@ -27,7 +27,7 @@ const EMPTY_PENDING_APPROVALS: ApprovalRequestEvent[] = [];
 const EMPTY_PENDING_PLANS: PendingPlanMap = {};
 const EMPTY_PENDING_QUESTIONS: PendingQuestionMap = {};
 
-function useBotTabPendingCount(botId: string | null): number {
+export function useBotTabPendingCount(botId: string | null): number {
   const hasAnyPending = useSessionStore((s) =>
     botId
       ? hasAnyPendingAttention(
@@ -81,7 +81,7 @@ function useBotTabPendingCount(botId: string | null): number {
   ]);
 }
 
-function useBotTabNeedsYou(botId: string | null): { count: number; firstTitle: string | null } {
+export function useBotTabNeedsYou(botId: string | null): { count: number; firstTitle: string | null } {
   const count = useBotStore((s) => (botId ? (s.needsYouCounts[botId] ?? 0) : 0));
   const firstTitle = useBotStore((s) => {
     if (!botId || count === 0) return null;
@@ -91,7 +91,7 @@ function useBotTabNeedsYou(botId: string | null): { count: number; firstTitle: s
   return { count, firstTitle };
 }
 
-function BotTabAvatar({
+export function BotTabAvatar({
   botId,
   running,
   botPendingCount,
@@ -133,7 +133,7 @@ function BotTabAvatar({
   );
 }
 
-function BotTabTrailing({
+export function BotTabTrailing({
   botName,
   botPendingCount,
   botNeedsYouCount,
@@ -225,9 +225,6 @@ interface SortableTabProps {
    *  same-project tabs), or "none" (omitted when every open tab belongs to the
    *  same project already shown in the titlebar's ActiveProjectChip). */
   projectBadgeMode?: "avatar" | "dot" | "none";
-  /** True when only 1–2 tabs are open — lifts the max-width cap so short-list
-   *  tabs expand cleanly into the free titlebar space instead of truncating. */
-  fewTabs?: boolean;
   /** Hover preview callbacks (handled at the strip level so sweeping across
    *  adjacent tabs switches the preview card with zero delay). */
   onHoverEnter?: (node: HTMLDivElement) => void;
@@ -267,7 +264,6 @@ export function SortableSessionTab({
   showDivider = false,
   groupDividerAfter = false,
   projectBadgeMode = "avatar",
-  fewTabs = false,
   onHoverEnter,
   onHoverLeave,
   running,
@@ -338,7 +334,7 @@ export function SortableSessionTab({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [title, isActive, fewTabs, projectBadgeMode, running, returnToChat]);
+  }, [title, isActive, projectBadgeMode, running, returnToChat]);
 
   // The sortable transform reorders visually during a drag; while dragging
   // the source tab is dimmed and lifted slightly. no-drag: the chip sits in
@@ -412,16 +408,9 @@ export function SortableSessionTab({
         "group relative flex cursor-pointer select-none items-center gap-1.5 min-w-0",
         isFloating
           ? cn(
-              // 方案 A 悬浮胶囊：激活态优先弹性宽度；1~2 个 Tab 时自动展开吃满空闲空间。
-              "h-[30px] px-2 text-[11.5px] transition-all duration-200",
+              // 方案 A 悬浮胶囊：固定宽度（180px），空间不足时所有 Tab 等比收缩至 104px 后触发横向滚动。
+              "h-[30px] min-w-[104px] max-w-[180px] flex-[0_1_180px] px-2 text-[11.5px] transition-all duration-200",
               showReturnAffordance ? "rounded-full" : "rounded-lg",
-              isActive
-                ? fewTabs
-                  ? "min-w-[184px] max-w-[380px] flex-[0_1_auto]"
-                  : "min-w-[184px] max-w-[310px] flex-[1.8_0.35_280px]"
-                : fewTabs
-                  ? "min-w-[116px] max-w-[280px] flex-[0_1_auto]"
-                  : "min-w-[116px] max-w-[224px] flex-[1_1_184px]",
               groupDividerAfter && "mr-2.5",
               showReturnAffordance
                 ? "session-return-capsule z-10 border border-accent/40 bg-accent/12 font-medium text-content shadow-[0_0_0_1px_rgb(var(--accent)/0.08)] hover:border-accent/65 hover:bg-accent/20 hover:shadow-[0_2px_10px_rgb(var(--accent)/0.16)]"
@@ -522,7 +511,7 @@ export function SortableSessionTab({
           : title}
       </span>
       {showReturnAffordance && (
-        <span className="shrink-0 rounded-full bg-accent/18 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-accent-strong dark:text-accent">
+        <span className="min-w-0 truncate rounded-full bg-accent/18 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-accent-strong dark:text-accent">
           {t("layout.returnToChatPill")}
         </span>
       )}

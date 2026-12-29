@@ -23,6 +23,7 @@
  * a chord in settings takes effect on the very next keydown.
  */
 import { useEffect } from "react";
+import { getActiveFilesWorkspaceSnapshot } from "@renderer/lib/activeFilesWorkspace.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { collectCommands } from "@renderer/lib/commands.js";
 import {
@@ -87,7 +88,7 @@ function getShortcutContext(
     state.tabsFilePreviewPlacement !== "center-split" &&
     state.centerTabFocus === "editor"
   ) {
-    const pid = state.activeProjectId;
+    const pid = getActiveFilesWorkspaceSnapshot().bucketKey ?? state.activeProjectId;
     const activeFile = pid ? state.ideActiveFileByProject[pid] ?? null : null;
     const sid = state.activeSessionId;
     const planActive = sid ? state.planTabActiveBySession[sid] ?? false : false;

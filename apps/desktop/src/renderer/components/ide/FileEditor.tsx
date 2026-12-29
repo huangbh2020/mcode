@@ -834,7 +834,7 @@ function EditorActionsMenu({
               return (
                 <Menu.Item
                   key={opt.value}
-                  onClick={() => setTabsFilePreviewPlacement(opt.value)}
+                  onClick={() => setTabsFilePreviewPlacement(opt.value, scopePid)}
                   className={cn(
                     "flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs outline-none select-none hover:bg-surface-muted hover:text-content data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
                     active ? "font-medium text-content" : "text-content-muted",

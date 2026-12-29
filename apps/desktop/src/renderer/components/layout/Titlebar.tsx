@@ -23,9 +23,14 @@ import {
   backgroundActivityKey,
   isCenterEditorFocused,
 } from "@renderer/stores/sessionStore.js";
+import { useBotStore } from "@renderer/stores/botStore.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import { findSession } from "@renderer/components/layout/SessionTabs.js";
 import { UnifiedTabsBar } from "@renderer/components/layout/UnifiedTabsBar.js";
+import {
+  BotTitlebarCenter,
+  BotTitlebarIdentityChip,
+} from "@renderer/components/bots/BotContactHeader.js";
 import { worktreeDisplayName } from "@renderer/lib/worktree.js";
 import { ToolbarGitCommit } from "@renderer/components/layout/ToolbarGitCommit.js";
 import { WorktreeMergeToolbarButton } from "@renderer/components/chat/WorktreeMergeBack.js";
@@ -78,6 +83,31 @@ export function Titlebar({
   const setBottomTerminalOpen = useSessionStore((s) => s.setBottomTerminalOpen);
   const setCommandPaletteOpen = useSessionStore((s) => s.setCommandPaletteOpen);
   const leftBarMode = useSessionStore((s) => s.leftBarMode);
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const activeSession = useActiveSession();
+  const activeBotId = useBotStore((s) => {
+    if (isOverlayPage || isBrowserOverlay || !activeSessionId) return null;
+    if (activeSession) {
+      if (
+        activeSession.kind === "bot" &&
+        activeSession.botId &&
+        activeSession.botRole !== "init"
+      ) {
+        return s.bots.some((b) => b.id === activeSession.botId) ? activeSession.botId : null;
+      }
+      return null;
+    }
+    for (const list of Object.values(s.sessionsByBot)) {
+      const hit = list.find((x) => x.id === activeSessionId);
+      if (hit) {
+        if (hit.kind === "bot" && hit.botId && hit.botRole !== "init") {
+          return s.bots.some((b) => b.id === hit.botId) ? hit.botId : null;
+        }
+        return null;
+      }
+    }
+    return s.bots.find((b) => b.homeSessionId === activeSessionId)?.id ?? null;
+  });
 
   const overrides = useSessionStore((s) => s.shortcutOverrides);
   const hintFor = (commandId: string): string => {
@@ -152,13 +182,18 @@ export function Titlebar({
           </>
         ) : (
           <>
-            {/* 左侧：仅 Logo + 当前所处项目切换器 + 宽屏/浏览器覆盖层返回按钮（左栏展开时等宽对齐中栏左边界） */}
+            {/* 左侧：仅 Logo + 当前所处项目切换器（Bot 模式下替换为 Bot 身份切换器）+ 宽屏/浏览器覆盖层返回按钮（左栏展开时等宽对齐中栏左边界） */}
             <div
               className="flex shrink-0 items-center gap-1"
               style={leftWingWidth != null ? { width: leftWingWidth } : undefined}
             >
               {brandElement}
-              {!isBrowserOverlay && <ActiveProjectChip aligned={leftWingWidth != null} />}
+              {!isBrowserOverlay &&
+                (activeBotId ? (
+                  <BotTitlebarIdentityChip botId={activeBotId} aligned={leftWingWidth != null} />
+                ) : (
+                  <ActiveProjectChip aligned={leftWingWidth != null} />
+                ))}
               {isBrowserMode && (
                 <>
                   <span className="mx-0.5 h-3.5 w-px shrink-0 bg-edge" aria-hidden />
@@ -183,7 +218,8 @@ export function Titlebar({
               )}
             </div>
 
-            {/* 中部：动态模式下仅显示当前打开的会话名称；项目模式下显示顶部通栏会话 Tab 栏 */}
+            {/* 中部：Bot 模式下仅显示当前 Bot 会话 Tab（同款 floating 样式）与右侧操作栏，隐藏所有普通会话 Tab；
+                动态模式下仅显示当前打开的会话名称；项目模式下显示顶部通栏会话 Tab 栏 */}
             {!isBrowserOverlay ? (
               <>
                 <span
@@ -193,7 +229,13 @@ export function Titlebar({
                   )}
                   aria-hidden
                 />
-                {leftBarMode === "stream" ? <StreamActiveSessionBar /> : <UnifiedTabsBar />}
+                {activeBotId && activeSessionId ? (
+                  <BotTitlebarCenter botId={activeBotId} sessionId={activeSessionId} />
+                ) : leftBarMode === "stream" ? (
+                  <StreamActiveSessionBar />
+                ) : (
+                  <UnifiedTabsBar />
+                )}
               </>
             ) : (
               <div className="flex-1" />
@@ -201,6 +243,9 @@ export function Titlebar({
 
             {/* 右侧：搜索图标 + Worktree + Git + 合并回流 + 终端/右栏开关 */}
             <div className="flex shrink-0 items-center gap-1.5">
+              {activeBotId && !isBrowserOverlay && (
+                <span className="h-3.5 w-px shrink-0 bg-edge/65" aria-hidden />
+              )}
               {!isBrowserOverlay && (
                 <button
                   type="button"

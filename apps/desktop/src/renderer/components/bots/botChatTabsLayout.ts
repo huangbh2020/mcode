@@ -64,6 +64,18 @@ export function computeBotTabTrackBudget(headerWidth: number, leftWidth: number,
   return Math.max(220, Math.min(540, Math.floor(headerWidth * 0.5)));
 }
 
+/** Width budget for flat regular-style Bot tabs mounted in the desktop Titlebar. */
+export function computeBotTitlebarTabBudget(
+  centerWidth: number,
+  rightActionsWidth: number,
+  leadingWidth = 0,
+): number {
+  if (centerWidth <= 0) return 420;
+  // Reserve min 44px drag spacer + gaps (8px * 2) + leading delegated chip if any.
+  const free = centerWidth - rightActionsWidth - leadingWidth - 60;
+  return Math.max(140, Math.floor(free));
+}
+
 export function computeVisibleBotTabs(input: BotTabLayoutInput): BotTabLayoutResult {
   const { items, activeId, maxTrackWidth, showOverflowTrigger, totalCount } = input;
   if (items.length === 0) {

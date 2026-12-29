@@ -13,6 +13,7 @@ import {
 import type { MessageId } from "@renderer/lib/i18n/core.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { useActiveFilesWorkspace } from "@renderer/lib/activeFilesWorkspace.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 
 export interface EditorPlacementOption {
@@ -76,6 +77,7 @@ export function EditorPlacementMenu({
   const { t } = useI18n();
   const placement = useSessionStore((s) => s.tabsFilePreviewPlacement);
   const setPlacement = useSessionStore((s) => s.setTabsFilePreviewPlacement);
+  const { bucketKey } = useActiveFilesWorkspace();
   const [open, setOpen] = useState(false);
   const popupRef = useRef<HTMLDivElement>(null);
   useSuppressBrowserView(open, popupRef);
@@ -134,7 +136,7 @@ export function EditorPlacementMenu({
               return (
                 <Menu.Item
                   key={opt.value}
-                  onClick={() => setPlacement(opt.value)}
+                  onClick={() => setPlacement(opt.value, bucketKey)}
                   className={cn(
                     "flex w-full cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left outline-none select-none transition-colors",
                     active

@@ -79,6 +79,7 @@ export interface BotMcpRuntimeDeps {
     projectId?: string;
     title: string;
     spec: string;
+    mode?: "worktree" | "local";
     itemNumber?: number;
     providerId?: string;
     model?: string;
@@ -186,7 +187,7 @@ export const BOT_MCP_TOOL_DESCRIPTORS: ReadonlyArray<McpToolDescriptor> = [
   {
     name: BOT_TOOL_WORKER_START,
     description:
-      "MANDATORY for any project-level task: dispatch an isolated Worker session in an authorized Mcode project to inspect files/directories, research, plan content/features, draft or edit docs/code, or run scripts/builds/tests (Git repos automatically get an isolated Git worktree; non-Git folders get an isolated Worker session). Optionally choose a specific AI engine (`providerId`), `model`, or `effort` (omit to inherit this Bot's own engine). After calling this tool, reply to the user in 1-2 short lines and end your turn — Mcode automatically wakes you with the Worker's report when it completes.",
+      "MANDATORY for any project-level task: dispatch an isolated Worker session in an authorized Mcode project to inspect files/directories, research, plan content/features, draft or edit docs/code, or run scripts/builds/tests. Set `mode: \"local\"` for lightweight read-only investigation, web search, browser tasks, or non-mutating commands (skips creating a Git worktree/branch for much faster startup); leave `mode` omitted or set `\"worktree\"` whenever the task may edit files or run builds/tests in a Git repo (automatically isolates edits on an `mcode/*` branch). For follow-up lightweight checks on the same topic, prefer `bot_worker_send` to reuse the existing Worker. Optionally choose a specific AI engine (`providerId`), `model`, or `effort` (omit to inherit this Bot's own engine). After calling this tool, reply to the user in 1-2 short lines and end your turn — Mcode automatically wakes you with the Worker's report when it completes.",
     inputSchema: {
       type: "object",
       required: ["title", "spec"],
@@ -199,6 +200,12 @@ export const BOT_MCP_TOOL_DESCRIPTORS: ReadonlyArray<McpToolDescriptor> = [
         spec: {
           type: "string",
           description: "Clear, self-contained specification, context, and expected deliverable for the worker.",
+        },
+        mode: {
+          type: "string",
+          enum: ["worktree", "local"],
+          description:
+            "Execution isolation mode. Omit or pass 'worktree' for any task that edits files, writes code, or may dirty the repo (default, creates an isolated mcode/* Git worktree branch). Pass 'local' for lightweight read-only lookups, code Q&A, web research, browser tasks, or non-mutating commands (runs directly in the project directory without creating a worktree).",
         },
         itemNumber: {
           type: "integer",
@@ -475,6 +482,7 @@ const WorkerStartSchema = z.object({
   projectId: z.string().trim().min(1).optional(),
   title: z.string().trim().min(1).max(120),
   spec: z.string().trim().min(1).max(100_000),
+  mode: z.enum(["worktree", "local"]).optional(),
   itemNumber: z.number().int().min(1).optional(),
   providerId: z.string().trim().min(1).max(64).optional(),
   model: z.string().trim().min(1).max(256).optional(),

@@ -4,6 +4,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { joinPath, basename } from "@renderer/lib/path.js";
 import type { GitFileStatus } from "@contracts/ipc";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { openFileInBotRightPanel } from "@renderer/lib/activeFilesWorkspace.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { MiddleEllipsis } from "@renderer/components/ui/middle-ellipsis.js";
 import {
@@ -567,7 +568,6 @@ function FileRow({
   onDiscardPaths?: (paths: string[]) => void;
 }) {
   const { t } = useI18n();
-  const openFileInIde = useSessionStore((s) => s.openFileInIde);
   const selectedGitDiffFile = useSessionStore((s) => s.selectedGitDiffFile);
   const setSelectedGitDiffFile = useSessionStore((s) => s.setSelectedGitDiffFile);
   const gitDiffOpenMode = useSessionStore((s) => s.gitDiffOpenMode);
@@ -588,7 +588,7 @@ function FileRow({
     if (isConflictGroup) {
       // Conflict files contain inline <<<<<<< markers — open in editor directly
       // so the user can inspect or edit them immediately.
-      openFileInIde(absPath);
+      openFileInBotRightPanel(absPath);
       return;
     }
     if (splitPreview) {
@@ -721,7 +721,7 @@ function FileRow({
               </ContextMenu.Item>
             )}
             <ContextMenu.Item
-              onClick={() => openFileInIde(absPath)}
+              onClick={() => openFileInBotRightPanel(absPath)}
               className="flex w-full items-center gap-2 px-3 py-1.5 text-left [font-size:var(--right-panel-font-size)] text-content-muted outline-none select-none data-[highlighted]:bg-surface-muted"
             >
               <IconGitCommit size={12} />

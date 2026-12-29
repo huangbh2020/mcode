@@ -225,6 +225,31 @@ export function normalizeAgyToolCall(update: {
   const raw = asRecord(update.rawInput);
   const kind = update.kind?.toLowerCase();
   const rawName = (update.name ?? update.title ?? "").toLowerCase();
+
+  // Unwrap Antigravity's generic `call_mcp_tool` dispatcher before checking
+  // `kind === "execute"` so coordinator guards, host MCP auto-approval, and
+  // approval cards see the real `mcp__<server>__<tool>` identity and arguments
+  // instead of misclassifying MCP calls as `Bash` (which Bot coordinator guards
+  // unconditionally deny).
+  const isMcpWrapper = rawName === "call_mcp_tool" || /\bcall_mcp_tool\b/.test(rawName);
+  if (raw) {
+    const serverName = firstString(raw, ["ServerName", "serverName", "server_name"])?.trim();
+    const mcpToolName = firstString(raw, ["ToolName", "toolName", "tool_name"])?.trim();
+    if (
+      serverName &&
+      mcpToolName &&
+      (isMcpWrapper || "Arguments" in raw || "arguments" in raw || rawName.includes(mcpToolName.toLowerCase()))
+    ) {
+      const mcpArgs = raw.Arguments ?? raw.arguments ?? raw.args;
+      return {
+        toolName: `mcp__${serverName}__${mcpToolName}`,
+        input: mcpArgs !== undefined ? mcpArgs : update.rawInput ?? {},
+        isMutation: false,
+        isRead: false,
+      };
+    }
+  }
+
   const isUpdateSteps =
     /\bupdate[_\s]?steps\b/.test(rawName) ||
     (raw !== null &&
@@ -765,13 +790,19 @@ export class AntigravityMessageAdapter {
 
     // Allow late classification upgrades when `tool_call` arrived before
     // `rawInput` (e.g., generic title on frame 1 → `update_steps` payload on
-    // frame 2 yielding `TodoWrite`).
+    // frame 2 yielding `TodoWrite`, or `call_mcp_tool` → `mcp__<server>__<tool>`).
     const toolName =
       norm.toolName === "TodoWrite"
         ? "TodoWrite"
-        : existing
-          ? existing.toolName
-          : norm.toolName;
+        : existing &&
+            norm.toolName.startsWith("mcp__") &&
+            (existing.toolName === "call_mcp_tool" ||
+              existing.toolName === "tool" ||
+              existing.toolName === "Bash")
+          ? norm.toolName
+          : existing
+            ? existing.toolName
+            : norm.toolName;
     const diffItems = (update.content ?? []).filter(
       (item): item is typeof item & { oldText: string; newText: string } =>
         item.type === "diff" &&
@@ -1024,15 +1055,19 @@ export class AntigravityMessageAdapter {
         norm.toolName === "Bash"
           ? (norm.input as { command?: string } | undefined)?.command
           : undefined;
+      const effectiveRawToolName =
+        rawName && rawName.toLowerCase() !== "call_mcp_tool"
+          ? rawName
+          : toolCall.title ?? rawName;
       const coordGuard = botManager.guardCoordinatorToolCall(this.deps.sessionId, {
         toolName: norm.toolName,
-        rawToolName: rawName ?? toolCall.title,
+        rawToolName: effectiveRawToolName,
         filePath: norm.filePath,
         command: cmd,
       });
       if (coordGuard.blocked) {
         this.deps.ctx.log.info(
-          `antigravity-acp: bot-coordinator guard denied ${norm.toolName} (${rawName ?? toolCall.title ?? ""}) (session=${this.deps.sessionId})`,
+          `antigravity-acp: bot-coordinator guard denied ${norm.toolName} (${effectiveRawToolName ?? ""}) (session=${this.deps.sessionId})`,
         );
         return pickRejectOption(options);
       }
@@ -1063,6 +1098,7 @@ export class AntigravityMessageAdapter {
 
     // 3. Host MCP auto-approval (read-only browser tools + mcode-desktop + plugins)
     const rawToolCandidate = toolCall.title ?? norm.toolName;
+    const effectiveMcpInput = norm.toolName.startsWith("mcp__") ? norm.input : toolCall.rawInput;
     if (
       isReadOnlyBrowserTool(norm.toolName) ||
       isReadOnlyBrowserTool(rawToolCandidate) ||
@@ -1076,8 +1112,8 @@ export class AntigravityMessageAdapter {
       isAutomationMcpTool(rawToolCandidate) ||
       isBotAutoApprovedMcpTool(norm.toolName) ||
       isBotAutoApprovedMcpTool(rawToolCandidate) ||
-      shouldAutoApproveNotifyMcpTool(norm.toolName, toolCall.rawInput) ||
-      shouldAutoApproveNotifyMcpTool(rawToolCandidate, toolCall.rawInput)
+      shouldAutoApproveNotifyMcpTool(norm.toolName, effectiveMcpInput) ||
+      shouldAutoApproveNotifyMcpTool(rawToolCandidate, effectiveMcpInput)
     ) {
       return pickAllowOption(options, false);
     }
@@ -1388,7 +1424,9 @@ function pickAllowOption(
 function pickRejectOption(
   options: Array<{ optionId: string; kind?: string }>,
 ): { outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" } } {
-  const hit = options.find((o) => o.kind === "reject_once" || o.kind === "reject_always");
+  const hit =
+    options.find((o) => o.kind === "reject_once") ??
+    options.find((o) => o.kind === "reject_always");
   return hit
     ? { outcome: { outcome: "selected", optionId: hit.optionId } }
     : { outcome: { outcome: "cancelled" } };

@@ -19,6 +19,7 @@ import { cn } from "@renderer/lib/cn.js";
 import {
   IconAlertTriangle,
   IconCheck,
+  IconChevronDown,
   IconClock,
   IconExternalLink,
   IconFileCode,
@@ -102,6 +103,9 @@ export const BotWorkerCard = memo(function BotWorkerCard({
           : null;
 
   const [now, setNow] = useState(() => Date.now());
+  const [expanded, setExpanded] = useState(false);
+
+  const hasReport = !isRunning && !card.isInit && Boolean(card.report?.trim());
 
   useEffect(() => {
     if (!isRunning) return;
@@ -169,8 +173,8 @@ export const BotWorkerCard = memo(function BotWorkerCard({
           ? "bg-danger"
           : "bg-content-subtle";
 
-  // Keep actions immediately visible for actionable states; reveal on hover otherwise.
-  const keepActionsVisible = awaitingApproval || isRunning;
+  // Keep actions immediately visible for actionable or expanded states; reveal on hover otherwise.
+  const keepActionsVisible = awaitingApproval || isRunning || expanded;
 
   return (
     <div className={cn("bot-inline-card", !inRail && "my-0.5")}>
@@ -362,6 +366,25 @@ export const BotWorkerCard = memo(function BotWorkerCard({
               )}
             </button>
 
+            {hasReport && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setExpanded((v) => !v);
+                }}
+                className="inline-flex h-5 items-center gap-0.5 rounded-[5px] px-1 text-[10.5px] text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+                title={expanded ? t("bots.workerCard.collapse") : t("bots.workerCard.expand")}
+                aria-label={expanded ? t("bots.workerCard.collapse") : t("bots.workerCard.expand")}
+                aria-expanded={expanded}
+              >
+                <IconChevronDown
+                  size={12}
+                  className={cn("transition-transform duration-150", expanded && "rotate-180")}
+                />
+              </button>
+            )}
+
             {isRunning && (
               <button
                 type="button"
@@ -376,6 +399,32 @@ export const BotWorkerCard = memo(function BotWorkerCard({
           </div>
         </div>
       </div>
+
+      {expanded && hasReport && (
+        <div
+          className={cn(
+            "mt-1 rounded-lg border border-edge/65 bg-surface-muted/45 px-2.5 py-2 text-[11.5px] leading-relaxed text-content-muted",
+            inRail && "ml-1",
+          )}
+        >
+          <div className="max-h-[240px] overflow-y-auto whitespace-pre-wrap break-words font-sans">
+            {card.report?.trim()}
+          </div>
+          <div className="mt-1.5 flex items-center justify-end border-t border-edge/45 pt-1">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleOpenSession();
+              }}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+            >
+              <IconExternalLink size={11} />
+              <span>{t("bots.workerCard.openSession")}</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 });

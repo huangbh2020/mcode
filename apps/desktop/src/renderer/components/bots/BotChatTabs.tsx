@@ -23,6 +23,7 @@ import { cn } from "@renderer/lib/cn.js";
 import {
   IconAlertTriangle,
   IconArchive,
+  IconArrowBackUp,
   IconArrowDownLeft,
   IconChevronDown,
   IconHome,
@@ -46,11 +47,13 @@ import {
   getBotChatSessions,
   useBotStore,
 } from "@renderer/stores/botStore.js";
-import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { useSessionStore, isCenterEditorFocused } from "@renderer/stores/sessionStore.js";
+import { useActiveFilesWorkspace } from "@renderer/lib/activeFilesWorkspace.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { getSessionPendingAttention } from "./botPendingAttention.js";
 import {
   computeBotTabTrackBudget,
+  computeBotTitlebarTabBudget,
   computeVisibleBotTabs,
   estimateBotTabWidth,
 } from "./botChatTabsLayout.js";
@@ -123,11 +126,20 @@ function BotRoleIcon({
 export const BotChatTabs = memo(function BotChatTabs({
   bot,
   activeSessionId,
+  variant = "pill",
 }: {
   bot: Bot;
   activeSessionId: string;
+  /** `"pill"` = legacy sunken rounded-full track (mobile BotContactHeader);
+   *  `"titlebar"` = floating rounded-lg tabs matching regular SessionTabs in desktop Titlebar. */
+  variant?: "pill" | "titlebar";
 }) {
+  const isTitlebar = variant === "titlebar";
   const { t } = useI18n();
+  const { bucketKey: fileBucketKey } = useActiveFilesWorkspace();
+  const editorFocused = useSessionStore((s) =>
+    isTitlebar ? isCenterEditorFocused(s, fileBucketKey) : false,
+  );
   const rawSessions = useBotStore((s) => s.sessionsByBot[bot.id] ?? EMPTY_BOT_SESSIONS);
   const openBotChatTab = useBotStore((s) => s.openBotChatTab);
   const startBotChat = useBotStore((s) => s.startBotChat);
@@ -174,6 +186,29 @@ export const BotChatTabs = memo(function BotChatTabs({
   useLayoutEffect(() => {
     const node = rootRef.current;
     if (!node) return;
+    if (isTitlebar) {
+      const centerEl = node.closest(".bot-titlebar-center") as HTMLElement | null;
+      if (!centerEl) return;
+      const measure = () => {
+        const rightEl = centerEl.querySelector(".bot-titlebar-actions") as HTMLElement | null;
+        const leadingEl = centerEl.querySelector(".bot-titlebar-leading") as HTMLElement | null;
+        const next = computeBotTitlebarTabBudget(
+          centerEl.clientWidth,
+          rightEl?.offsetWidth ?? 150,
+          leadingEl?.offsetWidth ?? 0,
+        );
+        setTrackBudget((prev) => (Math.abs(prev - next) >= 2 ? next : prev));
+      };
+      measure();
+      const ro = new ResizeObserver(measure);
+      ro.observe(centerEl);
+      const rightEl = centerEl.querySelector(".bot-titlebar-actions");
+      if (rightEl) ro.observe(rightEl);
+      const leadingEl = centerEl.querySelector(".bot-titlebar-leading");
+      if (leadingEl) ro.observe(leadingEl);
+      return () => ro.disconnect();
+    }
+
     const hdr = node.closest(".bot-contact-hdr") as HTMLElement | null;
     if (!hdr) return;
 
@@ -194,7 +229,7 @@ export const BotChatTabs = memo(function BotChatTabs({
     const ro = new ResizeObserver(measure);
     ro.observe(hdr);
     return () => ro.disconnect();
-  }, [bot.id]);
+  }, [bot.id, isTitlebar]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -510,16 +545,35 @@ export const BotChatTabs = memo(function BotChatTabs({
   const overflowDotPending = layout.hiddenPending || archivedHasPending;
   const overflowDotRunning = !overflowDotPending && (layout.hiddenRunning || archivedHasRunning);
 
+  const handleActivateTab = useCallback(
+    (s: Session) => {
+      if (isTitlebar) {
+        const st = useSessionStore.getState();
+        if (st.rightPanelMaximized) st.setRightPanelMaximized(false);
+        if (st.leftPeekOpen) st.setLeftPeekOpen(false);
+        if (st.rightPeekOpen) st.setRightPeekOpen(false);
+        if (st.planTabActiveBySession[s.id]) st.setPlanTabActive(s.id, false);
+        if (st.centerTabFocus !== "chat") st.setCenterTabFocus("chat");
+      }
+      void openBotChatTab(bot.id, s.id);
+    },
+    [bot.id, isTitlebar, openBotChatTab],
+  );
+
   return (
     <>
       <div
         ref={rootRef}
-        className="bot-contact-pill-track bot-contact-center-tabs inline-flex h-[28px] min-w-0 flex-nowrap items-center gap-0.5 overflow-hidden rounded-full border border-edge/55 bg-surface-muted p-[2px]"
+        className={cn(
+          isTitlebar
+            ? "inline-flex h-full min-w-0 flex-nowrap items-center gap-0.5 overflow-hidden"
+            : "bot-contact-pill-track bot-contact-center-tabs inline-flex h-[28px] min-w-0 flex-nowrap items-center gap-0.5 overflow-hidden rounded-full border border-edge/55 bg-surface-muted p-[2px]",
+        )}
         style={{ maxWidth: trackBudget }}
         role="tablist"
         aria-label={t("bots.tabs.ariaLabel", { name: bot.name })}
       >
-        {visibleSessions.map((s) => {
+        {visibleSessions.map((s, visIdx) => {
           const idx = chatSessions.findIndex((c) => c.id === s.id);
           const isActive = s.id === activeSessionId;
           const isHome = s.botRole === "home" || s.id === bot.homeSessionId;
@@ -536,127 +590,183 @@ export const BotChatTabs = memo(function BotChatTabs({
           );
           const label = getTabLabel(s, idx);
           const isEditing = editingId === s.id;
+          const showReturnAffordance = isTitlebar && isActive && editorFocused && !isEditing;
+          const prevSession = visIdx > 0 ? visibleSessions[visIdx - 1] : null;
+          const showInactiveDivider =
+            isTitlebar && prevSession != null && !isActive && prevSession.id !== activeSessionId;
 
           return (
-            <div
-              key={s.id}
-              role="tab"
-              aria-selected={isActive}
-              tabIndex={isActive ? 0 : -1}
-              onClick={() => {
-                if (!isEditing) void openBotChatTab(bot.id, s.id);
-              }}
-              onMouseDown={(e) => {
-                if (e.button === 1 && isCloseable) {
-                  e.preventDefault();
-                  requestCloseChat(s);
+            <div key={s.id} className="flex min-w-0 shrink items-center">
+              {showInactiveDivider && (
+                <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-edge/65" />
+              )}
+              <div
+                role="tab"
+                aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
+                style={
+                  isTitlebar
+                    ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties)
+                    : undefined
                 }
-              }}
-              onDoubleClick={(e) => {
-                e.stopPropagation();
-                startRename(s, idx);
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setCtxMenu({ sessionId: s.id, x: e.clientX, y: e.clientY });
-              }}
-              title={label}
-              className={cn(
-                "group relative flex h-[22px] min-w-0 cursor-pointer select-none items-center gap-1.5 rounded-full text-[11.5px] transition-all duration-150",
-                isHome ? "shrink-0 px-2.5" : "max-w-[152px] shrink px-2.5",
-                isCloseable && "pr-1.5",
-                isActive
-                  ? "bot-contact-pill-active bg-surface-card font-semibold text-content"
-                  : "font-medium text-content-subtle hover:bg-surface-hover/40 hover:text-content",
-              )}
-            >
-              <BotRoleIcon
-                session={s}
-                isHome={isHome}
-                isActive={isActive}
-                isRunning={isRunning}
-                hasPending={pending}
-                size={12.5}
-              />
-
-              {isEditing ? (
-                <input
-                  ref={editInputRef}
-                  type="text"
-                  value={editDraft}
-                  onChange={(e) => setEditDraft(e.target.value)}
-                  onClick={(e) => e.stopPropagation()}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  onBlur={() => void commitRename()}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      void commitRename();
-                    } else if (e.key === "Escape") {
-                      e.preventDefault();
-                      setEditingId(null);
-                    }
-                  }}
-                  className="w-20 min-w-[48px] rounded-full border border-accent/60 bg-surface px-1.5 py-0 text-[11px] font-normal text-content outline-none"
-                />
-              ) : (
-                <span className="min-w-0 truncate">{label}</span>
-              )}
-
-              {!isActive && unread > 0 && !pending && !isEditing && (
-                <span
-                  aria-hidden
-                  className={cn(
-                    "h-1.5 w-1.5 shrink-0 rounded-full bg-accent",
-                    isCloseable && "group-hover:hidden",
-                  )}
-                />
-              )}
-
-              {isCloseable && !isEditing && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
+                onClick={() => {
+                  if (!isEditing) handleActivateTab(s);
+                }}
+                onMouseDown={(e) => {
+                  if (e.button === 1 && isCloseable) {
+                    e.preventDefault();
                     requestCloseChat(s);
-                  }}
-                  aria-label={t("bots.tabs.close")}
-                  title={t("bots.tabs.close")}
-                  className={cn(
-                    "-mr-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
-                    isActive ? "opacity-65 hover:opacity-100" : "hidden group-hover:flex",
-                  )}
-                >
-                  <IconX size={10.5} />
-                </button>
-              )}
+                  }
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  startRename(s, idx);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCtxMenu({ sessionId: s.id, x: e.clientX, y: e.clientY });
+                }}
+                title={showReturnAffordance ? t("layout.backToChat") : label}
+                className={cn(
+                  "group relative flex min-w-0 cursor-pointer select-none items-center gap-1.5 text-[11.5px] transition-all duration-150",
+                  isTitlebar
+                    ? cn(
+                        "h-[30px] px-2.5",
+                        showReturnAffordance ? "rounded-full" : "rounded-lg",
+                        isHome ? "shrink-0" : "min-w-[82px] max-w-[176px] shrink",
+                        isCloseable && "pr-1.5",
+                        showReturnAffordance
+                          ? "session-return-capsule z-10 border border-accent/40 bg-accent/12 font-medium text-content shadow-[0_0_0_1px_rgb(var(--accent)/0.08)] hover:border-accent/65 hover:bg-accent/20"
+                          : isActive
+                            ? "z-10 border border-edge/90 bg-surface font-medium text-content shadow-[0_1px_2px_rgb(15_23_42/0.08)] dark:shadow-[0_1px_3px_rgb(0_0_0/0.3)]"
+                            : "border border-transparent text-content-muted hover:bg-surface-hover/65 hover:text-content",
+                      )
+                    : cn(
+                        "h-[22px] rounded-full",
+                        isHome ? "shrink-0 px-2.5" : "max-w-[152px] shrink px-2.5",
+                        isCloseable && "pr-1.5",
+                        isActive
+                          ? "bot-contact-pill-active bg-surface-card font-semibold text-content"
+                          : "font-medium text-content-subtle hover:bg-surface-hover/40 hover:text-content",
+                      ),
+                )}
+              >
+                {isTitlebar && isActive && !showReturnAffordance && (
+                  <span
+                    aria-hidden
+                    className="sk-tab-underline pointer-events-none absolute inset-x-2.5 -bottom-px h-[2px] rounded-full bg-accent/90"
+                  />
+                )}
+                {showReturnAffordance && (
+                  <IconArrowBackUp
+                    size={12}
+                    stroke={2.2}
+                    className="session-return-arrow shrink-0 text-accent-strong dark:text-accent"
+                  />
+                )}
+                <BotRoleIcon
+                  session={s}
+                  isHome={isHome}
+                  isActive={isActive}
+                  isRunning={isRunning}
+                  hasPending={pending}
+                  size={12.5}
+                />
+
+                {isEditing ? (
+                  <input
+                    ref={editInputRef}
+                    type="text"
+                    value={editDraft}
+                    onChange={(e) => setEditDraft(e.target.value)}
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onBlur={() => void commitRename()}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void commitRename();
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        setEditingId(null);
+                      }
+                    }}
+                    className={cn(
+                      "w-20 min-w-[48px] border border-accent/60 bg-surface px-1.5 py-0 text-[11px] font-normal text-content outline-none",
+                      isTitlebar ? "rounded-md" : "rounded-full",
+                    )}
+                  />
+                ) : (
+                  <span className="min-w-0 truncate">{label}</span>
+                )}
+
+                {!isActive && unread > 0 && !pending && !isEditing && (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "h-1.5 w-1.5 shrink-0 rounded-full bg-accent",
+                      isCloseable && "group-hover:hidden",
+                    )}
+                  />
+                )}
+
+                {isCloseable && !isEditing && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      requestCloseChat(s);
+                    }}
+                    aria-label={t("bots.tabs.close")}
+                    title={t("bots.tabs.close")}
+                    className={cn(
+                      "-mr-0.5 flex h-4 w-4 shrink-0 items-center justify-center text-content-subtle transition-colors hover:bg-surface-hover hover:text-content",
+                      isTitlebar ? "rounded-[5px]" : "rounded-full",
+                      isActive ? "opacity-65 hover:opacity-100" : "hidden group-hover:flex",
+                    )}
+                  >
+                    <IconX size={10.5} />
+                  </button>
+                )}
+              </div>
             </div>
           );
         })}
 
-        <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-edge/60" />
+        {!isTitlebar && <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-edge/60" />}
 
         {/* Inline new-chat button */}
         <button
           type="button"
           onClick={() => void handleNewChat()}
           disabled={creating}
+          style={
+            isTitlebar ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties) : undefined
+          }
           title={t("bots.tabs.newChat")}
           aria-label={t("bots.tabs.newChat")}
           className={cn(
-            "flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full text-content-subtle transition-colors",
+            "flex shrink-0 items-center justify-center text-content-subtle transition-colors",
+            isTitlebar ? "ml-0.5 h-[26px] w-[26px] rounded-md" : "h-[22px] w-[22px] rounded-full",
             creating
               ? "cursor-wait opacity-60"
-              : "hover:bg-surface-card hover:text-content",
+              : isTitlebar
+                ? "hover:bg-surface-hover hover:text-content"
+                : "hover:bg-surface-card hover:text-content",
           )}
         >
-          {creating ? <IconLoader2 size={12} className="animate-spin" /> : <IconPlus size={13} />}
+          {creating ? (
+            <IconLoader2 size={isTitlebar ? 13 : 12} className="animate-spin" />
+          ) : (
+            <IconPlus size={isTitlebar ? 14 : 13} />
+          )}
         </button>
 
         {/* All-chats searchable dropdown trigger (`N ⌄`) */}
         {showOverflowTrigger && (
           <AllBotChatsPopover
+            variant={variant}
             open={popoverOpen}
             onOpenChange={setPopoverOpen}
             bot={bot}
@@ -674,7 +784,7 @@ export const BotChatTabs = memo(function BotChatTabs({
               if (s.archived) {
                 void handleReopenChat(s, true);
               } else {
-                void openBotChatTab(bot.id, s.id);
+                handleActivateTab(s);
               }
             }}
             onArchive={requestCloseChat}
@@ -854,6 +964,7 @@ export const BotChatTabs = memo(function BotChatTabs({
 /* ───────────────────── Searchable `N ⌄` Popover ───────────────────── */
 
 function AllBotChatsPopover({
+  variant = "pill",
   open,
   onOpenChange,
   bot,
@@ -871,6 +982,7 @@ function AllBotChatsPopover({
   onArchive,
   onDelete,
 }: {
+  variant?: "pill" | "titlebar";
   open: boolean;
   onOpenChange: (open: boolean) => void;
   bot: Bot;
@@ -1111,19 +1223,36 @@ function AllBotChatsPopover({
     );
   };
 
+  const isTitlebar = variant === "titlebar";
+
   return (
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       <Popover.Trigger
         type="button"
+        style={
+          isTitlebar ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties) : undefined
+        }
         title={t("bots.tabs.popoverTriggerTitle", { n: totalCount })}
         aria-label={t("bots.tabs.popoverTriggerTitle", { n: totalCount })}
         className={cn(
-          "flex h-[22px] shrink-0 items-center gap-1 rounded-full pl-2 pr-1.5 text-[11px] font-semibold tabular-nums outline-none transition-colors",
-          open
-            ? "bot-contact-pill-active bg-surface-card text-content"
-            : hasOverflow || archivedSessions.length > 0
-              ? "text-content-muted hover:bg-surface-card hover:text-content"
-              : "text-content-subtle hover:bg-surface-card hover:text-content",
+          "inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums outline-none transition-colors",
+          isTitlebar
+            ? cn(
+                "ml-0.5 h-[26px] rounded-md border px-1.5 font-medium",
+                dotPending
+                  ? "border-amber-500/45 bg-amber-500/15 text-amber-600 hover:bg-amber-500/20 dark:text-amber-400"
+                  : open
+                    ? "border-edge bg-surface text-content shadow-sm"
+                    : "border-edge/70 bg-surface-hover/55 text-content-muted hover:bg-surface-hover hover:text-content",
+              )
+            : cn(
+                "h-[22px] rounded-full pl-2 pr-1.5 font-semibold",
+                open
+                  ? "bot-contact-pill-active bg-surface-card text-content"
+                  : hasOverflow || archivedSessions.length > 0
+                    ? "text-content-muted hover:bg-surface-card hover:text-content"
+                    : "text-content-subtle hover:bg-surface-card hover:text-content",
+              ),
         )}
       >
         {dotPending ? (
@@ -1136,7 +1265,12 @@ function AllBotChatsPopover({
       </Popover.Trigger>
 
       <Popover.Portal>
-        <Popover.Positioner side="bottom" align="end" sideOffset={8} className="z-[60]">
+        <Popover.Positioner
+          side="bottom"
+          align={isTitlebar ? "start" : "end"}
+          sideOffset={8}
+          className="z-[60]"
+        >
           <Popover.Popup
             ref={popupRef}
             className="flex w-[328px] max-w-[92vw] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl outline-none"

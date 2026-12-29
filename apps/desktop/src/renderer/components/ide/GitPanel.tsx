@@ -15,7 +15,14 @@ import {
   IconRefresh,
 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
+import { useActiveFilesWorkspace } from "@renderer/lib/activeFilesWorkspace.js";
+import {
+  resolveSelectedBotWorkspace,
+  type BotFileWorkspaceOption,
+} from "@renderer/lib/botFileWorkspaces.js";
+import { BotWorkspaceSwitcher } from "./BotWorkspaceSwitcher.js";
+
+const EMPTY_OPTIONS: BotFileWorkspaceOption[] = [];
 
 const GitDiffPreviewPane = lazy(() =>
   import("./GitDiffPreviewPane.js").then((m) => ({ default: m.GitDiffPreviewPane })),
@@ -88,62 +95,115 @@ export function GitPanel() {
     adjustGitDiffSplitPct((deltaPx / w) * 100);
   };
 
-  const { path: projectPath, botId } = useActiveFileWorkspace();
+  const {
+    isBotContext,
+    bot,
+    path: activeFilesPath,
+    options: botWorkspaceOptions,
+    activeOption: activeBotOption,
+  } = useActiveFilesWorkspace();
+  const botId = bot?.id ?? null;
+  const setBotFileWorkspace = useSessionStore((s) => s.setBotFileWorkspace);
+
+  // Bot home folders (`~/.mcode/bots/<slug>`) are never git repositories;
+  // exclude them from the Git panel switcher and fall back to the default
+  // project or first worktree if FilesPanel is currently browsing Bot home.
+  const gitWorkspaceOptions = useMemo<BotFileWorkspaceOption[]>(
+    () =>
+      isBotContext
+        ? botWorkspaceOptions.filter((o) => o.kind !== "bot-home")
+        : EMPTY_OPTIONS,
+    [isBotContext, botWorkspaceOptions],
+  );
+  const activeGitOption = useMemo(
+    () =>
+      isBotContext
+        ? resolveSelectedBotWorkspace(gitWorkspaceOptions, activeBotOption?.id ?? null)
+        : null,
+    [isBotContext, gitWorkspaceOptions, activeBotOption?.id],
+  );
+  const projectPath = isBotContext ? (activeGitOption?.path ?? null) : activeFilesPath;
 
   const [repos, setRepos] = useState<GitRepo[]>([]);
   const [loading, setLoading] = useState(true);
+  const scanReqIdRef = useRef(0);
 
   const activeRepoPaths = useMemo(() => new Set(repos.map((r) => r.path)), [repos]);
 
   const scan = useCallback(async (path: string, force = false) => {
+    const reqId = ++scanReqIdRef.current;
     setLoading(true);
     try {
       const { repos: found } = await api.git.discoverRepos({ projectPath: path, force });
+      if (scanReqIdRef.current !== reqId) return;
       setRepos(found);
     } catch {
+      if (scanReqIdRef.current !== reqId) return;
       setRepos([]);
     } finally {
-      setLoading(false);
+      if (scanReqIdRef.current === reqId) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    // Bot home folders (`~/.mcode/bots/<slug>`) are never git repositories;
-    // skip `git:discoverRepos` entirely when viewing a Bot coordinator tab.
-    if (!projectPath || botId) {
+    if (!projectPath) {
+      scanReqIdRef.current += 1;
       setRepos([]);
       setLoading(false);
       return;
     }
+    setRepos([]);
     void scan(projectPath, false);
-  }, [projectPath, botId, scan]);
+  }, [projectPath, scan]);
 
+  const handleSelectBotWorkspace = useCallback(
+    (opt: BotFileWorkspaceOption) => {
+      if (!botId) return;
+      setBotFileWorkspace(botId, opt.id);
+    },
+    [botId, setBotFileWorkspace],
+  );
+
+  const switcherBar =
+    isBotContext && bot ? (
+      <BotWorkspaceSwitcher
+        options={gitWorkspaceOptions}
+        activeOption={activeGitOption}
+        onSelect={handleSelectBotWorkspace}
+      />
+    ) : null;
+
+  // Show the shared left diff stage in split mode for both Changes and History
+  // tabs; Worktrees takes the full width since it has no diff preview.
+  const showSplitDiffStage = isSplitLayout && subTab !== "worktrees";
+
+  let body: ReactNode;
   if (!projectPath) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+    body = (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
         <IconGitBranch size={20} className="text-content-subtle" />
         <p className="[font-size:var(--right-panel-font-size)] text-content-muted">
           {t("ide.files.noProjectTitle")}
         </p>
         <p className="[font-size:var(--right-panel-font-size)] text-content-subtle">
-          {t("ide.git.noProjectHint")}
+          {isBotContext
+            ? t("ide.files.workspace.emptyProjectsHint")
+            : t("ide.git.noProjectHint")}
         </p>
       </div>
     );
-  }
-
-  if (loading) {
-    return (
+  } else if (loading) {
+    body = (
       <div className="flex items-center gap-1.5 px-3 py-2 [font-size:var(--right-panel-font-size)] text-content-subtle">
         <IconLoader2 size={12} className="animate-spin" />
         {t("ide.git.scanning")}
       </div>
     );
-  }
-
-  if (repos.length === 0) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+  } else if (repos.length === 0) {
+    body = (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
         <IconGitBranch size={20} className="text-content-subtle" />
         <p className="[font-size:var(--right-panel-font-size)] text-content-muted">
           {t("ide.git.noRepos")}
@@ -160,130 +220,133 @@ export function GitPanel() {
         </button>
       </div>
     );
-  }
+  } else {
+    body = (
+      <>
+        {/* Sub-tab strip: 更改 | 历史 | 工作树 + rescan */}
+        <div className="flex shrink-0 items-center border-b border-edge">
+          <SubTabButton
+            active={subTab === "changes"}
+            onClick={() => switchSubTab("changes")}
+            icon={<IconGitBranch size={12} />}
+            label={t("ide.git.changes")}
+          />
+          <SubTabButton
+            active={subTab === "history"}
+            onClick={() => switchSubTab("history")}
+            icon={<IconGitCommit size={12} />}
+            label={t("ide.git.history")}
+          />
+          <SubTabButton
+            active={subTab === "worktrees"}
+            onClick={() => switchSubTab("worktrees")}
+            icon={<IconGitFork size={12} />}
+            label={t("ide.git.worktreeTab")}
+          />
+          <div className="ml-auto flex items-center gap-1 px-1.5">
+            <span className="[font-size:var(--rp-fs-xxs)] text-content-subtle">
+              {t("ide.git.repoCount", { n: repos.length })}
+            </span>
+            <button
+              type="button"
+              onClick={() => void scan(projectPath, true)}
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 [font-size:var(--right-panel-font-size)] text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+              title={t("ide.git.rescanRepos")}
+            >
+              <IconRefresh size={12} />
+            </button>
+          </div>
+        </div>
 
-  // Show the shared left diff stage in split mode for both Changes and History
-  // tabs; Worktrees takes the full width since it has no diff preview.
-  const showSplitDiffStage = isSplitLayout && subTab !== "worktrees";
+        {/* Main body: optional left live-diff stage + kept-alive sub-tab bodies */}
+        <div ref={splitContainerRef} className="flex min-h-0 flex-1 w-full overflow-hidden">
+          {showSplitDiffStage && (
+            <>
+              <div
+                className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-surface"
+                style={{ flexGrow: 0, flexBasis: `${gitDiffSplitPct}%` }}
+              >
+                <Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center text-content-subtle">
+                      <IconLoader2 size={16} className="animate-spin" />
+                    </div>
+                  }
+                >
+                  <GitDiffPreviewPane activeRepoPaths={activeRepoPaths} />
+                </Suspense>
+              </div>
+              <Divider
+                orientation="vertical"
+                onResize={handleSplitResize}
+                onDoubleClick={resetGitDiffSplitPct}
+              />
+            </>
+          )}
+
+          {/* Right column (or full width in single-column / worktrees view) */}
+          <div
+            className={cn(
+              "flex min-h-0 min-w-0 flex-col overflow-hidden bg-surface",
+              showSplitDiffStage ? "border-l border-edge" : "flex-1",
+            )}
+            style={
+              showSplitDiffStage
+                ? { flexGrow: 0, flexBasis: `${100 - gitDiffSplitPct}%` }
+                : undefined
+            }
+          >
+            {/* Changes tab (kept alive) */}
+            <div
+              className={cn(
+                "min-h-0 flex-1 overflow-y-auto p-2",
+                subTab !== "changes" && "hidden",
+              )}
+            >
+              <div className="space-y-2">
+                {repos.map((repo) => (
+                  <GitRepoCard
+                    key={repo.path}
+                    repo={repo}
+                    splitPreview={isSplitLayout}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {/* History tab (lazily mounted on first visit, then kept alive) */}
+            {visitedTabs.history && (
+              <div
+                className={cn(
+                  "min-h-0 flex-1 flex flex-col",
+                  subTab !== "history" && "hidden",
+                )}
+              >
+                <GitHistoryView repos={repos} splitPreview={isSplitLayout} />
+              </div>
+            )}
+
+            {/* Worktrees tab (lazily mounted on first visit, then kept alive) */}
+            {visitedTabs.worktrees && (
+              <div
+                className={cn(
+                  "min-h-0 flex-1 flex flex-col",
+                  subTab !== "worktrees" && "hidden",
+                )}
+              >
+                <WorktreeManagerPanel repos={repos} />
+              </div>
+            )}
+          </div>
+        </div>
+      </>
+    );
+  }
 
   return (
     <div ref={rootRef} className="flex h-full min-h-0 flex-col">
-      {/* Sub-tab strip: 更改 | 历史 | 工作树 + rescan */}
-      <div className="flex shrink-0 items-center border-b border-edge">
-        <SubTabButton
-          active={subTab === "changes"}
-          onClick={() => switchSubTab("changes")}
-          icon={<IconGitBranch size={12} />}
-          label={t("ide.git.changes")}
-        />
-        <SubTabButton
-          active={subTab === "history"}
-          onClick={() => switchSubTab("history")}
-          icon={<IconGitCommit size={12} />}
-          label={t("ide.git.history")}
-        />
-        <SubTabButton
-          active={subTab === "worktrees"}
-          onClick={() => switchSubTab("worktrees")}
-          icon={<IconGitFork size={12} />}
-          label={t("ide.git.worktreeTab")}
-        />
-        <div className="ml-auto flex items-center gap-1 px-1.5">
-          <span className="[font-size:var(--rp-fs-xxs)] text-content-subtle">
-            {t("ide.git.repoCount", { n: repos.length })}
-          </span>
-          <button
-            type="button"
-            onClick={() => void scan(projectPath, true)}
-            className="flex items-center gap-1 rounded px-1.5 py-0.5 [font-size:var(--right-panel-font-size)] text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
-            title={t("ide.git.rescanRepos")}
-          >
-            <IconRefresh size={12} />
-          </button>
-        </div>
-      </div>
-
-      {/* Main body: optional left live-diff stage + kept-alive sub-tab bodies */}
-      <div ref={splitContainerRef} className="flex min-h-0 flex-1 w-full overflow-hidden">
-        {showSplitDiffStage && (
-          <>
-            <div
-              className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-surface"
-              style={{ flexGrow: 0, flexBasis: `${gitDiffSplitPct}%` }}
-            >
-              <Suspense
-                fallback={
-                  <div className="flex h-full items-center justify-center text-content-subtle">
-                    <IconLoader2 size={16} className="animate-spin" />
-                  </div>
-                }
-              >
-                <GitDiffPreviewPane activeRepoPaths={activeRepoPaths} />
-              </Suspense>
-            </div>
-            <Divider
-              orientation="vertical"
-              onResize={handleSplitResize}
-              onDoubleClick={resetGitDiffSplitPct}
-            />
-          </>
-        )}
-
-        {/* Right column (or full width in single-column / worktrees view) */}
-        <div
-          className={cn(
-            "flex min-h-0 min-w-0 flex-col overflow-hidden bg-surface",
-            showSplitDiffStage ? "border-l border-edge" : "flex-1",
-          )}
-          style={
-            showSplitDiffStage
-              ? { flexGrow: 0, flexBasis: `${100 - gitDiffSplitPct}%` }
-              : undefined
-          }
-        >
-          {/* Changes tab (kept alive) */}
-          <div
-            className={cn(
-              "min-h-0 flex-1 overflow-y-auto p-2",
-              subTab !== "changes" && "hidden",
-            )}
-          >
-            <div className="space-y-2">
-              {repos.map((repo) => (
-                <GitRepoCard
-                  key={repo.path}
-                  repo={repo}
-                  splitPreview={isSplitLayout}
-                />
-              ))}
-            </div>
-          </div>
-
-          {/* History tab (lazily mounted on first visit, then kept alive) */}
-          {visitedTabs.history && (
-            <div
-              className={cn(
-                "min-h-0 flex-1 flex flex-col",
-                subTab !== "history" && "hidden",
-              )}
-            >
-              <GitHistoryView repos={repos} splitPreview={isSplitLayout} />
-            </div>
-          )}
-
-          {/* Worktrees tab (lazily mounted on first visit, then kept alive) */}
-          {visitedTabs.worktrees && (
-            <div
-              className={cn(
-                "min-h-0 flex-1 flex flex-col",
-                subTab !== "worktrees" && "hidden",
-              )}
-            >
-              <WorktreeManagerPanel repos={repos} />
-            </div>
-          )}
-        </div>
-      </div>
+      {switcherBar}
+      {body}
     </div>
   );
 }

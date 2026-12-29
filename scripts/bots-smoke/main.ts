@@ -276,6 +276,7 @@ async function main() {
       });
       assert.ok(!promptSecond.includes("<mcode-bot-first-run>"));
       assert.ok(promptSecond.includes("bot_worker_start"));
+      assert.ok(promptSecond.includes('mode: "local"'));
       assert.ok(promptSecond.includes("bot_delegate_start"));
       assert.ok(promptSecond.includes("## Available Worker Engines"));
       assert.ok(promptSecond.includes('providerId: "codex-sdk"'));
@@ -591,6 +592,7 @@ async function main() {
           arguments: {
             title: "Fix login",
             spec: "Inspect auth.ts and fix race condition",
+            mode: "local",
             providerId: "codex",
             model: "gpt-5.4",
             effort: "high",
@@ -602,10 +604,21 @@ async function main() {
         assert.ok(workerText.includes("nextStep"));
         assert.equal(dispatched.length, 1);
         assert.equal(dispatched[0]!.parentSessionId, "sess-bot-1");
+        assert.equal(dispatched[0]!.mode, "local");
         assert.equal(dispatched[0]!.providerId, "codex");
         assert.equal(dispatched[0]!.model, "gpt-5.4");
         assert.equal(dispatched[0]!.effort, "high");
         assert.deepEqual(dispatched[0]!.pluginKeys, ["sshconsole"]);
+
+        const badModeRes = await rpc(400, "tools/call", {
+          name: "bot_worker_start",
+          arguments: {
+            title: "Invalid mode",
+            spec: "Should fail schema validation",
+            mode: "direct",
+          },
+        });
+        assert.equal(badModeRes.result?.isError, true);
 
         const workerFollowUpRes = await rpc(40, "tools/call", {
           name: "bot_worker_send",

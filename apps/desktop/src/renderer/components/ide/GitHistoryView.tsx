@@ -5,6 +5,7 @@ import { joinPath, basename } from "@renderer/lib/path.js";
 import { formatRelativeTime, formatFullTime } from "@renderer/lib/time.js";
 import type { GitRepo, GitCommitInfo, GitCommitFile, GitCommitFileStatus } from "@contracts/ipc";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import { openFileInBotRightPanel } from "@renderer/lib/activeFilesWorkspace.js";
 import {
   IconArrowLeft,
   IconGitCommit,
@@ -220,7 +221,7 @@ export function GitHistoryView({
         return;
       }
       store.setGitDiffPair(absPath, { before, after });
-      store.openFileInIde(absPath, { diff: true });
+      openFileInBotRightPanel(absPath, { diff: true });
     } catch (err) {
       setFileError((err as Error).message || t("ide.git.openFileDiffFailed"));
     }

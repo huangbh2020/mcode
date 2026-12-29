@@ -77,7 +77,7 @@ export function BotWorkspaceSwitcher({
   options: ReadonlyArray<BotFileWorkspaceOption>;
   activeOption: BotFileWorkspaceOption | null;
   onSelect: (option: BotFileWorkspaceOption) => void;
-  onSearch: () => void;
+  onSearch?: () => void;
   trailing?: React.ReactNode;
 }) {
   const { t } = useI18n();
@@ -258,15 +258,17 @@ export function BotWorkspaceSwitcher({
         </Menu.Portal>
       </Menu.Root>
 
-      <button
-        type="button"
-        onClick={onSearch}
-        title={t("ide.files.searchFilesHint")}
-        aria-label={t("ide.files.searchFiles")}
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-edge/75 bg-surface text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
-      >
-        <IconSearch size={13} />
-      </button>
+      {onSearch && (
+        <button
+          type="button"
+          onClick={onSearch}
+          title={t("ide.files.searchFilesHint")}
+          aria-label={t("ide.files.searchFiles")}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-edge/75 bg-surface text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+        >
+          <IconSearch size={13} />
+        </button>
+      )}
       {trailing}
     </div>
   );

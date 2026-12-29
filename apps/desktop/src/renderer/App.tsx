@@ -55,6 +55,11 @@ import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts.js";
 import { useMouseGestures } from "./hooks/useMouseGestures.js";
 import { useSuppressBrowserView } from "./hooks/useSuppressBrowserView.js";
 import { useActiveFileWorkspace } from "./lib/activeWorkspace.js";
+import { useActiveFilesWorkspace } from "./lib/activeFilesWorkspace.js";
+import {
+  FilesWorkspaceProvider,
+  type FilesWorkspaceScope,
+} from "./components/ide/FilesWorkspaceContext.js";
 import { useSessionStore, selectSessionKind, browserContainerActive, splitColumnsForWidth, resolveProjectIdByPath, activeTabsModeSplitRoot } from "./stores/sessionStore.js";
 import type {
   BrowserConsoleErrorPayload,
@@ -807,11 +812,6 @@ interface EditorExitSnapshot {
 
 /** Fallback unmount delay (ms) slightly above the 150ms CSS exit transition. */
 const EDITOR_EXIT_FALLBACK_MS = 190;
-/** Keep the N most recently focused tabs' Tiptap composers warm across switches
- *  so bouncing between Bots / projects never pays synchronous ProseMirror
- *  teardown + init on every click, while older background tabs still release
- *  editor memory. */
-const MAX_WARM_COMPOSER_TABS = 3;
 
 /** Compact 40px (`h-10`) session title header rendered atop the chat card while
  *  in `center-split` mode so its bottom border aligns flush with the left bar,
@@ -841,27 +841,30 @@ function SplitChatHeader({ sessionId }: { sessionId: string | null }) {
 }
 
 function UnifiedTabbedPane({ wide }: { wide: boolean }) {
-  // The active file is scoped to the active project - switching projects
-  // swaps to that project's open files (or hides the editor if none).
-  const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const { path: activeProjectPath } = useActiveFileWorkspace();
+  // Resolve the active file bucket across BOTH regular projects and Bot
+  // workspaces (so Bot files follow `tabsFilePreviewPlacement`: center /
+  // center-split / sidebar identically to regular sessions).
+  const {
+    bucketKey: filesBucketKey,
+    path: activeProjectPath,
+    isBotContext,
+    bot,
+  } = useActiveFilesWorkspace();
   const activeFile = useSessionStore((s) =>
-    activeProjectId ? s.ideActiveFileByProject[activeProjectId] ?? null : null,
+    filesBucketKey ? s.ideActiveFileByProject[filesBucketKey] ?? null : null,
+  );
+  const filesScope = useMemo<FilesWorkspaceScope>(
+    () => ({
+      bucketKey: filesBucketKey,
+      rootPath: activeProjectPath,
+      forceSidebar: false,
+      isBotContext,
+      botId: bot?.id ?? null,
+    }),
+    [filesBucketKey, activeProjectPath, isBotContext, bot?.id],
   );
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const openTabs = useSessionStore((s) => s.openTabs);
-  const [warmComposerIds, setWarmComposerIds] = useState<string[]>(() =>
-    activeSessionId ? [activeSessionId] : [],
-  );
-  useEffect(() => {
-    if (!activeSessionId) return;
-    setWarmComposerIds((prev) => {
-      const kept = prev.filter((id) => id !== activeSessionId && openTabs.includes(id));
-      const next = [activeSessionId, ...kept].slice(0, MAX_WARM_COMPOSER_TABS);
-      if (next.length === prev.length && next.every((id, i) => id === prev[i])) return prev;
-      return next;
-    });
-  }, [activeSessionId, openTabs]);
   const planText = useSessionStore(
     (s) => (activeSessionId ? s.planDrawerPlanBySession[activeSessionId] ?? null : null),
   );
@@ -1025,59 +1028,43 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
         {/* 中栏分屏时显示与左/右工具栏齐平的 40px 会话标题栏；非分屏保持零占高。 */}
         {showSplitEditor && <SplitChatHeader sessionId={activeSessionId} />}
         {/* 方案 A：会话 Tab 已迁入顶部通栏；中栏仅在打开中间独占代码文件或 Plan 时按需浮现 32px 轻量上下文条，纯对话与分屏左栏均零占高。 */}
-        <CenterFileSubbar />
+        <FilesWorkspaceProvider value={filesScope}>
+          <CenterFileSubbar />
+        </FilesWorkspaceProvider>
         {/* Split drag-in host: dropping a sidebar session below the tab bar
             splits the CURRENTLY OPEN tab in place (per-tab group) — the
             dragged session never becomes a tab. Only the content area is a
             target; the tab strip keeps its own dnd-kit reorder zone. */}
         <SplitDropHost className="relative min-h-0 min-w-0 flex-1">
-          {/* Normal tab content — stays MOUNTED while the grid shows (CSS
-              hidden), same keep-alive contract as tab switches: entering or
-              dissolving the split must not unmount/remount the whole pane
-              set (that was the first-drop hitch — N Tiptap teardowns plus 2
-              fresh inits in one commit). While hidden, every pane is
-              forced "background" (isActive=false) so one-shot scroll
-              effects don't run against a display:none container. */}
+          {/* Single active session surface: switching to a different session
+              immediately unmounts the previous ChatPane / virtual list / Tiptap
+              composer tree to release DOM & JS heap memory (drafts live in
+              composerDraftBySession). Opening a file/plan/plugin editor overlay
+              or split grid on the SAME session keeps the surface hidden for
+              instant return without remounting. */}
           <div
             className={cn(
               "absolute inset-0",
               showSplitGrid && "hidden",
             )}
           >
-            {openTabs.map((sid) => {
-              // While this tab's grid shows, its root session lives in a FRESH
-              // pane inside the grid — skip the hidden duplicate here. A whole
-              // ChatPane tree (virtualized timeline + parsed blocks) per split
-              // tab is pure memory waste; on grid exit the pane remounts (one
-              // Tiptap init — far cheaper than the N-pane storm this
-              // container's keep-alive exists to avoid).
-              if (showSplitGrid && sid === activeTabId) return null;
-              const isCurrent = sid === activeSessionId;
-              const isWarmComposer = isCurrent || warmComposerIds.includes(sid);
-              const isNormalChat =
-                isCurrent && !editorVisible && !pluginMainTabVisible && !showSplitGrid;
-              return (
-                <div
-                  key={sid}
-                  className={cn(
-                    "absolute inset-0 flex flex-col",
-                    !isNormalChat && "hidden",
-                  )}
-                >
-                  <div key="surface-host" className="relative min-h-0 flex-1">
-                    <SessionSurface
-                      sessionId={sid}
-                      isActive={isNormalChat}
-                      // Keep the active tab + a small LRU of recent tabs' Tiptap
-                      // composers warm so switching between Bots/projects skips
-                      // synchronous ProseMirror teardown & remount; older hidden
-                      // tabs still drop their composer to bound memory.
-                      unloadComposer={!isWarmComposer}
-                    />
-                  </div>
+            {activeSessionId && !(showSplitGrid && activeSessionId === activeTabId) && (
+              <div
+                key={activeSessionId}
+                className={cn(
+                  "absolute inset-0 flex flex-col",
+                  (editorVisible || pluginMainTabVisible || showSplitGrid) && "hidden",
+                )}
+              >
+                <div key="surface-host" className="relative min-h-0 flex-1">
+                  <SessionSurface
+                    sessionId={activeSessionId}
+                    isActive={!editorVisible && !pluginMainTabVisible && !showSplitGrid}
+                    unloadComposer={false}
+                  />
                 </div>
-              );
-            })}
+              </div>
+            )}
           </div>
           {/* The active tab's split grid (per-tab group). */}
           {showSplitGrid && (
@@ -1104,11 +1091,13 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
             >
               {/* hideTabsBar: CenterFileSubbar already shows the file tabs — a
                   second OpenTabsBar would duplicate them. */}
-              <EditorColumn
-                filePath={isEditorClosing ? editorSnapshot.filePath : activeFile}
-                frozen={isEditorClosing ? editorSnapshot : undefined}
-                hideTabsBar
-              />
+              <FilesWorkspaceProvider value={filesScope}>
+                <EditorColumn
+                  filePath={isEditorClosing ? editorSnapshot.filePath : activeFile}
+                  frozen={isEditorClosing ? editorSnapshot : undefined}
+                  hideTabsBar
+                />
+              </FilesWorkspaceProvider>
             </div>
           )}
           {/* Full-center keep-alive host for `allowMainTab` plugin panels (non-split modes). */}
@@ -1143,12 +1132,14 @@ function UnifiedTabbedPane({ wide }: { wide: boolean }) {
             style={{ width: `${editorWidthPct}%` }}
             className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-xl border border-edge bg-surface"
           >
-            <EditorColumn
-              filePath={activeFile}
-              tallTabsBar
-              showSplitPluginTabs
-              tabsTrailing={<EditorPlacementMenu variant="icon" />}
-            />
+            <FilesWorkspaceProvider value={filesScope}>
+              <EditorColumn
+                filePath={activeFile}
+                tallTabsBar
+                showSplitPluginTabs
+                tabsTrailing={<EditorPlacementMenu variant="icon" />}
+              />
+            </FilesWorkspaceProvider>
           </div>
         </>
       )}
@@ -1562,7 +1553,9 @@ function EditorColumn({
 }) {
   const { t } = useI18n();
   const editorMode = useSessionStore((s) => s.ideEditorMode);
-  const { path: liveProjectPath } = useActiveFileWorkspace();
+  const { path: liveWorkspacePath } = useActiveFileWorkspace();
+  const { path: filesWorkspacePath } = useActiveFilesWorkspace();
+  const liveProjectPath = filesWorkspacePath ?? liveWorkspacePath;
   const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
   const activePluginPanelTab = useSessionStore((s) => s.activePluginPanelTab);
 
