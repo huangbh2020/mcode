@@ -164,8 +164,8 @@ export function registerBotsHandlers(ipcMain: IpcMain): void {
   });
 
   registerPerf(IPC.BOT_LIST_SESSIONS, (_e, raw: unknown) => {
-    const { id, includeWorkers } = BotListSessionsSchema.parse(raw);
-    return { sessions: botManager.listSessions(id, includeWorkers ?? true) };
+    const { id, includeWorkers, includeArchived } = BotListSessionsSchema.parse(raw);
+    return { sessions: botManager.listSessions(id, includeWorkers ?? true, includeArchived ?? false) };
   });
 
   registerPerf(IPC.BOT_ITEMS_LIST, (_e, raw: unknown) => {

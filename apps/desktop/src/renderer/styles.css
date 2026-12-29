@@ -4372,7 +4372,7 @@ html.sketch.dark body::after {
     inset 0 1px 0 rgb(255 255 255 / 0.06);
 }
 .bot-contact-center-tabs {
-  max-width: min(460px, 46cqi);
+  max-width: min(540px, 50cqi);
 }
 @container bot-hdr (max-width: 780px) {
   .bot-contact-hdr-grid {

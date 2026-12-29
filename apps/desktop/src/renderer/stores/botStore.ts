@@ -139,6 +139,39 @@ export function getBotChatSessions(
   return list;
 }
 
+/** Alias for {@link getBotChatSessions}, explicitly denoting unarchived (open) chat tabs. */
+export const getBotOpenChatSessions = getBotChatSessions;
+
+/** Return a Bot's archived (hidden/history) chat windows (`chat`, `channel`, and
+ *  `delegated`, excluding `home`), sorted by most recently active first.
+ *  Overlays fresh rows from `orchWorkersById` so live updates appear immediately. */
+export function getBotArchivedChatSessions(
+  bot: Pick<Bot, "id" | "homeSessionId"> | null | undefined,
+  sessions: ReadonlyArray<Session> | undefined,
+  orchWorkersById: Record<string, Session>,
+): Session[] {
+  if (!bot) return EMPTY_BOT_SESSIONS;
+  const byId = new Map<string, Session>();
+  for (const s of sessions ?? []) {
+    if (s.kind !== "bot" || s.botId !== bot.id) continue;
+    if (s.botRole === "home" || s.id === bot.homeSessionId) continue;
+    if (s.botRole !== "chat" && s.botRole !== "channel" && s.botRole !== "delegated") {
+      continue;
+    }
+    const fresh = orchWorkersById[s.id] ?? s;
+    if (!fresh.archived) continue;
+    byId.set(s.id, fresh);
+  }
+  if (byId.size === 0) return EMPTY_BOT_SESSIONS;
+  const list = Array.from(byId.values());
+  list.sort((a, b) => {
+    const dt = (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt);
+    if (dt !== 0) return dt;
+    return a.id.localeCompare(b.id);
+  });
+  return list;
+}
+
 /** Build `<botsRoot>/<slug>` using `botsRoot`'s native separator so it matches
  *  Node's `path.join` output returned by `file:listDir`. */
 export function resolveBotHomePath(botsRoot: string, slug: string): string | null {
@@ -226,6 +259,7 @@ interface BotState {
   ) => Promise<void>;
   startBotChat: (botId: string, title?: string) => Promise<Session>;
   renameBotChat: (botId: string, sessionId: string, title: string) => Promise<void>;
+  archiveBotChat: (botId: string, sessionId: string, archived: boolean) => Promise<Session | null>;
   deleteBotChat: (botId: string, sessionId: string) => Promise<void>;
   loadHomeFiles: (botId: string) => Promise<BotHomeFiles>;
   saveHomeFile: (botId: string, file: "soul" | "memory", content: string) => Promise<BotHomeFiles>;
@@ -344,7 +378,11 @@ export const useBotStore = create<BotState>((set, get) => ({
     if (existing) return existing;
     const task = (async () => {
       try {
-        const res = await api.bot.listSessions({ id: botId, includeWorkers: true });
+        const res = await api.bot.listSessions({
+          id: botId,
+          includeWorkers: true,
+          includeArchived: true,
+        });
         useSessionStore.getState().cacheExternalSessions(res.sessions);
         set((s) => ({
           sessionsByBot: { ...s.sessionsByBot, [botId]: res.sessions },
@@ -692,14 +730,77 @@ export const useBotStore = create<BotState>((set, get) => ({
     });
   },
 
+  archiveBotChat: async (botId, sessionId, archived) => {
+    const bot = get().bots.find((b) => b.id === botId);
+    if (!bot || sessionId === bot.homeSessionId) return null;
+    const sessionState = useSessionStore.getState();
+    const rawList = get().sessionsByBot[botId] ?? EMPTY_BOT_SESSIONS;
+    const listedTarget = rawList.find((x) => x.id === sessionId);
+    const target = listedTarget
+      ? (sessionState.orchWorkersById[sessionId] ?? listedTarget)
+      : sessionState.orchWorkersById[sessionId];
+    if (!target || target.botRole !== "chat" || target.id === bot.homeSessionId) return null;
+
+    const openChats = getBotChatSessions(bot, rawList, sessionState.orchWorkersById);
+    const openIdx = openChats.findIndex((c) => c.id === sessionId);
+    const wasActive = sessionState.activeSessionId === sessionId;
+    const wasInOpenTabs = sessionState.openTabs.includes(sessionId);
+    const fallback = archived
+      ? (openChats[openIdx - 1] ??
+          openChats[openIdx + 1] ??
+          (bot.homeSessionId ? { id: bot.homeSessionId } : null))
+      : null;
+
+    const prevSnapshot: Session = target;
+    const optimistic: Session = { ...target, archived, updatedAt: Date.now() };
+
+    const applyRow = (row: Session) => {
+      useSessionStore.getState().cacheExternalSessions([row]);
+      set((s) => {
+        const prev = s.sessionsByBot[botId] ?? EMPTY_BOT_SESSIONS;
+        const nextList = prev.some((x) => x.id === row.id)
+          ? prev.map((x) => (x.id === row.id ? row : x))
+          : [...prev, row];
+        const nextLastActive = { ...s.lastActiveChatByBot };
+        if (row.archived && nextLastActive[botId] === row.id) {
+          if (fallback && fallback.id !== row.id) nextLastActive[botId] = fallback.id;
+          else delete nextLastActive[botId];
+        }
+        return {
+          sessionsByBot: { ...s.sessionsByBot, [botId]: nextList },
+          lastActiveChatByBot: nextLastActive,
+        };
+      });
+    };
+
+    if (archived && (wasActive || wasInOpenTabs) && fallback && fallback.id !== sessionId) {
+      await get().openBotChatTab(botId, fallback.id, { replaceSessionId: sessionId });
+    }
+
+    applyRow(optimistic);
+    try {
+      const res = await api.session.archive({ id: sessionId, archived });
+      applyRow(res.session);
+      return res.session;
+    } catch (err) {
+      applyRow(prevSnapshot);
+      throw err;
+    }
+  },
+
   deleteBotChat: async (botId, sessionId) => {
     const bot = get().bots.find((b) => b.id === botId);
     if (!bot || sessionId === bot.homeSessionId) return;
     const sessionState = useSessionStore.getState();
-    const chats = getBotChatSessions(bot, get().sessionsByBot[botId], sessionState.orchWorkersById);
+    const rawList = get().sessionsByBot[botId];
+    const listedTarget = rawList?.find((c) => c.id === sessionId);
+    const resolvedTarget = listedTarget
+      ? (sessionState.orchWorkersById[sessionId] ?? listedTarget)
+      : sessionState.orchWorkersById[sessionId];
+    if (resolvedTarget && resolvedTarget.botRole !== "chat") return;
+
+    const chats = getBotChatSessions(bot, rawList, sessionState.orchWorkersById);
     const targetIdx = chats.findIndex((c) => c.id === sessionId);
-    const target = targetIdx >= 0 ? chats[targetIdx] : null;
-    if (target && target.botRole !== "chat") return;
 
     const wasActive = sessionState.activeSessionId === sessionId;
     const wasInOpenTabs = sessionState.openTabs.includes(sessionId);

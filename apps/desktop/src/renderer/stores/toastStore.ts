@@ -34,6 +34,10 @@ export interface ToastItem {
   sessionId?: string;
   /** Optional custom click handler (e.g. jump directly to a Bot needs-you card). */
   onClick?: () => void;
+  /** Optional inline action button label (e.g. Undo). */
+  actionLabel?: string;
+  /** Optional inline action button handler (clicking dismisses the toast). */
+  onAction?: () => void;
   /** Optional explicit dedup key (falls back to title + sessionId). */
   dedupKey?: string;
   /** Auto-dismiss timeout in ms. 0 = sticky (must be clicked). Default 6000. */
@@ -53,6 +57,8 @@ interface ToastState {
     body?: string;
     sessionId?: string;
     onClick?: () => void;
+    actionLabel?: string;
+    onAction?: () => void;
     dedupKey?: string;
     duration?: number;
   }) => void;
@@ -69,7 +75,7 @@ const nextId = () => `toast_${Date.now()}_${idCounter++}`;
 
 export const useToastStore = create<ToastState>((set, get) => ({
   toasts: [],
-  push: ({ kind, title, body, sessionId, onClick, dedupKey, duration = 6000 }) => {
+  push: ({ kind, title, body, sessionId, onClick, actionLabel, onAction, dedupKey, duration = 6000 }) => {
     const now = Date.now();
     // Dedup: if a matching toast was pushed within the last 2 seconds, skip it.
     const existing = get().toasts;
@@ -89,6 +95,8 @@ export const useToastStore = create<ToastState>((set, get) => ({
       body,
       sessionId,
       onClick,
+      actionLabel,
+      onAction,
       dedupKey,
       duration,
       createdAt: now,

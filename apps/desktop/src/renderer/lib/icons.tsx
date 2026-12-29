@@ -51,6 +51,7 @@ export {
   IconChevronRight,
   IconArrowRight,
   IconArrowLeft,
+  IconArrowDownLeft,
   IconArrowUp,
   IconArrowDown,
   IconArrowsExchange,
@@ -184,6 +185,7 @@ export {
   IconRocket,
   // Communication
   IconMessage,
+  IconMessageCircle,
   IconMessagePlus,
   IconMessages,
   IconMail,

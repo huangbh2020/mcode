@@ -12,7 +12,12 @@ import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
-import type { Bot } from "../../packages/contracts/src/bot.js";
+import { BotListSessionsSchema, type Bot } from "../../packages/contracts/src/bot.js";
+import {
+  computeBotTabTrackBudget,
+  computeVisibleBotTabs,
+  estimateBotTabWidth,
+} from "../../apps/desktop/src/renderer/components/bots/botChatTabsLayout.js";
 import type { Project } from "../../packages/contracts/src/session.js";
 import {
   DingTalkStreamClient,
@@ -1582,6 +1587,56 @@ async function main() {
       assert.notEqual(fpEmpty, fpSsh);
       assert.notEqual(fpSsh, fpBothA);
       assert.equal(fpBothA, fpBothB);
+    });
+
+    await check("BotListSessionsSchema supports includeArchived flag", () => {
+      const a = BotListSessionsSchema.parse({ id: "b1" });
+      assert.equal(a.includeArchived, undefined);
+      const b = BotListSessionsSchema.parse({ id: "b1", includeWorkers: true, includeArchived: true });
+      assert.equal(b.includeArchived, true);
+      const c = BotListSessionsSchema.parse({ id: "b1", includeArchived: false });
+      assert.equal(c.includeArchived, false);
+    });
+
+    await check("botChatTabsLayout pins home, keeps active visible, and aggregates overflow alerts", () => {
+      const items = [
+        { id: "home", isHome: true, width: estimateBotTabWidth("主对话", { isHome: true, isCloseable: false }), running: false, pending: false },
+        { id: "c1", isHome: false, width: estimateBotTabWidth("分析博明视觉客户需求", { isHome: false, isCloseable: true }), running: false, pending: false },
+        { id: "c2", isHome: false, width: estimateBotTabWidth("优化官网流量统计埋点", { isHome: false, isCloseable: true }), running: true, pending: false },
+        { id: "c3", isHome: false, width: estimateBotTabWidth("SEO 关键词矩阵重构", { isHome: false, isCloseable: true }), running: false, pending: true },
+        { id: "c4", isHome: false, width: estimateBotTabWidth("小红书图文复盘", { isHome: false, isCloseable: true }), running: false, pending: false },
+      ];
+      // Wide budget fits home + active c4 + partial prefix
+      const wide = computeVisibleBotTabs({
+        items,
+        activeId: "c4",
+        maxTrackWidth: computeBotTabTrackBudget(1280, 180, 160),
+        showOverflowTrigger: true,
+        totalCount: 8,
+      });
+      assert.equal(wide.visibleIds[0], "home");
+      assert.ok(wide.visibleIds.includes("c4"), "active tab must remain visible");
+      assert.ok(wide.hiddenCount >= 1, "should fold overflowing tabs");
+      assert.ok(wide.hiddenPending || wide.hiddenRunning, "should flag hidden running/pending state");
+      // Stable order preserved among visible non-home tabs
+      const orderIdx = wide.visibleIds.map((id) => items.findIndex((x) => x.id === id));
+      for (let i = 1; i < orderIdx.length; i++) {
+        assert.ok(orderIdx[i]! > orderIdx[i - 1]!, "visible tabs must preserve creation order");
+      }
+
+      // Narrow budget (720px header -> tight center slot) still keeps home + active
+      const narrowBudget = computeBotTabTrackBudget(720, 120, 100);
+      const narrow = computeVisibleBotTabs({
+        items,
+        activeId: "c3",
+        maxTrackWidth: narrowBudget,
+        showOverflowTrigger: true,
+        totalCount: 15,
+      });
+      assert.equal(narrow.visibleIds[0], "home");
+      assert.ok(narrow.visibleIds.includes("c3"), "active tab stays visible on narrow width");
+      assert.ok(narrow.hiddenRunning, "hidden running tab c2 must raise hiddenRunning");
+      assert.equal(narrow.hiddenPending, false, "visible pending tab c3 must not be counted hidden");
     });
 
     console.log(`\nAll ${passed} Phase 1–4 Bot smoke checks passed.`);

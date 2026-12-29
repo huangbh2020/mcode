@@ -56,6 +56,20 @@ function ToastCard({ toast }: { toast: ToastItem }) {
           <div className="mt-0.5 truncate text-[12px] text-content-muted">{toast.body}</div>
         )}
       </div>
+      {toast.actionLabel && toast.onAction && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            const fn = toast.onAction;
+            dismiss(toast.id);
+            fn?.();
+          }}
+          className="shrink-0 self-center rounded-md bg-accent/15 px-2 py-1 text-[11px] font-semibold text-accent-strong transition-colors hover:bg-accent/25"
+        >
+          {toast.actionLabel}
+        </button>
+      )}
       <button
         onClick={(e) => {
           e.stopPropagation();

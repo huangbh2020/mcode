@@ -791,8 +791,8 @@ class BotManager {
     });
   }
 
-  listSessions(id: string, includeWorkers = true): Session[] {
-    return SessionRepo.listByBotSlim(id, includeWorkers);
+  listSessions(id: string, includeWorkers = true, includeArchived = false): Session[] {
+    return SessionRepo.listByBotSlim(id, includeWorkers, includeArchived);
   }
 
   /** Check whether a native file/shell tool call on `sessionId` violates the

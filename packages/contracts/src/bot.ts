@@ -375,6 +375,7 @@ export type BotStartChatInput = z.infer<typeof BotStartChatSchema>;
 export const BotListSessionsSchema = z.object({
   id: z.string().min(1),
   includeWorkers: z.boolean().optional(),
+  includeArchived: z.boolean().optional(),
 });
 export type BotListSessionsInput = z.infer<typeof BotListSessionsSchema>;
 
