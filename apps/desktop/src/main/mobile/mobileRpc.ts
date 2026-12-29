@@ -78,7 +78,8 @@ import type {
   TruncateAndInsertMessagesInput,
 } from "@contracts/ipc";
 import type { PairedDevice, MobileRpcRequest } from "@contracts/mobile";
-import { SessionRepo, ProjectRepo, MessageRepo, SettingRepo } from "@main/store/repositories.js";
+import { formatAutomationSessionProtectedError } from "@contracts/automation";
+import { AutomationRepo, SessionRepo, ProjectRepo, MessageRepo, SettingRepo } from "@main/store/repositories.js";
 import { toSlimSession } from "@main/lib/sessionSync.js";
 import { providerRegistry } from "@main/providers/registry.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
@@ -593,6 +594,10 @@ const HANDLERS: Record<string, RpcHandler> = {
 
   "session:delete": (raw) => {
     const input = DeleteSessionSchema.parse(raw);
+    const linked = AutomationRepo.findActiveByTaskSessionId(input.id);
+    if (linked) {
+      throw new RpcError(formatAutomationSessionProtectedError(linked.title, linked.id), 409);
+    }
     // Release the runtime (interrupt + approval/bridge/snapshot cleanup)
     // BEFORE the row goes — mirrors the desktop SESSION_DELETE handler.
     runtimeManager.dispose(input.id);

@@ -237,6 +237,42 @@ async function tick(): Promise<void> {
   }
 }
 
+function routineRoleForTrigger(
+  kind: Automation["triggerKind"],
+): "look-around" | "tidy" | "routine" {
+  if (kind === "look-around") return "look-around";
+  if (kind === "tidy") return "tidy";
+  return "routine";
+}
+
+function failMissingTaskSession(
+  t: Automation,
+  reason: string,
+  opts: { advanceSchedule: boolean },
+): null {
+  const patch: Partial<Automation> = { lastStatus: "failed" };
+  if (opts.advanceSchedule) {
+    const next = computeNextRun(t.schedule, new Date());
+    patch.nextRunAt = next;
+    if (next === null && t.schedule.type === "once") patch.enabled = false;
+  }
+  AutomationRepo.update(t.id, patch);
+  notifyRenderer(t.id);
+  log.warn(`automation ${t.id}: ${reason} — marked failed`);
+  const nowMs = Date.now();
+  void dispatchAutomationWebhook(t, {
+    projectName: t.projectId,
+    status: "failed",
+    manual: !opts.advanceSchedule,
+    firedAt: nowMs,
+    finishedAt: nowMs,
+    durationMs: 0,
+    resultText: "",
+    errorMessage: reason,
+  });
+  return null;
+}
+
 /**
  * Dispatch one run of `task`: append one turn to the task's own session.
  * Returns the task session, or null when the trigger was skipped (overlap
@@ -252,33 +288,75 @@ export async function fireTask(
   opts: { advanceSchedule: boolean },
 ): Promise<Session | null> {
   dispatching.add(task.id);
+  let activeTaskSessionId = task.taskSessionId;
   try {
-    const t = AutomationRepo.get(task.id);
-    if (!t) return null; // deleted between tick and dispatch
-    if (!t.taskSessionId) return null; // legacy/unsound row — nothing to run in
+    const freshTask = AutomationRepo.get(task.id);
+    if (!freshTask) return null; // deleted between tick and dispatch
+    let t = freshTask;
+    activeTaskSessionId = t.taskSessionId;
+
+    // Phase 4: Respect Bot pause/deletion for Bot-linked routines & loops
+    // before attempting session recovery or dispatch.
+    const owningBot = t.botId ? BotRepo.get(t.botId) : null;
+    if (t.botId) {
+      if (!owningBot) {
+        return failMissingTaskSession(t, `owning bot ${t.botId} missing`, opts);
+      }
+      if (owningBot.paused) {
+        if (opts.advanceSchedule) {
+          const next = computeNextRun(t.schedule, new Date());
+          AutomationRepo.update(t.id, { nextRunAt: next });
+        }
+        log.info(`automation ${t.id}: owning bot ${t.botId} paused — trigger skipped`);
+        return null;
+      }
+    }
+
+    let sess = t.taskSessionId ? SessionRepo.get(t.taskSessionId) : null;
+    if (!sess) {
+      if (owningBot) {
+        const previousId = t.taskSessionId;
+        log.warn(
+          `automation ${t.id}: task session ${previousId || "(empty)"} missing — rebuilding for bot ${owningBot.id}`,
+        );
+        try {
+          const rebuilt = botManager.ensureRoutineSession({
+            bot: owningBot,
+            role: routineRoleForTrigger(t.triggerKind),
+            title: t.title,
+          });
+          const updated = AutomationRepo.update(t.id, { taskSessionId: rebuilt.id });
+          if (previousId && previousId !== rebuilt.id) {
+            watched.delete(previousId);
+          }
+          registerTaskSession(rebuilt.id, t.id);
+          t = updated ?? { ...t, taskSessionId: rebuilt.id };
+          activeTaskSessionId = rebuilt.id;
+          sess = rebuilt;
+          notifyRenderer(t.id);
+          log.info(`automation ${t.id}: rebuilt missing routine session -> ${rebuilt.id}`);
+        } catch (err) {
+          const message = (err as Error).message || String(err);
+          return failMissingTaskSession(
+            t,
+            `task session ${previousId || "(empty)"} missing and rebuild failed (${message})`,
+            opts,
+          );
+        }
+      } else {
+        const reason = t.taskSessionId
+          ? `task session ${t.taskSessionId} missing`
+          : "task session id is empty";
+        return failMissingTaskSession(t, reason, opts);
+      }
+    }
 
     // Overlap protection: the previous turn is still going (running or
     // blocked on an unattended approval). Skip this occurrence — nextRunAt
     // has already advanced, so nothing queues up behind it.
-    const sess = SessionRepo.get(t.taskSessionId);
-    if (!sess) return null;
     if (sess.status === "running" || sess.status === "approving") {
       log.info(`automation ${t.id}: previous run still in flight — trigger skipped`);
       return null;
-    }
-    // Phase 4: Respect Bot pause/deletion for Bot-linked routines & loops.
-    const owningBot = t.botId ? BotRepo.get(t.botId) : null;
-    if (t.botId) {
-      if (!owningBot || owningBot.paused) {
-        if (opts.advanceSchedule && owningBot) {
-          const next = computeNextRun(t.schedule, new Date());
-          AutomationRepo.update(t.id, { nextRunAt: next });
-        }
-        log.info(
-          `automation ${t.id}: owning bot ${t.botId} ${!owningBot ? "missing" : "paused"} — trigger skipped`,
-        );
-        return null;
-      }
     }
     const project = ProjectRepo.get(t.projectId);
     if (!project) {
@@ -306,7 +384,7 @@ export async function fireTask(
       const homeDir = botManager.getBotHomeDir(owningBot);
       const tidyState = await readTidyState(homeDir);
       const botSessions = SessionRepo.listByBot(owningBot.id, false).filter(
-        (s) => s.botRole !== "tidy" && s.botRole !== "look-around",
+        (s) => s.botRole !== "tidy" && s.botRole !== "look-around" && s.botRole !== "routine",
       );
       const digestSessions = botSessions.map((s) => ({
         sessionId: s.id,
@@ -453,12 +531,12 @@ export async function fireTask(
     // The session may already be flipped to "running" (the flip happens
     // before cwd resolution / sendTurn) — release the overlap guard or every
     // later trigger would skip forever.
-    if (task.taskSessionId) {
-      SessionRepo.updateStatus(task.taskSessionId, "errored");
-      const run = activeRuns.get(task.taskSessionId);
-      activeRuns.delete(task.taskSessionId);
-      const tidyMeta = pendingTidyRuns.get(task.taskSessionId);
-      pendingTidyRuns.delete(task.taskSessionId);
+    if (activeTaskSessionId) {
+      SessionRepo.updateStatus(activeTaskSessionId, "errored");
+      const run = activeRuns.get(activeTaskSessionId);
+      activeRuns.delete(activeTaskSessionId);
+      const tidyMeta = pendingTidyRuns.get(activeTaskSessionId);
+      pendingTidyRuns.delete(activeTaskSessionId);
       if (tidyMeta) {
         void patchTidyState(tidyMeta.homeDir, { lastOutcome: "error" }).catch(() => undefined);
       }

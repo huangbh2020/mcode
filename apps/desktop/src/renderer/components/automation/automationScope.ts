@@ -5,7 +5,7 @@
  * Rules:
  *  - Soft-deleted rows (`deletedAt != null`) are always excluded.
  *  - Inside a Bot session (`home` / `chat` / `bot-worker` / `delegated` /
- *    `init` / `channel` / `look-around` / `tidy`), only automations owned by
+ *    `init` / `channel` / `look-around` / `tidy` / `routine`), only automations owned by
  *    that exact Bot (`task.botId === scope.botId`) match.
  *  - Inside a regular project session (no `botId`, valid non-placeholder
  *    `projectId`), only non-Bot automations belonging to that project

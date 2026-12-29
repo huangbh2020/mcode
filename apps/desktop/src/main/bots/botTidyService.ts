@@ -198,7 +198,7 @@ function truncateClip(text: string, maxChars: number): string {
 
 /**
  * Collect and bound new user/assistant messages across a Bot's sessions since
- * `sinceTimestamp`. Excludes `tidy` and `look-around` routine sessions so
+ * `sinceTimestamp`. Excludes `tidy`, `look-around`, and `routine` sessions so
  * upkeep never recursively summarizes its own logs.
  */
 export function buildTidyTranscriptDigest(
@@ -222,7 +222,7 @@ export function buildTidyTranscriptDigest(
   }> = [];
 
   for (const s of sessions) {
-    if (s.role === "tidy" || s.role === "look-around") continue;
+    if (s.role === "tidy" || s.role === "look-around" || s.role === "routine") continue;
     const safeTitle = (s.title || "Chat").trim().slice(0, 80);
     const sessionRole = s.role || "chat";
 

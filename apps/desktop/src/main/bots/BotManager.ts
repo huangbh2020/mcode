@@ -319,7 +319,7 @@ class BotManager {
   createRoutineSession(
     input: {
       bot: Bot;
-      role: "look-around" | "tidy" | "chat";
+      role: "look-around" | "tidy" | "routine";
       title: string;
     },
     opts?: { silent?: boolean },
@@ -330,6 +330,31 @@ class BotManager {
     broadcastSessionChanged(session);
     if (!opts?.silent) emitBotEvent(input.bot.id, "updated");
     return session;
+  }
+
+  /** Return the existing non-archived routine session if it still exists, or
+   *  create a fresh dedicated `kind="bot"` routine session for `bot`. */
+  ensureRoutineSession(
+    input: {
+      bot: Bot;
+      role: "look-around" | "tidy" | "routine";
+      title: string;
+      existingSessionId?: string;
+    },
+    opts?: { silent?: boolean },
+  ): Session {
+    if (input.existingSessionId) {
+      const existing = SessionRepo.get(input.existingSessionId);
+      if (existing && !existing.archived) return existing;
+    }
+    return this.createRoutineSession(
+      {
+        bot: input.bot,
+        role: input.role,
+        title: input.title,
+      },
+      opts,
+    );
   }
 
   markFirstRunCompleted(botId: string): void {
@@ -371,7 +396,7 @@ class BotManager {
 
   private buildBotSession(
     bot: Bot,
-    role: "home" | "chat" | "channel" | "delegated" | "tidy" | "look-around" | "init",
+    role: "home" | "chat" | "channel" | "delegated" | "tidy" | "look-around" | "routine" | "init",
     title?: string,
   ): Session {
     const now = Date.now();

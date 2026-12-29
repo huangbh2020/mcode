@@ -290,7 +290,7 @@ interface SessionRow {
   updated_at: number;
 }
 
-const BOT_ROLES = new Set(["home", "chat", "channel", "worker", "delegated", "tidy", "look-around", "init"]);
+const BOT_ROLES = new Set(["home", "chat", "channel", "worker", "delegated", "tidy", "look-around", "routine", "init"]);
 
 function rowToSession(r: SessionRow): Session {
   return {
@@ -2030,6 +2030,14 @@ export const AutomationRepo = {
     return rows.map(rowToAutomation);
   },
 
+  /** Find an active (non-soft-deleted) task bound to `sessionId`, if any. */
+  findActiveByTaskSessionId(sessionId: string): Automation | null {
+    const row = getDb()
+      .prepare("SELECT * FROM automations WHERE task_session_id = ? AND deleted_at IS NULL LIMIT 1")
+      .get(v(sessionId)) as AutomationRow | undefined;
+    return row ? rowToAutomation(row) : null;
+  },
+
   create(a: Automation): void {
     run(
       `INSERT INTO automations
@@ -2079,6 +2087,7 @@ export const AutomationRepo = {
     };
     if (patch.projectId !== undefined) set("project_id", patch.projectId);
     if (patch.title !== undefined) set("title", patch.title);
+    if (patch.taskSessionId !== undefined) set("task_session_id", patch.taskSessionId);
     if (patch.prompt !== undefined) set("prompt", patch.prompt);
     if (patch.skillNames !== undefined) set("skill_names", patch.skillNames, true);
     if (patch.filePaths !== undefined) set("file_paths", patch.filePaths, true);

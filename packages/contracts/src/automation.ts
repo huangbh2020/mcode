@@ -395,6 +395,15 @@ export const AUTOMATION_TOOL_LIST = "automation_list";
 export const AUTOMATION_TOOL_LIST_PLUGINS = "automation_list_plugins";
 export const AUTOMATION_TOOL_PROPOSE = "automation_propose";
 
+/** Stable error-message prefix thrown when hard-deleting a session still
+ *  referenced by an active (non-soft-deleted) automation task. */
+export const AUTOMATION_SESSION_PROTECTED_PREFIX = "AUTOMATION_SESSION_PROTECTED:";
+
+/** Format a session-deletion-protection error message carrying task title + id. */
+export function formatAutomationSessionProtectedError(title: string, automationId: string): string {
+  return `${AUTOMATION_SESSION_PROTECTED_PREFIX}${title} (${automationId})`;
+}
+
 /** True when a provider-level tool name matches `automation_propose`. */
 export function isAutomationProposeTool(toolName: string): boolean {
   if (toolName === AUTOMATION_TOOL_PROPOSE) return true;
