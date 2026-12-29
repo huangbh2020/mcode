@@ -70,6 +70,51 @@ function coerceDevice(v: unknown): BrowserDevicePreset {
  *  view dies. Module state (main process, shared by all providers). */
 const DEFAULT_PROJECT_KEY = "__global__";
 const activeBrowserIdsByProject = new Map<string, string>();
+/** Views created by an agent session (e.g. a Bot Worker) so hidden views can be
+ *  automatically reaped when that session disposes instead of leaking live
+ *  Chromium WebContentsViews forever. */
+const createdBrowserIdsBySession = new Map<string, Set<string>>();
+
+function trackSessionBrowserView(sessionId: string | undefined, browserId: string): void {
+  if (!sessionId) return;
+  let set = createdBrowserIdsBySession.get(sessionId);
+  if (!set) {
+    set = new Set();
+    createdBrowserIdsBySession.set(sessionId, set);
+  }
+  set.add(browserId);
+}
+
+function untrackBrowserView(browserId: string): void {
+  for (const [sid, set] of createdBrowserIdsBySession) {
+    set.delete(browserId);
+    if (set.size === 0) createdBrowserIdsBySession.delete(sid);
+  }
+}
+
+/** Close any HIDDEN browser views created by `sessionId` (never closes a view
+ *  currently visible to the user). Called on session disposal. */
+export function closeHiddenAgentBrowserViewsForSession(sessionId: string): number {
+  const ids = createdBrowserIdsBySession.get(sessionId);
+  if (!ids || ids.size === 0) return 0;
+  createdBrowserIdsBySession.delete(sessionId);
+  let closed = 0;
+  for (const browserId of ids) {
+    if (BrowserManager.isVisible(browserId)) continue;
+    const res = BrowserManager.close(browserId);
+    if (res.ok) {
+      closed++;
+      snapshotIndexMaps.delete(browserId);
+      for (const [key, activeId] of activeBrowserIdsByProject.entries()) {
+        if (activeId === browserId) activeBrowserIdsByProject.delete(key);
+      }
+    }
+  }
+  if (closed > 0) {
+    log.info(`agent browser: closed ${closed} hidden view(s) for disposed session ${sessionId}`);
+  }
+  return closed;
+}
 
 function normalizeProjectPath(p: string): string {
   const resolved = resolve(p);
@@ -750,6 +795,7 @@ export async function browserNavigate(
     const created = BrowserManager.create(projectPath, device);
     if (!created.ok) return errorResult(created.error ?? "创建浏览器失败");
     browserId = created.browserId;
+    trackSessionBrowserView(opts?.sessionId, browserId);
     log.info(`agent browser created (newTab): ${browserId} project=${projectPath} device=${device}`);
   } else {
     const resolved = resolveBrowserId(args.browserId, projectPath);
@@ -765,6 +811,7 @@ export async function browserNavigate(
       const created = BrowserManager.create(projectPath, device);
       if (!created.ok) return errorResult(created.error ?? "创建浏览器失败");
       browserId = created.browserId;
+      trackSessionBrowserView(opts?.sessionId, browserId);
       log.info(`agent browser auto-created: ${browserId} project=${projectPath} device=${device}`);
     } else {
       return resolved.reason === "no-live-browser" ? noBrowserError() : errorResult(resolved.reason);
@@ -1206,6 +1253,7 @@ export async function browserCloseTab(
   const res = BrowserManager.close(resolved.browserId);
   if (!res.ok) return errorResult(res.error ?? "关闭失败");
   snapshotIndexMaps.delete(resolved.browserId);
+  untrackBrowserView(resolved.browserId);
   for (const [key, id] of activeBrowserIdsByProject.entries()) {
     if (id === resolved.browserId) activeBrowserIdsByProject.delete(key);
   }

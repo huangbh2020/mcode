@@ -42,7 +42,25 @@ export interface BotPreambleContext {
   availableProviders?: readonly BotWorkerProviderInfo[];
   /** Other Bots configured in Mcode that this Bot may delegate specialized work to. */
   peerBots?: readonly PeerBotSummary[];
+  /** Optional pre-read `SOUL.md` & `MEMORY.md` contents so callers that already
+   *  captured the pre-turn baseline don't hit disk a second time. */
+  preloadedHome?: {
+    soul: string;
+    memory: string;
+  };
 }
+
+const PROJECT_INSTRUCTIONS_CACHE_TTL_MS = 15_000;
+const projectInstructionsCache = new Map<
+  string,
+  {
+    at: number;
+    filePath: string | null;
+    mtimeMs: number;
+    size: number;
+    result: { fileName: string; content: string } | null;
+  }
+>();
 
 function isContainedInRoot(canonicalCandidate: string, canonicalRoot: string): boolean {
   const rel = relative(canonicalRoot, canonicalCandidate);
@@ -50,12 +68,33 @@ function isContainedInRoot(canonicalCandidate: string, canonicalRoot: string): b
 }
 
 /** Read a project's `AGENTS.md` or `CLAUDE.md` up to 32KB, rejecting symlinks
- *  or paths escaping the project root. */
+ *  or paths escaping the project root. Caches by normalized root + `mtimeMs`
+ *  so rapid Bot wakeups avoid 6 sequential `realpath`/`lstat`/`open`/`read`
+ *  syscalls on every turn. */
 async function readBoundedProjectInstructions(
   projectPath: string,
 ): Promise<{ fileName: string; content: string } | null> {
+  const cacheKey = process.platform === "win32" ? resolve(projectPath).toLowerCase() : resolve(projectPath);
+  const cached = projectInstructionsCache.get(cacheKey);
+  const now = Date.now();
+  if (cached) {
+    if (now - cached.at < PROJECT_INSTRUCTIONS_CACHE_TTL_MS) {
+      return cached.result;
+    }
+    if (cached.filePath) {
+      const st = await lstat(cached.filePath).catch(() => null);
+      if (st && !st.isSymbolicLink() && st.isFile() && st.mtimeMs === cached.mtimeMs && st.size === cached.size) {
+        cached.at = now;
+        return cached.result;
+      }
+    }
+  }
+
   const canonicalRoot = await realpath(projectPath).catch(() => null);
-  if (!canonicalRoot) return null;
+  if (!canonicalRoot) {
+    projectInstructionsCache.set(cacheKey, { at: now, filePath: null, mtimeMs: 0, size: 0, result: null });
+    return null;
+  }
 
   for (const fileName of PROJECT_INSTRUCTION_CANDIDATES) {
     const candidate = resolve(canonicalRoot, fileName);
@@ -75,12 +114,21 @@ async function readBoundedProjectInstructions(
           st.size > MAX_PROJECT_INSTRUCTIONS_BYTES
             ? "\n\n[...truncated at 32KB; inspect the full file via a project worker if needed]"
             : "";
-        return { fileName, content: `${text}${suffix}` };
+        const result = { fileName, content: `${text}${suffix}` };
+        projectInstructionsCache.set(cacheKey, {
+          at: now,
+          filePath: canonicalCandidate,
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          result,
+        });
+        return result;
       }
     } finally {
       await fh.close().catch(() => undefined);
     }
   }
+  projectInstructionsCache.set(cacheKey, { at: now, filePath: null, mtimeMs: 0, size: 0, result: null });
   return null;
 }
 
@@ -201,11 +249,13 @@ export function buildSoulBootstrapPrompt(
 }
 
 export async function buildBotSystemAppend(ctx: BotPreambleContext): Promise<string> {
-  const { bot, homeDir, defaultProject, authorizedProjects, hasBotMcpTools } = ctx;
-  const [soulRaw, memoryRaw] = await Promise.all([
-    readFile(join(homeDir, "SOUL.md"), "utf8").catch(() => ""),
-    readFile(join(homeDir, "MEMORY.md"), "utf8").catch(() => ""),
-  ]);
+  const { bot, homeDir, defaultProject, authorizedProjects, hasBotMcpTools, preloadedHome } = ctx;
+  const [soulRaw, memoryRaw] = preloadedHome
+    ? [preloadedHome.soul, preloadedHome.memory]
+    : await Promise.all([
+        readFile(join(homeDir, "SOUL.md"), "utf8").catch(() => ""),
+        readFile(join(homeDir, "MEMORY.md"), "utf8").catch(() => ""),
+      ]);
 
   const sections: string[] = [
     `You are **${bot.name}**, a persistent local AI coordinator bot running inside Mcode. Your home folder is \`${homeDir}\`.`,

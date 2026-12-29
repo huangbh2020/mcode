@@ -12,6 +12,9 @@ export const SessionRepo = {
   get(id: string): Session | undefined {
     return sessions.get(id);
   },
+  getSlim(id: string): Session | undefined {
+    return sessions.get(id);
+  },
   create(s: Session): void {
     sessions.set(s.id, { ...s });
   },

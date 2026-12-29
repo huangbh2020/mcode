@@ -387,6 +387,37 @@ function settleDelegation(
   };
 
   void wakeBotSession(track.parentSessionId, reportLines.join("\n"), [replyQuote]);
+  scheduleDelegationDispose(delegationSessionId);
+}
+
+/** Grace period before disposing a finished peer-Bot delegation session's live
+ *  provider process and RuntimeManager state (follow-ups via
+ *  `bot_delegate_send` resume seamlessly from the persisted session row). */
+const DELEGATION_IDLE_DISPOSE_MS = 60_000;
+const delegationDisposeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelDelegationDispose(delegationSessionId: string): void {
+  const timer = delegationDisposeTimers.get(delegationSessionId);
+  if (timer) {
+    clearTimeout(timer);
+    delegationDisposeTimers.delete(delegationSessionId);
+  }
+}
+
+function scheduleDelegationDispose(delegationSessionId: string): void {
+  cancelDelegationDispose(delegationSessionId);
+  const timer = setTimeout(() => {
+    delegationDisposeTimers.delete(delegationSessionId);
+    if (activeDelegations.has(delegationSessionId)) return;
+    if (runtimeManager.runningSessionIds().includes(delegationSessionId)) return;
+    try {
+      runtimeManager.dispose(delegationSessionId);
+    } catch {
+      // ignore disposal errors on background teardown
+    }
+  }, DELEGATION_IDLE_DISPOSE_MS);
+  timer.unref?.();
+  delegationDisposeTimers.set(delegationSessionId, timer);
 }
 
 function handleRuntimeEvent(e: RuntimeEvent): void {
@@ -775,6 +806,7 @@ export async function sendMessageToBotDelegation(input: {
   delegationSessionId: string;
   message: string;
 }): Promise<{ delegationSessionId: string; targetBotId: string; targetBotName: string; status: "running" }> {
+  cancelDelegationDispose(input.delegationSessionId);
   const callerBot = BotRepo.get(input.botId);
   if (!callerBot) throw new Error(`Caller Bot not found: ${input.botId}`);
 
@@ -924,7 +956,7 @@ export function listAllDelegationsForBot(botId: string): Array<{
 }> {
   const botsById = new Map(BotRepo.list().map((b) => [b.id, b]));
   const runningSet = new Set(runtimeManager.runningSessionIds());
-  const out = SessionRepo.listDelegationsByCallerBot(botId).map((s) => {
+  const out = SessionRepo.listDelegationsByCallerBotSlim(botId).map((s) => {
     const targetBot = s.botId ? botsById.get(s.botId) : undefined;
     return {
       delegationSessionId: s.id,
@@ -942,10 +974,10 @@ export function listAllDelegationsForBot(botId: string): Array<{
     };
   });
   const selfBot = botsById.get(botId);
-  const incoming = SessionRepo.listByBot(botId, false)
+  const incoming = SessionRepo.listByBotSlim(botId, false)
     .filter((s) => s.botRole === "delegated")
     .map((s) => {
-      const parentSess = s.parentSessionId ? SessionRepo.get(s.parentSessionId) : null;
+      const parentSess = s.parentSessionId ? SessionRepo.getSlim(s.parentSessionId) : null;
       const callerBot = parentSess?.botId ? botsById.get(parentSess.botId) : undefined;
       return {
         delegationSessionId: s.id,
@@ -967,7 +999,7 @@ export function listAllDelegationsForBot(botId: string): Array<{
 export function listBotDelegations(callerBotId: string): BotDelegationSummary[] {
   const botsById = new Map(BotRepo.list().map((b) => [b.id, b]));
   const runningSet = new Set(runtimeManager.runningSessionIds());
-  return SessionRepo.listDelegationsByCallerBot(callerBotId).map((s) => {
+  return SessionRepo.listDelegationsByCallerBotSlim(callerBotId).map((s) => {
     const targetBot = s.botId ? botsById.get(s.botId) : undefined;
     return {
       delegationSessionId: s.id,

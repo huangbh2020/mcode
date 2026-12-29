@@ -358,14 +358,27 @@ export function initPluginAppsRuntime(): void {
 
   startAllDevWatchers();
 
-  // Forward session status transitions to subscribed plugin frames (§6.3)
+  // Forward session status transitions to subscribed plugin frames (§6.3).
+  // Deduplicate per sessionId so streaming text/thinking/tool deltas only emit
+  // once on idle -> running and once on running -> idle.
+  const lastBroadcastStatus = new Map<string, "running" | "idle">();
   runtimeManager.addObserver((ev) => {
     if (ev.type === "turn.done" || ev.type === "turn.incomplete" || ev.type === "error") {
+      if (lastBroadcastStatus.get(ev.sessionId) === "idle") return;
+      lastBroadcastStatus.set(ev.sessionId, "idle");
+      if (lastBroadcastStatus.size > 500) {
+        for (const [sid, st] of lastBroadcastStatus) {
+          if (st === "idle") lastBroadcastStatus.delete(sid);
+          if (lastBroadcastStatus.size <= 250) break;
+        }
+      }
       broadcastPluginHostEvent("session.status.changed", {
         sessionId: ev.sessionId,
         status: "idle",
       });
     } else if (ev.type === "text.delta" || ev.type === "thinking" || ev.type === "tool.use") {
+      if (lastBroadcastStatus.get(ev.sessionId) === "running") return;
+      lastBroadcastStatus.set(ev.sessionId, "running");
       broadcastPluginHostEvent("session.status.changed", {
         sessionId: ev.sessionId,
         status: "running",

@@ -43,7 +43,7 @@ import { useActiveFileWorkspace } from "@renderer/lib/activeWorkspace.js";
 import {
   useSessionStore,
   orchRunningAnchors,
-  backgroundActivityKey,
+  selectBackgroundActiveSig,
   activeTabsModeSplitRoot,
   isCenterEditorFocused,
 } from "@renderer/stores/sessionStore.js";
@@ -89,17 +89,14 @@ export function UnifiedTabsBar() {
   const streamSessions = useSessionStore((s) => s.streamSessions);
   const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
   const runningBySession = useSessionStore((s) => s.runningBySession);
-  const backgroundSig = useSessionStore((s) =>
-    Object.keys({ ...s.bashTasksBySession, ...s.subagentsBySession, ...s.servicesBySession })
-      .map((id) => `${id}:${backgroundActivityKey(s, id)}`)
-      .join("|"),
-  );
+  const backgroundSig = useSessionStore(selectBackgroundActiveSig);
   const backgroundActiveSet = useMemo(() => {
     const out = new Set<string>();
+    if (!backgroundSig) return out;
     for (const part of backgroundSig.split("|")) {
       if (!part) continue;
       const idx = part.lastIndexOf(":");
-      if (part.slice(idx + 1) !== "00") out.add(part.slice(0, idx));
+      if (idx > 0 && part.slice(idx + 1) !== "00") out.add(part.slice(0, idx));
     }
     return out;
   }, [backgroundSig]);

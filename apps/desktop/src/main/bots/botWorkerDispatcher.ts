@@ -297,7 +297,7 @@ export async function wakeBotSession(
     blocks: unknown[];
   },
 ): Promise<void> {
-  const sess = SessionRepo.get(sessionId);
+  const sess = SessionRepo.getSlim(sessionId);
   if (!sess || sess.archived) return;
   if (sess.kind === "bot" && sess.botId) {
     const ownerBot = BotRepo.get(sess.botId);
@@ -309,7 +309,7 @@ export async function wakeBotSession(
     }
   }
 
-  if (runtimeManager.runningSessionIds().includes(sessionId)) {
+  const enqueueWakeup = () => {
     const q = pendingParentWakeups.get(sessionId) ?? [];
     q.push({
       prompt,
@@ -318,17 +318,36 @@ export async function wakeBotSession(
     });
     pendingParentWakeups.set(sessionId, q);
     log.info(`bot-worker: queued wakeup for busy bot session ${sessionId} (queue=${q.length})`);
+  };
+
+  if (runtimeManager.isSessionBusy(sessionId)) {
+    enqueueWakeup();
     return;
   }
 
+  const wakeT0 = performance.now();
   try {
     await executeSendTurn(
       { sessionId, prompt, ...(userMessage ? { userMessage } : {}) },
       "bot-wakeup",
       replyTo && replyTo.length > 0 ? { replyTo } : undefined,
     );
+    const wakeDt = performance.now() - wakeT0;
+    if (wakeDt >= 100) {
+      log.info(`perf: bot-wakeup ${sessionId} ${wakeDt.toFixed(1)}ms`);
+    }
   } catch (err) {
-    log.warn(`bot-worker: failed to wake bot session ${sessionId}: ${(err as Error).message}`);
+    const msg = (err as Error).message;
+    // Narrow race between `isSessionBusy()` and `sendTurn()` acquiring `inFlightStart`:
+    // re-queue instead of silently dropping the worker/delegation completion report.
+    if (/currently running/i.test(msg)) {
+      enqueueWakeup();
+      if (!runtimeManager.isSessionBusy(sessionId)) {
+        flushPendingWakeups(sessionId);
+      }
+      return;
+    }
+    log.warn(`bot-worker: failed to wake bot session ${sessionId}: ${msg}`);
   }
 }
 
@@ -566,6 +585,39 @@ function settleWorker(
 
   void wakeBotSession(track.parentSessionId, reportLines.join("\n"), [replyQuote]);
   workerObserverBridge?.onWorkerSettled?.(track.parentSessionId);
+  scheduleWorkerDispose(workerSessionId);
+}
+
+/** Grace period before tearing down a finished Bot Worker's live provider
+ *  process, MCP servers, hidden browser views, and RuntimeManager buffers.
+ *  Short enough that finished workers don't accumulate processes/RAM, long
+ *  enough that an immediate `bot_worker_send` follow-up reuses the live host.
+ *  The persisted session row & transcript stay intact for later resume. */
+const WORKER_IDLE_DISPOSE_MS = 60_000;
+const workerDisposeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelWorkerDispose(workerSessionId: string): void {
+  const timer = workerDisposeTimers.get(workerSessionId);
+  if (timer) {
+    clearTimeout(timer);
+    workerDisposeTimers.delete(workerSessionId);
+  }
+}
+
+function scheduleWorkerDispose(workerSessionId: string): void {
+  cancelWorkerDispose(workerSessionId);
+  const timer = setTimeout(() => {
+    workerDisposeTimers.delete(workerSessionId);
+    if (activeWorkers.has(workerSessionId)) return;
+    if (runtimeManager.runningSessionIds().includes(workerSessionId)) return;
+    try {
+      runtimeManager.dispose(workerSessionId);
+    } catch {
+      // ignore disposal errors on background teardown
+    }
+  }, WORKER_IDLE_DISPOSE_MS);
+  timer.unref?.();
+  workerDisposeTimers.set(workerSessionId, timer);
 }
 
 function handleRuntimeEvent(e: RuntimeEvent): void {
@@ -576,7 +628,7 @@ function handleRuntimeEvent(e: RuntimeEvent): void {
       const runtimeModel = e.snapshot.model?.trim();
       if (runtimeModel && runtimeModel !== "default" && runtimeModel !== workerTrack.model) {
         workerTrack.model = runtimeModel;
-        const workerSess = SessionRepo.get(e.sessionId);
+        const workerSess = SessionRepo.getSlim(e.sessionId);
         void resolveWorkerModelDisplay({
           providerId: workerTrack.providerId,
           model: runtimeModel,
@@ -586,7 +638,7 @@ function handleRuntimeEvent(e: RuntimeEvent): void {
           workerTrack.modelLabel = modelLabel ?? formatCompactModelName(runtimeModel);
           if (workerSess && (!workerSess.model || workerSess.model === "default")) {
             SessionRepo.updateSettings(e.sessionId, { model: runtimeModel });
-            const fresh = SessionRepo.get(e.sessionId);
+            const fresh = SessionRepo.getSlim(e.sessionId);
             if (fresh) broadcastSessionChanged(fresh);
           }
           if (!workerTrack.settled) {
@@ -683,7 +735,7 @@ function handleRuntimeEvent(e: RuntimeEvent): void {
 
   // 2. Post-turn hooks for Bot coordinator sessions (`kind === "bot"`)
   if (e.type === "turn.done" || e.type === "error") {
-    const sess = SessionRepo.get(e.sessionId);
+    const sess = SessionRepo.getSlim(e.sessionId);
     if (sess && sess.kind === "bot" && sess.botId) {
       const bot = BotRepo.get(sess.botId);
       if (bot) {
@@ -692,6 +744,9 @@ function handleRuntimeEvent(e: RuntimeEvent): void {
         const isTidyTurn = sess.botRole === "tidy";
         void reconcileBotHomeAfterTurn(homeDir, baseline, e.sessionId, { isTidyTurn })
           .then((res) => {
+            if (res.memoryChanged || res.strippedLines > 0 || res.restoredNeverCount > 0 || res.tidyReverted) {
+              botManager.invalidateHomeFilesCache(bot.id);
+            }
             if (isTidyTurn && e.type === "turn.done" && e.reason !== "error" && e.reason !== "interrupted") {
               const outcome = res.tidyReverted
                 ? "reverted-guard"
@@ -1124,7 +1179,7 @@ export async function sendMessageToBotWorker(input: {
   if (!bot) throw new Error(`Bot not found: ${input.botId}`);
   if (bot.paused) throw new Error(`Bot "${bot.name}" is currently paused.`);
 
-  const worker = SessionRepo.get(input.workerSessionId);
+  const worker = SessionRepo.getSlim(input.workerSessionId);
   if (!worker || worker.kind !== "bot-worker" || worker.botId !== input.botId) {
     throw new Error(`Worker session not found for this bot: ${input.workerSessionId}`);
   }
@@ -1133,6 +1188,7 @@ export async function sendMessageToBotWorker(input: {
       `Worker session ${worker.id} is currently running; wait for it to finish or stop it before sending a follow-up.`,
     );
   }
+  cancelWorkerDispose(worker.id);
   let activeCountForBot = 0;
   for (const t of activeWorkers.values()) {
     if (!t.settled && t.botId === bot.id) activeCountForBot++;
@@ -1154,7 +1210,7 @@ export async function sendMessageToBotWorker(input: {
   const providerName = providerRegistry.get(worker.providerId)?.displayName ?? worker.providerId;
   const rawWorkerModel =
     (worker.model && worker.model !== "default" ? worker.model : null) ??
-    worker.contextSnapshot?.model ??
+    SessionRepo.getContextModel(worker.id) ??
     "default";
   const modelDisplay = await resolveWorkerModelDisplay({
     providerId: worker.providerId,
@@ -1261,8 +1317,7 @@ export async function sendMessageToBotWorker(input: {
 export function listBotWorkers(botId: string): BotWorkerSummary[] {
   const projects = new Map(ProjectRepo.list().map((p) => [p.id, p.name]));
   const runningSet = new Set(runtimeManager.runningSessionIds());
-  return SessionRepo.listByBot(botId, true)
-    .filter((s) => s.kind === "bot-worker")
+  return SessionRepo.listBotWorkersForSummary(botId)
     .map((s) => ({
       sessionId: s.id,
       title: s.title,
@@ -1285,7 +1340,7 @@ export function listBotWorkers(botId: string): BotWorkerSummary[] {
 }
 
 export function stopBotWorker(botId: string, workerSessionId: string): void {
-  const worker = SessionRepo.get(workerSessionId);
+  const worker = SessionRepo.getSlim(workerSessionId);
   if (
     !worker ||
     worker.botId !== botId ||

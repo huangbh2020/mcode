@@ -360,6 +360,8 @@ export function RightPanel() {
     return tab;
   }, [tab, activeRightPluginPanelKey, enabledPluginPanels]);
 
+  const panelVisible = rightOpen || rightPeekOpen;
+
   return (
     <div
       data-right-panel="true"
@@ -378,25 +380,28 @@ export function RightPanel() {
 
       {/* Main panel area — must NOT scroll itself (children own height /
           overflow). Renders the panel matching the effective tab (an active
-          session-scoped tab shadows the global one). */}
+          session-scoped tab shadows the global one). Stateless data panels
+          (Files, Git, GitHub, Turns, Sched) unmount when the right panel is
+          collapsed so switching projects/Bots never triggers background
+          `file:listDir` / `git:discoverRepos` IPCs while the panel is closed. */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <Suspense fallback={null}>
-          {tab === "files" && <FilesPanel />}
-          {tab === "git" && <GitPanel />}
-          {tab === "github" && <GitHubPanel />}
+          {panelVisible && tab === "files" && <FilesPanel />}
+          {panelVisible && tab === "git" && <GitPanel />}
+          {panelVisible && tab === "github" && <GitHubPanel />}
           {terminalPosition === "right" && (
             <div className={cn("h-full w-full", tab === "terminal" ? "" : "hidden")}>
               <TerminalPanel active={tab === "terminal" && rightOpen} />
             </div>
           )}
-          {tab === "turns" && <TurnFlowPanel />}
-          {tab === "sidechat" && <SideChatPanel />}
+          {panelVisible && tab === "turns" && <TurnFlowPanel />}
+          {panelVisible && tab === "sidechat" && <SideChatPanel />}
           {pluginsMounted && isElectron && (
             <div className={cn("h-full w-full", tab === "plugins" ? "" : "hidden")}>
               <PluginPanelHost />
             </div>
           )}
-          {tab === "sched" && <SchedPanel />}
+          {panelVisible && tab === "sched" && <SchedPanel />}
           <div className={cn("h-full w-full", tab === "browser" ? "" : "hidden")}>
             <BrowserPanel mode="sidebar" />
           </div>

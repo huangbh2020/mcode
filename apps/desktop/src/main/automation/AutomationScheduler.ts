@@ -648,6 +648,7 @@ function onRuntimeEvent(e: RuntimeEvent): void {
     if (run) {
       fireRunWebhook(automationId, run, "failed", e.message);
     }
+    scheduleAutomationSessionDispose(sessionId);
     return;
   }
 
@@ -685,7 +686,23 @@ function onRuntimeEvent(e: RuntimeEvent): void {
       );
     }
     pruneExpiredTurns(automationId);
+    scheduleAutomationSessionDispose(sessionId);
   }
+}
+
+/** Release the live provider process & in-memory runtime state shortly after a
+ *  background automation / Bot routine run completes so idle child processes
+ *  never accumulate across scheduled fires. */
+function scheduleAutomationSessionDispose(sessionId: string): void {
+  const timer = setTimeout(() => {
+    if (runtimeManager.runningSessionIds().includes(sessionId)) return;
+    try {
+      runtimeManager.dispose(sessionId);
+    } catch {
+      // ignore teardown errors
+    }
+  }, 2_000);
+  timer.unref?.();
 }
 
 /** Retention sweep for one task: trim TURN history beyond keepRuns (a turn

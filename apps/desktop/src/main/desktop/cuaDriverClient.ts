@@ -117,6 +117,9 @@ export async function probeDriverVersion(
   });
 }
 
+const LIST_ONLY_IDLE_SHUTDOWN_MS = 30_000;
+const TOOL_IDLE_SHUTDOWN_MS = 3 * 60_000;
+
 export class CuaDriverClient {
   private exePath: string | null = null;
   private extraArgs: string[] = [];
@@ -127,6 +130,8 @@ export class CuaDriverClient {
   private stdoutBuf = "";
   private cachedTools: McpToolDescriptor[] | null = null;
   private cachedInstructions: string | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private usedToolSinceStart = false;
   private log: CuaDriverLogger;
 
   constructor(opts?: {
@@ -153,7 +158,29 @@ export class CuaDriverClient {
     return this.child !== null && !this.child.killed && this.child.exitCode === null;
   }
 
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleStop(delayMs: number): void {
+    this.clearIdleTimer();
+    if (!this.isRunning() || this.startPromise || this.pending.size > 0) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (!this.isRunning() || this.startPromise || this.pending.size > 0) return;
+      this.log.info(
+        `cua-driver idle for ${Math.round(delayMs / 1000)}s — stopping child process (tool schema cached)`,
+      );
+      void this.stop({ keepToolCache: true }).catch(() => {});
+    }, delayMs);
+    this.idleTimer.unref?.();
+  }
+
   private async ensureStarted(): Promise<void> {
+    this.clearIdleTimer();
     if (this.isRunning() && !this.startPromise) return;
     if (this.startPromise) return this.startPromise;
     if (!this.exePath) {
@@ -164,8 +191,7 @@ export class CuaDriverClient {
 
     this.startPromise = (async () => {
       this.stdoutBuf = "";
-      this.cachedTools = null;
-      this.cachedInstructions = null;
+      this.usedToolSinceStart = false;
 
       const child = spawn(targetExe, targetArgs, {
         stdio: ["pipe", "pipe", "pipe"],
@@ -339,10 +365,12 @@ export class CuaDriverClient {
   }
 
   async listTools(opts?: { refresh?: boolean; signal?: AbortSignal }): Promise<McpToolDescriptor[]> {
-    await this.ensureStarted();
+    // Serve cached tool descriptors without re-spawning cua-driver so sessions
+    // that only perform MCP tools/list discovery never wake a resident daemon.
     if (!opts?.refresh && this.cachedTools) {
       return this.cachedTools;
     }
+    await this.ensureStarted();
     const raw = (await this.sendRequestRaw("tools/list", {}, INIT_TIMEOUT_MS, opts?.signal)) as {
       tools?: unknown;
     } | null;
@@ -350,6 +378,9 @@ export class CuaDriverClient {
       ? (raw.tools as McpToolDescriptor[]).filter((t) => t && typeof t.name === "string")
       : [];
     this.cachedTools = tools;
+    if (!this.usedToolSinceStart && this.pending.size === 0) {
+      this.scheduleIdleStop(LIST_ONLY_IDLE_SHUTDOWN_MS);
+    }
     return tools;
   }
 
@@ -358,24 +389,32 @@ export class CuaDriverClient {
     args: Record<string, unknown>,
     opts?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<McpCallToolResult> {
+    this.clearIdleTimer();
     await this.ensureStarted();
-    const raw = (await this.sendRequestRaw(
-      "tools/call",
-      { name, arguments: args },
-      opts?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS,
-      opts?.signal,
-    )) as Partial<McpCallToolResult> | null;
+    this.usedToolSinceStart = true;
+    try {
+      const raw = (await this.sendRequestRaw(
+        "tools/call",
+        { name, arguments: args },
+        opts?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS,
+        opts?.signal,
+      )) as Partial<McpCallToolResult> | null;
 
-    if (!raw || !Array.isArray(raw.content)) {
+      if (!raw || !Array.isArray(raw.content)) {
+        return {
+          content: [{ type: "text", text: JSON.stringify(raw ?? {}) }],
+          isError: raw?.isError === true,
+        };
+      }
       return {
-        content: [{ type: "text", text: JSON.stringify(raw ?? {}) }],
-        isError: raw?.isError === true,
+        content: raw.content,
+        ...(raw.isError ? { isError: true } : {}),
       };
+    } finally {
+      if (this.pending.size === 0 && this.isRunning()) {
+        this.scheduleIdleStop(TOOL_IDLE_SHUTDOWN_MS);
+      }
     }
-    return {
-      content: raw.content,
-      ...(raw.isError ? { isError: true } : {}),
-    };
   }
 
   /** Return the cached MCP `instructions` reported by upstream `cua-driver` (if already initialized). */
@@ -383,12 +422,16 @@ export class CuaDriverClient {
     return this.cachedInstructions;
   }
 
-  /** Gracefully close the child process (used on shutdown, update, or emergency stop). */
-  async stop(): Promise<void> {
+  /** Gracefully close the child process (used on shutdown, update, idle reap, or emergency stop). */
+  async stop(opts?: { keepToolCache?: boolean }): Promise<void> {
+    this.clearIdleTimer();
+    this.usedToolSinceStart = false;
     const child = this.child;
     this.child = null;
-    this.cachedTools = null;
-    this.cachedInstructions = null;
+    if (!opts?.keepToolCache) {
+      this.cachedTools = null;
+      this.cachedInstructions = null;
+    }
     this.rejectAllPending(new Error("cua-driver stopped"));
     if (!child) return;
 

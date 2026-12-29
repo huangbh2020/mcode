@@ -140,31 +140,58 @@ async function writeTextAtomic(filePath: string, content: string): Promise<void>
   await rename(tmpPath, filePath);
 }
 
-/** Initialize `SOUL.md`, `MEMORY.md`, `memory/`, `skills/`, and `.mcode-meta/`. */
+const initializedBotHomes = new Set<string>();
+
+function homeInitKey(homeDir: string): string {
+  const r = resolve(homeDir);
+  return process.platform === "win32" ? r.toLowerCase() : r;
+}
+
+/** Clear the in-process home-initialized marker (e.g. after deleting a bot folder). */
+export function markBotHomeUninitialized(homeDir: string): void {
+  initializedBotHomes.delete(homeInitKey(homeDir));
+}
+
+/** Initialize `SOUL.md`, `MEMORY.md`, `memory/`, `skills/`, and `.mcode-meta/`.
+ *  Skips repeated `mkdir`+`stat` syscalls once a given `homeDir` has been
+ *  verified in this process (pass `force: true` to re-check on disk). */
 export async function initBotHomeFiles(
   homeDir: string,
-  opts: { name: string; description?: string; soulSeed?: string },
+  opts: { name: string; description?: string; soulSeed?: string; force?: boolean },
 ): Promise<void> {
-  await mkdir(join(homeDir, "memory"), { recursive: true });
-  await mkdir(join(homeDir, "skills"), { recursive: true });
-  await mkdir(join(homeDir, MEMORY_META_DIR, MEMORY_HISTORY_DIR), { recursive: true });
+  const key = homeInitKey(homeDir);
+  if (!opts.force && initializedBotHomes.has(key)) return;
+
+  await Promise.all([
+    mkdir(join(homeDir, "memory"), { recursive: true }),
+    mkdir(join(homeDir, "skills"), { recursive: true }),
+    mkdir(join(homeDir, MEMORY_META_DIR, MEMORY_HISTORY_DIR), { recursive: true }),
+  ]);
 
   const soulPath = join(homeDir, "SOUL.md");
   const memoryPath = join(homeDir, "MEMORY.md");
   const forgetPath = join(homeDir, MEMORY_META_DIR, FORGET_BLOCKLIST_FILE);
 
-  const soulExists = await stat(soulPath).then(() => true).catch(() => false);
+  const [soulExists, memoryExists, forgetExists] = await Promise.all([
+    stat(soulPath).then(() => true).catch(() => false),
+    stat(memoryPath).then(() => true).catch(() => false),
+    stat(forgetPath).then(() => true).catch(() => false),
+  ]);
+
+  const writes: Promise<void>[] = [];
   if (!soulExists) {
-    await writeTextAtomic(soulPath, buildDefaultSoul(opts.name, opts.description ?? "", opts.soulSeed));
+    writes.push(writeTextAtomic(soulPath, buildDefaultSoul(opts.name, opts.description ?? "", opts.soulSeed)));
   }
-  const memoryExists = await stat(memoryPath).then(() => true).catch(() => false);
   if (!memoryExists) {
-    await writeTextAtomic(memoryPath, buildDefaultMemory(opts.name));
+    writes.push(writeTextAtomic(memoryPath, buildDefaultMemory(opts.name)));
   }
-  const forgetExists = await stat(forgetPath).then(() => true).catch(() => false);
   if (!forgetExists) {
-    await writeTextAtomic(forgetPath, "[]\n");
+    writes.push(writeTextAtomic(forgetPath, "[]\n"));
   }
+  if (writes.length > 0) {
+    await Promise.all(writes);
+  }
+  initializedBotHomes.add(key);
 }
 
 async function readTextSafe(filePath: string): Promise<string> {
@@ -271,12 +298,15 @@ export async function readBotHomeFiles(homeDir: string): Promise<BotHomeFiles> {
   };
 }
 
-export async function saveBotHomeFile(
+/** Persist `SOUL.md` or `MEMORY.md` (with pre-write memory snapshot) WITHOUT
+ *  re-reading all history snapshots back from disk. Used by post-turn guards
+ *  and forget-fact mutations that discard the `BotHomeFiles` return value. */
+export async function writeBotHomeFile(
   homeDir: string,
   file: "soul" | "memory",
   content: string,
   reason = "manual-edit",
-): Promise<BotHomeFiles> {
+): Promise<void> {
   await mkdir(homeDir, { recursive: true });
   const target = join(homeDir, file === "soul" ? "SOUL.md" : "MEMORY.md");
   if (file === "memory") {
@@ -286,6 +316,15 @@ export async function saveBotHomeFile(
     }
   }
   await writeTextAtomic(target, content);
+}
+
+export async function saveBotHomeFile(
+  homeDir: string,
+  file: "soul" | "memory",
+  content: string,
+  reason = "manual-edit",
+): Promise<BotHomeFiles> {
+  await writeBotHomeFile(homeDir, file, content, reason);
   return readBotHomeFiles(homeDir);
 }
 

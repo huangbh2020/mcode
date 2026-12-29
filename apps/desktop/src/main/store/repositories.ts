@@ -485,6 +485,40 @@ export const SessionRepo = {
     return rows.map(rowToSession);
   },
 
+  /** Lightweight Bot worker rows for `listBotWorkers`: reads only the columns
+   *  needed to build `BotWorkerSummary` (skipping `subagent_transcripts`,
+   *  `usage_history`, `todos`, `subagents`, `plan_draft`, `bookmarks`, and all
+   *  non-worker bot sessions). */
+  listBotWorkersForSummary(botId: string): Session[] {
+    const rows = getDb()
+      .prepare(
+        `SELECT id, project_id, provider_id, claude_session_id, kind, parent_session_id,
+                has_parent_context, automation_id, bot_id, bot_role, bot_item_id,
+                channel_source, channel_external_id, title, status, model, effort,
+                permission_mode, custom_model_id, antigravity_account_id, archived,
+                pinned_at, context_snapshot, NULL AS todos, NULL AS subagents,
+                NULL AS plan_draft, turn_files, NULL AS usage_history,
+                NULL AS bookmarks, NULL AS subagent_transcripts,
+                env_mode, worktree_path, wt_style, created_at, updated_at
+           FROM sessions
+          WHERE bot_id = ? AND archived = 0 AND kind = 'bot-worker'
+          ORDER BY updated_at DESC, created_at DESC`,
+      )
+      .all(v(botId)) as unknown as SessionRow[];
+    return rows.map(rowToSession);
+  },
+
+  /** Fetch only the persisted runtime model from `context_snapshot` without
+   *  reading/parsing `turn_files` or `subagent_transcripts`. */
+  getContextModel(id: string): string | null {
+    const row = getDb()
+      .prepare("SELECT context_snapshot FROM sessions WHERE id = ?")
+      .get(v(id)) as unknown as { context_snapshot: string | null } | undefined;
+    if (!row?.context_snapshot) return null;
+    const snap = safeJson(row.context_snapshot) as { model?: unknown } | null;
+    return snap && typeof snap.model === "string" && snap.model.trim() ? snap.model : null;
+  },
+
   /** List non-archived child sessions whose `parent_session_id` points to `parentSessionId`
    *  (e.g., bot-workers or delegated peer-bot sessions). */
   listByParentSession(parentSessionId: string): Session[] {
@@ -506,6 +540,20 @@ export const SessionRepo = {
          WHERE child.kind = 'bot' AND child.bot_role = 'delegated' AND child.archived = 0
            AND parent.bot_id = ?
          ORDER BY child.updated_at DESC, child.created_at DESC`,
+      )
+      .all(v(callerBotId)) as unknown as SessionRow[];
+    return rows.map(rowToSession);
+  },
+
+  /** Slim variant of {@link listDelegationsByCallerBot} that skips the 8 heavy
+   *  JSON columns (used by delegation summary lists). */
+  listDelegationsByCallerBotSlim(callerBotId: string): Session[] {
+    const rows = getDb()
+      .prepare(
+        `SELECT ${SLIM_SESSION_COLUMNS} FROM sessions
+         WHERE kind = 'bot' AND bot_role = 'delegated' AND archived = 0
+           AND parent_session_id IN (SELECT id FROM sessions WHERE bot_id = ?)
+         ORDER BY updated_at DESC, created_at DESC`,
       )
       .all(v(callerBotId)) as unknown as SessionRow[];
     return rows.map(rowToSession);
@@ -751,7 +799,7 @@ export const SessionRepo = {
     params.push(v(limit));
     const rows = getDb()
       .prepare(
-        `SELECT * FROM sessions WHERE ${where.join(" AND ")} ORDER BY updated_at DESC, created_at DESC LIMIT ?`,
+        `SELECT ${SLIM_SESSION_COLUMNS} FROM sessions WHERE ${where.join(" AND ")} ORDER BY updated_at DESC, created_at DESC LIMIT ?`,
       )
       .all(...params) as unknown as SessionRow[];
     return rows.map(rowToSession);
@@ -809,7 +857,7 @@ export const SessionRepo = {
   listStale(cutoffMs: number): Session[] {
     const rows = getDb()
       .prepare(
-        "SELECT * FROM sessions WHERE archived = 0 AND pinned_at IS NULL AND kind = 'chat' AND updated_at < ?",
+        `SELECT ${SLIM_SESSION_COLUMNS} FROM sessions WHERE archived = 0 AND pinned_at IS NULL AND kind = 'chat' AND updated_at < ?`,
       )
       .all(v(cutoffMs)) as unknown as SessionRow[];
     return rows.map(rowToSession);
@@ -820,6 +868,16 @@ export const SessionRepo = {
       | unknown
       | SessionRow;
     return row ? rowToSession(row as SessionRow) : undefined;
+  },
+
+  /** Slim single-row lookup — nulls the 8 heavy JSON columns directly in
+   *  SQLite so hot-path checks (turn.done observers, pi session import,
+   *  routing guards) skip multi-MB JSON.parse calls. */
+  getSlim(id: string): Session | undefined {
+    const row = getDb()
+      .prepare(`SELECT ${SLIM_SESSION_COLUMNS} FROM sessions WHERE id = ?`)
+      .get(v(id)) as unknown as SessionRow | undefined;
+    return row ? rowToSession(row) : undefined;
   },
 
   /** Newest still-fresh session of a project — the "new session" button
@@ -1035,10 +1093,10 @@ export const SessionRepo = {
   },
 
   /** All sessions (any kind/state) whose worktree_path points at the given
-   *  directory. Powers the removal guard ("a running turn blocks worktree
-   *  deletion"). Compared in JS with separator/case normalization — git's
+   *  directory. Compared in JS with separator/case normalization — git's
    *  porcelain may echo the path in a different surface form than the one
-   *  we stored at creation time. */
+   *  we stored at creation time. Filters the raw path BEFORE deserializing
+   *  heavy JSON columns. */
   listByWorktreePath(worktreePath: string): Session[] {
     const target = normPathKey(worktreePath);
     const rows = getDb()
@@ -1046,10 +1104,30 @@ export const SessionRepo = {
       .all() as unknown as SessionRow[];
     const out: Session[] = [];
     for (const row of rows) {
-      const s = rowToSession(row);
-      if (s.worktreePath && normPathKey(s.worktreePath) === target) out.push(s);
+      if (row.worktree_path && normPathKey(row.worktree_path) === target) {
+        out.push(rowToSession(row));
+      }
     }
     return out;
+  },
+
+  /** Lightweight session-ID lookup for a worktree path (skips all heavy JSON
+   *  columns — used by removal/merge guards and the 12s worktree status poll). */
+  listIdsByWorktreePath(worktreePath: string): string[] {
+    const target = normPathKey(worktreePath);
+    const rows = getDb()
+      .prepare("SELECT id, worktree_path FROM sessions WHERE worktree_path IS NOT NULL")
+      .all() as unknown as Array<{ id: string; worktree_path: string | null }>;
+    const out: string[] = [];
+    for (const row of rows) {
+      if (row.worktree_path && normPathKey(row.worktree_path) === target) out.push(row.id);
+    }
+    return out;
+  },
+
+  /** Lightweight count of sessions referencing a worktree path. */
+  countByWorktreePath(worktreePath: string): number {
+    return this.listIdsByWorktreePath(worktreePath).length;
   },
 
   updateTitle(id: string, title: string): void {
@@ -1840,8 +1918,12 @@ export const SettingRepo = {
     return out;
   },
 
-  /** Upsert a setting value. */
+  /** Upsert a setting value. Skips opening a WAL write transaction when the
+   *  stored value is already identical (hot UI settings like `ui.lastProject`
+   *  are frequently re-sent on tab switches). */
   set(key: string, value: string): void {
+    const existing = SettingRepo.get(key);
+    if (existing === value) return;
     run(
       "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
       v(key),

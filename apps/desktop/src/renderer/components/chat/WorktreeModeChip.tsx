@@ -52,9 +52,14 @@ export function WorktreeModeChip({
   const setEnvChoice = useSessionStore((s) => s.setEnvChoice);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const projects = useSessionStore((s) => s.projects);
-  // This pane's session row (reference-stable selector).
+  // This pane's session row (reference-stable selector). Check O(1)
+  // `orchWorkersById` first so Bot chats & Bot workers resolve accurately
+  // (omitting it made Bot sessions look like `session == null`, lighting up
+  // `showPicker` and firing spurious `git:discoverRepos` IPCs on every Bot tab).
   const session = useSessionStore((s) => {
     if (!sessionId) return undefined;
+    const workerHit = s.orchWorkersById[sessionId];
+    if (workerHit) return workerHit;
     if (s.activeSessionId === sessionId) {
       const hit = s.sessions.find((x) => x.id === sessionId);
       if (hit) return hit;

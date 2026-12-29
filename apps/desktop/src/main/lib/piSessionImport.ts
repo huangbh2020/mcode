@@ -126,6 +126,7 @@ interface RegistryFileEntry {
   sessionId: string;
   entryCount: number;
   sizeBytes: number;
+  mtimeMs?: number;
   v?: number;
 }
 
@@ -575,27 +576,14 @@ function syncSessionFile(
   projectId: string,
   header: PiFileHeader,
   reg: PiImportRegistry,
+  preStat?: { size: number; mtimeMs: number; birthtimeMs: number },
 ): "imported" | "updated" | "baseline" | "unchanged" {
   const piSessionId = header.id;
   if (!piSessionId) return "unchanged";
   const guiSessionId = `${SESSION_ID_PREFIX}${piSessionId}`;
 
-  const stat = statSync(filePath);
-  const entries = parseEntries(filePath);
-  // entries[0] is the header itself; message-bearing sessions have >1 line.
-  const bodyEntries = entries.slice(1);
-
   const known = reg.files[filePath];
-  const existing = SessionRepo.get(guiSessionId);
-
-  if (!known && existing) {
-    // A pi session file that maps to an existing GUI row we have no registry
-    // baseline for — i.e. Mcode CREATED this session (or a previous DB lost
-    // the registry). Baseline at the current file state without importing:
-    // the renderer already persisted every display row those turns produced.
-    reg.files[filePath] = { sessionId: guiSessionId, entryCount: entries.length, sizeBytes: stat.size, v: IMPORT_VERSION };
-    return "baseline";
-  }
+  const existing = SessionRepo.getSlim(guiSessionId);
 
   if (known && !existing) {
     // The user deleted the imported session — remember the dismissal so the
@@ -606,6 +594,46 @@ function syncSessionFile(
   }
 
   const dismissed = reg.dismissed.includes(filePath);
+  if (!known && !existing && dismissed) return "unchanged";
+
+  const stat = preStat ?? statSync(filePath);
+
+  // Fast path: unchanged file for a known, up-to-date session — skip the full
+  // synchronous readFileSync + JSON.parse pass entirely.
+  if (
+    known &&
+    existing &&
+    known.v === IMPORT_VERSION &&
+    existing.model !== "default" &&
+    stat.size === known.sizeBytes &&
+    (known.mtimeMs === undefined || stat.mtimeMs === known.mtimeMs)
+  ) {
+    if (known.mtimeMs === undefined) {
+      reg.files[filePath] = { ...known, mtimeMs: stat.mtimeMs };
+      return "baseline";
+    }
+    return "unchanged";
+  }
+
+  const entries = parseEntries(filePath);
+  // entries[0] is the header itself; message-bearing sessions have >1 line.
+  const bodyEntries = entries.slice(1);
+
+  if (!known && existing) {
+    // A pi session file that maps to an existing GUI row we have no registry
+    // baseline for — i.e. Mcode CREATED this session (or a previous DB lost
+    // the registry). Baseline at the current file state without importing:
+    // the renderer already persisted every display row those turns produced.
+    reg.files[filePath] = {
+      sessionId: guiSessionId,
+      entryCount: entries.length,
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      v: IMPORT_VERSION,
+    };
+    return "baseline";
+  }
+
   if (dismissed) return "unchanged";
 
   if (!existing) {
@@ -623,7 +651,13 @@ function syncSessionFile(
     );
     SessionRepo.create(row);
     MessageRepo.upsertMany(converted.records);
-    reg.files[filePath] = { sessionId: guiSessionId, entryCount: entries.length, sizeBytes: stat.size, v: IMPORT_VERSION };
+    reg.files[filePath] = {
+      sessionId: guiSessionId,
+      entryCount: entries.length,
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      v: IMPORT_VERSION,
+    };
     broadcastSessionChanged(row);
     log.info(
       `pi import: imported session ${piSessionId} (${converted.records.length} messages) from ${filePath}`,
@@ -655,7 +689,13 @@ function syncSessionFile(
         `pi import: re-imported ${piSessionId} (${converted.records.length} messages) at the current import shape (v${IMPORT_VERSION})`,
       );
     }
-    reg.files[filePath] = { sessionId: guiSessionId, entryCount: entries.length, sizeBytes: stat.size, v: IMPORT_VERSION };
+    reg.files[filePath] = {
+      sessionId: guiSessionId,
+      entryCount: entries.length,
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      v: IMPORT_VERSION,
+    };
     return "baseline";
   }
 
@@ -681,7 +721,13 @@ function syncSessionFile(
     MessageRepo.deleteByIdPrefix(guiSessionId, MESSAGE_ID_PREFIX);
     MessageRepo.upsertMany(converted.records);
     if (converted.infoName) SessionRepo.updateTitle(guiSessionId, converted.infoName);
-    reg.files[filePath] = { sessionId: guiSessionId, entryCount: entries.length, sizeBytes: stat.size, v: IMPORT_VERSION };
+    reg.files[filePath] = {
+      sessionId: guiSessionId,
+      entryCount: entries.length,
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      v: IMPORT_VERSION,
+    };
     log.info(
       `pi import: rebuilt session ${piSessionId} (${converted.records.length} messages) after file rewrite: ${filePath}`,
     );
@@ -702,13 +748,19 @@ function syncSessionFile(
         );
       }
     }
-    reg.files[filePath] = { sessionId: guiSessionId, entryCount: entries.length, sizeBytes: stat.size, v: IMPORT_VERSION };
+    reg.files[filePath] = {
+      sessionId: guiSessionId,
+      entryCount: entries.length,
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      v: IMPORT_VERSION,
+    };
     return converted.records.length > 0 ? "updated" : "baseline";
   }
 
-  // Nothing new — just refresh the size watermark (no-op in the common case).
-  if (stat.size !== prev.sizeBytes) {
-    reg.files[filePath] = { ...prev, sizeBytes: stat.size };
+  // Nothing new — just refresh the size/mtime watermark.
+  if (stat.size !== prev.sizeBytes || stat.mtimeMs !== prev.mtimeMs) {
+    reg.files[filePath] = { ...prev, sizeBytes: stat.size, mtimeMs: stat.mtimeMs };
     return "baseline";
   }
   return "unchanged";
@@ -716,7 +768,29 @@ function syncSessionFile(
 
 let scanInFlight = false;
 let lastScanAt = 0;
-const SCAN_MIN_INTERVAL_MS = 5_000;
+const SCAN_MIN_INTERVAL_MS = 30_000;
+
+/** Cache of parsed line-1 session headers keyed by filePath + mtimeMs so
+ *  repeat scans never re-open unchanged JSONL files. */
+const HEADER_CACHE_MAX = 2000;
+const headerCache = new Map<string, { mtimeMs: number; header: PiFileHeader | null }>();
+
+function readCachedHeader(filePath: string, mtimeMs: number): PiFileHeader | null {
+  const hit = headerCache.get(filePath);
+  if (hit && hit.mtimeMs === mtimeMs) return hit.header;
+  const firstLine = readFirstLine(filePath);
+  let header: PiFileHeader | null = null;
+  if (firstLine) {
+    try {
+      header = JSON.parse(firstLine) as PiFileHeader;
+    } catch {
+      header = null;
+    }
+  }
+  if (headerCache.size >= HEADER_CACHE_MAX) headerCache.clear();
+  headerCache.set(filePath, { mtimeMs, header });
+  return header;
+}
 
 /** Scan the Pi sessions directory and import/sync everything that belongs to
  *  a known project. `projectId` narrows to one project (manual trigger);
@@ -760,20 +834,19 @@ export function scanPiSessions(projectId?: string): ScanOutcome {
     }
     for (const fileName of files) {
       const filePath = path.join(dirPath, fileName);
-      const firstLine = readFirstLine(filePath);
-      if (!firstLine) continue;
-      let header: PiFileHeader;
+      let st;
       try {
-        header = JSON.parse(firstLine) as PiFileHeader;
+        st = statSync(filePath);
       } catch {
         continue;
       }
-      if (header.type !== "session" || !header.cwd) continue;
+      const header = readCachedHeader(filePath, st.mtimeMs);
+      if (!header || header.type !== "session" || !header.cwd) continue;
       if (header.id && terminalOwnedPiIds.has(header.id)) continue;
       const projectIdMatch = matchProject(header.cwd, projects);
       if (!projectIdMatch) continue;
       try {
-        const r = syncSessionFile(filePath, projectIdMatch, header, reg);
+        const r = syncSessionFile(filePath, projectIdMatch, header, reg, st);
         if (r === "imported") outcome.imported++;
         else if (r === "updated") outcome.updated++;
         changed = changed || r !== "unchanged";
@@ -831,21 +904,28 @@ function scheduleBump(guiSessionId: string): void {
 }
 
 function bumpBaseline(guiSessionId: string): void {
-  const session = SessionRepo.get(guiSessionId);
+  const session = SessionRepo.getSlim(guiSessionId);
   if (!session || session.providerId !== "pi-sdk" || !session.claudeSessionId) return;
   const filePath = session.claudeSessionId;
   if (!filePath.endsWith(".jsonl") || !existsSync(filePath)) return;
   const stat = statSync(filePath);
-  const entries = parseEntries(filePath);
-  if (entries.length === 0) return;
   const reg = loadRegistry();
   const prev = reg.files[filePath];
+  if (prev && prev.sizeBytes >= stat.size && prev.mtimeMs === stat.mtimeMs) return;
+  const entries = parseEntries(filePath);
+  if (entries.length === 0) return;
   if (prev && prev.entryCount >= entries.length && prev.sizeBytes >= stat.size) return;
   // v stamped: everything up to here was persisted by the live renderer
   // (whose rows already carry the current shape) — a version-less write
   // would make the next scan treat the session as a stale import and
   // "migrate" it back over the renderer's rows.
-  reg.files[filePath] = { sessionId: guiSessionId, entryCount: entries.length, sizeBytes: stat.size, v: IMPORT_VERSION };
+  reg.files[filePath] = {
+    sessionId: guiSessionId,
+    entryCount: entries.length,
+    sizeBytes: stat.size,
+    mtimeMs: stat.mtimeMs,
+    v: IMPORT_VERSION,
+  };
   saveRegistry(reg);
 }
 
@@ -855,7 +935,7 @@ function attachRuntimeObserver(): void {
   runtimeManager.addObserver((e) => {
     if (e.type !== "turn.done") return;
     try {
-      const session = SessionRepo.get(e.sessionId);
+      const session = SessionRepo.getSlim(e.sessionId);
       if (session?.providerId === "pi-sdk") scheduleBump(e.sessionId);
     } catch {
       /* observer contract: never throw into the event fan-out */

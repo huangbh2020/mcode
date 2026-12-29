@@ -74,6 +74,7 @@ export function broadcastPluginHostEvent(
   payload: unknown,
   opts: { pluginKey?: string } = {},
 ): void {
+  if (framesByWcId.size === 0) return;
   const reqCap = EVENT_REQUIRED_CAPABILITY[event] ?? null;
 
   for (const [wcId, frame] of framesByWcId.entries()) {

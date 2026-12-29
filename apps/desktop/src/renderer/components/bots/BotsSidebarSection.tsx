@@ -11,7 +11,7 @@
  * - Uniform squircle avatars (`BotAvatarView`) where live status sits in the
  *   bottom-right badge so uploaded custom images stay crisp and unobstructed.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import type { Bot, BotNeedsYouSummary } from "@contracts/bot";
 import { cn } from "@renderer/lib/cn.js";
@@ -51,7 +51,7 @@ type FilterMode = "all" | "active" | "attention";
 
 const UNGROUPED_DROP_KEY = "__mcode_ungrouped__";
 
-export function BotsSidebarSection() {
+export const BotsSidebarSection = memo(function BotsSidebarSection() {
   const { t } = useI18n();
   const bots = useBotStore((s) => s.bots);
   const loaded = useBotStore((s) => s.loaded);
@@ -859,4 +859,4 @@ export function BotsSidebarSection() {
       <BotDetailDialog />
     </div>
   );
-}
+});

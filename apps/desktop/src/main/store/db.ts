@@ -412,6 +412,41 @@ function migrate(database: Database.Database): void {
     "CREATE INDEX IF NOT EXISTS idx_sessions_worktree_path ON sessions(worktree_path) WHERE worktree_path IS NOT NULL",
   );
 
+  // Partial indexes for parent-child session lookups (delegations, side-chats,
+  // sub-sessions) and Bot routine lookups (`automations.bot_id`), avoiding full
+  // scans across the 90MB+ `sessions` heap.
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id) WHERE parent_session_id IS NOT NULL",
+  );
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS idx_automations_bot ON automations(bot_id) WHERE bot_id IS NOT NULL",
+  );
+
+  // Composite sort-order & covering indexes for `sessions` listing/counting
+  // queries (`listByProjectSlim`, `countByProject`, `listAllSlim`, `countAll`,
+  // `listPinnedSlim`, `listStale`, `searchBookmarks`). In SQLite's on-disk
+  // record layout, large JSON columns (`turn_files`, `subagent_transcripts`)
+  // sit BEFORE `pinned_at`/`kind`/`worktree_path`, so filtering or sorting via
+  // the single-column `idx_sessions_project` forces walking tens of megabytes
+  // of overflow pages (200–380ms per query). These non-partial indexes let
+  // `COUNT(*)` run index-only (0 heap reads) and `ORDER BY updated_at DESC
+  // LIMIT N` read only N rows with no temp B-tree filesort.
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS idx_sessions_project_list ON sessions(project_id, archived, pinned_at, updated_at DESC, created_at DESC, kind, worktree_path)",
+  );
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS idx_sessions_project_archived ON sessions(project_id, archived, updated_at DESC, created_at DESC, kind, worktree_path)",
+  );
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS idx_sessions_active_all ON sessions(archived, pinned_at, updated_at DESC, created_at DESC, kind, worktree_path, project_id)",
+  );
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS idx_sessions_stale ON sessions(archived, pinned_at, kind, updated_at)",
+  );
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS idx_sessions_has_bookmarks ON sessions(archived, updated_at DESC) WHERE bookmarks IS NOT NULL",
+  );
+
   // One-time legacy hygiene (2026-09-14 migration): sql.js never actually
   // enforced `PRAGMA foreign_keys = ON`, so hard-deleting a session left its
   // messages behind. This database held 358 such orphans — rows no UI path

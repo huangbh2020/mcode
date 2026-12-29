@@ -153,6 +153,26 @@ export async function nextWorktreeDir(
     branch
       .replace(/[^\p{L}\p{N}._-]+/gu, "-")
       .replace(/^-+|-+$/g, "") || "wt";
+  // Snapshot all existing `mcode/*` refs in ONE git call instead of spawning
+  // O(N) sequential `git rev-parse` processes as worktree counters grow.
+  let existingRefs: Set<string> | null = null;
+  if (opts.branchStyle && git) {
+    try {
+      const rawRefs = await git.raw([
+        "for-each-ref",
+        "--format=%(refname:short)",
+        `refs/heads/${MCODE_BRANCH_PREFIX}/`,
+      ]);
+      existingRefs = new Set(
+        rawRefs
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean),
+      );
+    } catch {
+      existingRefs = null;
+    }
+  }
   for (let n = 1; ; n++) {
     const candidate = join(root, `${safe}-${n}`);
     const taken = await stat(candidate)
@@ -160,14 +180,17 @@ export async function nextWorktreeDir(
       .catch(() => false);
     if (taken) continue;
     if (opts.branchStyle && git) {
-      // Free directory AND a free mcode/<dirname> ref (rev-parse rejects a
-      // missing ref, so resolve == exists here).
+      // Free directory AND a free mcode/<dirname> ref.
       const ref = `${MCODE_BRANCH_PREFIX}/${sanitizeBranchName(`${safe}-${n}`)}`;
-      const refTaken = await git
-        .revparse(["--verify", "--end-of-options", `refs/heads/${ref}`])
-        .then(() => true)
-        .catch(() => false);
-      if (refTaken) continue;
+      if (existingRefs) {
+        if (existingRefs.has(ref)) continue;
+      } else {
+        const refTaken = await git
+          .revparse(["--verify", "--end-of-options", `refs/heads/${ref}`])
+          .then(() => true)
+          .catch(() => false);
+        if (refTaken) continue;
+      }
     }
     return candidate;
   }
@@ -351,8 +374,14 @@ export async function listWorktrees(repoPath: string): Promise<GitWorktreeInfo[]
   const refCountMap = new Map(Object.entries(refCounts).map(([p, n]) => [normPathKey(p), n]));
   const gitFn = await loadSimpleGit();
 
-  const enriched = await Promise.all(
-    entries.map(async (e, idx) => {
+  const enriched: GitWorktreeInfo[] = new Array(entries.length);
+  const WORKTREE_PROBE_CONCURRENCY = 4;
+  let nextIdx = 0;
+  const probeWorker = async (): Promise<void> => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= entries.length) return;
+      const e = entries[idx];
       const missing = !(await stat(e.path).then(() => true).catch(() => false));
       // Unknown status reads as DIRTY (conservative): the ancestor probe
       // below would otherwise badge an unreadable tree as "merged" — a
@@ -373,7 +402,7 @@ export async function listWorktrees(repoPath: string): Promise<GitWorktreeInfo[]
         idx > 0 && !missing && e.head && !dirty
           ? await isAncestor(git, e.head, mainHead).catch(() => false)
           : false;
-      return {
+      enriched[idx] = {
         path: e.path,
         head: e.head.slice(0, 7),
         branch: e.branch,
@@ -383,7 +412,10 @@ export async function listWorktrees(repoPath: string): Promise<GitWorktreeInfo[]
         referencedBy: refCountMap.get(normPathKey(e.path)) ?? 0,
         merged,
       } satisfies GitWorktreeInfo;
-    }),
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(WORKTREE_PROBE_CONCURRENCY, entries.length) }, () => probeWorker()),
   );
   return enriched;
 }
@@ -421,7 +453,7 @@ export async function worktreeStatus(
     main: idx === 0,
     dirty,
     missing,
-    referencedBy: SessionRepo.listByWorktreePath(e.path).length,
+    referencedBy: SessionRepo.countByWorktreePath(e.path),
     merged,
   } satisfies GitWorktreeInfo;
 }
@@ -472,10 +504,10 @@ export async function mergeBackWorktree(
   try {
     // Never auto-commit and merge a worktree while an agent turn is actively
     // writing to it (mirrors removeWorktree's guard).
-    const refs = SessionRepo.listByWorktreePath(worktreePath);
-    if (refs.length > 0) {
+    const refIds = SessionRepo.listIdsByWorktreePath(worktreePath);
+    if (refIds.length > 0) {
       const running = new Set(runtimeManager.runningSessionIds());
-      if (refs.some((s) => running.has(s.id))) {
+      if (refIds.some((id) => running.has(id))) {
         return { ok: false, error: "该工作树下有正在运行的会话回合,请先停止后再合并" };
       }
     }
@@ -575,10 +607,10 @@ export async function removeWorktree(
 ): Promise<GitWorktreeRemoveResult> {
   try {
     // (1) Never yank the directory out from under a running agent turn.
-    const refs = SessionRepo.listByWorktreePath(worktreePath);
-    if (refs.length > 0) {
+    const refIds = SessionRepo.listIdsByWorktreePath(worktreePath);
+    if (refIds.length > 0) {
       const running = new Set(runtimeManager.runningSessionIds());
-      if (refs.some((s) => running.has(s.id))) {
+      if (refIds.some((id) => running.has(id))) {
         return { ok: false, error: "该工作树下有正在运行的会话回合,请先停止后再删除" };
       }
     }
@@ -705,9 +737,9 @@ export async function removeWorktree(
     // their next turn doesn't hit the "directory missing" wall — the
     // conversation history stays intact and reusable. Broadcast each patched
     // row so the renderers drop their worktree badges.
-    for (const s of refs) {
-      SessionRepo.clearWorktreePath(s.id);
-      const patched = SessionRepo.get(s.id);
+    for (const id of refIds) {
+      SessionRepo.clearWorktreePath(id);
+      const patched = SessionRepo.get(id);
       if (patched) broadcastSessionChanged(patched);
     }
 

@@ -1504,6 +1504,11 @@ class BrowserManagerImpl {
     }
   }
 
+  /** Whether a browser view is currently visible in the main window. */
+  isVisible(id: string): boolean {
+    return this.browsers.get(id)?.visible === true;
+  }
+
   /** Destroy the view + drop it from the manager. */
   close(id: string): BrowserOpResult {
     const live = this.get(id);
@@ -1536,6 +1541,10 @@ class BrowserManagerImpl {
       live.view.webContents.close();
     } catch (err) {
       log.warn(`browser webContents close failed: ${id} ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (this.browsers.size === 0 && this.persistTimer) {
+      clearInterval(this.persistTimer);
+      this.persistTimer = null;
     }
     log.info(`browser closed: ${id}`);
     return { ok: true };

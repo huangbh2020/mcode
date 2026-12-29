@@ -1,3 +1,4 @@
+import "@main/lib/uvThreadpool.js";
 import { app, BrowserWindow, protocol, session } from "electron";
 import { createMainWindow, setQuitProbe, requestQuit } from "@main/window.js";
 import { registerIpcHandlers } from "@main/ipc/index.js";
@@ -44,15 +45,10 @@ import { preloadClaudeCli } from "@main/providers/claude-sdk/claudeCliQuery.js";
 import { initShellPath, onShellPathChanged } from "@main/lib/shellPath.js";
 import { invalidateAllCliCaches } from "@main/lib/terminalCliCatalog.js";
 import { logStartup } from "@main/lib/startupTimer.js";
+import { startMainEventLoopMonitor, stopMainEventLoopMonitor } from "@main/lib/perfLog.js";
 import { log } from "@main/lib/logger.js";
 import { killDescendants } from "@main/lib/procTree.js";
 import { resolve } from "node:path";
-
-// Expand libuv's default 4-thread I/O pool before async fs/dns/crypto work starts
-// so concurrent skills/file/git scans don't starve each other on Windows.
-if (!process.env.UV_THREADPOOL_SIZE) {
-  process.env.UV_THREADPOOL_SIZE = "16";
-}
 
 // App identity for OS-level surfaces (desktop notifications, taskbar grouping,
 // Windows AUMID). setName("Mcode") makes the system notification card title
@@ -149,6 +145,7 @@ registerPluginFrameScheme(protocol);
 
 app.whenReady().then(async () => {
   logStartup("whenReady entered");
+  startMainEventLoopMonitor();
 
   // On macOS / Linux GUI launches (Finder / Dock / desktop launcher),
   // process.env.PATH lacks user shell customizations (~/.zprofile, ~/.zshrc,
@@ -249,11 +246,11 @@ app.whenReady().then(async () => {
     if (policy === "force") return null;
     try {
       const chat = runtimeManager.runningSessionIds().filter((id) => {
-        const kind = SessionRepo.get(id)?.kind;
+        const kind = SessionRepo.getSlim(id)?.kind;
         return kind === "chat" || kind === "side";
       });
       if (chat.length === 0) return null;
-      const titles = chat.slice(0, 3).map((id) => SessionRepo.get(id)?.title ?? id);
+      const titles = chat.slice(0, 3).map((id) => SessionRepo.getSlim(id)?.title ?? id);
       return { count: chat.length, titles };
     } catch {
       return null; // DB hiccup at close time → allow, never trap the user
@@ -421,6 +418,7 @@ app.on("before-quit", (event) => {
   BrowserManager.disposeAll();
   closeAllRemoteWindows();
   relayManager.disposeAll();
+  stopMainEventLoopMonitor();
   stopMobileServer();
   closeDb();
 });

@@ -539,7 +539,7 @@ export async function generateCommitMessageForRepo(input: {
  *  into a directory once it's identified as a repo (nested repos inside a repo
  *  are found via their own `.git` only if they're separate worktrees — the
  *  common case is: the root is a repo OR some subdirs are repos). */
-const FIND_GIT_REPOS_CONCURRENCY = 6;
+const FIND_GIT_REPOS_CONCURRENCY = 4;
 
 /** Exported for the mobile git RPC whitelist (repo discovery under a project
  *  root uses the same scan as the desktop IPC handler). Uses bounded BFS
@@ -838,7 +838,7 @@ export async function pushRepo(
 
 /* ───────────────────────── handler registration ───────────────────────── */
 
-const DISCOVER_REPOS_CACHE_TTL_MS = 60_000;
+const DISCOVER_REPOS_CACHE_TTL_MS = 5 * 60_000;
 const discoverReposCache = new Map<string, { at: number; repos: GitRepo[] }>();
 const discoverReposInFlight = new Map<string, Promise<GitRepo[]>>();
 
@@ -859,55 +859,64 @@ export function registerGitHandlers(ipcMain: IpcMain): void {
         }
         const cacheKey = `${input.projectPath}\x00${input.rootOnly ? "1" : "0"}`;
         const now = Date.now();
+
+        const startScan = (): Promise<GitRepo[]> => {
+          const existing = discoverReposInFlight.get(cacheKey);
+          if (existing) return existing;
+          const scanPromise = (async (): Promise<GitRepo[]> => {
+            try {
+              // rootOnly → depth 0: findGitRepos returns [root] iff `.git` exists at
+              // the root level itself, skipping the recursive scan entirely.
+              const repoPaths = await findGitRepos(
+                input.projectPath,
+                input.rootOnly ? 0 : MAX_SCAN_DEPTH,
+              );
+              const repos: GitRepo[] = repoPaths.map((p) => {
+                const rel = relative(input.projectPath, p);
+                const name = rel === "" ? input.projectPath.split(/[/\\]/).pop() || p : rel;
+                return { path: p, name, isRepo: true as const };
+              });
+              // Sort by name for stable display order.
+              repos.sort((a, b) => a.name.localeCompare(b.name));
+              discoverReposCache.set(cacheKey, { at: Date.now(), repos });
+              log.info(`git.discoverRepos found ${repos.length} repo(s) under ${input.projectPath}`);
+              return repos;
+            } catch (err) {
+              log.error(`git.discoverRepos failed: ${(err as Error).message}`);
+              return [];
+            } finally {
+              discoverReposInFlight.delete(cacheKey);
+            }
+          })();
+          discoverReposInFlight.set(cacheKey, scanPromise);
+          return scanPromise;
+        };
+
         if (input.force) {
           invalidateWorktreeNegativeCache(input.projectPath);
-        } else {
-          const cached = discoverReposCache.get(cacheKey);
-          if (cached && now - cached.at < DISCOVER_REPOS_CACHE_TTL_MS) {
+          return { repos: await startScan() };
+        }
+
+        const cached = discoverReposCache.get(cacheKey);
+        if (cached) {
+          if (now - cached.at < DISCOVER_REPOS_CACHE_TTL_MS) {
             return { repos: cached.repos };
           }
-          // A warm full scan (`rootOnly=0`) already knows whether the root
-          // itself is a git repo — answer `rootOnly=1` from it with zero I/O.
-          if (input.rootOnly) {
-            const fullCached = discoverReposCache.get(`${input.projectPath}\x000`);
-            if (fullCached && now - fullCached.at < DISCOVER_REPOS_CACHE_TTL_MS) {
-              const rootHit = fullCached.repos.filter((r) => relative(input.projectPath, r.path) === "");
-              discoverReposCache.set(cacheKey, { at: fullCached.at, repos: rootHit });
-              return { repos: rootHit };
-            }
-          }
-          const existing = discoverReposInFlight.get(cacheKey);
-          if (existing) {
-            return { repos: await existing };
+          // Stale-while-revalidate: serve last known repos immediately and refresh in background.
+          void startScan().catch(() => undefined);
+          return { repos: cached.repos };
+        }
+        // A warm full scan (`rootOnly=0`) already knows whether the root
+        // itself is a git repo — answer `rootOnly=1` from it with zero I/O.
+        if (input.rootOnly) {
+          const fullCached = discoverReposCache.get(`${input.projectPath}\x000`);
+          if (fullCached && now - fullCached.at < DISCOVER_REPOS_CACHE_TTL_MS) {
+            const rootHit = fullCached.repos.filter((r) => relative(input.projectPath, r.path) === "");
+            discoverReposCache.set(cacheKey, { at: fullCached.at, repos: rootHit });
+            return { repos: rootHit };
           }
         }
-        const scanPromise = (async (): Promise<GitRepo[]> => {
-          try {
-            // rootOnly → depth 0: findGitRepos returns [root] iff `.git` exists at
-            // the root level itself, skipping the recursive scan entirely.
-            const repoPaths = await findGitRepos(
-              input.projectPath,
-              input.rootOnly ? 0 : MAX_SCAN_DEPTH,
-            );
-            const repos: GitRepo[] = repoPaths.map((p) => {
-              const rel = relative(input.projectPath, p);
-              const name = rel === "" ? input.projectPath.split(/[/\\]/).pop() || p : rel;
-              return { path: p, name, isRepo: true as const };
-            });
-            // Sort by name for stable display order.
-            repos.sort((a, b) => a.name.localeCompare(b.name));
-            discoverReposCache.set(cacheKey, { at: Date.now(), repos });
-            log.info(`git.discoverRepos found ${repos.length} repo(s) under ${input.projectPath}`);
-            return repos;
-          } catch (err) {
-            log.error(`git.discoverRepos failed: ${(err as Error).message}`);
-            return [];
-          } finally {
-            discoverReposInFlight.delete(cacheKey);
-          }
-        })();
-        discoverReposInFlight.set(cacheKey, scanPromise);
-        return { repos: await scanPromise };
+        return { repos: await startScan() };
       },
       (res) => `rootOnly=${input.rootOnly ? 1 : 0} repos=${res.repos.length}`,
     );

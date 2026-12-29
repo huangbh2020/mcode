@@ -196,7 +196,7 @@ async function scanSkillsRoot(
   // files (e.g. .DS_Store) fall through and are skipped.
   const candidates = entries.filter((e) => e.isDirectory() || e.isSymbolicLink());
   const resolved: Array<SkillInfo | null> = new Array(candidates.length).fill(null);
-  const CONCURRENCY = 6;
+  const CONCURRENCY = 4;
   let nextIdx = 0;
   const worker = async () => {
     while (nextIdx < candidates.length) {
@@ -439,13 +439,53 @@ async function scanZcodePluginSkillDirs(): Promise<string[]> {
   return result;
 }
 
-const SKILLS_LIST_CACHE_TTL_MS = 60_000;
+const SKILLS_LIST_CACHE_TTL_MS = 5 * 60_000;
 const skillsListCache = new Map<string, { at: number; skills: SkillInfo[] }>();
 const skillsListInFlight = new Map<string, Promise<SkillInfo[]>>();
+const skillRootCache = new Map<string, { at: number; map: Map<string, SkillInfo> }>();
+const skillRootInFlight = new Map<string, Promise<Map<string, SkillInfo>>>();
 
 /** Drop cached `skills:list` snapshots after any mutation (save / delete / import). */
 export function invalidateSkillsListCache(): void {
   skillsListCache.clear();
+  skillRootCache.clear();
+}
+
+function skillRootCacheKey(dir: string, source: SkillSource, nameFromDir?: boolean): string {
+  const norm = process.platform === "win32" ? path.normalize(dir).toLowerCase() : path.normalize(dir);
+  return `${source}\0${nameFromDir ? "1" : "0"}\0${norm}`;
+}
+
+async function scanSkillsRootCached(
+  dir: string,
+  source: SkillSource,
+  opts?: { nameFromDir?: boolean },
+): Promise<Map<string, SkillInfo>> {
+  const key = skillRootCacheKey(dir, source, opts?.nameFromDir);
+  const cached = skillRootCache.get(key);
+  if (cached && Date.now() - cached.at < SKILLS_LIST_CACHE_TTL_MS) {
+    return cached.map;
+  }
+  const existing = skillRootInFlight.get(key);
+  if (existing) return existing;
+
+  const task = (async (): Promise<Map<string, SkillInfo>> => {
+    const map = new Map<string, SkillInfo>();
+    const r0 = performance.now();
+    await scanSkillsRoot(dir, source, map, opts);
+    const rDt = performance.now() - r0;
+    if (rDt >= 500) {
+      log.info(`perf: skills root slow ${rDt.toFixed(1)}ms source=${source} count=${map.size} dir=${dir}`);
+    }
+    skillRootCache.set(key, { at: Date.now(), map });
+    return map;
+  })().finally(() => {
+    if (skillRootInFlight.get(key) === task) {
+      skillRootInFlight.delete(key);
+    }
+  });
+  skillRootInFlight.set(key, task);
+  return task;
 }
 
 /** Shared skills-list core — used by both the desktop IPC handler and the
@@ -462,85 +502,90 @@ export async function listSkillsForProject(projectPath: string | undefined): Pro
       : path.normalize(targetProjectPath)
     : "";
 
+  const startScan = (bypassRootCache: boolean): Promise<SkillInfo[]> => {
+    const existing = skillsListInFlight.get(cacheKey);
+    if (existing) return existing;
+
+    const scanPromise = (async (): Promise<SkillInfo[]> => {
+      const byName = new Map<string, SkillInfo>();
+      try {
+        // Global → home agent → project → project agent, so a later root
+        // overrides a same-named earlier entry (agent is the dedicated drop-in
+        // convention and wins over the generic `.claude/skills` mirror). The two
+        // drop-in roots sit in REVERSE priority order (later-set-wins semantics):
+        // `.agent` before `.agents` makes the plural win a same-name collision.
+        // Scan all roots concurrently into per-root maps (reusing warm global
+        // root caches across project switches), then merge in strict precedence.
+        const tasks: Array<{
+          dir: string;
+          source: SkillSource;
+          opts?: { nameFromDir?: boolean };
+        }> = [
+          { dir: resolveSkillRoot("global", ""), source: "global" },
+          ...[...agentSkillsRoots(homedir())].reverse().map((dir) => ({
+            dir,
+            source: "agent" as const,
+            opts: { nameFromDir: true },
+          })),
+        ];
+        if (targetProjectPath) {
+          tasks.push({ dir: resolveSkillRoot("project", targetProjectPath), source: "project" });
+          for (const dir of [...agentSkillsRoots(targetProjectPath)].reverse()) {
+            tasks.push({ dir, source: "agent", opts: { nameFromDir: true } });
+          }
+        }
+        const scanT0 = performance.now();
+        const perRootMaps = await Promise.all(
+          tasks.map(async (task) => {
+            if (bypassRootCache) {
+              skillRootCache.delete(skillRootCacheKey(task.dir, task.source, task.opts?.nameFromDir));
+            }
+            return scanSkillsRootCached(task.dir, task.source, task.opts);
+          }),
+        );
+        const scanDt = performance.now() - scanT0;
+        if (scanDt >= 500) {
+          log.info(`perf: skills total scan ${scanDt.toFixed(1)}ms roots=${tasks.length} key=${cacheKey || "<global>"}`);
+        }
+        for (const map of perRootMaps) {
+          for (const [name, info] of map) {
+            byName.set(name, info);
+          }
+        }
+      } catch (err) {
+        // Should be unreachable (scanSkillsRoot never throws), but be defensive:
+        // a broken skills dir must never break the composer.
+        log.warn(`skills.list scan failed: ${(err as Error).message}`);
+      }
+      // Stable ordering: project → agent → global, alphabetical within each
+      // source, so the menu doesn't reshuffle between renders.
+      const sourceRank: Record<SkillSource, number> = { project: 0, agent: 1, global: 2, plugin: 3 };
+      const result = [...byName.values()].sort((a, b) => {
+        if (a.source !== b.source) return sourceRank[a.source] - sourceRank[b.source];
+        return a.name.localeCompare(b.name);
+      });
+      skillsListCache.set(cacheKey, { at: Date.now(), skills: result });
+      return result;
+    })().finally(() => {
+      if (skillsListInFlight.get(cacheKey) === scanPromise) {
+        skillsListInFlight.delete(cacheKey);
+      }
+    });
+
+    skillsListInFlight.set(cacheKey, scanPromise);
+    return scanPromise;
+  };
+
   const cached = skillsListCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < SKILLS_LIST_CACHE_TTL_MS) {
+  if (cached) {
+    if (Date.now() - cached.at < SKILLS_LIST_CACHE_TTL_MS) {
+      return cached.skills;
+    }
+    // Stale-while-revalidate: return cached list immediately and refresh in background.
+    void startScan(true).catch(() => undefined);
     return cached.skills;
   }
-  const inFlight = skillsListInFlight.get(cacheKey);
-  if (inFlight) {
-    return inFlight;
-  }
-
-  const scanPromise = (async (): Promise<SkillInfo[]> => {
-    const byName = new Map<string, SkillInfo>();
-    try {
-      // Global → home agent → project → project agent, so a later root
-      // overrides a same-named earlier entry (agent is the dedicated drop-in
-      // convention and wins over the generic `.claude/skills` mirror). The two
-      // drop-in roots sit in REVERSE priority order (later-set-wins semantics):
-      // `.agent` before `.agents` makes the plural win a same-name collision.
-      // Scan all roots concurrently into per-root maps, then merge in strict
-      // precedence order so wall-clock I/O overlaps without changing semantics.
-      const tasks: Array<{
-        dir: string;
-        source: SkillSource;
-        opts?: { nameFromDir?: boolean };
-      }> = [
-        { dir: resolveSkillRoot("global", ""), source: "global" },
-        ...[...agentSkillsRoots(homedir())].reverse().map((dir) => ({
-          dir,
-          source: "agent" as const,
-          opts: { nameFromDir: true },
-        })),
-      ];
-      if (targetProjectPath) {
-        tasks.push({ dir: resolveSkillRoot("project", targetProjectPath), source: "project" });
-        for (const dir of [...agentSkillsRoots(targetProjectPath)].reverse()) {
-          tasks.push({ dir, source: "agent", opts: { nameFromDir: true } });
-        }
-      }
-      const scanT0 = performance.now();
-      const perRootMaps = await Promise.all(
-        tasks.map(async (task) => {
-          const map = new Map<string, SkillInfo>();
-          const r0 = performance.now();
-          await scanSkillsRoot(task.dir, task.source, map, task.opts);
-          const rDt = performance.now() - r0;
-          if (rDt >= 500) {
-            log.info(`perf: skills root slow ${rDt.toFixed(1)}ms source=${task.source} count=${map.size} dir=${task.dir}`);
-          }
-          return map;
-        }),
-      );
-      const scanDt = performance.now() - scanT0;
-      if (scanDt >= 500) {
-        log.info(`perf: skills total scan ${scanDt.toFixed(1)}ms roots=${tasks.length} key=${cacheKey || "<global>"}`);
-      }
-      for (const map of perRootMaps) {
-        for (const [name, info] of map) {
-          byName.set(name, info);
-        }
-      }
-    } catch (err) {
-      // Should be unreachable (scanSkillsRoot never throws), but be defensive:
-      // a broken skills dir must never break the composer.
-      log.warn(`skills.list scan failed: ${(err as Error).message}`);
-    }
-    // Stable ordering: project → agent → global, alphabetical within each
-    // source, so the menu doesn't reshuffle between renders.
-    const sourceRank: Record<SkillSource, number> = { project: 0, agent: 1, global: 2, plugin: 3 };
-    const result = [...byName.values()].sort((a, b) => {
-      if (a.source !== b.source) return sourceRank[a.source] - sourceRank[b.source];
-      return a.name.localeCompare(b.name);
-    });
-    skillsListCache.set(cacheKey, { at: Date.now(), skills: result });
-    return result;
-  })().finally(() => {
-    skillsListInFlight.delete(cacheKey);
-  });
-
-  skillsListInFlight.set(cacheKey, scanPromise);
-  return scanPromise;
+  return startScan(false);
 }
 
 /** Shared skills-read core — used by both the desktop IPC handler and the

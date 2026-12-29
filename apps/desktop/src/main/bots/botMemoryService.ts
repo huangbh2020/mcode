@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { recordMemorySnapshot, recordSoulSnapshot, saveBotHomeFile, saveMemoryTopicFile } from "./botHome.js";
+import { recordMemorySnapshot, recordSoulSnapshot, saveMemoryTopicFile, writeBotHomeFile } from "./botHome.js";
 import { recordGuardAudit } from "./botAuditService.js";
 import { evaluateTidyMemoryGuard } from "./botTidyService.js";
 
@@ -130,7 +130,7 @@ export async function forgetMemoryFact(
   }
 
   if (removedLines > 0) {
-    await saveBotHomeFile(homeDir, "memory", kept.join("\n"), "forget");
+    await writeBotHomeFile(homeDir, "memory", kept.join("\n"), "forget");
   }
   return { removedLines, blocklistSize: blocklist.length };
 }
@@ -260,9 +260,9 @@ export function reconcileBotHomeAfterTurn(
         if (opts?.isTidyTurn) {
           const guard = evaluateTidyMemoryGuard(baseline.memory, curMemory);
           if (guard.revert) {
-            // saveBotHomeFile snapshots `curMemory` (the rejected draft) as "tidy-guard"
+            // writeBotHomeFile snapshots `curMemory` (the rejected draft) as "tidy-guard"
             // before restoring the pre-tidy `baseline.memory`.
-            await saveBotHomeFile(homeDir, "memory", baseline.memory, "tidy-guard");
+            await writeBotHomeFile(homeDir, "memory", baseline.memory, "tidy-guard");
             tidyReverted = true;
             memoryChanged = false;
             await recordGuardAudit(homeDir, {
@@ -287,7 +287,7 @@ export function reconcileBotHomeAfterTurn(
 
         const { content: guardedSoul, restored } = restoreMissingNeverBullets(baseline.soul, curSoul);
         if (restored.length > 0) {
-          await saveBotHomeFile(homeDir, "soul", guardedSoul, "never-guard");
+          await writeBotHomeFile(homeDir, "soul", guardedSoul, "never-guard");
           restoredNeverCount = restored.length;
           await recordGuardAudit(homeDir, {
             kind: "soul-never-restored",
@@ -357,7 +357,7 @@ export async function enforceForgetBlocklist(
     const res = stripText(current);
     if (res.removed > 0) {
       strippedLines += res.removed;
-      await saveBotHomeFile(homeDir, "memory", res.text, "readd-guard");
+      await writeBotHomeFile(homeDir, "memory", res.text, "readd-guard");
     }
   }
 

@@ -41,6 +41,7 @@ import {
   getMemorySnapshot,
   initBotHomeFiles,
   listBotSkills,
+  markBotHomeUninitialized,
   readBotHomeFiles,
   readMemoryTopicFile,
   removeBotHomeDir,
@@ -81,6 +82,18 @@ class BotManager {
   private turnBaselines = new Map<string, { soul: string; memory: string }>();
   /** Tracks Bots whose one-shot first-launch SOUL enrichment was already kicked off. */
   private soulBootstrapTriggered = new Set<string>();
+  /** Short-lived cache + in-flight deduplication for `bot:readHomeFiles` so
+   *  overlapping drawer opens / `files` events don't queue duplicate disk reads. */
+  private homeFilesCache = new Map<string, { at: number; value: BotHomeFiles }>();
+  private homeFilesInFlight = new Map<string, Promise<BotHomeFiles>>();
+
+  invalidateHomeFilesCache(botId?: string): void {
+    if (botId) {
+      this.homeFilesCache.delete(botId);
+    } else {
+      this.homeFilesCache.clear();
+    }
+  }
 
   private serialize<T>(work: () => Promise<T>): Promise<T> {
     const next = this.tail.then(work, work);
@@ -170,6 +183,7 @@ class BotManager {
       hasBotMcpTools,
       availableProviders,
       peerBots,
+      preloadedHome: { soul: baselineSoul, memory: baselineMemory },
     });
   }
 
@@ -582,8 +596,10 @@ class BotManager {
       }
 
       BotRepo.delete(existing.id);
+      this.invalidateHomeFilesCache(existing.id);
 
       if (input.deleteFolder) {
+        markBotHomeUninitialized(this.getBotHomeDir(existing));
         await removeBotHomeDir(this.getBotsRoot(), existing.slug).catch((err) => {
           log.warn(`bot: failed to remove home folder for ${existing.slug}: ${(err as Error).message}`);
         });
@@ -608,11 +624,29 @@ class BotManager {
   }
 
   async readHomeFiles(id: string): Promise<BotHomeFiles> {
+    const HOME_FILES_CACHE_TTL_MS = 15_000;
+    const cached = this.homeFilesCache.get(id);
+    if (cached && Date.now() - cached.at < HOME_FILES_CACHE_TTL_MS) {
+      return cached.value;
+    }
+    const inFlight = this.homeFilesInFlight.get(id);
+    if (inFlight) return inFlight;
+
     const bot = BotRepo.get(id);
     if (!bot) throw new Error(`Bot not found: ${id}`);
     const homeDir = this.getBotHomeDir(bot);
-    await initBotHomeFiles(homeDir, { name: bot.name, description: bot.description });
-    return readBotHomeFiles(homeDir);
+    const task = (async (): Promise<BotHomeFiles> => {
+      await initBotHomeFiles(homeDir, { name: bot.name, description: bot.description });
+      const files = await readBotHomeFiles(homeDir);
+      this.homeFilesCache.set(id, { at: Date.now(), value: files });
+      return files;
+    })().finally(() => {
+      if (this.homeFilesInFlight.get(id) === task) {
+        this.homeFilesInFlight.delete(id);
+      }
+    });
+    this.homeFilesInFlight.set(id, task);
+    return task;
   }
 
   async saveHomeFile(id: string, file: "soul" | "memory", content: string): Promise<BotHomeFiles> {
@@ -620,6 +654,7 @@ class BotManager {
     if (!bot) throw new Error(`Bot not found: ${id}`);
     const homeDir = this.getBotHomeDir(bot);
     const result = await saveBotHomeFile(homeDir, file, content, "manual-edit");
+    this.homeFilesCache.set(id, { at: Date.now(), value: result });
     emitBotEvent(id, "files");
     return result;
   }
@@ -629,6 +664,7 @@ class BotManager {
     if (!bot) throw new Error(`Bot not found: ${id}`);
     const homeDir = this.getBotHomeDir(bot);
     const result = await restoreMemorySnapshot(homeDir, snapshotId);
+    this.homeFilesCache.set(id, { at: Date.now(), value: result });
     emitBotEvent(id, "files");
     return result;
   }
@@ -653,6 +689,7 @@ class BotManager {
     const bot = BotRepo.get(id);
     if (!bot) throw new Error(`Bot not found: ${id}`);
     const res = await saveMemoryTopicFile(this.getBotHomeDir(bot), fileName, content);
+    this.invalidateHomeFilesCache(id);
     emitBotEvent(id, "files");
     return res;
   }
@@ -746,7 +783,7 @@ class BotManager {
       command?: string | null;
     },
   ): BotCoordinatorGuardResult {
-    const sess = SessionRepo.get(sessionId);
+    const sess = SessionRepo.getSlim(sessionId);
     if (!sess || sess.kind !== "bot" || !sess.botId) {
       return { blocked: false };
     }

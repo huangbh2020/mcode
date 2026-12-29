@@ -51,6 +51,7 @@ import {
   getActivePluginToolNames,
   prebootPluginToolWorkers,
   preparePluginToolsMcpForSession,
+  unregisterPluginToolsSession,
 } from "@main/pluginApp/aiBridge.js";
 import {
   startHostMcpServer,
@@ -306,6 +307,7 @@ export class AntigravityAcpProvider implements AgentProvider {
       let reason: TurnDoneReason = "end_turn";
 
       try {
+        const setupT0 = performance.now();
         const reusedExistingHost = Boolean(host);
         const liveHost =
           host ??
@@ -328,9 +330,11 @@ export class AntigravityAcpProvider implements AgentProvider {
               ac.signal,
             ),
           ));
+        const hostReadyAt = performance.now();
         if (reusedExistingHost) {
           await ensureAntigravityAccountCredential(launchCtx.accountId);
         }
+        const credReadyAt = performance.now();
         host = liveHost;
         liveHost.turnNumberBox.n = req.turnNumber;
         if (desktopMcpEnabled) {
@@ -361,6 +365,12 @@ export class AntigravityAcpProvider implements AgentProvider {
             modelSetFailed = true;
             ctx.log.warn(`antigravity-acp: session/set_model(${wireModel}) failed: ${(err as Error).message}`);
           }
+        }
+        const setupDt = performance.now() - setupT0;
+        if (setupDt >= 500) {
+          ctx.log.info(
+            `perf: antigravity-acp setup ${req.sessionId} ${setupDt.toFixed(1)}ms reused=${reusedExistingHost ? 1 : 0} host=${(hostReadyAt - setupT0).toFixed(1)}ms cred=${(credReadyAt - hostReadyAt).toFixed(1)}ms`,
+          );
         }
 
         const liveCtx: ProviderContext = {
@@ -481,7 +491,14 @@ export class AntigravityAcpProvider implements AgentProvider {
         }
         if (adapter) {
           await adapter.finalize(reason);
+          this.subagentCarryovers.delete(req.sessionId);
           this.subagentCarryovers.set(req.sessionId, adapter.exportSubagentCarryover());
+          // Bound carryover memory across long-lived app sessions / Bot workers.
+          while (this.subagentCarryovers.size > 30) {
+            const oldestKey = this.subagentCarryovers.keys().next().value;
+            if (oldestKey === undefined) break;
+            this.subagentCarryovers.delete(oldestKey);
+          }
         } else {
           ctx.emit({ type: "turn.done", sessionId: req.sessionId, reason });
         }
@@ -656,6 +673,7 @@ export class AntigravityAcpProvider implements AgentProvider {
       },
       onClose: () => {
         unregisterDesktopSession(req.sessionId);
+        unregisterPluginToolsSession(req.sessionId);
         closeHostMcpServers(startedMcp);
         hostRef.current?.backgroundTasks.dispose();
         const current = hostRef.current;

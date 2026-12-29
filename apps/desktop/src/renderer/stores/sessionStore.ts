@@ -3024,7 +3024,7 @@ export interface SessionState {
   /** Re-fetch the skill list for the active project from main (scans
    *  ~/.claude/skills + the project's .claude/skills). Safe to call anytime;
    *  no-op silently when there is no active project. */
-  reloadSkills: () => Promise<void>;
+  reloadSkills: (opts?: { force?: boolean }) => Promise<void>;
   dismissQuestion: () => void;
   /** Session-targeted dismiss (worker sessions' questions from elsewhere,
    *  e.g. the orchestrator attention card). */
@@ -3775,6 +3775,49 @@ export function backgroundActivityKey(s: SessionState, sessionId: string): strin
 export function isBackgroundActive(sig: string, turnRunning: boolean): boolean {
   return !turnRunning && sig !== "00";
 }
+
+let bgSigBashRef: SessionState["bashTasksBySession"] | null = null;
+let bgSigSubsRef: SessionState["subagentsBySession"] | null = null;
+let bgSigSvcsRef: SessionState["servicesBySession"] | null = null;
+let bgSigValue = "";
+
+/** Primitive signature of ALL sessions with active background work (`id:xy|...`,
+ *  omitting idle `"00"` entries). Reference-memoized on the 3 backing maps so
+ *  60Hz streaming writes that don't touch bash/subagents/services return the
+ *  cached primitive in O(1) with zero object spreads or array allocations. */
+export function selectBackgroundActiveSig(s: SessionState): string {
+  if (
+    s.bashTasksBySession === bgSigBashRef &&
+    s.subagentsBySession === bgSigSubsRef &&
+    s.servicesBySession === bgSigSvcsRef
+  ) {
+    return bgSigValue;
+  }
+  bgSigBashRef = s.bashTasksBySession;
+  bgSigSubsRef = s.subagentsBySession;
+  bgSigSvcsRef = s.servicesBySession;
+  const active: string[] = [];
+  const seen = new Set<string>();
+  for (const id in s.bashTasksBySession) {
+    seen.add(id);
+    const k = backgroundActivityKey(s, id);
+    if (k !== "00") active.push(`${id}:${k}`);
+  }
+  for (const id in s.subagentsBySession) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const k = backgroundActivityKey(s, id);
+    if (k !== "00") active.push(`${id}:${k}`);
+  }
+  for (const id in s.servicesBySession) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const k = backgroundActivityKey(s, id);
+    if (k !== "00") active.push(`${id}:${k}`);
+  }
+  bgSigValue = active.join("|");
+  return bgSigValue;
+}
 /** Stable cleared-plan reference — used both as the initial state and as
  *  the "not in plan mode" placeholder returned by selectors. */
 export const EMPTY_PLAN: PlanDraft = { plan: "", phase: "cleared" };
@@ -3790,6 +3833,9 @@ let piModelsLoad: Promise<void> | null = null;
 let codexModelsLoad: Promise<void> | null = null;
 let opencodeModelsLoad: Promise<void> | null = null;
 const antigravityModelsLoadByAccount = new Map<string, Promise<void>>();
+const SKILLS_CACHE_TTL_MS = 2 * 60_000;
+const skillsCacheByPath = new Map<string, { at: number; skills: SkillInfo[] }>();
+const inFlightSkillsByPath = new Map<string, Promise<void>>();
 
 /* ─── upstream-issue hint decay ──────────────────────────────────────
  * The bridge's retry statuses are transient by nature, but the happy-path
@@ -4543,6 +4589,11 @@ function findSession(
   id: string,
   workersById?: Record<string, Session>,
 ): Session | undefined {
+  // O(1) lookup first: Bot chats, Bot workers, and orch workers all live in
+  // `orchWorkersById` (never in `sessionsByProject`). Checking it first avoids
+  // 4 linear scans + 2 `Object.values()` allocations on every 60Hz selector run.
+  const workerHit = workersById?.[id];
+  if (workerHit) return workerHit;
   for (const list of Object.values(sessionsByProject)) {
     const hit = list?.find((s) => s.id === id);
     if (hit) return hit;
@@ -4553,12 +4604,7 @@ function findSession(
     const hit = list?.find((s) => s.id === id);
     if (hit) return hit;
   }
-  const streamHit = streamSessions.find((s) => s.id === id);
-  if (streamHit) return streamHit;
-  // Orch-worker sub-sessions (opened from the orchestration panel's worker
-  // detail) live in no list cache by design — their dedicated map is the
-  // final fallback so tabs/titles/config-sync resolve.
-  return workersById?.[id];
+  return streamSessions.find((s) => s.id === id);
 }
 
 /** Minimum width (px) a split pane must keep — the defining invariant of
@@ -5459,6 +5505,11 @@ function buildSessionConfigPatch(
   };
 }
 
+/** Last active session/project persisted to `settings` via `syncConfigFromSession`,
+ *  used to skip redundant `setting:set` IPCs on repeated tab switches. */
+let lastPersistedActiveSessionId: string | null = null;
+let lastPersistedActiveProjectId: string | null = null;
+
 /** Read a session's persisted config (providerId / model / effort /
  *  permissionMode / customModelId) into the global view slots so the composer
  *  renders the active thread's choices. Returns whether the session row was
@@ -5535,11 +5586,16 @@ function syncConfigFromSession(
 
   // Remember the last-activated project + session so the next launch can
   // restore the user's landing spot instead of always opening the first
-  // project. Fire-and-forget: a failed write just falls back to the default
-  // selection on next boot. Both session-activation entry points (selectSession
-  // / openTab) route through here, so this single write covers them.
-  void api.setting.set({ key: UI_LAST_SESSION_SETTING_KEY, value: sessionId });
-  void api.setting.set({ key: UI_LAST_PROJECT_SETTING_KEY, value: sess.projectId });
+  // project. Fire-and-forget and deduplicated against the last values we sent
+  // so rapid tab switches within the same project avoid redundant SQLite writes.
+  if (lastPersistedActiveSessionId !== sessionId) {
+    lastPersistedActiveSessionId = sessionId;
+    void api.setting.set({ key: UI_LAST_SESSION_SETTING_KEY, value: sessionId });
+  }
+  if (lastPersistedActiveProjectId !== sess.projectId) {
+    lastPersistedActiveProjectId = sess.projectId;
+    void api.setting.set({ key: UI_LAST_PROJECT_SETTING_KEY, value: sess.projectId });
+  }
 
   // When switching between projects, refresh the composer `/` skills menu
   // so project-scoped drop-in skills (.claude/skills and .agent/skills) match
@@ -14172,12 +14228,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
       // Refresh the finished Antigravity session's bound account quota bucket
       // so parallel sessions on different accounts stay isolated and accurate.
+      // When a `bot-worker` finishes, its parent Bot coordinator is woken up
+      // immediately and will finish shortly after — give worker completions a
+      // longer debounce so the Bot's own turn completion collapses both into a
+      // single `/usage` spawn instead of racing with the wakeup.
       if (e.type === "error" || e.reason !== "tool_use") {
         const st = get();
         const finishedSess = findAnySessionById(st, sid);
         if (finishedSess?.providerId === "antigravity-acp") {
           const finishedAccountId = resolveSessionAntigravityAccountId(st, sid);
-          useAntigravityUsageStore.getState().scheduleRefresh(finishedAccountId);
+          const delayMs = finishedSess.kind === "bot-worker" ? 30_000 : undefined;
+          useAntigravityUsageStore.getState().scheduleRefresh(finishedAccountId, delayMs);
         }
       }
     }
@@ -17302,18 +17363,55 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
-  reloadSkills: async () => {
+  reloadSkills: async (opts) => {
     // Resolve the active project's path. skills.list scans that root's
     // .claude/skills and .agent/skills in addition to the user-global dir.
-    // Without an active project, user-global skills are still fetched.
+    // Without an active project (e.g. Bot Home), user-global skills are fetched.
+    // Cached per path for 2 min so Project <-> Bot switches don't re-scan 1000+
+    // skill files or replace `s.skills` reference across all keep-alive ChatPanes.
     const pid = get().activeProjectId;
     const project = pid ? get().projects.find((p) => p.id === pid) : undefined;
-    try {
-      const { skills } = await api.skills.list(project?.path ? { projectPath: project.path } : {});
-      set({ skills: skills.length ? skills : EMPTY_SKILLS });
-    } catch (err) {
-      console.error("reloadSkills failed:", err);
+    const cacheKey = project?.path ?? "__global__";
+    const now = Date.now();
+    if (opts?.force) {
+      skillsCacheByPath.delete(cacheKey);
+    } else {
+      const cached = skillsCacheByPath.get(cacheKey);
+      if (cached && now - cached.at < SKILLS_CACHE_TTL_MS) {
+        if (get().skills !== cached.skills) {
+          set({ skills: cached.skills });
+        }
+        return;
+      }
     }
+    const existing = inFlightSkillsByPath.get(cacheKey);
+    if (existing) {
+      await existing;
+      return;
+    }
+    let task!: Promise<void>;
+    task = (async () => {
+      try {
+        const { skills } = await api.skills.list(project?.path ? { projectPath: project.path } : {});
+        const normalized = skills.length ? skills : EMPTY_SKILLS;
+        skillsCacheByPath.set(cacheKey, { at: Date.now(), skills: normalized });
+        // Only apply if the user is still on the same project/global scope.
+        const curPid = get().activeProjectId;
+        const curProj = curPid ? get().projects.find((p) => p.id === curPid) : undefined;
+        const curKey = curProj?.path ?? "__global__";
+        if (curKey === cacheKey && get().skills !== normalized) {
+          set({ skills: normalized });
+        }
+      } catch (err) {
+        console.error("reloadSkills failed:", err);
+      }
+    })().finally(() => {
+      if (inFlightSkillsByPath.get(cacheKey) === task) {
+        inFlightSkillsByPath.delete(cacheKey);
+      }
+    });
+    inFlightSkillsByPath.set(cacheKey, task);
+    await task;
   },
 
   dismissQuestion: () => {
@@ -18132,9 +18230,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   saveComposerDraft: (sessionId, draft) => {
-    set((s) => ({
-      composerDraftBySession: { ...s.composerDraftBySession, [sessionId]: draft },
-    }));
+    set((s) => {
+      const prev = s.composerDraftBySession[sessionId];
+      if (
+        prev &&
+        prev.text === draft.text &&
+        prev.html === draft.html &&
+        prev.tags === draft.tags
+      ) {
+        return {};
+      }
+      return {
+        composerDraftBySession: { ...s.composerDraftBySession, [sessionId]: draft },
+      };
+    });
   },
 
   clearComposerDraft: (sessionId) => {

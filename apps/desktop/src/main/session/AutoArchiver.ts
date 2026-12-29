@@ -67,7 +67,7 @@ export async function runAutoArchive(): Promise<number> {
     // The candidates above are guaranteed idle, so dispose's interrupt is a
     // no-op here.
     runtimeManager.dispose(session.id);
-    const row = SessionRepo.get(session.id);
+    const row = SessionRepo.getSlim(session.id);
     if (!row) continue; // deleted concurrently — nothing to broadcast
     broadcastSessionChanged(row);
     archived += 1;

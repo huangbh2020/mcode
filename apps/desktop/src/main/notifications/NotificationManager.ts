@@ -452,7 +452,7 @@ class NotificationManager {
     kind: string;
   } {
     try {
-      const s = SessionRepo.get(sessionId);
+      const s = SessionRepo.getSlim(sessionId);
       if (!s) return { sessionTitle: "会话", projectName: "未知项目", kind: "chat" };
       const p = s.projectId ? ProjectRepo.get(s.projectId) : null;
       return {

@@ -1,6 +1,7 @@
 import { ipcMain, type IpcMain } from "electron";
 import { IPC } from "@contracts/ipc";
 import { awaitDb } from "@main/store/db.js";
+import { reportSlowIpcHandler } from "@main/lib/perfLog.js";
 import { registerProjectHandlers } from "./projects.js";
 import { registerClaudeHandlers } from "./claude.js";
 import { registerDialogHandlers } from "./dialog.js";
@@ -52,7 +53,23 @@ function createDbGuardedIpc(target: IpcMain): IpcMain {
     handle(channel, handler) {
       target.handle(channel, async (event, raw) => {
         await awaitDb();
-        return handler(event, raw);
+        const t0 = performance.now();
+        let syncMs = 0;
+        try {
+          const result = handler(event, raw);
+          syncMs = performance.now() - t0;
+          if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+            const awaited = await result;
+            reportSlowIpcHandler(channel, syncMs, performance.now() - t0);
+            return awaited;
+          }
+          reportSlowIpcHandler(channel, syncMs, syncMs);
+          return result;
+        } catch (err) {
+          const totalMs = performance.now() - t0;
+          reportSlowIpcHandler(channel, syncMs || totalMs, totalMs, true);
+          throw err;
+        }
       });
     },
     on(channel, listener) {

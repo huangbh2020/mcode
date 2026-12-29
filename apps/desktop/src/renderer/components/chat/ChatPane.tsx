@@ -160,6 +160,30 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react";
  *  pt-12 对齐——骨架消失、真消息落地时顶部位置不跳变。 */
 const MESSAGE_LIST_TOP_PADDING = 48;
 
+/** Stable style objects & key extractor for LegendList so ChatPane renders
+ *  never bust the virtualizer's prop-equality checks. */
+const LIST_CONTENT_CONTAINER_STYLE = { paddingTop: MESSAGE_LIST_TOP_PADDING };
+const LIST_STYLE = { height: "100%", width: "100%", overscrollBehavior: "contain" as const };
+const HAS_TRIGGER_CHAR_RE = /[@＠/／]/;
+const COMPOSER_DRAFT_DEBOUNCE_MS = 350;
+
+function extractChatListKey(item: RenderItem): string {
+  if (item.kind === "single") return item.liveKey ?? item.msg.id;
+  if (item.kind === "pendingTurn") return "pending-turn";
+  if (item.kind === "liveSpineStart") return "live-spine-start";
+  if (item.kind === "liveSpineEnd") return "live-spine-end";
+  if (item.kind === "opsGroup") return item.liveKey ?? `ops:${item.anchorId}`;
+  if (item.kind === "editRun") return item.liveKey ?? `edit:${item.anchorId}`;
+  if (item.kind === "readRun") return item.liveKey ?? `read:${item.anchorId}`;
+  if (item.kind === "bashRun") return item.liveKey ?? `bash:${item.anchorId}`;
+  if (item.kind === "toolRun") return item.liveKey ?? `tool:${item.anchorId}`;
+  const headBlock = item.panelBlocks[0];
+  const disambig =
+    item.textMsgs[0]?.id ??
+    (headBlock?.kind === "tool_use" ? headBlock.toolCallId : "");
+  return `turn:${item.turnMeta?.startedAt ?? ""}:${disambig}`;
+}
+
 /** Stable maintainScrollAtEnd configs for LegendList so identity doesn't
  *  churn across renders while bottom-anchoring is suspended. */
 const MAINTAIN_SCROLL_LAYOUT_SUSPENDED = { on: { dataChange: true } } as const;
@@ -2827,9 +2851,17 @@ function ChatPaneForSession({
   const sendQueuedPromptNow = useSessionStore((s) => s.sendQueuedPromptNow);
   const reorderPromptQueue = useSessionStore((s) => s.reorderPromptQueue);
 
-  const [value, setValue] = useState(
-    () => useSessionStore.getState().composerDraftBySession[sessionId]?.text ?? "",
+  // Keep live composer text in a ref instead of React state so ordinary typing
+  // never re-renders this 8k-line ChatPane on every keystroke. Only the empty↔
+  // non-empty boolean (`hasTypedText`) is React state for send/recall UI.
+  const valueRef = useRef<string>(
+    useSessionStore.getState().composerDraftBySession[sessionId]?.text ?? "",
   );
+  const [hasTypedText, setHasTypedText] = useState<boolean>(
+    () => valueRef.current.trim() !== "",
+  );
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftDirtyRef = useRef(false);
   // ── Up/Down history recall ──
   // recallActive: the composer currently holds a recalled past message and
   // Up/Down should keep cycling history (until the user edits the text).
@@ -3653,9 +3685,83 @@ function ChatPaneForSession({
     }
   }, []);
 
+  const tagsRef = useRef<ContentTag[]>(tags);
+  tagsRef.current = tags;
+  const recallActiveRef = useRef(recallActive);
+  recallActiveRef.current = recallActive;
+  const pickerKindRef = useRef<PickerKind>(pickerKind);
+  pickerKindRef.current = pickerKind;
+
+  const flushComposerDraft = useCallback((targetSessionId: string) => {
+    if (draftTimerRef.current !== null) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    draftDirtyRef.current = false;
+    const text = valueRef.current;
+    const curTags = tagsRef.current;
+    if (text.trim() === "" && curTags.length === 0) {
+      useSessionStore.getState().clearComposerDraft(targetSessionId);
+      return;
+    }
+    const currentHtml = editorRef.current?.getHTML();
+    const existingHtml =
+      useSessionStore.getState().composerDraftBySession[targetSessionId]?.html ?? "";
+    useSessionStore.getState().saveComposerDraft(targetSessionId, {
+      text,
+      html: currentHtml || existingHtml,
+      tags: curTags,
+    });
+  }, []);
+
+  const scheduleComposerDraftSave = useCallback(
+    (immediate = false) => {
+      const text = valueRef.current;
+      const curTags = tagsRef.current;
+      if (text.trim() === "" && curTags.length === 0) {
+        if (draftTimerRef.current !== null) {
+          clearTimeout(draftTimerRef.current);
+          draftTimerRef.current = null;
+        }
+        draftDirtyRef.current = false;
+        useSessionStore.getState().clearComposerDraft(sessionId);
+        return;
+      }
+      if (immediate) {
+        flushComposerDraft(sessionId);
+        return;
+      }
+      draftDirtyRef.current = true;
+      if (draftTimerRef.current !== null) {
+        clearTimeout(draftTimerRef.current);
+      }
+      draftTimerRef.current = setTimeout(() => {
+        draftTimerRef.current = null;
+        flushComposerDraft(sessionId);
+      }, COMPOSER_DRAFT_DEBOUNCE_MS);
+    },
+    [sessionId, flushComposerDraft],
+  );
+
+  const setComposerValue = useCallback(
+    (
+      next: string | ((prev: string) => string),
+      opts?: { skipDraftWrite?: boolean; flushDraftNow?: boolean },
+    ) => {
+      const resolved = typeof next === "function" ? next(valueRef.current) : next;
+      valueRef.current = resolved;
+      const nextHasText = resolved.trim() !== "";
+      setHasTypedText((prev) => (prev === nextHasText ? prev : nextHasText));
+      if (!opts?.skipDraftWrite) {
+        scheduleComposerDraftSave(Boolean(opts?.flushDraftNow));
+      }
+    },
+    [scheduleComposerDraftSave],
+  );
+
   /** Content-change handler from the rich-text editor. The editor reports its
    *  plain-text-with-skills representation plus the transaction's net size
-   *  delta; we keep a mirror in `value` (for empty-state checks + enqueue) and
+   *  delta; we keep a mirror in `valueRef` (for empty-state checks + enqueue) and
    *  re-run trigger detection. A net deletion (backspace / cut) may maintain
    *  or close the inline picker but never opens one — otherwise deleting text
    *  after an existing `@` token pops the mention picker the moment the caret
@@ -3666,22 +3772,42 @@ function ChatPaneForSession({
    *  recalled `/command` or `@file` doesn't pop the picker open mid-recall. */
   const handleChange = (text: string, textDelta: number) => {
     // Mirror pill deletions into the tag list BEFORE any early return below —
-    // a recall fill re-enters here too and must not skip the prune.
-    pruneFileTagsFromPills();
-    setValue(text);
+    // skip the two ProseMirror doc walks when no pills/pill-backed tags exist.
+    if (
+      filePillPathsRef.current.size > 0 ||
+      projectPillIdsRef.current.size > 0 ||
+      peerBotPillIdsRef.current.size > 0 ||
+      tagsRef.current.some((tg) => tg.kind === "file" || tg.kind === "project" || tg.kind === "bot")
+    ) {
+      pruneFileTagsFromPills();
+    }
+    setComposerValue(text);
     if (useSessionStore.getState().schedHintVisibleBySession[sessionId]) {
       useSessionStore.getState().hideSchedPromptHint(sessionId);
     }
     if (recallFillRef.current) {
       recallFillRef.current = false;
-      setPickerKind(null);
+      if (pickerKindRef.current !== null) setPickerKind(null);
       return;
     }
-    setRecallActive(false);
-    setHistoryIndex(-1);
-    const caret = editorRef.current?.getCaretOffset() ?? -1;
-    if (caret >= 0) recomputePicker(text, caret, textDelta >= 0);
+    if (recallActiveRef.current) {
+      setRecallActive(false);
+      setHistoryIndex(-1);
+    }
+    // Fast path: when no inline picker is open and the text contains no `@`/`/`
+    // trigger character, skip both getCaretOffset() and getPillRanges() walks.
+    if (pickerKindRef.current !== null || HAS_TRIGGER_CHAR_RE.test(text)) {
+      const caret = editorRef.current?.getCaretOffset() ?? -1;
+      if (caret >= 0) recomputePicker(text, caret, textDelta >= 0);
+    }
   };
+
+  const handleChangeRef = useRef(handleChange);
+  handleChangeRef.current = handleChange;
+  const stableHandleChange = useCallback(
+    (text: string, textDelta: number) => handleChangeRef.current(text, textDelta),
+    [],
+  );
 
   /** Fill the editor with the history message at `idx`, entering recall mode.
    *  The fill is marked via recallFillRef so handleChange (fired
@@ -3695,9 +3821,9 @@ function ChatPaneForSession({
       setRecallActive(true);
       recallFillRef.current = true;
       editorRef.current?.setText(text);
-      setValue(text);
+      setComposerValue(text);
     },
-    [historyTexts],
+    [historyTexts, setComposerValue],
   );
 
   /** Up arrow: recalls the most recent sent message when idle, otherwise one
@@ -3722,18 +3848,18 @@ function ChatPaneForSession({
       setHistoryIndex(-1);
       recallFillRef.current = true;
       editorRef.current?.setText("");
-      setValue("");
+      setComposerValue("");
       return;
     }
     applyHistory(nextIdx);
-  }, [historyTexts, recallActive, historyIndex, applyHistory]);
+  }, [historyTexts, recallActive, historyIndex, applyHistory, setComposerValue]);
 
   /** Whether the composer's bare Up/Down arrows should be intercepted for
    *  history recall: when the composer is empty (the recall trigger), or
    *  already mid-recall with the recalled text still unedited. Locked while a
    *  question/approval owns the input area. */
   const recallEnabled =
-    !textareaLocked && historyTexts.length > 0 && (value.trim() === "" || recallActive);
+    !textareaLocked && historyTexts.length > 0 && (!hasTypedText || recallActive);
 
   /** Whether the composer holds anything sendable (typed text, attachment
    *  chips, or staged images). Drives the send button's enablement AND the
@@ -3741,7 +3867,7 @@ function ChatPaneForSession({
    *  keeps the stop button (interrupt); the moment the user types, the button
    *  flips to send — which enqueues the prompt into the 排队 chips instead of
    *  starting a new turn. */
-  const hasComposerContent = value.trim() !== "" || tags.length > 0 || pendingImages.length > 0;
+  const hasComposerContent = hasTypedText || tags.length > 0 || pendingImages.length > 0;
 
   // Inline @-mention mode: file references render as pills INSIDE the editor,
   // so file chips leave the tag row (paste/element tags keep their cards —
@@ -3760,34 +3886,35 @@ function ChatPaneForSession({
   // ── Composer draft persistence ──
   // The store's composerDraftBySession holds each thread's unsent input so it
   // survives this pane unmounting (single-mode thread switch, tab close).
+  // Keystrokes debounce writes (`scheduleComposerDraftSave`), and unmount /
+  // session switch flushes any dirty draft immediately so nothing is lost.
   useEffect(() => {
     const draft = useSessionStore.getState().composerDraftBySession[sessionId];
-    // Guard: skip empty drafts so a never-typed thread isn't clobbered.
-    if (!draft || (!draft.text && draft.tags.length === 0)) return;
-    if (editorRef.current) {
-      if (draft.html) editorRef.current.setHTML(draft.html);
-      else if (draft.text) editorRef.current.setText(draft.text);
+    if (draft && (draft.text || draft.tags.length > 0)) {
+      if (editorRef.current) {
+        if (draft.html) editorRef.current.setHTML(draft.html);
+        else if (draft.text) editorRef.current.setText(draft.text);
+      }
+      setComposerValue(draft.text, { skipDraftWrite: true });
+      if (draft.tags.length > 0) setTags(draft.tags);
     }
-    setValue(draft.text);
-    if (draft.tags.length > 0) setTags(draft.tags);
-  }, [sessionId]);
+    return () => {
+      if (draftDirtyRef.current) {
+        flushComposerDraft(sessionId);
+      } else if (draftTimerRef.current !== null) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+    };
+  }, [sessionId, setComposerValue, flushComposerDraft]);
 
-  // Write the composer through to the per-session draft on every change, so
-  // an unmount at any later point has the freshest state. An emptied composer
-  // (after send) drops the stored draft.
+  // Persist tag additions/removals immediately (infrequent, never per-keystroke).
+  const prevTagsForDraftRef = useRef(tags);
   useEffect(() => {
-    if (value.trim() === "" && tags.length === 0) {
-      useSessionStore.getState().clearComposerDraft(sessionId);
-      return;
-    }
-    const currentHtml = editorRef.current?.getHTML();
-    const existingHtml = useSessionStore.getState().composerDraftBySession[sessionId]?.html ?? "";
-    useSessionStore.getState().saveComposerDraft(sessionId, {
-      text: value,
-      html: currentHtml || existingHtml,
-      tags,
-    });
-  }, [value, tags, sessionId]);
+    if (prevTagsForDraftRef.current === tags) return;
+    prevTagsForDraftRef.current = tags;
+    flushComposerDraft(sessionId);
+  }, [tags, sessionId, flushComposerDraft]);
 
   // Tag → pill direction of the file-pill sync (see the block above). Runs
   // after the draft-restore effect by declaration order, so a restored
@@ -3853,11 +3980,11 @@ function ChatPaneForSession({
       return;
     }
     editorRef.current.deleteTextRange(start, caret);
-    setValue((v) => v.slice(0, start) + v.slice(caret));
+    setComposerValue((v) => v.slice(0, start) + v.slice(caret));
     setPickerKind(null);
     triggerStartRef.current = null;
     requestAnimationFrame(() => editorRef.current?.setCaretOffset(start));
-  }, []);
+  }, [setComposerValue]);
 
   /** Add files (from mention or attach picker) as file tags. */
   const addFileTags = useCallback(
@@ -3977,7 +4104,7 @@ function ChatPaneForSession({
           // Refresh the mirrored text so empty-state / enqueue stay in sync.
           // The insert above already fired onChange; this reads the final
           // state (NEVER append markers manually — that would double them).
-          setValue(editor.getTextWithSkills());
+          setComposerValue(editor.getTextWithSkills());
         }
         setPickerKind(null);
         triggerStartRef.current = null;
@@ -3985,7 +4112,7 @@ function ChatPaneForSession({
         clearTriggerToken();
       }
     },
-    [addFileTags, clearTriggerToken, inlineFileMention],
+    [addFileTags, clearTriggerToken, inlineFileMention, setComposerValue],
   );
 
   const closeInlinePicker = useCallback(() => {
@@ -4042,11 +4169,11 @@ function ChatPaneForSession({
       ];
     });
     if (editor) {
-      setValue(editor.getTextWithSkills());
+      setComposerValue(editor.getTextWithSkills());
     }
     setPickerKind(null);
     triggerStartRef.current = null;
-  }, []);
+  }, [setComposerValue]);
 
   /** Bot-only `@project` mention confirm: replace `@query` with an atomic
    *  inline pill (`@ProjectName`) and record a deduplicated `project` tag so
@@ -4075,11 +4202,11 @@ function ChatPaneForSession({
       ];
     });
     if (editor) {
-      setValue(editor.getTextWithSkills());
+      setComposerValue(editor.getTextWithSkills());
     }
     setPickerKind(null);
     triggerStartRef.current = null;
-  }, []);
+  }, [setComposerValue]);
 
   /** Switch the `@query` token to `@<prefix>:` so the user immediately searches
    *  that plugin's mention candidates without closing the picker. */
@@ -4090,11 +4217,11 @@ function ChatPaneForSession({
     const nextToken = `@${desc.effectivePrefix}:`;
     if (editor && start !== null && caret >= 0) {
       editor.replaceTextRange(start, caret, nextToken);
-      setValue(editor.getTextWithSkills());
+      setComposerValue(editor.getTextWithSkills());
       setPickerQuery(`${desc.effectivePrefix}:`);
       setPickerKind("mention");
     }
-  }, []);
+  }, [setComposerValue]);
 
   /** Confirm a concrete plugin mention candidate: clear `@<prefix>:<query>`
    *  and attach a `pluginMention` chip whose context resolves before send. */
@@ -4134,11 +4261,11 @@ function ChatPaneForSession({
     const nextToken = "@notify:";
     if (editor && start !== null && caret >= 0) {
       editor.replaceTextRange(start, caret, nextToken);
-      setValue(editor.getTextWithSkills());
+      setComposerValue(editor.getTextWithSkills());
       setPickerQuery("notify:");
       setPickerKind("mention");
     }
-  }, []);
+  }, [setComposerValue]);
 
   /** Exit a scoped `@<prefix>:` or `@notify:` drill-in back to the top-level
    *  mention tabs while preserving the active category tab inside the picker. */
@@ -4148,11 +4275,11 @@ function ChatPaneForSession({
     const caret = editor?.getCaretOffset() ?? -1;
     if (editor && start !== null && caret >= start) {
       editor.replaceTextRange(start, caret, "@");
-      setValue(editor.getTextWithSkills());
+      setComposerValue(editor.getTextWithSkills());
       setPickerQuery("");
       setPickerKind("mention");
     }
-  }, []);
+  }, [setComposerValue]);
 
   /** Confirm `@notify` (null = all enabled channels) or `@notify:<channel>`:
    *  attach a deduplicated `webhookNotify` tag chip and clear the `@` trigger token. */
@@ -4214,9 +4341,9 @@ function ChatPaneForSession({
       setPickerKind(null);
       triggerStartRef.current = null;
       // Refresh the mirrored text so empty-state / enqueue stay in sync.
-      setValue(editorRef.current.getTextWithSkills());
+      setComposerValue(editorRef.current.getTextWithSkills());
     },
-    [],
+    [setComposerValue],
   );
 
   /** Built-in command confirm (`/compact` / `/init` / `/browser` / `/sidechat` / `/schedule` / `/orch` / `/plugin`).
@@ -4300,9 +4427,9 @@ function ChatPaneForSession({
       setPickerKind(null);
       triggerStartRef.current = null;
       // Refresh the mirrored text so empty-state / enqueue stay in sync.
-      setValue(editorRef.current.getTextWithSkills());
+      setComposerValue(editorRef.current.getTextWithSkills());
     },
-    [sessionBusy, isAutomationSession, clearTriggerToken, sendPrompt, t, sessionId, openSideChatPanel],
+    [sessionBusy, isAutomationSession, clearTriggerToken, sendPrompt, t, sessionId, openSideChatPanel, setComposerValue],
   );
 
   /** Open the attach picker from the bottom-left + button. */
@@ -4970,7 +5097,7 @@ function ChatPaneForSession({
     // Serialize the editor: text has skill pills inlined as `/name` at their
     // positions; skillNames records which pills were embedded.
     const { text: editorText, skillNames: rawSkillNames } = editorRef.current?.serialize() ?? {
-      text: value.trim(),
+      text: valueRef.current.trim(),
       skillNames: [],
     };
     const text = editorText.trim();
@@ -5006,7 +5133,7 @@ function ChatPaneForSession({
       const sess = useSessionStore.getState().getSessionById(sessionId);
       if (sess?.kind === "bot" && sess.botId) {
         editorRef.current?.clear();
-        setValue("");
+        setComposerValue("", { flushDraftNow: true });
         try {
           await useBotStore.getState().resetBotContext(sess.botId, sessionId);
           useToastStore.getState().push({
@@ -5107,7 +5234,7 @@ function ChatPaneForSession({
       });
       if (automation) {
         editorRef.current?.clear();
-        setValue("");
+        setComposerValue("", { flushDraftNow: true });
         setTags([]);
         setPendingImages([]);
         setOpenTagId(null);
@@ -5193,7 +5320,7 @@ function ChatPaneForSession({
     lastUserScrollUpAtRef.current = 0;
     setUserPausedFollowSync(false);
     editorRef.current?.clear();
-    setValue("");
+    setComposerValue("", { flushDraftNow: true });
     setTags([]);
     setPendingImages([]);
     setOpenTagId(null);
@@ -5208,7 +5335,7 @@ function ChatPaneForSession({
    *  busy. */
   const handleEnqueue = async () => {
     const { text: editorText, skillNames: rawSkillNames } = editorRef.current?.serialize() ?? {
-      text: value.trim(),
+      text: valueRef.current.trim(),
       skillNames: [],
     };
     const text = editorText.trim();
@@ -5266,7 +5393,7 @@ function ChatPaneForSession({
       images: images ?? undefined,
     });
     editorRef.current?.clear();
-    setValue("");
+    setComposerValue("", { flushDraftNow: true });
     setTags([]);
     setPendingImages([]);
     setOpenTagId(null);
@@ -5288,7 +5415,7 @@ function ChatPaneForSession({
       setPickerKind(null);
       recallFillRef.current = false;
       editorRef.current?.setText(draft.text);
-      setValue(draft.text);
+      setComposerValue(draft.text, { flushDraftNow: true });
       if (draft.attachments && draft.attachments.length > 0) {
         const restored: ContentTag[] = draft.attachments.map((a, i) =>
           a.attachmentKind === "session" && a.referencedSessionId
@@ -5372,7 +5499,7 @@ function ChatPaneForSession({
       );
       requestAnimationFrame(() => editorRef.current?.focus());
     },
-    [t],
+    [t, setComposerValue],
   );
 
   /** Restore a queued prompt back into the composer for editing: fill the
@@ -5410,6 +5537,11 @@ function ChatPaneForSession({
     reorderPromptQueue(sessionId, next);
   };
 
+  const shouldPromotePaste = useCallback(
+    (text: string) => !pastePlainText && shouldPromoteToTag(text, pasteTagThresholdChars),
+    [pastePlainText, pasteTagThresholdChars],
+  );
+
   /** Enter handler wired into the editor: stops dictation when listening,
    *  sends when idle, enqueues when busy.
    *  Shift+Enter inserts a newline and never reaches here (handled by Tiptap). */
@@ -5417,6 +5549,15 @@ function ChatPaneForSession({
     if (sessionBusy) handleEnqueue();
     else handleSend();
   };
+  const handleEnterRef = useRef(handleEnter);
+  handleEnterRef.current = handleEnter;
+  const stableHandleEnter = useCallback(() => handleEnterRef.current(), []);
+  // Captured once per session so debounced draft updates never churn the
+  // memoized ComposerEditor's `initialContent` prop.
+  const initialEditorContent = useMemo(
+    () => useSessionStore.getState().composerDraftBySession[sessionId]?.html || valueRef.current,
+    [sessionId],
+  );
 
   /** Submit an inline-edited user message. Reconstructs the full prompt from
    *  the edited text + the attachment blocks the user KEPT in the editor
@@ -6468,7 +6609,7 @@ function ChatPaneForSession({
       }
       const ed = editorRef.current;
       if (!ed) return;
-      if (!hasComposerContent && value === "") {
+      if (!hasComposerContent && valueRef.current === "") {
         ed.setText(cleanText);
         if (cursorOffset !== null) {
           ed.setCaretOffset(cursorOffset);
@@ -6481,7 +6622,7 @@ function ChatPaneForSession({
         }
       }
     },
-    [orchBlocking, textareaLocked, hasComposerContent, sessionBusy, sessionId, sendPrompt, value],
+    [orchBlocking, textareaLocked, hasComposerContent, sessionBusy, sessionId, sendPrompt],
   );
 
   const listFooter = useMemo(() => {
@@ -6691,41 +6832,7 @@ function ChatPaneForSession({
               ref={virtualListRef}
               data={listItems}
               renderItem={renderListItem}
-              keyExtractor={(item) => {
-                if (item.kind === "single") return item.liveKey ?? item.msg.id;
-                if (item.kind === "pendingTurn") return "pending-turn";
-                // Live-segment sentinels are consumed by the accumulation
-                // pass (listItems) and should never reach the virtualizer;
-                // give them a stable key anyway so a race can't produce
-                // "undefined".
-                if (item.kind === "liveSpineStart") return "live-spine-start";
-                if (item.kind === "liveSpineEnd") return "live-spine-end";
-                // Live fold run: keyed by its first contributing message. The
-                // run only ever APPENDS (new cycles join the trailing run), so
-                // the key is stable while the group grows and its expanded
-                // state survives LegendList recycling during streaming. The
-                // live partition precomputes a disambiguated key (liveKey) —
-                // two runs CAN share one anchor, and duplicate keys recycle
-                // one cell for two rows (see the partition comment).
-                if (item.kind === "opsGroup") return item.liveKey ?? `ops:${item.anchorId}`;
-                // Live edit run: same contract as the ops run — keyed by its
-                // first contributing message; the run only ever APPENDS (new
-                // same-file edits join the trailing run), so the key is
-                // stable while the group grows and its expand state survives
-                // LegendList recycling during streaming.
-                if (item.kind === "editRun") return item.liveKey ?? `edit:${item.anchorId}`;
-                if (item.kind === "readRun") return item.liveKey ?? `read:${item.anchorId}`;
-                if (item.kind === "bashRun") return item.liveKey ?? `bash:${item.anchorId}`;
-                if (item.kind === "toolRun") return item.liveKey ?? `tool:${item.anchorId}`;
-                // Use turnMeta.startedAt as stable key — it's set once when the turn
-                // begins and never changes, so the TurnPanel (and expanded Edit cards
-                // inside it) survive LegendList recycling during streaming.
-                const headBlock = item.panelBlocks[0];
-                const disambig =
-                  item.textMsgs[0]?.id ??
-                  (headBlock?.kind === "tool_use" ? headBlock.toolCallId : "");
-                return `turn:${item.turnMeta?.startedAt ?? ""}:${disambig}`;
-              }}
+              keyExtractor={extractChatListKey}
               maintainScrollAtEnd={
                 userPausedFollow || anchorSuspension === "full"
                   ? // User explicitly scrolled up, or just-completed turn fold:
@@ -6754,13 +6861,13 @@ function ChatPaneForSession({
               // The activity cluster is an overlay in the stream's top-right
               // corner (see below), so the list keeps the full pane width and
               // reserves nothing for it.
-              contentContainerStyle={{ paddingTop: MESSAGE_LIST_TOP_PADDING }}
+              contentContainerStyle={LIST_CONTENT_CONTAINER_STYLE}
               // overscrollBehavior contain: a touch scroll starting at the
               // list's boundaries must not chain to the document (mobile
               // browsers would pan the whole shell — see the document scroll
               // lock in styles.css). The style spread lands after the
               // library's own overflow styles, on the same scroll div.
-              style={{ height: "100%", width: "100%", overscrollBehavior: "contain" }}
+              style={LIST_STYLE}
             />
           </div>
         </div>
@@ -6913,7 +7020,7 @@ function ChatPaneForSession({
               onFillPrompt={(prompt) => {
                 if (!editorRef.current) return;
                 editorRef.current.setText(prompt);
-                setValue(prompt);
+                setComposerValue(prompt);
                 requestAnimationFrame(() => editorRef.current?.focus());
               }}
             />
@@ -7501,7 +7608,7 @@ function ChatPaneForSession({
               <RenderErrorBoundary>
                 <ComposerEditor
                   ref={editorRef}
-                  initialContent={useSessionStore.getState().composerDraftBySession[sessionId]?.html || value}
+                  initialContent={initialEditorContent}
                   editable={!textareaLocked && !orchBlocking}
                   placeholder={
                     textareaLocked
@@ -7516,13 +7623,13 @@ function ChatPaneForSession({
                             ? t("bots.contact.placeholder", { name: activeBotContact.name })
                             : t("chat.placeholderIdle")
                   }
-                  onChange={handleChange}
-                  onEnter={handleEnter}
+                  onChange={stableHandleChange}
+                  onEnter={stableHandleEnter}
                   onHistoryUp={handleHistoryUp}
                   onHistoryDown={handleHistoryDown}
                   historyNavEnabled={recallEnabled}
                   onPromotePaste={handlePromotePaste}
-                  shouldPromotePaste={(text) => !pastePlainText && shouldPromoteToTag(text, pasteTagThresholdChars)}
+                  shouldPromotePaste={shouldPromotePaste}
                   onPasteFiles={handlePasteFiles}
                   className={cn(
                     isElectron ? "px-5 pt-3.5" : "px-3 pt-2",
@@ -7658,72 +7765,79 @@ function ChatPaneForSession({
                 />
               ) : null;
             })()}
-          {/* Inline @-mention picker:
-              - Bot chats: authorized @projects + @plugins + @notify
-              - Regular chats: project @files + @plugins + @notify */}
-          <FileMentionPicker
-            open={pickerKind === "mention"}
-            projectPath={projectPath}
-            query={pickerQuery}
-            anchorRect={pickerAnchor}
-            mode="mention"
-            botMode={isBotContact}
-            bot={isBotContact ? activeBotContact : null}
-            selectedBotProjectIds={selectedBotProjectIds}
-            onPickBotProject={handlePickBotProject}
-            selectedPeerBotIds={selectedPeerBotIds}
-            onPickPeerBot={handlePickPeerBot}
-            excludePaths={tags
-              .filter((t) => t.kind === "file" && t.filePath)
-              .map((t) => t.filePath as string)}
-            onPick={handleMentionPick}
-            onSelectPluginPrefix={handleSelectPluginPrefix}
-            onPickPluginMention={handlePickPluginMention}
-            onSelectWebhookNotifyPrefix={handleSelectWebhookNotifyPrefix}
-            onPickWebhookNotify={handlePickWebhookNotify}
-            onExitScopedMention={handleExitScopedMention}
-            onClose={closeInlinePicker}
-          />
+          {/* Inline @-mention picker (mounted only while open to avoid running
+              Zustand subscriptions / filter work on every ChatPane render). */}
+          {pickerKind === "mention" && (
+            <FileMentionPicker
+              open
+              projectPath={projectPath}
+              query={pickerQuery}
+              anchorRect={pickerAnchor}
+              mode="mention"
+              botMode={isBotContact}
+              bot={isBotContact ? activeBotContact : null}
+              selectedBotProjectIds={selectedBotProjectIds}
+              onPickBotProject={handlePickBotProject}
+              selectedPeerBotIds={selectedPeerBotIds}
+              onPickPeerBot={handlePickPeerBot}
+              excludePaths={tags
+                .filter((t) => t.kind === "file" && t.filePath)
+                .map((t) => t.filePath as string)}
+              onPick={handleMentionPick}
+              onSelectPluginPrefix={handleSelectPluginPrefix}
+              onPickPluginMention={handlePickPluginMention}
+              onSelectWebhookNotifyPrefix={handleSelectWebhookNotifyPrefix}
+              onPickWebhookNotify={handlePickWebhookNotify}
+              onExitScopedMention={handleExitScopedMention}
+              onClose={closeInlinePicker}
+            />
+          )}
           {/* Inline /-slash skill picker. Anchored above the textarea;
               selecting inserts `/name ` so the user can add arguments. */}
-          <SlashCommandPicker
-            open={pickerKind === "slash"}
-            query={pickerQuery}
-            skills={skills}
-            anchorRect={pickerAnchor}
-            busy={sessionBusy}
-            isBotSession={Boolean(activeBotContact)}
-            onPickSkill={handleSlashPick}
-            onPickCommand={handleBuiltInPick}
-            onClose={() => setPickerKind(null)}
-          />
+          {pickerKind === "slash" && (
+            <SlashCommandPicker
+              open
+              query={pickerQuery}
+              skills={skills}
+              anchorRect={pickerAnchor}
+              busy={sessionBusy}
+              isBotSession={Boolean(activeBotContact)}
+              onPickSkill={handleSlashPick}
+              onPickCommand={handleBuiltInPick}
+              onClose={() => setPickerKind(null)}
+            />
+          )}
           {/* "Add context" picker opened from the bottom-left + button.
               Multi-select; same project file source as @-mention. */}
-          <FileMentionPicker
-            open={attachPickerOpen}
-            projectPath={projectPath}
-            query={attachPickerQuery}
-            anchorRect={attachAnchor}
-            mode="attach"
-            excludePaths={tags
-              .filter((t) => t.kind === "file" && t.filePath)
-              .map((t) => t.filePath as string)}
-            onPick={handleAttachPick}
-            onPickMobileUpload={!isElectron ? () => void handlePickLocalFiles() : undefined}
-            onClose={() => setAttachPickerOpen(false)}
-          />
+          {attachPickerOpen && (
+            <FileMentionPicker
+              open
+              projectPath={projectPath}
+              query={attachPickerQuery}
+              anchorRect={attachAnchor}
+              mode="attach"
+              excludePaths={tags
+                .filter((t) => t.kind === "file" && t.filePath)
+                .map((t) => t.filePath as string)}
+              onPick={handleAttachPick}
+              onPickMobileUpload={!isElectron ? () => void handlePickLocalFiles() : undefined}
+              onClose={() => setAttachPickerOpen(false)}
+            />
+          )}
           {/* Historical-session reference picker opened from the + menu. */}
-          <SessionReferencePicker
-            open={sessionRefPickerOpen}
-            projectId={currentSession?.projectId ?? useSessionStore.getState().activeProjectId}
-            currentSessionId={sessionId}
-            anchorRect={sessionRefAnchor}
-            excludeSessionIds={tags
-              .filter((t) => t.kind === "session" && t.sessionMeta?.sessionId)
-              .map((t) => t.sessionMeta!.sessionId)}
-            onPick={handleSessionRefPick}
-            onClose={() => setSessionRefPickerOpen(false)}
-          />
+          {sessionRefPickerOpen && (
+            <SessionReferencePicker
+              open
+              projectId={currentSession?.projectId ?? useSessionStore.getState().activeProjectId}
+              currentSessionId={sessionId}
+              anchorRect={sessionRefAnchor}
+              excludeSessionIds={tags
+                .filter((t) => t.kind === "session" && t.sessionMeta?.sessionId)
+                .map((t) => t.sessionMeta!.sessionId)}
+              onPick={handleSessionRefPick}
+              onClose={() => setSessionRefPickerOpen(false)}
+            />
+          )}
         </div>
       </div>
       </ComposerPortal>
@@ -7734,55 +7848,59 @@ function ChatPaneForSession({
           rewind in main). The warning keeps the file-changes boundary honest
           (「撤销本轮」 remains available until the rows carrying the cards are
           removed). */}
-      <ConfirmDialog
-        open={retractTarget != null}
-        title={t("chatStream.retract.title")}
-        description={
-          <div className="space-y-2 text-left">
-            <p className="text-xs text-content">{t("chatStream.retract.scopeDesc")}</p>
-            <p className="text-xs text-content-subtle">{t("chatStream.retract.warning")}</p>
-          </div>
-        }
-        confirmText={t("chatStream.retract.confirm")}
-        danger
-        onOpenChange={(open) => {
-          if (!open) setRetractTarget(null);
-        }}
-        onConfirm={() => {
-          const target = retractTarget;
-          setRetractTarget(null);
-          if (!target) return;
-          void (async () => {
-            const ok = await retractMessage(sessionId, target.id);
-            if (!ok) return;
-            const text = userMessageText(target.blocks);
-            const attachments = target.blocks.filter(
-              (b): b is Extract<Block, { kind: "attachment" }> => b.kind === "attachment",
-            );
-            const images = target.blocks.filter(
-              (b): b is Extract<Block, { kind: "image" }> => b.kind === "image" && !b.toolCallId,
-            );
-            applyDraftToComposer({
-              idPrefix: `retract-${target.id}`,
-              text,
-              attachments,
-              images,
-            });
-          })();
-        }}
-      />
+      {retractTarget != null && (
+        <ConfirmDialog
+          open
+          title={t("chatStream.retract.title")}
+          description={
+            <div className="space-y-2 text-left">
+              <p className="text-xs text-content">{t("chatStream.retract.scopeDesc")}</p>
+              <p className="text-xs text-content-subtle">{t("chatStream.retract.warning")}</p>
+            </div>
+          }
+          confirmText={t("chatStream.retract.confirm")}
+          danger
+          onOpenChange={(open) => {
+            if (!open) setRetractTarget(null);
+          }}
+          onConfirm={() => {
+            const target = retractTarget;
+            setRetractTarget(null);
+            if (!target) return;
+            void (async () => {
+              const ok = await retractMessage(sessionId, target.id);
+              if (!ok) return;
+              const text = userMessageText(target.blocks);
+              const attachments = target.blocks.filter(
+                (b): b is Extract<Block, { kind: "attachment" }> => b.kind === "attachment",
+              );
+              const images = target.blocks.filter(
+                (b): b is Extract<Block, { kind: "image" }> => b.kind === "image" && !b.toolCallId,
+              );
+              applyDraftToComposer({
+                idPrefix: `retract-${target.id}`,
+                text,
+                attachments,
+                images,
+              });
+            })();
+          }}
+        />
+      )}
 
-      <ForkSessionDialog
-        open={forkTarget != null}
-        onOpenChange={(open) => {
-          if (!open) setForkTarget(null);
-        }}
-        sessionId={sessionId}
-        messageId={forkTarget?.messageId}
-        initialTitle={currentSession?.title}
-        sourceProviderId={currentSession?.providerId}
-        sourceWorktreePath={currentSession?.worktreePath}
-      />
+      {forkTarget != null && (
+        <ForkSessionDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setForkTarget(null);
+          }}
+          sessionId={sessionId}
+          messageId={forkTarget?.messageId}
+          initialTitle={currentSession?.title}
+          sourceProviderId={currentSession?.providerId}
+          sourceWorktreePath={currentSession?.worktreePath}
+        />
+      )}
     </div>
     </StreamAnchorPauseContext.Provider>
   );

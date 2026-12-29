@@ -41,6 +41,7 @@ export interface OcclusionRect {
 export const OCCLUDER_UNMEASURED: OcclusionRect = { left: 0, top: 0, right: 0, bottom: 0 };
 
 let stageRect: OcclusionRect | null = null;
+const stageActiveListeners = new Set<(active: boolean) => void>();
 let nextOccluderId = 1;
 /** occluderId -> viewport rect; null = "geometry unknown, suppress everywhere". */
 const occluders = new Map<number, OcclusionRect | null>();
@@ -50,6 +51,22 @@ const listeners = new Set<() => void>();
 function notify(): void {
   version += 1;
   for (const l of listeners) l();
+}
+
+/** True while a BrowserPanel is actively showing a WebContentsView stage. */
+export function hasActiveBrowserStage(): boolean {
+  return stageRect !== null;
+}
+
+/** Subscribe ONLY to active/inactive transitions of the browser stage
+ *  (`stageRect` flipping between null and non-null), NOT per-frame bounds
+ *  updates. Lets global watchers stay completely dormant when no embedded
+ *  browser is open. */
+export function subscribeBrowserStage(listener: (active: boolean) => void): () => void {
+  stageActiveListeners.add(listener);
+  return () => {
+    stageActiveListeners.delete(listener);
+  };
 }
 
 /** Viewport rect of a live element, or null when it can't be measured
@@ -62,12 +79,17 @@ export function rectOf(el: HTMLElement | null | undefined): OcclusionRect | null
 }
 
 /** Publish the browser stage's viewport rect (called by BrowserPanel on every
- *  bounds sync). Deliberately does NOT notify: the panel drives its own
- *  reconcile on the resize/scroll paths that move the stage, and notifying
- *  from here would re-render into every bounds sync. Null = no active
- *  browser surface. */
+ *  bounds sync). Deliberately does NOT notify occlusion listeners: the panel
+ *  drives its own reconcile on the resize/scroll paths that move the stage,
+ *  and notifying from here would re-render into every bounds sync. Only
+ *  active/inactive transitions (`null <-> rect`) notify stage subscribers. */
 export function setBrowserStageRect(rect: OcclusionRect | null): void {
+  const wasActive = stageRect !== null;
   stageRect = rect;
+  const isActive = stageRect !== null;
+  if (wasActive !== isActive) {
+    for (const l of stageActiveListeners) l(isActive);
+  }
 }
 
 export function registerOccluder(rect: OcclusionRect | null): number {

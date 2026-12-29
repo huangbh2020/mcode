@@ -269,6 +269,8 @@ interface LiveTransport {
    *  backgrounded subagents) survives the turn that produced it — the next
    *  turn inherits it, so its lifecycle edges can be reconciled. */
   pendingCarryover: AdapterCarryover | undefined;
+  /** Per-transport cleanup (desktop/plugin MCP session registrations). */
+  cleanup?: () => void;
   done: boolean;
 }
 
@@ -1410,8 +1412,18 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     }
 
     // ── Fresh transport: spawn the CLI process for this turn ──
+    const cleanupMcp = () => {
+      desktopMcp?.dispose();
+      pluginToolsMcp?.dispose();
+    };
     const feed = makePromptFeed();
-    const q = await this.spawnQuery(feed, options, ctx);
+    let q: CliQuery;
+    try {
+      q = await this.spawnQuery(feed, options, ctx);
+    } catch (err) {
+      cleanupMcp();
+      throw err;
+    }
     const turn = makeTurnTracker();
     const transport: LiveTransport = {
       sessionId: req.sessionId,
@@ -1424,6 +1436,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       turnNumberBox,
       drain: Promise.resolve(),
       pendingCarryover: undefined,
+      cleanup: cleanupMcp,
       done: false,
     };
     transport.adapter = this.createTurnAdapter(req, ctx, transport, turn, configured, snapshot);
@@ -1630,12 +1643,15 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       }
     } finally {
       transport.done = true;
+      transport.adapter?.stopLivePollers();
       // Backstop: never leave a handle pending (the adapter's logical end
       // normally resolved it already; crash paths land here instead).
       turn.resolve();
       if (this.transports.get(req.sessionId) === transport) {
         this.transports.delete(req.sessionId);
       }
+      transport.cleanup?.();
+      transport.cleanup = undefined;
       ctx.log.info(`claude transport closed: session=${req.sessionId}`);
     }
   }
@@ -1705,6 +1721,25 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     t.feedClosed = true;
     log.info("claude transport: feed closed (turn over, process idle) — CLI can exit");
     t.feed.close();
+  }
+
+  disposeSession(sessionId: string): void {
+    this.scheduleSessions.delete(sessionId);
+    const existing = this.transports.get(sessionId);
+    if (!existing) return;
+    this.transports.delete(sessionId);
+    existing.adapter?.stopLivePollers();
+    existing.ac.abort();
+    existing.feed.close();
+    existing.cleanup?.();
+    existing.cleanup = undefined;
+  }
+
+  disposeAll(): void {
+    for (const id of [...this.transports.keys()]) {
+      this.disposeSession(id);
+    }
+    this.scheduleSessions.clear();
   }
 
   /** Is the user's Claude CLI there and new enough? `--version` only — it

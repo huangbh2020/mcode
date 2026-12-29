@@ -201,7 +201,7 @@ export function SkillsPanel() {
   const refreshAfterMutation = useCallback(async () => {
     await loadPanelSkills();
     if (managedProjectId && managedProjectId === activeProjectId) {
-      void reloadSkills();
+      void reloadSkills({ force: true });
     }
   }, [loadPanelSkills, managedProjectId, activeProjectId, reloadSkills]);
 

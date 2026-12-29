@@ -37,6 +37,7 @@
  */
 import {
   forwardRef,
+  memo,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -310,7 +311,7 @@ const PluginPill = createComposerPill({
   includeTitle: true,
 });
 
-export const ComposerEditor = forwardRef<
+export const ComposerEditor = memo(forwardRef<
   ComposerEditorHandle,
   ComposerEditorProps
 >(function ComposerEditor(
@@ -1031,4 +1032,4 @@ export const ComposerEditor = forwardRef<
       <EditorContent editor={editor} />
     </div>
   );
-});
+}));

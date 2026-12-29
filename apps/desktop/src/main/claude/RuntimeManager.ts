@@ -42,6 +42,8 @@ import { broadcastRuntimeEvent } from "@main/lib/sessionSync.js";
 import { invalidateUsageStats } from "@main/lib/usageStats.js";
 import { botManager } from "@main/bots/BotManager.js";
 import { getBotMcpUrlForSession, unregisterBotMcpSession } from "@main/bots/botMcpHost.js";
+import { unregisterDesktopSession } from "@main/desktop/desktopService.js";
+import { closeHiddenAgentBrowserViewsForSession } from "@main/browser/agentBrowserTools.js";
 import {
   buildBotCompactionRefreshBlock,
   sliceMessagesAfterLastContextDivider,
@@ -687,6 +689,14 @@ class RuntimeManager {
     return ids;
   }
 
+  /** True when a session either has an active turn handle OR is mid-way
+   *  through `sendTurn` startup (`inFlightStart`, e.g. during Bot turn prep).
+   *  Prevents concurrent Bot worker wakeups from colliding with `sendTurn`. */
+  isSessionBusy(sessionId: string): boolean {
+    const rt = this.sessions.get(sessionId);
+    return Boolean(rt && (rt.inFlightStart || rt.handle?.isRunning()));
+  }
+
   /** Snapshot the coalesced in-flight turn events for every currently running
    *  session. Called by the mobile SSE endpoint right before subscribing to
    *  live bus events so a phone connecting mid-turn receives the user prompt
@@ -1177,6 +1187,7 @@ class RuntimeManager {
     let botSystemAppend: string | undefined;
     let botMcpUrl: string | undefined;
     const isBotInit = session.kind === "bot" && session.botRole === "init";
+    const botPrepT0 = session.kind === "bot" ? performance.now() : 0;
     if (session.kind === "bot" && session.botId) {
       if (isBotInit) {
         // Lightweight SOUL initialization: skip mcode-bot MCP server startup,
@@ -1194,6 +1205,10 @@ class RuntimeManager {
           log.warn(`bot-mcp: init failed for session ${session.id}: ${(err as Error).message}`);
         }
         botSystemAppend = await botManager.buildSystemAppendForSession(session, Boolean(botMcpUrl));
+      }
+      const botPrepDt = performance.now() - botPrepT0;
+      if (botPrepDt >= 100) {
+        log.info(`perf: bot-turn-prep ${session.id} ${botPrepDt.toFixed(1)}ms init=${isBotInit ? 1 : 0}`);
       }
     }
 
@@ -1417,7 +1432,7 @@ class RuntimeManager {
     } catch {
       /* ignore */
     }
-    const row = SessionRepo.get(sessionId);
+    const row = SessionRepo.getSlim(sessionId);
     if (row) {
       try {
         providerRegistry.get(row.providerId)?.disposeSession?.(sessionId);
@@ -1427,6 +1442,8 @@ class RuntimeManager {
     }
     unregisterPluginToolsSession(sessionId);
     unregisterBotMcpSession(sessionId);
+    unregisterDesktopSession(sessionId);
+    closeHiddenAgentBrowserViewsForSession(sessionId);
     approvalBridge.rejectAll(sessionId);
     // Release any OpenAI bridge this session was holding, so the ref count
     // drops and the shared server can shut down when no session needs it.

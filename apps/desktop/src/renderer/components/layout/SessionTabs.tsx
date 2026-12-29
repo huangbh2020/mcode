@@ -621,6 +621,8 @@ export function findSession(
   id: string,
   workersById?: Record<string, Session>,
 ): Session | undefined {
+  const workerHit = workersById?.[id];
+  if (workerHit) return workerHit;
   for (const list of Object.values(sessionsByProject)) {
     if (!list) continue;
     const hit = list.find((s) => s.id === id);
@@ -628,7 +630,5 @@ export function findSession(
   }
   const pinnedHit = pinnedSessions.find((s) => s.id === id);
   if (pinnedHit) return pinnedHit;
-  const streamHit = streamSessions.find((s) => s.id === id);
-  if (streamHit) return streamHit;
-  return workersById?.[id];
+  return streamSessions.find((s) => s.id === id);
 }

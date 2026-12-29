@@ -50,12 +50,27 @@ import {
 let customPluginAppsRoot: string | null = null;
 let appVersionHint = "0.1.54";
 
+interface ResolvedPluginAppsCache {
+  list: ResolvedPluginApp[];
+  byKey: Map<string, ResolvedPluginApp>;
+}
+
+let resolvedPluginAppsCache: ResolvedPluginAppsCache | null = null;
+
+/** Drop the in-memory resolved plugin inventory cache. Must be called whenever
+ *  installed/enabled/dev-folder records or on-disk plugin files change. */
+export function invalidatePluginAppCache(): void {
+  resolvedPluginAppsCache = null;
+}
+
 export function setPluginAppsRootForTest(root: string | null): void {
   customPluginAppsRoot = root;
+  invalidatePluginAppCache();
 }
 
 export function setPluginAppHostVersion(version: string): void {
   appVersionHint = version;
+  invalidatePluginAppCache();
 }
 
 export function getPluginAppsRoot(): string {
@@ -132,6 +147,7 @@ export function readInstalledRecords(): InstalledPluginAppRecord[] {
 
 export function writeInstalledRecords(list: InstalledPluginAppRecord[]): void {
   writeJson(PLUGIN_APPS_INSTALLED_SETTING_KEY, list);
+  invalidatePluginAppCache();
 }
 
 export function findInstalledRecord(key: string): InstalledPluginAppRecord | null {
@@ -145,6 +161,7 @@ export function readEnabledKeys(): string[] {
 
 export function writeEnabledKeys(keys: string[]): void {
   writeJson(PLUGIN_APPS_ENABLED_SETTING_KEY, Array.from(new Set(keys)));
+  invalidatePluginAppCache();
 }
 
 export function readDevFolderRecords(): DevFolderRecord[] {
@@ -154,6 +171,7 @@ export function readDevFolderRecords(): DevFolderRecord[] {
 
 export function writeDevFolderRecords(list: DevFolderRecord[]): void {
   writeJson(PLUGIN_APPS_DEV_FOLDERS_SETTING_KEY, list);
+  invalidatePluginAppCache();
 }
 
 /* ── Inventory resolution ── */
@@ -275,8 +293,18 @@ function resolveOne(
   };
 }
 
-/** Resolve all installed + dev-mounted plugin apps (dev folders override same-key installs). */
-export function resolveAllPluginApps(): ResolvedPluginApp[] {
+function withLiveWorkerStatus(entry: ResolvedPluginApp): ResolvedPluginApp {
+  if (!entry.manifest || entry.manifest.execution !== "trusted-worker" || !workerStatusLookup) {
+    return entry;
+  }
+  const live = workerStatusLookup(entry.info.key) ?? "stopped";
+  if (entry.info.workerStatus === live) return entry;
+  return { manifest: entry.manifest, info: { ...entry.info, workerStatus: live } };
+}
+
+function getOrBuildResolvedCache(): ResolvedPluginAppsCache {
+  if (resolvedPluginAppsCache) return resolvedPluginAppsCache;
+
   const enabledSet = new Set(readEnabledKeys());
   const byKey = new Map<string, ResolvedPluginApp>();
   const root = getPluginAppsRoot();
@@ -323,7 +351,16 @@ export function resolveAllPluginApps(): ResolvedPluginApp[] {
     byKey.set(resolved.info.key, resolved);
   }
 
-  return Array.from(byKey.values()).sort((a, b) => a.info.key.localeCompare(b.info.key));
+  const list = Array.from(byKey.values()).sort((a, b) => a.info.key.localeCompare(b.info.key));
+  resolvedPluginAppsCache = { list, byKey };
+  return resolvedPluginAppsCache;
+}
+
+/** Resolve all installed + dev-mounted plugin apps (dev folders override same-key installs).
+ *  Backed by an in-memory cache invalidated on store mutations and dev-folder edits so hot
+ *  paths (streaming events, host API calls, frame requests) never re-scan disk. */
+export function resolveAllPluginApps(): ResolvedPluginApp[] {
+  return getOrBuildResolvedCache().list.map(withLiveWorkerStatus);
 }
 
 export function listPluginApps(): PluginAppInfo[] {
@@ -331,7 +368,8 @@ export function listPluginApps(): PluginAppInfo[] {
 }
 
 export function getResolvedPluginApp(key: string): ResolvedPluginApp | null {
-  return resolveAllPluginApps().find((r) => r.info.key === key) ?? null;
+  const hit = getOrBuildResolvedCache().byKey.get(key);
+  return hit ? withLiveWorkerStatus(hit) : null;
 }
 
 export function getEnabledPluginApps(): ResolvedPluginApp[] {
@@ -345,6 +383,9 @@ export function approvePluginApp(
   expectedFingerprint: string,
   enable = true,
 ): { ok: boolean; error?: string; plugin?: PluginAppInfo } {
+  // Always re-read fresh from disk before approving so a manifest edited after
+  // the dialog opened cannot bypass the fingerprint check.
+  invalidatePluginAppCache();
   const resolved = getResolvedPluginApp(key);
   if (!resolved || !resolved.manifest) {
     return { ok: false, error: resolved?.info.error ?? `Plugin "${key}" not found` };

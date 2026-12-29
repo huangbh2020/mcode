@@ -275,7 +275,7 @@ function backfillSessionExternalArtifacts(sessionId: string): void {
 
   let sessionCwd: string | null = null;
   try {
-    const sess = SessionRepo.get(sessionId);
+    const sess = SessionRepo.getSlim(sessionId);
     if (sess) {
       sessionCwd = sess.worktreePath ?? ProjectRepo.get(sess.projectId)?.path ?? null;
     }
@@ -314,7 +314,7 @@ function backfillSessionExternalArtifacts(sessionId: string): void {
 function collectSessionBrainFiles(sessionId: string): string[] {
   const ids = new Set<string>([sessionId]);
   try {
-    const sess = SessionRepo.get(sessionId);
+    const sess = SessionRepo.getSlim(sessionId);
     if (sess?.claudeSessionId) ids.add(sess.claudeSessionId);
   } catch {
     /* ignore */

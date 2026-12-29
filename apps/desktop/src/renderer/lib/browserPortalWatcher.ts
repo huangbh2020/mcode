@@ -49,8 +49,10 @@
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import {
   OCCLUDER_UNMEASURED,
+  hasActiveBrowserStage,
   rectOf,
   registerOccluder,
+  subscribeBrowserStage,
   unregisterOccluder,
   updateOccluder,
   type OcclusionRect,
@@ -73,9 +75,14 @@ const POPUP_SELECTOR = POPUP_SELECTOR_FOR_TESTS;
 const MODAL_SELECTOR = '[role="alertdialog"][data-open]';
 
 let started = false;
+let observing = false;
+let scrollListening = false;
 let observer: MutationObserver | null = null;
+let unsubStage: (() => void) | null = null;
 let scheduledRaf = 0;
 let settleTimer = 0;
+let prevTrackedEls: Element[] = [];
+let unmeasuredRetries = 0;
 /** Synthetic occluder id for the geometry-aware union of tracked popups;
  *  null while none are open. */
 let floatingId: number | null = null;
@@ -87,6 +94,47 @@ let modalId: number | null = null;
  *  popup drops out (same ordering contract as useSuppressBrowserView:
  *  register geometry BEFORE bumping, unregister BEFORE decrementing). */
 let counterHeld = false;
+
+function sameElementList(a: Element[], b: Element[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function setScrollListener(active: boolean): void {
+  if (active === scrollListening) return;
+  scrollListening = active;
+  if (active) {
+    window.addEventListener("scroll", scheduleRescan, { capture: true, passive: true });
+  } else {
+    window.removeEventListener("scroll", scheduleRescan, true);
+  }
+}
+
+function clearTrackedState(): void {
+  if (scheduledRaf) {
+    cancelAnimationFrame(scheduledRaf);
+    scheduledRaf = 0;
+  }
+  if (settleTimer) {
+    window.clearTimeout(settleTimer);
+    settleTimer = 0;
+  }
+  prevTrackedEls = [];
+  unmeasuredRetries = 0;
+  setScrollListener(false);
+  if (floatingId !== null) {
+    unregisterOccluder(floatingId);
+    floatingId = null;
+  }
+  if (modalId !== null) {
+    unregisterOccluder(modalId);
+    modalId = null;
+  }
+  releaseCounter();
+}
 
 function unionOf(els: Element[]): OcclusionRect | null {
   let union: OcclusionRect | null = null;
@@ -119,28 +167,34 @@ function releaseCounter(): void {
 }
 
 /** One classification pass: re-derive both synthetic occluders from the live
- *  DOM. Runs rAF-coalesced off DOM mutations; while popups are tracked, a
- *  settle timer re-measures after entry transitions (same 120ms convention as
- *  useSuppressBrowserView) and window resizes re-measure too (menus anchored
- *  at the viewport edge move with it). */
+ *  DOM. Only runs while an embedded browser stage is actually active; when
+ *  popups open, schedules at most a bounded entry-transition settle pass
+ *  (never an infinite polling timer) and listens to scroll/resize while open. */
 function rescan(): void {
+  if (!hasActiveBrowserStage()) {
+    clearTrackedState();
+    return;
+  }
   const body = document.body;
   if (!body) return;
   const tracked = Array.from(body.querySelectorAll(POPUP_SELECTOR)).filter(
     (el) => el.isConnected,
   );
   const modal = tracked.some((el) => el.matches(MODAL_SELECTOR));
+  const trackedChanged = !sameElementList(tracked, prevTrackedEls);
+  prevTrackedEls = tracked;
 
   // Geometry-aware slot, held only while at least one popup is open. A popup
   // in its entry transition can measure <1px — registering null there would
   // full-suppress for a frame (the "browser flashes when a select opens"
   // bug), so the sentinel stands in until the settle remeasure swaps the
   // real rect (never-overlaps in the meantime, same as the hook).
+  let measuredRect: OcclusionRect | null = null;
   if (tracked.length > 0) {
     holdCounter();
-    const rect = unionOf(tracked) ?? OCCLUDER_UNMEASURED;
-    if (floatingId === null) floatingId = registerOccluder(rect);
-    else updateOccluder(floatingId, rect);
+    measuredRect = unionOf(tracked) ?? OCCLUDER_UNMEASURED;
+    if (floatingId === null) floatingId = registerOccluder(measuredRect);
+    else updateOccluder(floatingId, measuredRect);
   } else if (floatingId !== null) {
     unregisterOccluder(floatingId);
     floatingId = null;
@@ -158,17 +212,32 @@ function rescan(): void {
   // only after both slots are gone (both guards are idempotent).
   if (floatingId === null && modalId === null) releaseCounter();
 
-  // While anything is tracked, keep re-measuring: entry transitions settle,
-  // and floating-ui repositioning (flip on scroll) changes rects without DOM
-  // mutations we observe.
-  if (tracked.length > 0) {
-    window.clearTimeout(settleTimer);
-    settleTimer = window.setTimeout(() => rescan(), 120);
+  setScrollListener(tracked.length > 0);
+
+  // Bounded settle re-measure: run once after a new popup mounts (entry
+  // transition) or up to twice while a popup still measures <1px. Never loop
+  // infinitely on idle dialogs/menus.
+  if (tracked.length === 0) {
+    if (settleTimer) {
+      window.clearTimeout(settleTimer);
+      settleTimer = 0;
+    }
+    unmeasuredRetries = 0;
+  } else if (trackedChanged || (measuredRect === OCCLUDER_UNMEASURED && unmeasuredRetries < 2)) {
+    if (measuredRect === OCCLUDER_UNMEASURED) unmeasuredRetries += 1;
+    else unmeasuredRetries = 0;
+    if (settleTimer) window.clearTimeout(settleTimer);
+    settleTimer = window.setTimeout(() => {
+      settleTimer = 0;
+      rescan();
+    }, 150);
+  } else if (measuredRect !== OCCLUDER_UNMEASURED) {
+    unmeasuredRetries = 0;
   }
 }
 
 function scheduleRescan(): void {
-  if (scheduledRaf) return;
+  if (!hasActiveBrowserStage() || scheduledRaf) return;
   scheduledRaf = requestAnimationFrame(() => {
     scheduledRaf = 0;
     rescan();
@@ -176,38 +245,50 @@ function scheduleRescan(): void {
 }
 
 function onWindowResize(): void {
-  rescan();
+  scheduleRescan();
 }
 
-/** Start the watcher (idempotent). Called once from the app root. */
+function syncObserverAttachment(active: boolean): void {
+  if (!started || !observer) return;
+  if (active) {
+    if (!observing && document.body) {
+      observing = true;
+      observer.observe(document.body, { childList: true, subtree: true });
+      window.addEventListener("resize", onWindowResize);
+    }
+    rescan();
+  } else {
+    if (observing) {
+      observing = false;
+      observer.disconnect();
+      window.removeEventListener("resize", onWindowResize);
+    }
+    clearTrackedState();
+  }
+}
+
+/** Start the watcher (idempotent). Called once from the app root. Stays
+ *  completely dormant (disconnected MutationObserver, zero rAF/reflows) until
+ *  an embedded browser stage actually becomes active. */
 export function startPortalPopupWatcher(): void {
   if (started || typeof MutationObserver === "undefined") return;
   started = true;
   observer = new MutationObserver(scheduleRescan);
-  observer.observe(document.body, { childList: true, subtree: true });
-  window.addEventListener("resize", onWindowResize);
-  rescan();
+  unsubStage = subscribeBrowserStage((active) => syncObserverAttachment(active));
+  syncObserverAttachment(hasActiveBrowserStage());
 }
 
 /** Stop and release (tests). */
 export function stopPortalPopupWatcher(): void {
   if (!started) return;
   started = false;
+  unsubStage?.();
+  unsubStage = null;
+  if (observing) {
+    observing = false;
+    window.removeEventListener("resize", onWindowResize);
+  }
   observer?.disconnect();
   observer = null;
-  if (scheduledRaf) {
-    cancelAnimationFrame(scheduledRaf);
-    scheduledRaf = 0;
-  }
-  window.clearTimeout(settleTimer);
-  window.removeEventListener("resize", onWindowResize);
-  if (floatingId !== null) {
-    unregisterOccluder(floatingId);
-    floatingId = null;
-  }
-  if (modalId !== null) {
-    unregisterOccluder(modalId);
-    modalId = null;
-  }
-  releaseCounter();
+  clearTrackedState();
 }

@@ -38,6 +38,7 @@ import { isMac } from "@renderer/lib/platform.js";
 import { browserUuid } from "@renderer/lib/uuid.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
+import { BOT_HOME_PROJECT_ID } from "@contracts/bot";
 import type { GitFileStatus, GitRepo, GitStatusResult } from "@contracts/ipc";
 import {
   IconAlertTriangle,
@@ -96,6 +97,9 @@ function countChanges(files: GitFileStatus[]): {
   return { added, deleted, modified };
 }
 
+const TOOLBAR_REPOS_CACHE_TTL_MS = 60_000;
+const toolbarReposCache = new Map<string, { at: number; repos: GitRepo[] }>();
+
 export function ToolbarGitCommit() {
   const { t } = useI18n();
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
@@ -104,7 +108,7 @@ export function ToolbarGitCommit() {
   const commitGenPrompt = useSessionStore((s) => s.commitGenPrompt);
 
   const { projectPath } = useMemo(() => {
-    if (!activeProjectId) return { projectPath: "" };
+    if (!activeProjectId || activeProjectId === BOT_HOME_PROJECT_ID) return { projectPath: "" };
     const p = projects.find((x) => x.id === activeProjectId);
     return { projectPath: p?.path ?? "" };
   }, [activeProjectId, projects]);
@@ -144,28 +148,44 @@ export function ToolbarGitCommit() {
 
   useEffect(() => {
     let cancelled = false;
-    setRepos(null);
-    setSelectedPath(null);
     setStatus(null);
     setMessage("");
     setError(null);
+    if (!projectPath) {
+      setRepos(null);
+      setSelectedPath(null);
+      return;
+    }
+    const applyFound = (found: GitRepo[]) => {
+      setRepos(found);
+      if (found.length === 0) {
+        setSelectedPath(null);
+        return;
+      }
+      const remembered = lastRepoByProject.get(projectPath);
+      const primary =
+        found
+          .map((r) => ({ r, rel: relativePath(r.path, projectPath).length }))
+          .sort((a, b) => a.rel - b.rel || a.r.name.localeCompare(b.r.name))[0]?.r ?? null;
+      const initial =
+        remembered && found.some((r) => r.path === remembered)
+          ? remembered
+          : primary?.path ?? null;
+      setSelectedPath(initial);
+    };
+    const cached = toolbarReposCache.get(projectPath);
+    if (cached && Date.now() - cached.at < TOOLBAR_REPOS_CACHE_TTL_MS) {
+      applyFound(cached.repos);
+      return;
+    }
+    setRepos(null);
+    setSelectedPath(null);
     (async () => {
-      if (!projectPath) return;
       try {
         const { repos: found } = await api.git.discoverRepos({ projectPath });
         if (cancelled) return;
-        setRepos(found);
-        if (found.length === 0) return;
-        const remembered = lastRepoByProject.get(projectPath);
-        const primary =
-          found
-            .map((r) => ({ r, rel: relativePath(r.path, projectPath).length }))
-            .sort((a, b) => a.rel - b.rel || a.r.name.localeCompare(b.r.name))[0]?.r ?? null;
-        const initial =
-          remembered && found.some((r) => r.path === remembered)
-            ? remembered
-            : primary?.path ?? null;
-        if (!cancelled) setSelectedPath(initial);
+        toolbarReposCache.set(projectPath, { at: Date.now(), repos: found });
+        applyFound(found);
       } catch {
         if (!cancelled) setRepos([]);
       }

@@ -60,7 +60,7 @@ import { ConfirmDialog } from "@renderer/components/ui/index.js";
 import { api } from "@renderer/lib/api.js";
 import { BotsSidebarSection } from "@renderer/components/bots/BotsSidebarSection.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
-import { useSessionStore, orchRunningAnchors, backgroundActivityKey } from "@renderer/stores/sessionStore.js";
+import { useSessionStore, orchRunningAnchors, selectBackgroundActiveSig } from "@renderer/stores/sessionStore.js";
 import { WorktreeMergeBackDialog, WorktreeRemoveDialog } from "@renderer/components/chat/WorktreeMergeBack.js";
 import { ProjectManageMenuPopup, type ManageMenuState } from "./ProjectManageMenu.js";
 import { MobileConnectButton } from "./MobileConnectDialog.js";
@@ -274,23 +274,21 @@ function useBackgroundActiveTick(
   sessions: Session[],
   runningBySession: Record<string, boolean>,
 ): Set<string> {
-  const sig = useSessionStore((s) =>
-    sessions
-      .filter((x) => !runningBySession[x.id])
-      .map((x) => `${x.id}:${backgroundActivityKey(s, x.id)}`)
-      .join("|"),
-  );
+  const sig = useSessionStore(selectBackgroundActiveSig);
   return useMemo(() => {
     const out = new Set<string>();
+    if (!sig) return out;
+    const allowed = new Set(sessions.filter((x) => !runningBySession[x.id]).map((x) => x.id));
     for (const part of sig.split("|")) {
       if (!part) continue;
       const idx = part.lastIndexOf(":");
+      if (idx <= 0) continue;
       const id = part.slice(0, idx);
       const key = part.slice(idx + 1);
-      if (key !== "00") out.add(id);
+      if (key !== "00" && allowed.has(id)) out.add(id);
     }
     return out;
-  }, [sig]);
+  }, [sig, sessions, runningBySession]);
 }
 
 function StreamSidebarBase() {

@@ -106,7 +106,10 @@ export const BotWorkerCard = memo(function BotWorkerCard({
   useEffect(() => {
     if (!isRunning) return;
     setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      setNow(Date.now());
+    }, 1000);
     return () => window.clearInterval(id);
   }, [isRunning]);
 

@@ -32,6 +32,7 @@ import type {
   TerminalCliStatus,
 } from "@contracts/ipc";
 import { invalidateWhichCache, which } from "@main/lib/binaryResolve.js";
+import { invalidateWorkerProvidersCache } from "@main/bots/botWorkerProviders.js";
 import { invalidateClaudeCliProbeCache, resolveClaudeCliPath } from "@main/lib/claudeCli.js";
 import { invalidateClaudeExecutableCache } from "@main/lib/claudeExecutable.js";
 import { invalidateCodexExecutableCache, resolveCodexExecutable } from "@main/lib/codexExecutable.js";
@@ -204,6 +205,7 @@ export async function listTerminalCliStatuses(force = false): Promise<TerminalCl
  *  their own executable caches — drop them together so all surfaces agree. */
 function invalidateProbe(providerId: TerminalCliId): void {
   probeCache.delete(providerId);
+  invalidateWorkerProvidersCache();
   if (providerId === "claude-sdk") {
     invalidateClaudeExecutableCache();
     invalidateClaudeCliProbeCache();

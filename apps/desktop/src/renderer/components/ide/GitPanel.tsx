@@ -88,7 +88,7 @@ export function GitPanel() {
     adjustGitDiffSplitPct((deltaPx / w) * 100);
   };
 
-  const { path: projectPath } = useActiveFileWorkspace();
+  const { path: projectPath, botId } = useActiveFileWorkspace();
 
   const [repos, setRepos] = useState<GitRepo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -108,13 +108,15 @@ export function GitPanel() {
   }, []);
 
   useEffect(() => {
-    if (!projectPath) {
+    // Bot home folders (`~/.mcode/bots/<slug>`) are never git repositories;
+    // skip `git:discoverRepos` entirely when viewing a Bot coordinator tab.
+    if (!projectPath || botId) {
       setRepos([]);
       setLoading(false);
       return;
     }
     void scan(projectPath, false);
-  }, [projectPath, scan]);
+  }, [projectPath, botId, scan]);
 
   if (!projectPath) {
     return (

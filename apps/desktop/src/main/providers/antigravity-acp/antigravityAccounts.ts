@@ -213,17 +213,149 @@ export function listAntigravityAppDataRoots(): string[] {
   return roots;
 }
 
-let credentialMutex: Promise<void> = Promise.resolve();
+/**
+ * Re-entrant same-account shared / cross-account exclusive credential gate.
+ *
+ * Windows stores only one global `gemini:antigravity` credential slot, so two
+ * DIFFERENT OAuth accounts must never overlap while spawning `agy`. However,
+ * concurrent operations for the **SAME** `accountId` (e.g. a Bot coordinator
+ * wakeup, a Worker turn, and a background `/usage` probe all using the same
+ * account) share the exact same credential and do NOT conflict — serializing
+ * them behind a strict mutex caused 49s+ `/usage` stalls and delayed Bot
+ * wakeups whenever two same-account calls overlapped.
+ *
+ * Semantics (strict FIFO to prevent starvation):
+ *  - `runExclusive(fn)`: waits until idle, runs alone (account switch / delete).
+ *  - `runShared(accountId, ensureOnce, fn)`: joins an active shared epoch for
+ *    the same `accountId` (when no waiter is queued ahead), awaits the epoch's
+ *    single `ensureOnce()` check, and runs `fn` concurrently with peers on the
+ *    same account. Different accounts wait for the active epoch to drain before
+ *    starting their own epoch.
+ */
+export interface AntigravityCredentialGate {
+  runExclusive: <T>(fn: () => Promise<T>) => Promise<T>;
+  runShared: <T>(
+    accountId: string,
+    ensureOnce: () => Promise<void>,
+    fn: () => Promise<T>,
+  ) => Promise<T>;
+}
 
-/** Serialize Windows Credential Manager (`gemini:antigravity`) swaps + dependent
- *  `agy` CLI probes/launches so concurrent sessions never stomp on each other. */
+export function createAntigravityCredentialGate(): AntigravityCredentialGate {
+  type Waiter =
+    | { kind: "exclusive"; start: () => void }
+    | { kind: "shared"; accountId: string; ensureOnce: () => Promise<void>; start: (ready: Promise<void>) => void };
+
+  let mode: "idle" | "exclusive" | "shared" = "idle";
+  let sharedAccountId: string | null = null;
+  let sharedCount = 0;
+  let sharedReady: Promise<void> | null = null;
+  const waiters: Waiter[] = [];
+
+  const pump = (): void => {
+    if (mode !== "idle" || waiters.length === 0) return;
+    const head = waiters.shift()!;
+    if (head.kind === "exclusive") {
+      mode = "exclusive";
+      head.start();
+      return;
+    }
+    mode = "shared";
+    sharedAccountId = head.accountId;
+    const ready = Promise.resolve().then(() => head.ensureOnce());
+    // Prevent unhandled rejection noise if the epoch's own waiters observe it later.
+    ready.catch(() => undefined);
+    sharedReady = ready;
+
+    const batch: Array<Extract<Waiter, { kind: "shared" }>> = [head];
+    while (waiters.length > 0) {
+      const next = waiters[0]!;
+      if (next.kind === "shared" && next.accountId === head.accountId) {
+        batch.push(waiters.shift() as Extract<Waiter, { kind: "shared" }>);
+      } else {
+        break;
+      }
+    }
+    sharedCount = batch.length;
+    for (const w of batch) {
+      w.start(ready);
+    }
+  };
+
+  const releaseShared = (): void => {
+    sharedCount -= 1;
+    if (sharedCount <= 0) {
+      sharedCount = 0;
+      sharedAccountId = null;
+      sharedReady = null;
+      mode = "idle";
+      pump();
+    }
+  };
+
+  return {
+    runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+      return new Promise<T>((resolve, reject) => {
+        const execute = () => {
+          Promise.resolve()
+            .then(fn)
+            .then(resolve, reject)
+            .finally(() => {
+              mode = "idle";
+              pump();
+            });
+        };
+        if (mode === "idle" && waiters.length === 0) {
+          mode = "exclusive";
+          execute();
+        } else {
+          waiters.push({ kind: "exclusive", start: execute });
+        }
+      });
+    },
+
+    runShared<T>(
+      accountId: string,
+      ensureOnce: () => Promise<void>,
+      fn: () => Promise<T>,
+    ): Promise<T> {
+      return new Promise<T>((resolve, reject) => {
+        const execute = (ready: Promise<void>) => {
+          ready
+            .then(() => fn())
+            .then(resolve, reject)
+            .finally(() => {
+              releaseShared();
+            });
+        };
+        if (mode === "shared" && sharedAccountId === accountId && sharedReady && waiters.length === 0) {
+          sharedCount += 1;
+          execute(sharedReady);
+          return;
+        }
+        if (mode === "idle" && waiters.length === 0) {
+          mode = "shared";
+          sharedAccountId = accountId;
+          sharedCount = 1;
+          const ready = Promise.resolve().then(() => ensureOnce());
+          ready.catch(() => undefined);
+          sharedReady = ready;
+          execute(ready);
+          return;
+        }
+        waiters.push({ kind: "shared", accountId, ensureOnce, start: execute });
+      });
+    },
+  };
+}
+
+const credentialGate = createAntigravityCredentialGate();
+
+/** Exclusive Windows Credential Manager lock for mutating operations (account
+ *  switch, capture, delete) so no concurrent `agy` launch observes half-swapped
+ *  credentials. */
 export function withAntigravityCredentialLock<T>(fn: () => Promise<T>): Promise<T> {
-  const next = credentialMutex.then(fn, fn);
-  credentialMutex = next.then(
-    () => undefined,
-    () => undefined,
-  );
-  return next;
+  return credentialGate.runExclusive(fn);
 }
 
 function getWinCredOwnerId(): string {
@@ -1072,7 +1204,10 @@ export async function resolveActiveAntigravityLaunchContext(): Promise<Antigravi
 }
 
 /** Ensure Windows Credential Manager matches `accountId` (for OAuth / default)
- *  under the global credential mutex. No-op for API-key / GCP accounts. */
+ *  under the per-account shared credential gate. Same-account callers join an
+ *  active epoch without blocking behind in-flight `/usage` or `openHost` calls;
+ *  different accounts wait for the active epoch to drain before swapping.
+ *  No-op for API-key / GCP accounts. */
 export async function ensureAntigravityAccountCredential(
   accountId?: string | null,
 ): Promise<AntigravityLaunchContext> {
@@ -1080,15 +1215,18 @@ export async function ensureAntigravityAccountCredential(
   if (ctx.method === "gemini-api-key" || ctx.method === "agent-platform") {
     return ctx;
   }
-  await withAntigravityCredentialLock(() =>
-    ensureWindowsCredentialForAccountUnlocked(ctx.accountId),
+  await credentialGate.runShared(
+    ctx.accountId,
+    () => ensureWindowsCredentialForAccountUnlocked(ctx.accountId),
+    async () => undefined,
   );
   return ctx;
 }
 
-/** Execute `fn` with `launchCtx` guaranteed to match `accountId` (holding the
- *  Windows Credential Manager lock for OAuth/default accounts so concurrent
- *  sessions never overwrite each other's active `gemini:antigravity` token). */
+/** Execute `fn` with `launchCtx` guaranteed to match `accountId`. Concurrent
+ *  operations on the **same** account run in parallel after a single credential
+ *  verification; operations on a **different** account serialize cleanly so
+ *  Windows Credential Manager (`gemini:antigravity`) is never stomped. */
 export async function runWithAntigravityAccountContext<T>(
   accountId: string | null | undefined,
   fn: (ctx: AntigravityLaunchContext) => Promise<T>,
@@ -1097,11 +1235,17 @@ export async function runWithAntigravityAccountContext<T>(
   if (initialCtx.method === "gemini-api-key" || initialCtx.method === "agent-platform") {
     return fn(initialCtx);
   }
-  return withAntigravityCredentialLock(async () => {
-    const ctx = await resolveAntigravityLaunchContext(accountId);
-    if (ctx.method === "default" || ctx.method === "oauth-personal") {
-      await ensureWindowsCredentialForAccountUnlocked(ctx.accountId);
-    }
-    return fn(ctx);
-  });
+  return credentialGate.runShared(
+    initialCtx.accountId,
+    () => ensureWindowsCredentialForAccountUnlocked(initialCtx.accountId),
+    async () => {
+      const ctx = await resolveAntigravityLaunchContext(accountId);
+      if (ctx.accountId !== initialCtx.accountId) {
+        // Active global account changed while waiting in the queue; re-enter
+        // with the resolved explicit accountId (recurses at most once).
+        return runWithAntigravityAccountContext(ctx.accountId, fn);
+      }
+      return fn(ctx);
+    },
+  );
 }

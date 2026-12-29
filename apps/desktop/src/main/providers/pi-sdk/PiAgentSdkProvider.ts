@@ -197,6 +197,9 @@ function buildPiSystemPromptAppend(opts: {
   );
 }
 
+const PI_TRANSPORT_IDLE_TTL_MS = 5 * 60_000;
+const PI_MAX_LIVE_TRANSPORTS = 4;
+
 interface LivePiTransport {
   sessionId: string;
   fingerprint: string;
@@ -204,12 +207,16 @@ interface LivePiTransport {
   bridge: PiHostBridge;
   hostServers: HostMcpServer[];
   desktopMcp: { url: string; dispose: () => void } | null;
+  pluginToolsMcp: { url: string; dispose: () => void } | null;
   turnNumberBox: { n: number | undefined };
   knownSkillNames: Set<string>;
   sessionFile?: string;
   lastThinkingLevel?: PiThinkingLevel;
   activeTurnAbort?: AbortController;
   activeBashTracker?: PiBashTracker;
+  active: boolean;
+  lastUsedAt: number;
+  idleTimer: ReturnType<typeof setTimeout> | null;
 }
 
 function closeHostServers(servers: HostMcpServer[]): void {
@@ -273,12 +280,56 @@ export class PiAgentSdkProvider implements AgentProvider {
     this.teardownLiveTransport(live);
   }
 
+  disposeAll(): void {
+    for (const id of [...this.liveTransports.keys()]) {
+      this.disposeSession(id);
+    }
+  }
+
+  private clearIdleTimer(live: LivePiTransport): void {
+    if (live.idleTimer) {
+      clearTimeout(live.idleTimer);
+      live.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleReap(live: LivePiTransport): void {
+    this.clearIdleTimer(live);
+    if (live.active) return;
+    live.idleTimer = setTimeout(() => {
+      live.idleTimer = null;
+      const cur = this.liveTransports.get(live.sessionId);
+      if (cur !== live || cur.active) return;
+      this.liveTransports.delete(live.sessionId);
+      this.teardownLiveTransport(live);
+    }, PI_TRANSPORT_IDLE_TTL_MS);
+    live.idleTimer.unref?.();
+  }
+
+  private evictExcessIdleTransports(keepSessionId?: string): void {
+    if (this.liveTransports.size <= PI_MAX_LIVE_TRANSPORTS) return;
+    const idle: LivePiTransport[] = [];
+    for (const entry of this.liveTransports.values()) {
+      if (!entry.active && entry.sessionId !== keepSessionId) {
+        idle.push(entry);
+      }
+    }
+    idle.sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    for (const victim of idle) {
+      if (this.liveTransports.size <= PI_MAX_LIVE_TRANSPORTS) break;
+      this.liveTransports.delete(victim.sessionId);
+      this.teardownLiveTransport(victim);
+    }
+  }
+
   private teardownLiveTransport(live: LivePiTransport): void {
+    this.clearIdleTimer(live);
     live.activeTurnAbort?.abort();
     live.transport.close();
     void live.bridge.close().catch(() => {});
     closeHostServers(live.hostServers);
     live.desktopMcp?.dispose();
+    live.pluginToolsMcp?.dispose();
   }
 
   async reviseConversation(input: ProviderReviseInput): Promise<{ cleared?: boolean }> {
@@ -450,8 +501,9 @@ export class PiAgentSdkProvider implements AgentProvider {
         extraHttpServers.push({ name: DESKTOP_MCP_SERVER, url: desktopMcp.url });
       }
 
+      let pluginToolsMcp: { url: string; dispose: () => void } | null = null;
       if (pluginsMcpEnabled) {
-        const pluginToolsMcp = await preparePluginToolsMcpForSession(
+        pluginToolsMcp = await preparePluginToolsMcpForSession(
           {
             sessionId: req.sessionId,
             providerId: this.id,
@@ -558,19 +610,26 @@ export class PiAgentSdkProvider implements AgentProvider {
         bridge,
         hostServers,
         desktopMcp,
+        pluginToolsMcp,
         turnNumberBox,
         knownSkillNames: skillPlan.knownNames,
         lastThinkingLevel: thinkingLevel,
+        active: true,
+        lastUsedAt: Date.now(),
+        idleTimer: null,
       };
       this.liveTransports.set(req.sessionId, live);
+      this.evictExcessIdleTransports(req.sessionId);
 
       void transport.closed.then(() => {
+        this.clearIdleTimer(live!);
         if (this.liveTransports.get(req.sessionId) === live) {
           this.liveTransports.delete(req.sessionId);
         }
         void bridge.close().catch(() => {});
         closeHostServers(hostServers);
         desktopMcp?.dispose();
+        pluginToolsMcp?.dispose();
       });
 
       // Probe initial state to verify startup and persist the sessionFile path.
@@ -590,6 +649,9 @@ export class PiAgentSdkProvider implements AgentProvider {
     }
 
     const activeLive = live;
+    this.clearIdleTimer(activeLive);
+    activeLive.active = true;
+    activeLive.lastUsedAt = Date.now();
     activeLive.turnNumberBox.n = req.turnNumber;
     activeLive.activeTurnAbort = ac;
 
@@ -854,6 +916,14 @@ export class PiAgentSdkProvider implements AgentProvider {
           activeLive.activeTurnAbort = undefined;
         }
         bashTracker.dispose();
+        activeLive.active = false;
+        activeLive.lastUsedAt = Date.now();
+        if (this.liveTransports.get(req.sessionId) === activeLive) {
+          this.evictExcessIdleTransports();
+          if (this.liveTransports.get(req.sessionId) === activeLive) {
+            this.scheduleIdleReap(activeLive);
+          }
+        }
         finished = true;
       }
     })();

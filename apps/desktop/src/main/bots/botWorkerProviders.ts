@@ -266,16 +266,53 @@ export async function resolveWorkerModelDisplay(args: {
   };
 }
 
+const WORKER_PROVIDERS_CACHE_TTL_MS = 10 * 60_000;
+let cachedProviders: { at: number; value: BotWorkerProviderInfo[] } | null = null;
 let pendingProbe: Promise<BotWorkerProviderInfo[]> | null = null;
 
+/** Clear the cached provider probe snapshot (e.g. after CLI install/uninstall). */
+export function invalidateWorkerProvidersCache(): void {
+  cachedProviders = null;
+}
+
 /** Probe all registered Mcode providers using their existing cached async CLI
- *  probes (10-minute TTL) with in-flight deduplication so repeated or
- *  concurrent preamble/MCP queries never block the event loop or duplicate spawns. */
-export function probeWorkerProviders(): Promise<BotWorkerProviderInfo[]> {
+ *  probes (10-minute TTL) with in-flight deduplication and stale-while-revalidate
+ *  semantics:
+ *  - Fresh cache hit → returns immediately (0 I/O).
+ *  - Stale cache hit → returns the last known snapshot immediately and kicks off
+ *    a deduplicated background refresh so Bot wakeups never block on 5 concurrent
+ *    CLI `--version` spawns and never suffer transient `fingerprint` jitter.
+ *  - Cold start (or `force: true`) → awaits the live probe. */
+export function probeWorkerProviders(opts?: { force?: boolean }): Promise<BotWorkerProviderInfo[]> {
+  const force = opts?.force === true;
+  if (!force && cachedProviders) {
+    if (Date.now() - cachedProviders.at < WORKER_PROVIDERS_CACHE_TTL_MS) {
+      return Promise.resolve(cachedProviders.value);
+    }
+    // Stale: refresh in background without blocking the active Bot turn/wakeup.
+    if (!pendingProbe) {
+      const bg = probeWorkerProvidersUncached()
+        .then((res) => {
+          cachedProviders = { at: Date.now(), value: res };
+          return res;
+        })
+        .catch(() => cachedProviders?.value ?? [])
+        .finally(() => {
+          if (pendingProbe === bg) pendingProbe = null;
+        });
+      pendingProbe = bg;
+    }
+    return Promise.resolve(cachedProviders.value);
+  }
   if (pendingProbe) return pendingProbe;
-  const task = probeWorkerProvidersUncached().finally(() => {
-    if (pendingProbe === task) pendingProbe = null;
-  });
+  const task = probeWorkerProvidersUncached()
+    .then((res) => {
+      cachedProviders = { at: Date.now(), value: res };
+      return res;
+    })
+    .finally(() => {
+      if (pendingProbe === task) pendingProbe = null;
+    });
   pendingProbe = task;
   return task;
 }

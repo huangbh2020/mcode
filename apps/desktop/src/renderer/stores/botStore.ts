@@ -467,7 +467,11 @@ export const useBotStore = create<BotState>((set, get) => ({
       detailTab: resolvedTab,
       focusItemId: opts?.focusItemId ?? null,
     });
-    void get().loadHomeFiles(botId);
+    // Only fetch home files (which read up to 30 memory snapshots on disk)
+    // when opening a tab that displays them (`soul` / `memory`).
+    if (resolvedTab === "soul" || resolvedTab === "memory") {
+      void get().loadHomeFiles(botId);
+    }
     void get().loadBotItems(botId);
     void get().loadBotSessions(botId);
   },
@@ -518,7 +522,13 @@ export const useBotStore = create<BotState>((set, get) => ({
 
   closeBotDetail: () => set({ activeDetailBotId: null, focusItemId: null }),
 
-  setDetailTab: (tab) => set({ detailTab: tab }),
+  setDetailTab: (tab) => {
+    set({ detailTab: tab });
+    const botId = get().activeDetailBotId;
+    if (botId && (tab === "soul" || tab === "memory") && !get().homeFilesByBot[botId]) {
+      void get().loadHomeFiles(botId);
+    }
+  },
 
   createBot: async (input) => {
     const res = await api.bot.create(input);
@@ -818,13 +828,26 @@ export const useBotStore = create<BotState>((set, get) => ({
     }
 
     if (kind === "files" && botId) {
-      set((s) => ({
-        filesRevisionByBot: {
-          ...s.filesRevisionByBot,
-          [botId]: (s.filesRevisionByBot[botId] ?? 0) + 1,
-        },
-      }));
-      if (get().activeDetailBotId === botId) {
+      const viewingFileTab =
+        get().activeDetailBotId === botId &&
+        (get().detailTab === "soul" || get().detailTab === "memory");
+      set((s) => {
+        // Invalidate cached homeFiles when not actively viewing soul/memory so
+        // switching to those tabs lazily fetches the latest disk content.
+        let nextHomeFiles = s.homeFilesByBot;
+        if (!viewingFileTab && botId in s.homeFilesByBot) {
+          nextHomeFiles = { ...s.homeFilesByBot };
+          delete nextHomeFiles[botId];
+        }
+        return {
+          filesRevisionByBot: {
+            ...s.filesRevisionByBot,
+            [botId]: (s.filesRevisionByBot[botId] ?? 0) + 1,
+          },
+          ...(nextHomeFiles !== s.homeFilesByBot ? { homeFilesByBot: nextHomeFiles } : {}),
+        };
+      });
+      if (viewingFileTab) {
         pendingReloadFilesForBots.add(botId);
         scheduleBotEventFlush(flushPending);
       }

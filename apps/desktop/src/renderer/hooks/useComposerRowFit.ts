@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 /**
  * Composer action-row compactness tier. The mini pill is the ONLY inline
@@ -166,17 +166,33 @@ export function useComposerRowFit(forceCollapsed = false) {
   const [tier, setTier] = useState<ComposerRowTier>(forceCollapsed ? 1 : 0);
   const [hideEffort, setHideEffort] = useState(false);
 
+  // Refs keep current hysteresis state readable inside the observer callback
+  // without putting `[tier, hideEffort]` in `useLayoutEffect` deps (which tore
+  // down and re-attached ResizeObserver + MutationObserver on every tier flip).
+  const tierRef = useRef<ComposerRowTier>(tier);
+  tierRef.current = tier;
+  const hideEffortRef = useRef<boolean>(hideEffort);
+  hideEffortRef.current = hideEffort;
+
   useLayoutEffect(() => {
     // Forced-compact hosts (side-chat / mobile): no measuring, no observer.
     if (forceCollapsed) {
-      if (tier !== 1) setTier(1);
-      if (hideEffort) setHideEffort(false);
+      if (tierRef.current !== 1) {
+        tierRef.current = 1;
+        setTier(1);
+      }
+      if (hideEffortRef.current) {
+        hideEffortRef.current = false;
+        setHideEffort(false);
+      }
       return;
     }
 
     if (!rowEl || !cardEl) return;
 
+    let measuring = false;
     const measure = () => {
+      if (measuring) return;
       // Hidden composer (background tab / pending approval prompt with display:none):
       // skip so zero dimensions don't clobber the active tier.
       if (cardEl.clientWidth <= 0 || rowEl.clientWidth <= 0) return;
@@ -186,24 +202,44 @@ export function useComposerRowFit(forceCollapsed = false) {
       if (!pill || pill.offsetWidth <= 0) return;
       const modelSeg = rowEl.querySelector<HTMLElement>(".composer-minipill-model-seg");
 
-      const prevWrap = rowEl.style.flexWrap;
-      const prevChipsFlex = chips?.style.flex ?? "";
-      const prevChipsMinWidth = chips?.style.minWidth ?? "";
-      const prevPillFlex = pill.style.flex;
-      const prevPillMinWidth = pill.style.minWidth;
-      const prevModelFlex = modelSeg?.style.flex ?? "";
-      const prevModelMaxWidth = modelSeg?.style.maxWidth ?? "";
+      measuring = true;
+      let budgets: ReturnType<typeof measureRowBudgets>;
+      try {
+        const prevWrap = rowEl.style.flexWrap;
+        const prevChipsFlex = chips?.style.flex ?? "";
+        const prevChipsMinWidth = chips?.style.minWidth ?? "";
+        const prevPillFlex = pill.style.flex;
+        const prevPillMinWidth = pill.style.minWidth;
+        const prevModelFlex = modelSeg?.style.flex ?? "";
+        const prevModelMaxWidth = modelSeg?.style.maxWidth ?? "";
 
-      rowEl.style.flexWrap = "nowrap";
-      if (chips) {
-        chips.style.flex = "0 0 auto";
-        chips.style.minWidth = "max-content";
-      }
-      pill.style.flex = "0 0 auto";
-      pill.style.minWidth = "max-content";
-      if (modelSeg) {
-        modelSeg.style.flex = "0 0 auto";
-        modelSeg.style.maxWidth = "none";
+        rowEl.style.flexWrap = "nowrap";
+        if (chips) {
+          chips.style.flex = "0 0 auto";
+          chips.style.minWidth = "max-content";
+        }
+        pill.style.flex = "0 0 auto";
+        pill.style.minWidth = "max-content";
+        if (modelSeg) {
+          modelSeg.style.flex = "0 0 auto";
+          modelSeg.style.maxWidth = "none";
+        }
+
+        budgets = measureRowBudgets(rowEl);
+
+        rowEl.style.flexWrap = prevWrap;
+        if (chips) {
+          chips.style.flex = prevChipsFlex;
+          chips.style.minWidth = prevChipsMinWidth;
+        }
+        pill.style.flex = prevPillFlex;
+        pill.style.minWidth = prevPillMinWidth;
+        if (modelSeg) {
+          modelSeg.style.flex = prevModelFlex;
+          modelSeg.style.maxWidth = prevModelMaxWidth;
+        }
+      } finally {
+        measuring = false;
       }
 
       const {
@@ -214,27 +250,17 @@ export function useComposerRowFit(forceCollapsed = false) {
         effortWidth,
         modelIconGap,
         hasModelSeg,
-      } = measureRowBudgets(rowEl);
-
-      rowEl.style.flexWrap = prevWrap;
-      if (chips) {
-        chips.style.flex = prevChipsFlex;
-        chips.style.minWidth = prevChipsMinWidth;
-      }
-      pill.style.flex = prevPillFlex;
-      pill.style.minWidth = prevPillMinWidth;
-      if (modelSeg) {
-        modelSeg.style.flex = prevModelFlex;
-        modelSeg.style.maxWidth = prevModelMaxWidth;
-      }
+      } = budgets;
 
       // Space remaining for the model label text (minus icon↔label gap)
       // when all secondary labels (permission / ring % / provider) are folded.
       const modelRoom = available - baseWidth - modelIconGap;
 
+      const curTier = tierRef.current;
+      const curHideEffort = hideEffortRef.current;
       let next: ComposerRowTier;
-      const tier0Threshold = tier > 0 ? fullWidth + RESHOW_SLACK_PX : fullWidth + 1;
-      const tier1Threshold = tier === 2 ? MIN_MODEL_LABEL_PX + RESHOW_SLACK_PX : MIN_MODEL_LABEL_PX;
+      const tier0Threshold = curTier > 0 ? fullWidth + RESHOW_SLACK_PX : fullWidth + 1;
+      const tier1Threshold = curTier === 2 ? MIN_MODEL_LABEL_PX + RESHOW_SLACK_PX : MIN_MODEL_LABEL_PX;
       if (available >= tier0Threshold) {
         next = 0;
       } else if (hasModelSeg && modelRoom >= tier1Threshold) {
@@ -248,29 +274,38 @@ export function useComposerRowFit(forceCollapsed = false) {
       let nextHideEffort = false;
       if (next === 1 && effortWidth > 0) {
         const needed = Math.min(modelNameWidth, MIN_MODEL_WITH_EFFORT_PX) + effortWidth;
-        const showEffortThreshold = hideEffort ? needed + 12 : needed;
+        const showEffortThreshold = curHideEffort ? needed + 12 : needed;
         nextHideEffort = modelRoom < showEffortThreshold;
       }
 
-      if (next !== tier) setTier(next);
-      if (nextHideEffort !== hideEffort) setHideEffort(nextHideEffort);
+      if (next !== curTier) {
+        tierRef.current = next;
+        setTier(next);
+      }
+      if (nextHideEffort !== curHideEffort) {
+        hideEffortRef.current = nextHideEffort;
+        setHideEffort(nextHideEffort);
+      }
     };
 
     let rafId: number | null = null;
     const scheduleMeasure = () => {
-      if (rafId !== null) return;
+      if (measuring || rafId !== null) return;
+      if (cardEl.clientWidth <= 0 || rowEl.clientWidth <= 0) return;
       rafId = requestAnimationFrame(() => {
         rafId = null;
         measure();
       });
     };
 
-    // Observe the row, the card, the pill, the model segment (model/effort
-    // text changes), and every direct child of the row (right-cluster changes
-    // like ProviderDropdown lock/width). A MutationObserver catches dynamic
-    // children (ContextRing mounting, ProviderDropdown swapping unlocked↔locked)
-    // and text changes even when a truncated box keeps the same outer width.
-    const ro = new ResizeObserver(measure);
+    // Measure once synchronously before attaching observers so initial visible
+    // paint lands on the right tier without triggering an immediate RO loop.
+    measure();
+
+    // Route ResizeObserver through rAF (`scheduleMeasure`) instead of mutating
+    // inline styles + reading layout synchronously inside the RO callback
+    // (which caused `ResizeObserver loop completed` warnings and longtasks).
+    const ro = new ResizeObserver(scheduleMeasure);
     const observed = new Set<Element>();
     const observeOnce = (el: Element | null) => {
       if (el && !observed.has(el)) {
@@ -302,14 +337,13 @@ export function useComposerRowFit(forceCollapsed = false) {
       if (!cancelled) scheduleMeasure();
     });
 
-    measure();
     return () => {
       cancelled = true;
       if (rafId !== null) cancelAnimationFrame(rafId);
       ro.disconnect();
       mo.disconnect();
     };
-  }, [tier, hideEffort, forceCollapsed, rowEl, cardEl]);
+  }, [forceCollapsed, rowEl, cardEl]);
 
   return { rowRef: setRowEl, cardRef: setCardEl, tier, hideEffort };
 }

@@ -23,6 +23,7 @@ import type {
 import { hasPluginAppManifest, makePluginAppKey, validatePluginAppDirectory } from "./manifest.js";
 import {
   getResolvedPluginApp,
+  invalidatePluginAppCache,
   readDevFolderRecords,
   readEnabledKeys,
   writeDevFolderRecords,
@@ -70,6 +71,7 @@ function emitEvent(evt: PluginAppPushEvent): void {
 }
 
 function handleDevFolderChange(folderPath: string): void {
+  invalidatePluginAppCache();
   const devs = readDevFolderRecords();
   const rec = devs.find((d) => d.path === folderPath);
   if (!rec) return;

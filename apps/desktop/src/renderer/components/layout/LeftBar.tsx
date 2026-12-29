@@ -69,7 +69,7 @@ import { WorktreeMergeBackDialog, WorktreeRemoveDialog } from "@renderer/compone
 import { hexToTriplet, tripletToHex } from "@renderer/lib/colorUtils.js";
 import { formatFullTime } from "@renderer/lib/time.js";
 import { beginSessionDrag } from "@renderer/lib/sessionDrag.js";
-import { useSessionStore, backgroundActivityKey } from "@renderer/stores/sessionStore.js";
+import { useSessionStore, selectBackgroundActiveSig } from "@renderer/stores/sessionStore.js";
 import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
 import type { Project, Session } from "@contracts/session";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
@@ -151,19 +151,16 @@ function LeftBarBase() {
   const setSettingsOpen = useSessionStore((s) => s.setSettingsOpen);
   const runningBySession = useSessionStore((s) => s.runningBySession);
   const unreadBySession = useSessionStore((s) => s.unreadBySession);
-  // Background work running past the turn's end — per-session string
-  // signatures folded into a Set (selector-stability rule; see sessionStore).
-  const backgroundSig = useSessionStore((s) =>
-    Object.keys({ ...s.bashTasksBySession, ...s.subagentsBySession, ...s.servicesBySession })
-      .map((id) => `${id}:${backgroundActivityKey(s, id)}`)
-      .join("|"),
-  );
+  // Background work running past the turn's end — reference-memoized primitive
+  // signature folded into a Set (selector-stability rule; see sessionStore).
+  const backgroundSig = useSessionStore(selectBackgroundActiveSig);
   const backgroundActiveSet = useMemo(() => {
     const out = new Set<string>();
+    if (!backgroundSig) return out;
     for (const part of backgroundSig.split("|")) {
       if (!part) continue;
       const idx = part.lastIndexOf(":");
-      if (part.slice(idx + 1) !== "00") out.add(part.slice(0, idx));
+      if (idx > 0 && part.slice(idx + 1) !== "00") out.add(part.slice(0, idx));
     }
     return out;
   }, [backgroundSig]);
@@ -1474,17 +1471,16 @@ function ProjectNode(props: ProjectNodeProps) {
   // Avatar color source: user-picked per-project color wins, else the
   // name-hash default (same resolution as the stream sidebar's cards).
   const projectColors = useSessionStore((s) => s.projectColors);
-  // Background work per row (string signatures → Set; selector-stability
-  // rule). The tree re-renders only when some roster actually flips.
-  const backgroundSig = useSessionStore((s) =>
-    sessions.map((x) => `${x.id}:${backgroundActivityKey(s, x.id)}`).join("|"),
-  );
+  // Background work per row — uses the memoized global active-background
+  // signature so 60Hz streaming writes never map over every session row.
+  const backgroundSig = useSessionStore(selectBackgroundActiveSig);
   const backgroundActiveSet = useMemo(() => {
     const out = new Set<string>();
+    if (!backgroundSig) return out;
     for (const part of backgroundSig.split("|")) {
       if (!part) continue;
       const idx = part.lastIndexOf(":");
-      if (part.slice(idx + 1) !== "00") out.add(part.slice(0, idx));
+      if (idx > 0 && part.slice(idx + 1) !== "00") out.add(part.slice(0, idx));
     }
     return out;
   }, [backgroundSig]);
