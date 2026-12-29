@@ -127,7 +127,7 @@ import { SlashCommandPicker } from "./SlashCommandPicker.js";
 import { ActivityCluster, ComposerSpeedBadge, type ActivityClusterHandle } from "./ActivityCluster.js";
 import { BackgroundTasksBar } from "./BackgroundTasksBar.js";
 import { QuickReplyBar } from "./QuickReplyBar.js";
-import { splitCursorPlaceholder } from "@renderer/lib/quickReplies.js";
+import { resolveQuickReplyDisplayMode, splitCursorPlaceholder } from "@renderer/lib/quickReplies.js";
 import type { QuickReplyItem, WebhookChannel } from "@contracts/ipc";
 import { StreamAnchorPauseContext } from "./streamAnchorPause.js";
 import type { Automation } from "@contracts/automation";
@@ -6565,9 +6565,12 @@ function ChatPaneForSession({
   // LegendList sees a stable element reference across renders that don't
   // change the visible state (avoids needless list re-renders).
   const quickRepliesEnabled = useSessionStore((s) => s.quickRepliesConfig.enabled);
+  const quickRepliesDisplayMode = useSessionStore((s) =>
+    resolveQuickReplyDisplayMode(s.quickRepliesConfig),
+  );
   const isActivePane = useSessionStore((s) => s.activeSessionId === sessionId);
   const lastMessageRole = messages.length > 0 ? messages[messages.length - 1]?.role : null;
-  const showQuickReplies =
+  const canShowQuickReplies =
     quickRepliesEnabled &&
     !empty &&
     !effectiveHideComposer &&
@@ -6576,6 +6579,13 @@ function ChatPaneForSession({
     !orchBlocking &&
     !hasPendingPrompt &&
     lastMessageRole === "assistant";
+  const showInlineQuickReplies =
+    canShowQuickReplies && quickRepliesDisplayMode === "inline";
+  const showCollapsedQuickReplies =
+    canShowQuickReplies &&
+    quickRepliesDisplayMode === "collapsed" &&
+    !unloadComposer &&
+    !(hasPendingPrompt && !composerPortalTarget);
 
   const handleQuickReplyPick = useCallback(
     (item: QuickReplyItem, forceInsert: boolean) => {
@@ -6631,7 +6641,7 @@ function ChatPaneForSession({
       subagents.some((a) => a.status === "running") ||
       services.length > 0;
     const showBg = !isRunning && !orchBlocking && hasRunningBg;
-    if (!showBg && !showQuickReplies) return null;
+    if (!showBg && !showInlineQuickReplies) return null;
     return (
       <>
         {showBg && (
@@ -6651,8 +6661,9 @@ function ChatPaneForSession({
             onOpenNode={(kind) => activityClusterHandle.current?.openNode(kind)}
           />
         )}
-        {showQuickReplies && (
+        {showInlineQuickReplies && (
           <QuickReplyBar
+            variant="inline"
             isActive={isActivePane}
             composerHasContent={hasComposerContent}
             onPick={handleQuickReplyPick}
@@ -6671,7 +6682,7 @@ function ChatPaneForSession({
     stopBashTask,
     stopService,
     openUrlInBrowser,
-    showQuickReplies,
+    showInlineQuickReplies,
     isActivePane,
     hasComposerContent,
     handleQuickReplyPick,
@@ -7251,7 +7262,16 @@ function ChatPaneForSession({
           </div>
           <div className="relative">
             {!empty && !effectiveHideComposer && !(hasPendingPrompt && !composerPortalTarget) && (
-              <ComposerSpeedBadge streamRate={streamRate} />
+              showCollapsedQuickReplies ? (
+                <QuickReplyBar
+                  variant="composer"
+                  isActive={isActivePane}
+                  composerHasContent={hasComposerContent}
+                  onPick={handleQuickReplyPick}
+                />
+              ) : (
+                <ComposerSpeedBadge streamRate={streamRate} />
+              )
             )}
             <div
               ref={composerCardRef}

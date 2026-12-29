@@ -10,8 +10,10 @@ import {
   type ChatDensity,
   type AutoArchiveConfig,
   type Locale,
+  type QuickReplyDisplayMode,
 } from "@contracts/ipc";
 import type { ReactNode } from "react";
+import { resolveQuickReplyDisplayMode } from "@renderer/lib/quickReplies.js";
 import { SettingRow } from "./SettingRow.js";
 import { PanelHeader } from "./PanelHeader.js";
 import { SettingsSection } from "./SettingsSection.js";
@@ -44,6 +46,18 @@ const DENSITY_OPTIONS: { value: ChatDensity; labelKey: MessageId; icon: ReactNod
   { value: "cozy", labelKey: "settings.general.densityCozy", icon: <IconGripHorizontal size={14} className="text-content-muted" /> },
 ];
 
+/** Three-way setting value mapping `enabled` + `displayMode` to one control. */
+type QuickRepliesSettingValue = QuickReplyDisplayMode | "off";
+
+const QUICK_REPLIES_MODE_OPTIONS: {
+  value: QuickRepliesSettingValue;
+  labelKey: MessageId;
+}[] = [
+  { value: "collapsed", labelKey: "settings.general.quickRepliesModeCollapsed" },
+  { value: "inline", labelKey: "settings.general.quickRepliesModeInline" },
+  { value: "off", labelKey: "settings.general.quickRepliesModeOff" },
+];
+
 /** Inactivity day thresholds. Labels are built via t("common.dayCount") at
  *  render time — the numeric value IS the label, only the unit word localizes. */
 const AUTO_ARCHIVE_DAY_VALUES = [7, 14, 30, 60, 90];
@@ -66,6 +80,25 @@ export function GeneralPanel() {
   // ── Paste-to-card threshold ──
   const pasteTagThresholdChars = useSessionStore((s) => s.pasteTagThresholdChars);
   const setPasteTagThresholdChars = useSessionStore((s) => s.setPasteTagThresholdChars);
+
+  // ── Quick replies display mode ──
+  const quickRepliesConfig = useSessionStore((s) => s.quickRepliesConfig);
+  const setQuickRepliesConfig = useSessionStore((s) => s.setQuickRepliesConfig);
+  const quickRepliesSettingValue: QuickRepliesSettingValue =
+    !quickRepliesConfig.enabled
+      ? "off"
+      : resolveQuickReplyDisplayMode(quickRepliesConfig);
+  const handleQuickRepliesModeChange = (value: QuickRepliesSettingValue) => {
+    if (value === "off") {
+      setQuickRepliesConfig({ ...quickRepliesConfig, enabled: false });
+      return;
+    }
+    setQuickRepliesConfig({
+      ...quickRepliesConfig,
+      enabled: true,
+      displayMode: value,
+    });
+  };
 
   // ── Session auto-archive rules ──
   const autoArchiveConfig = useSessionStore((s) => s.autoArchiveConfig);
@@ -213,6 +246,58 @@ export function GeneralPanel() {
             onChange={(e) => void setPasteTagThresholdChars(Number(e.target.value))}
             className="w-full"
           />
+        </SettingRow>
+
+        {/* ── Quick replies display mode (3-way: collapsed / inline / off) ── */}
+        <SettingRow
+          title={t("settings.general.quickReplies")}
+          desc={t("settings.general.quickRepliesDesc")}
+          htmlFor="setting-quick-replies-mode"
+        >
+          <div className="flex w-full items-center gap-2">
+            <Select.Root
+              value={quickRepliesSettingValue}
+              onValueChange={(v) =>
+                handleQuickRepliesModeChange(v as QuickRepliesSettingValue)
+              }
+            >
+              <Select.Trigger id="setting-quick-replies-mode" className="min-w-0 flex-1">
+                <Select.Value>
+                  {(val: QuickRepliesSettingValue) => {
+                    const opt =
+                      QUICK_REPLIES_MODE_OPTIONS.find((x) => x.value === val) ??
+                      QUICK_REPLIES_MODE_OPTIONS[0];
+                    return t(opt.labelKey);
+                  }}
+                </Select.Value>
+              </Select.Trigger>
+              <Select.Portal>
+                <Select.Positioner>
+                  <Select.Popup>
+                    <Select.List>
+                      {QUICK_REPLIES_MODE_OPTIONS.map((opt) => (
+                        <Select.Item key={opt.value} value={opt.value}>
+                          <Select.ItemText>{t(opt.labelKey)}</Select.ItemText>
+                        </Select.Item>
+                      ))}
+                    </Select.List>
+                  </Select.Popup>
+                </Select.Positioner>
+              </Select.Portal>
+            </Select.Root>
+            {quickRepliesConfig.items !== null && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="shrink-0"
+                onClick={() =>
+                  setQuickRepliesConfig({ ...quickRepliesConfig, items: null })
+                }
+              >
+                {t("settings.general.quickRepliesReset")}
+              </Button>
+            )}
+          </div>
         </SettingRow>
       </SettingsSection>
 

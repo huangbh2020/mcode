@@ -550,4 +550,11 @@ export const zh = {
   "chatStream.quickReply.tipInsert": "点击填入输入框并聚焦",
   "chatStream.quickReply.tipInsertHasDraft": "输入框已有内容，点击将插入到光标处",
   "chatStream.quickReply.footerHint": "Shift+点击直发词改为填入 · 按住 Alt 显示 1–5 快捷键",
+  "chatStream.quickReply.manage": "管理",
+  "chatStream.quickReply.done": "完成",
+  "chatStream.quickReply.noPinned": "暂无置顶常用回复",
+  "chatStream.quickReply.noPinnedHint": "点击右上角「管理」置顶或新增词条",
+  "chatStream.quickReply.manageAllCount": "管理全部 ({n})",
+  "chatStream.quickReply.pillTitle": "常用回复（Alt+1..5）",
+  "chatStream.quickReply.altPreviewHint": "松开 Alt 收起 · 按 1–5 触发（Shift+数字填入）",
 } as const;

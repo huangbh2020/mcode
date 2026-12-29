@@ -545,4 +545,11 @@ export const en = {
   "chatStream.quickReply.tipInsert": "Click to insert into composer",
   "chatStream.quickReply.tipInsertHasDraft": "Composer has a draft — click will insert at caret",
   "chatStream.quickReply.footerHint": "Shift+click sends as insert · Hold Alt for 1–5 shortcuts",
+  "chatStream.quickReply.manage": "Manage",
+  "chatStream.quickReply.done": "Done",
+  "chatStream.quickReply.noPinned": "No pinned quick replies",
+  "chatStream.quickReply.noPinnedHint": "Click \"Manage\" above to pin or add phrases",
+  "chatStream.quickReply.manageAllCount": "Manage all ({n})",
+  "chatStream.quickReply.pillTitle": "Quick replies (Alt+1..5)",
+  "chatStream.quickReply.altPreviewHint": "Release Alt to hide · Press 1–5 (Shift to insert)",
 } as const;

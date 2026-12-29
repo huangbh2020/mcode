@@ -2,14 +2,25 @@ import {
   QuickRepliesConfigSchema,
   type Locale,
   type QuickRepliesConfig,
+  type QuickReplyDisplayMode,
   type QuickReplyItem,
 } from "@contracts/ipc";
 
-/** Default persisted preference: enabled, using locale-aware built-in items. */
+/** Default persisted preference: enabled, collapsed composer top-right pill,
+ *  using locale-aware built-in items. */
 export const DEFAULT_QUICK_REPLIES_CONFIG: QuickRepliesConfig = {
   enabled: true,
   items: null,
+  displayMode: "collapsed",
 };
+
+/** Resolve effective display mode; legacy rows missing `displayMode` default
+ *  to "collapsed" (Scheme B1 composer top-right pill). */
+export function resolveQuickReplyDisplayMode(
+  config: QuickRepliesConfig,
+): QuickReplyDisplayMode {
+  return config.displayMode ?? "collapsed";
+}
 
 /** Maximum number of pinned items shown directly on the stream-tail bar. */
 export const MAX_INLINE_QUICK_REPLIES = 6;
@@ -142,7 +153,12 @@ export function parseQuickRepliesConfig(
   if (!raw) return DEFAULT_QUICK_REPLIES_CONFIG;
   try {
     const parsed = QuickRepliesConfigSchema.safeParse(JSON.parse(raw));
-    if (parsed.success) return parsed.data;
+    if (parsed.success) {
+      return {
+        ...parsed.data,
+        displayMode: parsed.data.displayMode ?? "collapsed",
+      };
+    }
   } catch {
     // Ignore corrupted JSON and fall back to defaults.
   }

@@ -443,9 +443,16 @@ export const QuickReplyItemSchema = z.object({
 });
 export type QuickReplyItem = z.infer<typeof QuickReplyItemSchema>;
 
+export const QuickReplyDisplayModeSchema = z.enum(["collapsed", "inline"]);
+export type QuickReplyDisplayMode = z.infer<typeof QuickReplyDisplayModeSchema>;
+
 export const QuickRepliesConfigSchema = z.object({
   enabled: z.boolean(),
   items: z.array(QuickReplyItemSchema).max(50).nullable(),
+  /** Optional display mode: "collapsed" (default, composer top-right pill) or
+   *  "inline" (legacy stream-tail full row). Kept optional so existing SQLite
+   *  rows storing only `{ enabled, items }` remain valid with zero migration. */
+  displayMode: QuickReplyDisplayModeSchema.optional(),
 });
 export type QuickRepliesConfig = z.infer<typeof QuickRepliesConfigSchema>;
 
