@@ -179,12 +179,7 @@ export const BotChatTabs = memo(function BotChatTabs({
       if (hasContentOrRunning(s)) {
         setConfirmClose(s);
       } else {
-        void deleteBotChat(bot.id, s.id).catch((err) => {
-          useToastStore.getState().push({
-            kind: "error",
-            title: t("bots.tabs.deleteFailed", { error: (err as Error).message }),
-          });
-        });
+        void deleteBotChat(bot.id, s.id).catch(() => undefined);
       }
     },
     [bot.homeSessionId, bot.id, deleteBotChat, hasContentOrRunning, t],
@@ -201,11 +196,8 @@ export const BotChatTabs = memo(function BotChatTabs({
       for (const s of targets) {
         try {
           await deleteBotChat(bot.id, s.id);
-        } catch (err) {
-          useToastStore.getState().push({
-            kind: "error",
-            title: t("bots.tabs.deleteFailed", { error: (err as Error).message }),
-          });
+        } catch {
+          // deleteSession already surfaced the error toast.
         }
       }
     },
@@ -486,12 +478,7 @@ export const BotChatTabs = memo(function BotChatTabs({
           const target = confirmClose;
           setConfirmClose(null);
           if (!target) return;
-          void deleteBotChat(bot.id, target.id).catch((err) => {
-            useToastStore.getState().push({
-              kind: "error",
-              title: t("bots.tabs.deleteFailed", { error: (err as Error).message }),
-            });
-          });
+          void deleteBotChat(bot.id, target.id).catch(() => undefined);
         }}
       />
 

@@ -11,4 +11,7 @@ export const en = {
   "store.toast.turnComplete": "Turn complete",
   "store.toast.turnCompleteBody": "The agent has finished this turn",
   "store.toast.turnIncomplete": "Task ended early",
+  "store.toast.sessionDeleteProtected": "Cannot delete: bound to scheduled task \"{task}\"",
+  "store.toast.sessionDeleteProtectedBody": "Delete the task from the Schedule panel instead.",
+  "store.toast.sessionDeleteFailed": "Failed to delete session: {error}",
 } as const;

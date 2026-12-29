@@ -1,6 +1,11 @@
 import { create } from "zustand";
 import type { Project, Session, MessageRecord, SessionTodoItem, SessionPlanDraft, SessionBookmark } from "@contracts/session";
-import type { Automation, AutomationPluginRef, AutomationSchedule } from "@contracts/automation";
+import {
+  AUTOMATION_SESSION_PROTECTED_PREFIX,
+  type Automation,
+  type AutomationPluginRef,
+  type AutomationSchedule,
+} from "@contracts/automation";
 import type { AutomationWebhookConfig } from "@contracts/webhook";
 import { describeSchedule } from "@renderer/components/automation/automationFormat.js";
 import type { AutomationSaveInput } from "@contracts/ipc";
@@ -11245,7 +11250,29 @@ export const useSessionStore = create<SessionState>((set, get) => ({
    *  archived). If it was active, fall back to the next session in the same
    *  project. */
   deleteSession: async (id) => {
-    await api.session.delete({ id });
+    try {
+      await api.session.delete({ id });
+    } catch (err) {
+      const locale = get().locale;
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const markerIdx = rawMessage.indexOf(AUTOMATION_SESSION_PROTECTED_PREFIX);
+      if (markerIdx >= 0) {
+        const taskLabel = rawMessage
+          .slice(markerIdx + AUTOMATION_SESSION_PROTECTED_PREFIX.length)
+          .trim();
+        pushToastLite(
+          "error",
+          translate(locale, "store.toast.sessionDeleteProtected", { task: taskLabel }),
+          translate(locale, "store.toast.sessionDeleteProtectedBody"),
+        );
+      } else {
+        pushToastLite(
+          "error",
+          translate(locale, "store.toast.sessionDeleteFailed", { error: rawMessage }),
+        );
+      }
+      throw err;
+    }
     // Shared cleanup — a remote `session.deleted` event runs the same state
     // surgery (see applySessionDeletedState) so phone-side deletes behave
     // identically to local ones.

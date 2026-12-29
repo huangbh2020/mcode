@@ -25,7 +25,8 @@ import {
 import type { Project } from "@contracts/session";
 import { uid } from "@main/utils.js";
 import { broadcastPluginHostEvent } from "@main/pluginApp/hostApi/events.js";
-import { ProjectRepo, SessionRepo } from "@main/store/repositories.js";
+import { formatAutomationSessionProtectedError } from "@contracts/automation";
+import { AutomationRepo, ProjectRepo, SessionRepo } from "@main/store/repositories.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { broadcastSessionChanged, broadcastSessionDeleted } from "@main/lib/sessionSync.js";
 import { scheduleScan } from "@main/lib/piSessionImport.js";
@@ -175,6 +176,13 @@ export function registerProjectHandlers(ipcMain: IpcMain): void {
   // Hard-delete a session (cascades to its messages via DB FK).
   ipcMain.handle(IPC.SESSION_DELETE, (_evt, raw) => {
     const input = DeleteSessionSchema.parse(raw);
+    // Refuse hard-deleting a session still bound to an active (non-soft-deleted)
+    // automation/routine; deleting the task itself cleans up its session directly.
+    const linked = AutomationRepo.findActiveByTaskSessionId(input.id);
+    if (linked) {
+      log.warn(`session delete blocked: ${input.id} is bound to active automation ${linked.id}`);
+      throw new Error(formatAutomationSessionProtectedError(linked.title, linked.id));
+    }
     // Release the runtime (interrupt + approval/bridge/snapshot cleanup)
     // BEFORE the row goes. Without this the runtime entry leaked for the
     // app's lifetime, and a running turn kept streaming into the dead

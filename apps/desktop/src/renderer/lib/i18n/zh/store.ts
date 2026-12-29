@@ -14,4 +14,7 @@ export const zh = {
   "store.toast.turnComplete": "回合完成",
   "store.toast.turnCompleteBody": "Agent 已完成本轮任务",
   "store.toast.turnIncomplete": "任务提前中断",
+  "store.toast.sessionDeleteProtected": "无法删除：该会话正被定时任务「{task}」使用",
+  "store.toast.sessionDeleteProtectedBody": "请改为在定时任务面板中删除对应任务。",
+  "store.toast.sessionDeleteFailed": "删除会话失败：{error}",
 } as const;

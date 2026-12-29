@@ -73,10 +73,10 @@ function toSummary(a: Automation): BotRoutineSummary {
   };
 }
 
-function roleForTrigger(kind: BotRoutineTriggerKind): "look-around" | "tidy" | "chat" {
+function roleForTrigger(kind: BotRoutineTriggerKind): "look-around" | "tidy" | "routine" {
   if (kind === "look-around") return "look-around";
   if (kind === "tidy") return "tidy";
-  return "chat";
+  return "routine";
 }
 
 function ensureSessionForRoutine(
@@ -86,19 +86,15 @@ function ensureSessionForRoutine(
   existingSessionId?: string,
   opts?: { silent?: boolean },
 ): string {
-  if (existingSessionId) {
-    const existing = SessionRepo.get(existingSessionId);
-    if (existing && !existing.archived) return existing.id;
-  }
-  const sess = botManager.createRoutineSession(
+  return botManager.ensureRoutineSession(
     {
       bot,
       role: roleForTrigger(triggerKind),
       title,
+      existingSessionId,
     },
     opts,
-  );
-  return sess.id;
+  ).id;
 }
 
 export function listBotRoutines(botId: string): BotRoutineSummary[] {
