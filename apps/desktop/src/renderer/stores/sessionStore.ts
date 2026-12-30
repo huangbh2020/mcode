@@ -607,6 +607,28 @@ export function activeTabsModeSplitRoot(
   return null;
 }
 
+/** Optional bridge registered by `botStore` so `sessionStore.openTab` and
+ *  `closeTab` can route `kind === "bot-worker"` sessions into the Bot titlebar's
+ *  right-side inspection strip without importing `botStore` (avoids a circular
+ *  module dependency). */
+export interface BotWorkerTabBridge {
+  resolveOwningBotId: (session: Session) => string | null;
+  findOwningBotForOpenWorker: (workerSessionId: string) => string | null;
+  openWorkerTab: (
+    botId: string,
+    workerSessionId: string,
+    opts?: { originSessionId?: string | null },
+  ) => Promise<void>;
+  registerWorkerTab: (botId: string, workerSessionId: string) => void;
+  closeWorkerTab: (botId: string, workerSessionId: string) => Promise<void>;
+}
+
+let botWorkerTabBridge: BotWorkerTabBridge | null = null;
+
+export function registerBotWorkerTabBridge(bridge: BotWorkerTabBridge | null): void {
+  botWorkerTabBridge = bridge;
+}
+
 type TabProjectLookupState = Pick<
   SessionState,
   | "openTabs"
@@ -2481,6 +2503,9 @@ export interface SessionState {
     sessionId: string,
     opts?: { replaceSessionId?: string | null },
   ) => Promise<void>;
+  /** Focus and hydrate a `kind === "bot-worker"` session WITHOUT adding it to
+   *  `openTabs` (Worker inspection views live in `botStore.openWorkerTabsByBot`). */
+  activateBotWorkerSession: (sessionId: string) => Promise<void>;
   /** Split-open gesture — see `splitGroupsBySession` for the membership
    *  model. Guards: unknown session → no-op; a 4-pane grid → silent
    *  reject; dropping a session already in the target grid → focus its
@@ -10312,6 +10337,26 @@ export const useSessionStore = create<SessionState>((set, get) => ({
    *  The full logic chain matches `selectSession` (sync config + load
    *  history) so the first time a tab opens, its messages show up. */
   openTab: async (sessionId) => {
+    const preState = get();
+    const cachedRow = findSession(
+      preState.sessionsByProject,
+      preState.archivedSessionsByProject,
+      preState.pinnedSessions,
+      preState.streamSessions,
+      sessionId,
+      preState.orchWorkersById,
+    );
+    if (cachedRow?.kind === "bot-worker") {
+      const owningBotId = botWorkerTabBridge?.resolveOwningBotId(cachedRow) ?? null;
+      if (owningBotId && botWorkerTabBridge) {
+        await botWorkerTabBridge.openWorkerTab(owningBotId, sessionId);
+        return;
+      }
+      // Orphan bot-worker with no matching Bot: view read-only without polluting openTabs.
+      await get().activateBotWorkerSession(sessionId);
+      return;
+    }
+
     // Same split as selectSession: light-field config sync before the flip
     // (chip-flash prevention), full-row fetch + payload hydrates after it.
     const configSynced = syncConfigFromSession(set, get, sessionId);
@@ -10343,6 +10388,60 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // then the message first page and the full-row fetch (sequenced on web —
     // see selectSession), then (guarded against a switch-away) the payload
     // hydrates.
+    if (!get().historyLoadedBySession[sessionId]) {
+      if (isWebTransport) await get().prefetchSessionMessages(sessionId);
+      else void get().prefetchSessionMessages(sessionId);
+    }
+    if (!configSynced) {
+      await syncMissingSessionConfig(set, get, sessionId);
+    }
+    await get().ensureSessionDetail(sessionId);
+    // Cold-id guard: if the fetched row turns out to be a `bot-worker`, scrub it
+    // back out of `openTabs` and register it into the Bot's Worker strip instead.
+    const postState = get();
+    const fetchedRow = findSession(
+      postState.sessionsByProject,
+      postState.archivedSessionsByProject,
+      postState.pinnedSessions,
+      postState.streamSessions,
+      sessionId,
+      postState.orchWorkersById,
+    );
+    if (fetchedRow?.kind === "bot-worker") {
+      if (postState.openTabs.includes(sessionId)) {
+        set((s) => ({ openTabs: s.openTabs.filter((id) => id !== sessionId) }));
+      }
+      const owningBotId = botWorkerTabBridge?.resolveOwningBotId(fetchedRow) ?? null;
+      if (owningBotId && botWorkerTabBridge) {
+        botWorkerTabBridge.registerWorkerTab(owningBotId, sessionId);
+      }
+    }
+    if (get().activeSessionId !== sessionId) return;
+    hydrateAllSessionSlices(set, get, sessionId);
+  },
+
+  activateBotWorkerSession: async (sessionId) => {
+    const configSynced = syncConfigFromSession(set, get, sessionId);
+    set((s) => {
+      const hadUnread = !!s.unreadBySession[sessionId];
+      const unreadBySession = hadUnread ? { ...s.unreadBySession } : s.unreadBySession;
+      if (hadUnread) delete unreadBySession[sessionId];
+      const hadDismissed = !!s.streamDismissedBySession[sessionId];
+      const streamDismissedBySession = hadDismissed
+        ? { ...s.streamDismissedBySession }
+        : s.streamDismissedBySession;
+      if (hadDismissed) delete streamDismissedBySession[sessionId];
+      const hasPollutedTab = s.openTabs.includes(sessionId);
+      return {
+        activeSessionId: sessionId,
+        activeSplitRootId: null,
+        ...(hasPollutedTab ? { openTabs: s.openTabs.filter((id) => id !== sessionId) } : {}),
+        ...(hadUnread ? { unreadBySession } : {}),
+        ...(hadDismissed ? { streamDismissedBySession } : {}),
+        centerTabFocus: "chat" as const,
+      };
+    });
+    noteTranscriptActivity(sessionId);
     if (!get().historyLoadedBySession[sessionId]) {
       if (isWebTransport) await get().prefetchSessionMessages(sessionId);
       else void get().prefetchSessionMessages(sessionId);
@@ -10787,6 +10886,29 @@ export const useSessionStore = create<SessionState>((set, get) => ({
    *  are untouched. */
   closeTab: (sessionId) => {
     const cur = get();
+    // Route `bot-worker` closes to `closeBotWorkerTab` so Cmd+W / closeTab
+    // dismisses the inspection chip and returns to the parent Bot chat instead
+    // of blanking `activeSessionId` to null.
+    const openWorkerBotId = botWorkerTabBridge?.findOwningBotForOpenWorker(sessionId) ?? null;
+    if (openWorkerBotId && botWorkerTabBridge) {
+      void botWorkerTabBridge.closeWorkerTab(openWorkerBotId, sessionId);
+      return;
+    }
+    const curRow = findSession(
+      cur.sessionsByProject,
+      cur.archivedSessionsByProject,
+      cur.pinnedSessions,
+      cur.streamSessions,
+      sessionId,
+      cur.orchWorkersById,
+    );
+    if (curRow?.kind === "bot-worker") {
+      const owningBotId = botWorkerTabBridge?.resolveOwningBotId(curRow) ?? null;
+      if (owningBotId && botWorkerTabBridge) {
+        void botWorkerTabBridge.closeWorkerTab(owningBotId, sessionId);
+        return;
+      }
+    }
     if (
       !cur.openTabs.includes(sessionId) &&
       Object.values(cur.splitGroupsBySession).some((members) => members.includes(sessionId))

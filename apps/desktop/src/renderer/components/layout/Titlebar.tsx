@@ -31,6 +31,7 @@ import {
   BotTitlebarCenter,
   BotTitlebarIdentityChip,
 } from "@renderer/components/bots/BotContactHeader.js";
+import { resolveBotIdForSession } from "@renderer/components/bots/botWorkerTabsLayout.js";
 import { worktreeDisplayName } from "@renderer/lib/worktree.js";
 import { ToolbarGitCommit } from "@renderer/components/layout/ToolbarGitCommit.js";
 import { WorktreeMergeToolbarButton } from "@renderer/components/chat/WorktreeMergeBack.js";
@@ -85,26 +86,24 @@ export function Titlebar({
   const leftBarMode = useSessionStore((s) => s.leftBarMode);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const activeSession = useActiveSession();
+  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
   const activeBotId = useBotStore((s) => {
     if (isOverlayPage || isBrowserOverlay || !activeSessionId) return null;
-    if (activeSession) {
-      if (
-        activeSession.kind === "bot" &&
-        activeSession.botId &&
-        activeSession.botRole !== "init"
-      ) {
-        return s.bots.some((b) => b.id === activeSession.botId) ? activeSession.botId : null;
+    const lookup = (id: string) => {
+      const direct = orchWorkersById[id];
+      if (direct) return direct;
+      for (const list of Object.values(s.sessionsByBot)) {
+        const hit = list.find((x) => x.id === id);
+        if (hit) return hit;
       }
       return null;
+    };
+    const resolved = activeSession ?? lookup(activeSessionId);
+    if (resolved) {
+      return resolveBotIdForSession(resolved, s.bots, lookup);
     }
-    for (const list of Object.values(s.sessionsByBot)) {
-      const hit = list.find((x) => x.id === activeSessionId);
-      if (hit) {
-        if (hit.kind === "bot" && hit.botId && hit.botRole !== "init") {
-          return s.bots.some((b) => b.id === hit.botId) ? hit.botId : null;
-        }
-        return null;
-      }
+    for (const [bid, ids] of Object.entries(s.openWorkerTabsByBot)) {
+      if (ids.includes(activeSessionId) && s.bots.some((b) => b.id === bid)) return bid;
     }
     return s.bots.find((b) => b.homeSessionId === activeSessionId)?.id ?? null;
   });

@@ -69,11 +69,14 @@ export function computeBotTitlebarTabBudget(
   centerWidth: number,
   rightActionsWidth: number,
   leadingWidth = 0,
+  workersWidth = 0,
 ): number {
   if (centerWidth <= 0) return 420;
-  // Reserve min 44px drag spacer + gaps (8px * 2) + leading delegated chip if any.
-  const free = centerWidth - rightActionsWidth - leadingWidth - 60;
-  return Math.max(140, Math.floor(free));
+  // Reserve min 44px drag spacer + gaps (8px * 2) + optional leading delegated chip
+  // + optional right-side Worker inspection chip strip.
+  const workersReserve = workersWidth > 0 ? workersWidth + 10 : 0;
+  const free = centerWidth - rightActionsWidth - leadingWidth - workersReserve - 60;
+  return Math.max(104, Math.floor(free));
 }
 
 export function computeVisibleBotTabs(input: BotTabLayoutInput): BotTabLayoutResult {

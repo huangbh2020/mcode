@@ -53,6 +53,7 @@ import {
   getBotAttentionSummary,
   hasAnyPendingAttention,
 } from "@renderer/components/bots/botPendingAttention.js";
+import { resolveBotIdForSession } from "@renderer/components/bots/botWorkerTabsLayout.js";
 import { NewSessionMenu } from "./NewSessionMenu.js";
 import { ProjectAvatar } from "./ProjectAvatar.js";
 import { TabBarChevronButton } from "./TabBarChrome.js";
@@ -447,8 +448,21 @@ export function UnifiedTabsBar() {
       orchWorkersById,
     );
   }, [activeDisplayId, sessionsByProject, pinnedSessions, streamSessions, orchWorkersById]);
-  const activeBotId =
-    activeSession?.kind === "bot" && activeSession.botId ? activeSession.botId : null;
+  const bots = useBotStore((s) => s.bots);
+  const botSessionsByBot = useBotStore((s) => s.sessionsByBot);
+  const needsYouCounts = useBotStore((s) => s.needsYouCounts);
+  const activeBotId = useMemo(() => {
+    if (!activeSession) return null;
+    return resolveBotIdForSession(activeSession, bots, (id) => {
+      const direct = orchWorkersById[id];
+      if (direct) return direct;
+      for (const list of Object.values(botSessionsByBot)) {
+        const hit = list.find((x) => x.id === id);
+        if (hit) return hit;
+      }
+      return null;
+    });
+  }, [activeSession, bots, orchWorkersById, botSessionsByBot]);
   const botHasAnyPending = useSessionStore((s) =>
     hasAnyPendingAttention(
       s.pendingApprovals,
@@ -456,9 +470,6 @@ export function UnifiedTabsBar() {
       s.pendingQuestionBySession,
     ),
   );
-  const bots = useBotStore((s) => s.bots);
-  const botSessionsByBot = useBotStore((s) => s.sessionsByBot);
-  const needsYouCounts = useBotStore((s) => s.needsYouCounts);
   const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
   const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
   const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);

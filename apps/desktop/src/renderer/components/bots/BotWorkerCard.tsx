@@ -63,7 +63,7 @@ export const BotWorkerCard = memo(function BotWorkerCard({
   inRail?: boolean;
 }) {
   const { t } = useI18n();
-  const openTab = useSessionStore((s) => s.openTab);
+  const openBotWorkerTab = useBotStore((s) => s.openBotWorkerTab);
   const providers = useSessionStore((s) => s.providers);
   const stopWorker = useBotStore((s) => s.stopWorker);
   const engine = useWorkerEngineLabel({
@@ -121,7 +121,10 @@ export const BotWorkerCard = memo(function BotWorkerCard({
   const modifiedCount = card.modifiedFiles?.length ?? 0;
 
   const handleOpenSession = () => {
-    void openTab(card.workerSessionId);
+    const activeSid = useSessionStore.getState().activeSessionId;
+    const originSessionId =
+      activeSid && activeSid !== card.workerSessionId ? activeSid : undefined;
+    void openBotWorkerTab(card.botId, card.workerSessionId, { originSessionId });
   };
 
   const handleStop = async (e: React.MouseEvent) => {

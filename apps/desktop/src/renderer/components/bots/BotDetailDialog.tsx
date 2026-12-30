@@ -153,6 +153,7 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
   const deleteBot = useBotStore((s) => s.deleteBot);
   const stopWorker = useBotStore((s) => s.stopWorker);
   const stopDelegation = useBotStore((s) => s.stopDelegation);
+  const openBotWorkerTab = useBotStore((s) => s.openBotWorkerTab);
   const loadBotSessions = useBotStore((s) => s.loadBotSessions);
   const filesRevision = useBotStore((s) => s.filesRevisionByBot[botId] ?? 0);
 
@@ -811,7 +812,9 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
                               size="sm"
                               onClick={() => {
                                 closeBotDetail();
-                                void openTab(w.id);
+                                void openBotWorkerTab(bot.id, w.id, {
+                                  originSessionId: w.parentSessionId,
+                                });
                               }}
                             >
                               {t("bots.workers.openSession")}

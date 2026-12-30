@@ -236,7 +236,11 @@ const STATIC_COMMANDS: StaticCommandDef[] = [
       }
       if (s.activeSessionId) s.closeTab(s.activeSessionId);
     },
-    available: (s) => s.openTabs.length > 0,
+    available: (s) => {
+      if (s.openTabs.length > 0) return true;
+      if (!s.activeSessionId) return false;
+      return s.orchWorkersById[s.activeSessionId]?.kind === "bot-worker";
+    },
   },
   {
     id: "session.close",

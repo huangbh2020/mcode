@@ -192,10 +192,12 @@ export const BotChatTabs = memo(function BotChatTabs({
       const measure = () => {
         const rightEl = centerEl.querySelector(".bot-titlebar-actions") as HTMLElement | null;
         const leadingEl = centerEl.querySelector(".bot-titlebar-leading") as HTMLElement | null;
+        const workersEl = centerEl.querySelector(".bot-titlebar-workers") as HTMLElement | null;
         const next = computeBotTitlebarTabBudget(
           centerEl.clientWidth,
           rightEl?.offsetWidth ?? 150,
           leadingEl?.offsetWidth ?? 0,
+          workersEl?.offsetWidth ?? 0,
         );
         setTrackBudget((prev) => (Math.abs(prev - next) >= 2 ? next : prev));
       };
@@ -206,7 +208,20 @@ export const BotChatTabs = memo(function BotChatTabs({
       if (rightEl) ro.observe(rightEl);
       const leadingEl = centerEl.querySelector(".bot-titlebar-leading");
       if (leadingEl) ro.observe(leadingEl);
-      return () => ro.disconnect();
+      const workersEl = centerEl.querySelector(".bot-titlebar-workers");
+      if (workersEl) ro.observe(workersEl);
+      // Watch for `.bot-titlebar-workers` mounting/unmounting when the first
+      // Worker chip opens or the last one closes so `trackBudget` updates immediately.
+      const mo = new MutationObserver(() => {
+        const nextWorkersEl = centerEl.querySelector(".bot-titlebar-workers");
+        if (nextWorkersEl) ro.observe(nextWorkersEl);
+        measure();
+      });
+      mo.observe(centerEl, { childList: true });
+      return () => {
+        mo.disconnect();
+        ro.disconnect();
+      };
     }
 
     const hdr = node.closest(".bot-contact-hdr") as HTMLElement | null;

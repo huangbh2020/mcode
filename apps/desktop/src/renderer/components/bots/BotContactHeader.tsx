@@ -22,21 +22,21 @@ import {
   IconGitFork,
   IconListCheck,
   IconLoader2,
+  IconPlayerStop,
   IconRotateClockwise,
   IconSettings,
   IconShieldLock,
 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import {
-  EMPTY_BOT_SESSIONS,
   EMPTY_NEEDS_YOU_SUMMARIES,
-  getBotChatSessions,
   useBotStore,
 } from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { BotAvatarView } from "./BotAvatarView.js";
 import { BotChatTabs } from "./BotChatTabs.js";
+import { BotWorkerTabs } from "./BotWorkerTabs.js";
 import { useWorkerEngineLabel } from "./workerModelLabel.js";
 import { collectBotWorkerSessions, getBotAttentionSummary } from "./botPendingAttention.js";
 import type { Bot } from "@contracts/bot";
@@ -618,6 +618,7 @@ export const BotTitlebarCenter = memo(function BotTitlebarCenter({
         </button>
       )}
       <BotChatTabs bot={bot} activeSessionId={sessionId} variant="titlebar" />
+      <BotWorkerTabs bot={bot} activeSessionId={sessionId} />
       <div className="h-full min-w-[44px] flex-1" aria-hidden />
       <BotToolbarActions botId={botId} sessionId={sessionId} variant="titlebar" />
     </div>
@@ -735,13 +736,13 @@ export const BotContactHeader = memo(function BotContactHeader({
   );
 });
 
-/** Slim top bar shown when inspecting a Bot Worker session (`kind === "bot-worker"`),
- *  giving 1-click navigation back to the parent Bot contact chat and showing
- *  which project, engine, and model this worker is running on. */
+/** Slim metadata & action bar shown inside ChatPane when inspecting a Bot
+ *  Worker session (`kind === "bot-worker"`). Navigation back to Bot chats now
+ *  lives in the persistent 40px merged Bot titlebar (`BotChatTabs` + `BotWorkerTabs`),
+ *  so this bar avoids duplicating the old `← Back to {name}` button. */
 export function BotWorkerHeader({
   sessionId,
   botId,
-  parentSessionId,
   projectId,
   title,
   providerId,
@@ -764,19 +765,11 @@ export function BotWorkerHeader({
   worktreePath?: string | null;
 }) {
   const { t } = useI18n();
-  const bots = useBotStore((s) => s.bots);
-  const openBotLastChat = useBotStore((s) => s.openBotLastChat);
-  const openBotChatTab = useBotStore((s) => s.openBotChatTab);
+  const stopWorker = useBotStore((s) => s.stopWorker);
+  const closeBotWorkerTab = useBotStore((s) => s.closeBotWorkerTab);
+  const isRunning = useSessionStore((s) => Boolean(s.runningBySession[sessionId]));
   const projects = useSessionStore((s) => s.projects);
 
-  const bot = useMemo(() => bots.find((b) => b.id === botId) ?? null, [bots, botId]);
-  const rawBotSessions = useBotStore((s) => s.sessionsByBot[botId] ?? EMPTY_BOT_SESSIONS);
-  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
-  const backTargetSessionId = useMemo(() => {
-    if (!bot || !parentSessionId) return null;
-    const chats = getBotChatSessions(bot, rawBotSessions, orchWorkersById);
-    return chats.some((c) => c.id === parentSessionId) ? parentSessionId : null;
-  }, [bot, parentSessionId, rawBotSessions, orchWorkersById]);
   const projectName = useMemo(() => {
     if (projectId === "__mcode_bots_home__") return "SOUL.md";
     return projects.find((p) => p.id === projectId)?.name ?? projectId;
@@ -789,41 +782,62 @@ export function BotWorkerHeader({
     antigravityAccountId,
   });
 
+  const handleStop = () => {
+    void stopWorker(botId, sessionId).then(() =>
+      useToastStore.getState().push({ kind: "info", title: t("bots.workers.stoppedToast") }),
+    );
+  };
+
   return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge/70 bg-surface px-4 py-1.5">
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge/70 bg-surface-card/50 px-4 py-1.5">
       <div className="flex min-w-0 items-center gap-2">
-        {bot && (
-          <button
-            type="button"
-            onClick={() =>
-              void (backTargetSessionId
-                ? openBotChatTab(bot.id, backTargetSessionId)
-                : openBotLastChat(bot.id))
-            }
-            className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
-          >
-            <IconArrowLeft size={12} />
-            <span>{t("bots.workerHeader.backToBot", { name: bot.name })}</span>
-          </button>
-        )}
-        <span className="text-edge">/</span>
-        <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-content">
-          <IconGitFork size={12} className="shrink-0 text-content-subtle" />
-          <span className="truncate">{title}</span>
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-edge/80 bg-surface-card-well px-1.5 py-0.5 font-mono text-[9.5px] font-semibold tracking-wide text-content-subtle">
+          <IconGitFork size={10.5} className="shrink-0" />
+          <span>{t("bots.workerHeader.badge")}</span>
+        </span>
+        <span className="min-w-0 truncate text-xs font-medium text-content" title={title}>
+          {title}
         </span>
         <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-edge bg-surface-muted/60 px-2 py-0.5 text-[10px] text-content-muted">
           <IconFolder size={10} className="shrink-0" />
           <span>{projectName}</span>
         </span>
         {engine.combined && (
-          <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent/90">
+          <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent-strong">
             {engine.combined}
           </span>
         )}
+        <span
+          className={cn(
+            "shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium",
+            worktreePath
+              ? "border-success/30 bg-success/10 text-success"
+              : "border-warning/35 bg-warning/10 text-warning",
+          )}
+        >
+          {worktreePath ? t("bots.workerHeader.worktree") : t("bots.workerHeader.isolatedSession")}
+        </span>
       </div>
-      <span className="shrink-0 text-[10px] text-content-subtle">
-        {worktreePath ? t("bots.workerHeader.worktree") : t("bots.workerHeader.isolatedSession")}
-      </span>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {isRunning && (
+          <button
+            type="button"
+            onClick={handleStop}
+            className="inline-flex h-[22px] items-center gap-1 rounded-md border border-danger/35 bg-danger/10 px-2 text-[10.5px] font-medium text-danger transition-colors hover:bg-danger/18"
+          >
+            <IconPlayerStop size={10} />
+            <span>{t("bots.workers.stop")}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => void closeBotWorkerTab(botId, sessionId)}
+          title={t("bots.workerTabs.closeView")}
+          className="inline-flex h-[22px] items-center rounded-md border border-edge/80 bg-surface px-2 text-[10.5px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+        >
+          {t("bots.workerHeader.dismissView")}
+        </button>
+      </div>
     </div>
   );
 }

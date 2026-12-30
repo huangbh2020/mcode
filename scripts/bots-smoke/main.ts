@@ -15,10 +15,17 @@ import WebSocket, { WebSocketServer } from "ws";
 import { BotListSessionsSchema, type Bot } from "../../packages/contracts/src/bot.js";
 import {
   computeBotTabTrackBudget,
+  computeBotTitlebarTabBudget,
   computeVisibleBotTabs,
   estimateBotTabWidth,
 } from "../../apps/desktop/src/renderer/components/bots/botChatTabsLayout.js";
-import type { Project } from "../../packages/contracts/src/session.js";
+import {
+  computeVisibleWorkerTabs,
+  maxVisibleWorkerTabsForWidth,
+  resolveBotIdForSession,
+  resolveWorkerCloseTarget,
+} from "../../apps/desktop/src/renderer/components/bots/botWorkerTabsLayout.js";
+import type { Project, Session } from "../../packages/contracts/src/session.js";
 import {
   DingTalkStreamClient,
   extractDingTalkMessageText,
@@ -1803,6 +1810,112 @@ async function main() {
       } catch {
         // Windows without Developer Mode may disallow symlinks
       }
+    });
+
+    await check("Bot Worker inspection tabs layout, bot resolution & close fallback", () => {
+      // 1. Adaptive cap across 1440 / 1280 / 960 / 720
+      assert.equal(maxVisibleWorkerTabsForWidth(1440), 3);
+      assert.equal(maxVisibleWorkerTabsForWidth(1440, { hasActiveWorktreeChip: true }), 2);
+      assert.equal(maxVisibleWorkerTabsForWidth(1280), 2);
+      assert.equal(maxVisibleWorkerTabsForWidth(960), 1);
+      assert.equal(maxVisibleWorkerTabsForWidth(720), 0);
+
+      // 2. Active-first + approval-priority visibility preserving open order
+      const items = [
+        { id: "w1", status: "running" as const },
+        { id: "w2", status: "completed" as const },
+        { id: "w3", status: "approval" as const },
+        { id: "w4", status: "failed" as const },
+      ];
+      const layout1280 = computeVisibleWorkerTabs({ items, activeId: "w4", maxVisible: 2 });
+      assert.deepEqual(layout1280.visibleIds, ["w3", "w4"]);
+      assert.deepEqual(layout1280.hiddenIds, ["w1", "w2"]);
+      assert.equal(layout1280.hiddenCount, 2);
+      assert.equal(layout1280.hiddenHasApproval, false);
+      assert.equal(layout1280.hiddenHasRunning, true);
+
+      // 3. Narrow 720px folds everything and surfaces approval badge
+      const layout720 = computeVisibleWorkerTabs({ items, activeId: "w1", maxVisible: 0 });
+      assert.deepEqual(layout720.visibleIds, []);
+      assert.equal(layout720.hiddenCount, 4);
+      assert.equal(layout720.hiddenHasApproval, true);
+      assert.equal(layout720.hiddenHasRunning, true);
+
+      // 4. Titlebar budget shrinks when Worker strip is present
+      const budgetNoWorkers = computeBotTitlebarTabBudget(800, 150, 0, 0);
+      const budgetWithWorkers = computeBotTitlebarTabBudget(800, 150, 0, 260);
+      assert.ok(budgetWithWorkers < budgetNoWorkers);
+      assert.equal(budgetNoWorkers - budgetWithWorkers, 270);
+      assert.equal(computeBotTitlebarTabBudget(300, 150, 0, 260), 104);
+
+      // 5. Owning Bot resolution: direct botId, parentSessionId chain, cycle guard, init excluded
+      const botList = [{ id: "bot-1", homeSessionId: "home-1" }];
+      const mkSess = (overrides: Partial<Session> & { id: string }): Session =>
+        ({
+          projectId: "p1",
+          kind: "bot-worker",
+          parentSessionId: null,
+          title: overrides.id,
+          status: "running",
+          model: "default",
+          effort: "default",
+          permissionMode: "default",
+          customModelId: null,
+          archived: false,
+          createdAt: 1,
+          updatedAt: 1,
+          ...overrides,
+        }) as Session;
+
+      const sMap = new Map<string, Session>([
+        ["home-1", mkSess({ id: "home-1", kind: "bot", botId: "bot-1", botRole: "home" })],
+        ["w-direct", mkSess({ id: "w-direct", botId: "bot-1" })],
+        ["w-nested", mkSess({ id: "w-nested", botId: null, parentSessionId: "w-direct" })],
+        ["w-orphan", mkSess({ id: "w-orphan", botId: "deleted-bot", parentSessionId: null })],
+        ["w-cycle-a", mkSess({ id: "w-cycle-a", botId: null, parentSessionId: "w-cycle-b" })],
+        ["w-cycle-b", mkSess({ id: "w-cycle-b", botId: null, parentSessionId: "w-cycle-a" })],
+        ["s-init", mkSess({ id: "s-init", kind: "bot", botId: "bot-1", botRole: "init" })],
+      ]);
+      const lookup = (id: string) => sMap.get(id) ?? null;
+
+      assert.equal(resolveBotIdForSession(sMap.get("w-direct"), botList, lookup), "bot-1");
+      assert.equal(resolveBotIdForSession(sMap.get("w-nested"), botList, lookup), "bot-1");
+      assert.equal(resolveBotIdForSession(sMap.get("w-orphan"), botList, lookup), null);
+      assert.equal(resolveBotIdForSession(sMap.get("w-cycle-a"), botList, lookup), null);
+      assert.equal(resolveBotIdForSession(sMap.get("s-init"), botList, lookup), null);
+
+      // 6. Close fallback: origin → lastActive → home, never returning closedWorkerId
+      const valid = new Set(["home-1", "chat-2"]);
+      assert.equal(
+        resolveWorkerCloseTarget({
+          closedWorkerId: "w-direct",
+          originSessionId: "chat-2",
+          lastActiveChatId: "home-1",
+          homeSessionId: "home-1",
+          validChatIds: valid,
+        }),
+        "chat-2",
+      );
+      assert.equal(
+        resolveWorkerCloseTarget({
+          closedWorkerId: "w-direct",
+          originSessionId: "archived-chat",
+          lastActiveChatId: "chat-2",
+          homeSessionId: "home-1",
+          validChatIds: valid,
+        }),
+        "chat-2",
+      );
+      assert.equal(
+        resolveWorkerCloseTarget({
+          closedWorkerId: "w-direct",
+          originSessionId: "w-direct",
+          lastActiveChatId: "deleted-chat",
+          homeSessionId: "home-1",
+          validChatIds: valid,
+        }),
+        "home-1",
+      );
     });
 
     console.log(`\nAll ${passed} Phase 1–4 Bot smoke checks passed.`);

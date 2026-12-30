@@ -19,10 +19,15 @@ import type {
 import type { Session } from "@contracts/session";
 import { api, isWebTransport } from "@renderer/lib/api.js";
 import { reportPerfMark } from "@renderer/lib/perfMonitor.js";
-import { useSessionStore } from "./sessionStore.js";
+import { registerBotWorkerTabBridge, useSessionStore } from "./sessionStore.js";
+import {
+  resolveBotIdForSession,
+  resolveWorkerCloseTarget,
+} from "@renderer/components/bots/botWorkerTabsLayout.js";
 
 export const EMPTY_BOTS: Bot[] = [];
 export const EMPTY_BOT_SESSIONS: Session[] = [];
+export const EMPTY_WORKER_IDS: string[] = [];
 export const EMPTY_BOT_TEMPLATES: BotTemplateInfo[] = [];
 export const EMPTY_BOT_ITEMS: BotItem[] = [];
 export const EMPTY_NEEDS_YOU_SUMMARIES: BotNeedsYouSummary[] = [];
@@ -211,6 +216,12 @@ interface BotState {
   /** Last opened chat window (`home` or `chat`) per Bot, so clicking a Bot in
    *  the sidebar returns to the tab the user was last working in. */
   lastActiveChatByBot: Record<string, string>;
+  /** In-memory open `bot-worker` inspection view tabs grouped by owning Bot id.
+   *  Workers NEVER enter `sessionStore.openTabs`; dismissing a chip only
+   *  removes its id here and never stops or deletes the underlying Worker. */
+  openWorkerTabsByBot: Record<string, string[]>;
+  /** Chat session id to return to when closing a given Worker inspection chip. */
+  workerOriginsById: Record<string, string>;
   expandedBots: Record<string, boolean>;
   sectionOpen: boolean;
   /** User-created empty/ordered sidebar groups persisted in localStorage;
@@ -257,6 +268,18 @@ interface BotState {
     sessionId: string,
     opts?: { replaceSessionId?: string | null },
   ) => Promise<void>;
+  /** Open a `bot-worker` session in the Bot titlebar's right-side inspection strip.
+   *  Records `originSessionId` so dismissing the chip jumps back accurately. */
+  openBotWorkerTab: (
+    botId: string,
+    workerSessionId: string,
+    opts?: { originSessionId?: string | null },
+  ) => Promise<void>;
+  /** Dismiss a Worker inspection chip ONLY (never stops/archives/deletes the Worker).
+   *  Returns focus to `originSessionId` → `lastActiveChatByBot[botId]` → `bot.homeSessionId`. */
+  closeBotWorkerTab: (botId: string, workerSessionId: string) => Promise<void>;
+  /** Dismiss every Worker inspection chip for a Bot (never stops/deletes any Worker). */
+  closeAllBotWorkerTabs: (botId: string) => Promise<void>;
   startBotChat: (botId: string, title?: string) => Promise<Session>;
   renameBotChat: (botId: string, sessionId: string, title: string) => Promise<void>;
   archiveBotChat: (botId: string, sessionId: string, archived: boolean) => Promise<Session | null>;
@@ -295,6 +318,8 @@ export const useBotStore = create<BotState>((set, get) => ({
   homeFilesByBot: {},
   filesRevisionByBot: {},
   lastActiveChatByBot: {},
+  openWorkerTabsByBot: {},
+  workerOriginsById: {},
   expandedBots: {},
   sectionOpen: true,
   customGroups: typeof window !== "undefined" ? readStringArray(BOT_GROUPS_KEY) : EMPTY_BOT_GROUPS,
@@ -621,6 +646,11 @@ export const useBotStore = create<BotState>((set, get) => ({
       }
       const nextLastActive = { ...s.lastActiveChatByBot };
       delete nextLastActive[id];
+      const nextWorkerTabs = { ...s.openWorkerTabsByBot };
+      const removedWorkers = nextWorkerTabs[id] ?? EMPTY_WORKER_IDS;
+      delete nextWorkerTabs[id];
+      const nextWorkerOrigins = removedWorkers.length > 0 ? { ...s.workerOriginsById } : s.workerOriginsById;
+      for (const wid of removedWorkers) delete nextWorkerOrigins[wid];
       return {
         bots: s.bots.filter((b) => b.id !== id),
         sessionsByBot: nextSessions,
@@ -630,6 +660,8 @@ export const useBotStore = create<BotState>((set, get) => ({
         needsYouSummariesByBot: nextSummaries,
         dismissedNeedsYouBannerIds: nextDismissed,
         lastActiveChatByBot: nextLastActive,
+        openWorkerTabsByBot: nextWorkerTabs,
+        workerOriginsById: nextWorkerOrigins,
         activeDetailBotId: s.activeDetailBotId === id ? null : s.activeDetailBotId,
         focusItemId: s.activeDetailBotId === id ? null : s.focusItemId,
       };
@@ -693,6 +725,129 @@ export const useBotStore = create<BotState>((set, get) => ({
       }));
     }
     await useSessionStore.getState().openBotTab(botId, sessionId, opts);
+  },
+
+  openBotWorkerTab: async (botId, workerSessionId, opts) => {
+    const sessionState = useSessionStore.getState();
+    const bot = get().bots.find((b) => b.id === botId);
+    const chats = getBotChatSessions(bot, get().sessionsByBot[botId], sessionState.orchWorkersById);
+    const validChatIds = new Set(chats.map((c) => c.id));
+
+    let origin: string | null = null;
+    if (opts?.originSessionId && validChatIds.has(opts.originSessionId)) {
+      origin = opts.originSessionId;
+    } else if (sessionState.activeSessionId && validChatIds.has(sessionState.activeSessionId)) {
+      origin = sessionState.activeSessionId;
+    } else if (opts?.originSessionId && opts.originSessionId !== workerSessionId) {
+      // Fallback: keep non-worker parentSessionId even if `sessionsByBot` hasn't hydrated yet.
+      const candidate = sessionState.orchWorkersById[opts.originSessionId];
+      if (!candidate || candidate.kind !== "bot-worker") {
+        origin = opts.originSessionId;
+      }
+    }
+
+    set((s) => {
+      const prevList = s.openWorkerTabsByBot[botId] ?? EMPTY_WORKER_IDS;
+      const nextList = prevList.includes(workerSessionId)
+        ? prevList
+        : [...prevList, workerSessionId];
+      const nextOrigins =
+        origin && s.workerOriginsById[workerSessionId] !== origin
+          ? { ...s.workerOriginsById, [workerSessionId]: origin }
+          : s.workerOriginsById;
+      if (nextList === prevList && nextOrigins === s.workerOriginsById) return {};
+      return {
+        ...(nextList !== prevList
+          ? { openWorkerTabsByBot: { ...s.openWorkerTabsByBot, [botId]: nextList } }
+          : {}),
+        ...(nextOrigins !== s.workerOriginsById ? { workerOriginsById: nextOrigins } : {}),
+      };
+    });
+
+    await useSessionStore.getState().activateBotWorkerSession(workerSessionId);
+  },
+
+  closeBotWorkerTab: async (botId, workerSessionId) => {
+    const sessionState = useSessionStore.getState();
+    const wasActive = sessionState.activeSessionId === workerSessionId;
+    const savedOrigin = get().workerOriginsById[workerSessionId] ?? null;
+    const lastChatId = get().lastActiveChatByBot[botId] ?? null;
+    const bot = get().bots.find((b) => b.id === botId) ?? null;
+
+    set((s) => {
+      const prevList = s.openWorkerTabsByBot[botId] ?? EMPTY_WORKER_IDS;
+      const nextList = prevList.includes(workerSessionId)
+        ? prevList.filter((id) => id !== workerSessionId)
+        : prevList;
+      const hadOrigin = workerSessionId in s.workerOriginsById;
+      if (nextList === prevList && !hadOrigin) return {};
+      const nextWorkerTabs = { ...s.openWorkerTabsByBot };
+      if (nextList.length === 0) delete nextWorkerTabs[botId];
+      else nextWorkerTabs[botId] = nextList;
+      const nextOrigins = hadOrigin ? { ...s.workerOriginsById } : s.workerOriginsById;
+      if (hadOrigin) delete nextOrigins[workerSessionId];
+      return {
+        openWorkerTabsByBot: nextWorkerTabs,
+        ...(hadOrigin ? { workerOriginsById: nextOrigins } : {}),
+      };
+    });
+
+    if (!wasActive) return;
+
+    const chats = getBotChatSessions(bot, get().sessionsByBot[botId], sessionState.orchWorkersById);
+    const validChatIds = new Set(chats.map((c) => c.id));
+    const backTarget = resolveWorkerCloseTarget({
+      closedWorkerId: workerSessionId,
+      originSessionId: savedOrigin,
+      lastActiveChatId: lastChatId,
+      homeSessionId: bot?.homeSessionId ?? null,
+      validChatIds,
+    });
+    if (backTarget) {
+      await get().openBotChatTab(botId, backTarget);
+    } else if (bot) {
+      await get().openBotHomeChat(botId);
+    }
+  },
+
+  closeAllBotWorkerTabs: async (botId) => {
+    const prevList = get().openWorkerTabsByBot[botId] ?? EMPTY_WORKER_IDS;
+    if (prevList.length === 0) return;
+
+    const sessionState = useSessionStore.getState();
+    const activeId = sessionState.activeSessionId;
+    const activeWasWorker = activeId != null && prevList.includes(activeId);
+    const savedOrigin = activeId ? (get().workerOriginsById[activeId] ?? null) : null;
+    const lastChatId = get().lastActiveChatByBot[botId] ?? null;
+    const bot = get().bots.find((b) => b.id === botId) ?? null;
+
+    set((s) => {
+      const nextWorkerTabs = { ...s.openWorkerTabsByBot };
+      delete nextWorkerTabs[botId];
+      const nextOrigins = { ...s.workerOriginsById };
+      for (const wid of prevList) delete nextOrigins[wid];
+      return {
+        openWorkerTabsByBot: nextWorkerTabs,
+        workerOriginsById: nextOrigins,
+      };
+    });
+
+    if (!activeWasWorker || !activeId) return;
+
+    const chats = getBotChatSessions(bot, get().sessionsByBot[botId], sessionState.orchWorkersById);
+    const validChatIds = new Set(chats.map((c) => c.id));
+    const backTarget = resolveWorkerCloseTarget({
+      closedWorkerId: activeId,
+      originSessionId: savedOrigin,
+      lastActiveChatId: lastChatId,
+      homeSessionId: bot?.homeSessionId ?? null,
+      validChatIds,
+    });
+    if (backTarget) {
+      await get().openBotChatTab(botId, backTarget);
+    } else if (bot) {
+      await get().openBotHomeChat(botId);
+    }
   },
 
   startBotChat: async (botId, title) => {
@@ -1008,3 +1163,45 @@ export const useBotStore = create<BotState>((set, get) => ({
     scheduleBotEventFlush(flushPending);
   },
 }));
+
+/** Lookup a session across `botStore.sessionsByBot` and `sessionStore.orchWorkersById`
+ *  so `resolveBotIdForSession` can walk `parentSessionId` even before caches sync. */
+function lookupSessionAcrossStores(id: string): Session | null {
+  const ss = useSessionStore.getState();
+  const direct = ss.orchWorkersById[id];
+  if (direct) return direct;
+  const byBot = useBotStore.getState().sessionsByBot;
+  for (const list of Object.values(byBot)) {
+    const hit = list.find((s) => s.id === id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+registerBotWorkerTabBridge({
+  resolveOwningBotId: (session) =>
+    resolveBotIdForSession(session, useBotStore.getState().bots, lookupSessionAcrossStores),
+  findOwningBotForOpenWorker: (workerSessionId) => {
+    const byBot = useBotStore.getState().openWorkerTabsByBot;
+    for (const [botId, ids] of Object.entries(byBot)) {
+      if (ids.includes(workerSessionId)) return botId;
+    }
+    return null;
+  },
+  openWorkerTab: (botId, workerSessionId, opts) =>
+    useBotStore.getState().openBotWorkerTab(botId, workerSessionId, opts),
+  registerWorkerTab: (botId, workerSessionId) => {
+    useBotStore.setState((s) => {
+      const prevList = s.openWorkerTabsByBot[botId] ?? EMPTY_WORKER_IDS;
+      if (prevList.includes(workerSessionId)) return {};
+      return {
+        openWorkerTabsByBot: {
+          ...s.openWorkerTabsByBot,
+          [botId]: [...prevList, workerSessionId],
+        },
+      };
+    });
+  },
+  closeWorkerTab: (botId, workerSessionId) =>
+    useBotStore.getState().closeBotWorkerTab(botId, workerSessionId),
+});
