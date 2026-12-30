@@ -409,6 +409,24 @@ export function RightPanelRail({
     [pinnedItems],
   );
 
+  // Preserve IDs that are currently absent from `items` (e.g. a plugin opened
+  // in the main editor tab or temporarily disabled) at their previous index so
+  // reordering/hiding other items doesn't drop their saved rail position.
+  const mergePreservedOrder = useCallback(
+    (nextOrder: string[], prevOrder: string[], hiddenIds: string[]) => {
+      const nextSet = new Set(nextOrder);
+      const hidden = new Set(hiddenIds);
+      const merged = [...nextOrder];
+      for (let i = 0; i < prevOrder.length; i++) {
+        const id = prevOrder[i]!;
+        if (nextSet.has(id) || hidden.has(id) || itemMap.has(id)) continue;
+        merged.splice(Math.min(i, merged.length), 0, id);
+      }
+      return merged;
+    },
+    [itemMap],
+  );
+
   const togglePin = useCallback(
     (id: string, forcePin?: boolean) => {
       const currentlyPinned = pinnedIdSet.has(id);
@@ -416,21 +434,37 @@ export function RightPanelRail({
       const currentOrder = buildCanonicalPinnedIds();
 
       if (nextPin && !currentlyPinned) {
-        onUpdateConfig((prev) => ({
-          ...prev,
-          pinnedOrder: [...currentOrder.filter((x) => x !== id), id],
-          hiddenIds: prev.hiddenIds.filter((x) => x !== id),
-        }));
+        onUpdateConfig((prev) => {
+          const nextHidden = prev.hiddenIds.filter((x) => x !== id);
+          return {
+            ...prev,
+            pinnedOrder: mergePreservedOrder(
+              [...currentOrder.filter((x) => x !== id), id],
+              prev.pinnedOrder,
+              nextHidden,
+            ),
+            hiddenIds: nextHidden,
+          };
+        });
       } else if (!nextPin && currentlyPinned) {
         if (currentOrder.length <= 1) return; // keep at least 1 pinned tab
-        onUpdateConfig((prev) => ({
-          ...prev,
-          pinnedOrder: currentOrder.filter((x) => x !== id),
-          hiddenIds: prev.hiddenIds.includes(id) ? prev.hiddenIds : [...prev.hiddenIds, id],
-        }));
+        onUpdateConfig((prev) => {
+          const nextHidden = prev.hiddenIds.includes(id)
+            ? prev.hiddenIds
+            : [...prev.hiddenIds, id];
+          return {
+            ...prev,
+            pinnedOrder: mergePreservedOrder(
+              currentOrder.filter((x) => x !== id),
+              prev.pinnedOrder,
+              nextHidden,
+            ),
+            hiddenIds: nextHidden,
+          };
+        });
       }
     },
-    [pinnedIdSet, buildCanonicalPinnedIds, onUpdateConfig],
+    [pinnedIdSet, buildCanonicalPinnedIds, mergePreservedOrder, onUpdateConfig],
   );
 
   const reorderPinned = useCallback(
@@ -440,26 +474,32 @@ export function RightPanelRail({
       const targetIdx = currentOrder.indexOf(targetId);
       if (targetIdx === -1) return;
       currentOrder.splice(insertBefore ? targetIdx : targetIdx + 1, 0, srcId);
-      onUpdateConfig((prev) => ({
-        ...prev,
-        pinnedOrder: currentOrder,
-        hiddenIds: prev.hiddenIds.filter((id) => id !== srcId),
-      }));
+      onUpdateConfig((prev) => {
+        const nextHidden = prev.hiddenIds.filter((id) => id !== srcId);
+        return {
+          ...prev,
+          pinnedOrder: mergePreservedOrder(currentOrder, prev.pinnedOrder, nextHidden),
+          hiddenIds: nextHidden,
+        };
+      });
     },
-    [buildCanonicalPinnedIds, onUpdateConfig],
+    [buildCanonicalPinnedIds, mergePreservedOrder, onUpdateConfig],
   );
 
   const movePinnedToFront = useCallback(
     (id: string) => {
       const currentOrder = buildCanonicalPinnedIds();
       const next = [id, ...currentOrder.filter((x) => x !== id)];
-      onUpdateConfig((prev) => ({
-        ...prev,
-        pinnedOrder: next,
-        hiddenIds: prev.hiddenIds.filter((x) => x !== id),
-      }));
+      onUpdateConfig((prev) => {
+        const nextHidden = prev.hiddenIds.filter((x) => x !== id);
+        return {
+          ...prev,
+          pinnedOrder: mergePreservedOrder(next, prev.pinnedOrder, nextHidden),
+          hiddenIds: nextHidden,
+        };
+      });
     },
-    [buildCanonicalPinnedIds, onUpdateConfig],
+    [buildCanonicalPinnedIds, mergePreservedOrder, onUpdateConfig],
   );
 
   const setCustomColor = useCallback(

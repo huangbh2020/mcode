@@ -102,6 +102,88 @@ function parsePluginPanelPlacements(
     return {};
   }
 }
+
+function persistPluginPanelPlacements(next: Record<string, PluginAppPanelPlacement>): void {
+  void api.setting
+    .set({
+      key: PLUGIN_APPS_PANEL_PLACEMENTS_SETTING_KEY,
+      value: JSON.stringify(next),
+    })
+    .catch((err) => {
+      console.error("persist pluginApps.panelPlacements failed:", err);
+    });
+}
+
+function resolveSidebarRightPanelAfterMovingToMain(
+  s: {
+    pluginApps: PluginAppInfo[];
+    rightPanelTab: RightPanelGlobalTab;
+    activeRightPluginPanelKey: string | null;
+    rightPanelRailConfig: RightPanelRailConfig;
+    terminalPosition: TerminalPosition;
+  },
+  openTabs: string[],
+  movedTabKey: string,
+): {
+  rightPanelTab?: RightPanelGlobalTab;
+  activeRightPluginPanelKey?: string | null;
+} {
+  const openSet = new Set(openTabs);
+  const sidebarPluginKeys: string[] = [];
+  for (const p of s.pluginApps) {
+    if (!p.enabled) continue;
+    for (const panel of p.panels) {
+      const tk = makePluginPanelTabKey(p.key, panel.id);
+      if (!openSet.has(tk)) sidebarPluginKeys.push(tk);
+    }
+  }
+  const hidden = new Set(s.rightPanelRailConfig.hiddenIds);
+  const visiblePluginKeys = sidebarPluginKeys.filter((k) => !hidden.has(k));
+  const visiblePluginSet = new Set(visiblePluginKeys);
+  const orderedVisiblePlugin =
+    s.rightPanelRailConfig.pinnedOrder.find((id) => visiblePluginSet.has(id)) ??
+    visiblePluginKeys[0] ??
+    null;
+
+  const wasShowingMoved =
+    s.rightPanelTab === "plugins" &&
+    (s.activeRightPluginPanelKey === movedTabKey ||
+      !s.activeRightPluginPanelKey ||
+      openSet.has(s.activeRightPluginPanelKey));
+
+  if (!wasShowingMoved) {
+    if (s.activeRightPluginPanelKey === movedTabKey) {
+      return { activeRightPluginPanelKey: orderedVisiblePlugin ?? sidebarPluginKeys[0] ?? null };
+    }
+    return {};
+  }
+
+  if (orderedVisiblePlugin) {
+    return { activeRightPluginPanelKey: orderedVisiblePlugin };
+  }
+
+  const isCoreAvailable = (id: string): id is RightPanelGlobalTab =>
+    id === "files" ||
+    id === "git" ||
+    id === "browser" ||
+    (id === "terminal" && s.terminalPosition !== "bottom");
+  const fallbackCore: RightPanelGlobalTab =
+    (s.rightPanelRailConfig.pinnedOrder.find(
+      (id) => !hidden.has(id) && isCoreAvailable(id),
+    ) as RightPanelGlobalTab | undefined) ??
+    (!hidden.has("files")
+      ? "files"
+      : !hidden.has("git")
+        ? "git"
+        : !hidden.has("browser")
+          ? "browser"
+          : "files");
+
+  return {
+    rightPanelTab: fallbackCore,
+    activeRightPluginPanelKey: sidebarPluginKeys[0] ?? null,
+  };
+}
 import { sanitizeFontFamily } from "@renderer/lib/theme.js";
 import {
   TABS_FILE_PREVIEW_PLACEMENT_SETTING_KEY,
@@ -9167,6 +9249,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             if (targetPlacement === "mainTab" && panel?.allowMainTab) {
               st.openPluginPanelTab(ev.pluginKey, ev.panelId);
             } else {
+              if (st.openPluginPanelTabs.includes(tabKey)) {
+                st.closePluginPanelTab(tabKey);
+              }
               st.selectRightPluginPanel(tabKey);
             }
           }
@@ -16053,14 +16138,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           s.activePluginPanelTab && enabledPanelTabKeys.has(s.activePluginPanelTab)
             ? s.activePluginPanelTab
             : null;
+        const nextSidebarPanelKeys = allEnabledPanelKeys.filter((k) => !nextOpenTabs.includes(k));
         const nextRightPanelKey =
-          s.activeRightPluginPanelKey && allEnabledPanelKeys.includes(s.activeRightPluginPanelKey)
+          s.activeRightPluginPanelKey && nextSidebarPanelKeys.includes(s.activeRightPluginPanelKey)
             ? s.activeRightPluginPanelKey
-            : (allEnabledPanelKeys[0] ?? null);
-        // If the right sidebar was showing "plugins" and no enabled plugin panels
+            : (nextSidebarPanelKeys[0] ?? null);
+        // If the right sidebar was showing "plugins" and no enabled sidebar plugin panels
         // remain, fall back cleanly to "files" instead of showing an empty shell.
         const nextRightTab =
-          s.rightPanelTab === "plugins" && allEnabledPanelKeys.length === 0
+          s.rightPanelTab === "plugins" && nextSidebarPanelKeys.length === 0
             ? "files"
             : s.rightPanelTab;
         // Re-parse persisted editorTheme now that dynamic plugin themes are registered
@@ -16102,11 +16188,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const nextPlanActive = activeSess
         ? { ...s.planTabActiveBySession, [activeSess]: false }
         : s.planTabActiveBySession;
+      const rightPatch = resolveSidebarRightPanelAfterMovingToMain(s, open, tabKey);
       return {
         openPluginPanelTabs: open,
         activePluginPanelTab: tabKey,
         planTabActiveBySession: nextPlanActive,
         widePanelOpen: false,
+        ...rightPatch,
         ...(s.tabsFilePreviewPlacement !== "center-split"
           ? { centerTabFocus: "editor" as const }
           : {}),
@@ -16115,6 +16203,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   closePluginPanelTab: (tabKey) => {
+    const cur = get();
+    const wasOpen = cur.openPluginPanelTabs.includes(tabKey);
+    const nextPlacements =
+      wasOpen && cur.pluginPanelPlacementOverrides[tabKey] !== "sidebar"
+        ? { ...cur.pluginPanelPlacementOverrides, [tabKey]: "sidebar" as const }
+        : null;
     set((s) => {
       const nextOpen = s.openPluginPanelTabs.filter((k) => k !== tabKey);
       const wasActive = s.activePluginPanelTab === tabKey;
@@ -16125,11 +16219,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return {
         openPluginPanelTabs: nextOpen,
         activePluginPanelTab: nextActive,
+        ...(nextPlacements ? { pluginPanelPlacementOverrides: nextPlacements } : {}),
         ...(wasActive && !nextActive && !hasFile && !hasPlan
           ? { centerTabFocus: "chat" as const }
           : {}),
       };
     });
+    if (nextPlacements) {
+      persistPluginPanelPlacements(nextPlacements);
+    }
   },
 
   setActivePluginPanelTab: (tabKey) => {
@@ -16146,11 +16244,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const nextPlanActive = activeSess
         ? { ...s.planTabActiveBySession, [activeSess]: false }
         : s.planTabActiveBySession;
+      const rightPatch = resolveSidebarRightPanelAfterMovingToMain(s, open, tabKey);
       return {
         openPluginPanelTabs: open,
         activePluginPanelTab: tabKey,
         planTabActiveBySession: nextPlanActive,
         widePanelOpen: false,
+        ...rightPatch,
         ...(s.tabsFilePreviewPlacement !== "center-split"
           ? { centerTabFocus: "editor" as const }
           : {}),
@@ -16183,14 +16283,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (prev[tabKey] === placement) return;
     const next = { ...prev, [tabKey]: placement };
     set({ pluginPanelPlacementOverrides: next });
-    void api.setting
-      .set({
-        key: PLUGIN_APPS_PANEL_PLACEMENTS_SETTING_KEY,
-        value: JSON.stringify(next),
-      })
-      .catch((err) => {
-        console.error("persist pluginApps.panelPlacements failed:", err);
-      });
+    persistPluginPanelPlacements(next);
   },
 
   updateRightPanelRailConfig: (patch) => {

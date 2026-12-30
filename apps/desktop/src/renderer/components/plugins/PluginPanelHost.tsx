@@ -84,8 +84,13 @@ export function PluginPanelHost() {
   const [syncingTabKey, setSyncingTabKey] = useState<string | null>(null);
   const [visitedKeys, setVisitedKeys] = useState<string[]>([]);
 
+  const sidebarPanels = useMemo(() => {
+    const inMain = new Set(openPluginPanelTabs);
+    return panels.filter((p) => !inMain.has(p.tabKey));
+  }, [panels, openPluginPanelTabs]);
+
   const active =
-    panels.find((p) => p.tabKey === activeRightPluginPanelKey) ?? panels[0] ?? null;
+    sidebarPanels.find((p) => p.tabKey === activeRightPluginPanelKey) ?? sidebarPanels[0] ?? null;
 
   useEffect(() => {
     setVisitedKeys((prev) => {

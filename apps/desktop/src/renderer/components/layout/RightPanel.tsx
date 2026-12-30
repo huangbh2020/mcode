@@ -176,12 +176,17 @@ export function RightPanel() {
     [overrides],
   );
 
+  const sidebarPluginPanels = useMemo(
+    () => enabledPluginPanels.filter((p) => !openPluginPanelTabs.includes(p.tabKey)),
+    [enabledPluginPanels, openPluginPanelTabs],
+  );
+
   // Fallback when closing an ephemeral hidden core/plugin tab: jump to the first
   // pinned global tab so the user lands back on their primary workspace panel.
   const selectFallbackGlobalTab = useCallback(() => {
     const hidden = new Set(rightPanelRailConfig.hiddenIds);
     const candidates: Array<() => void> = [];
-    const availablePluginKeys = new Set(enabledPluginPanels.map((p) => p.tabKey));
+    const availablePluginKeys = new Set(sidebarPluginPanels.map((p) => p.tabKey));
     for (const id of rightPanelRailConfig.pinnedOrder) {
       if (hidden.has(id)) continue;
       if (id === "files" || id === "git" || id === "browser" || (id === "terminal" && terminalPosition !== "bottom")) {
@@ -207,7 +212,7 @@ export function RightPanel() {
   }, [
     rightPanelRailConfig.hiddenIds,
     rightPanelRailConfig.pinnedOrder,
-    enabledPluginPanels,
+    sidebarPluginPanels,
     terminalPosition,
     setTab,
     selectRightPluginPanel,
@@ -271,10 +276,11 @@ export function RightPanel() {
       onCloseEphemeral: selectFallbackGlobalTab,
     });
 
-    // 2. Enabled plugin panels (Electron only)
+    // 2. Enabled plugin panels (Electron only).
+    // Panels currently open in the main editor area are omitted from the right
+    // rail and return here when their main editor tab is closed.
     if (isElectron) {
-      for (const item of enabledPluginPanels) {
-        const inMainTab = openPluginPanelTabs.includes(item.tabKey);
+      for (const item of sidebarPluginPanels) {
         const subtitle =
           item.pluginDisplayName !== item.title ? item.pluginDisplayName : undefined;
         list.push({
@@ -285,18 +291,18 @@ export function RightPanel() {
           subtitle,
           searchText: `${item.pluginKey} ${item.panel.id} ${item.pluginDisplayName}`,
           defaultColor: defaultPluginTintColor(item.tabKey),
-          attention: inMainTab,
           allowMainTab: item.panel.allowMainTab,
           icon: <PluginIcon icon={item.icon} size={16} />,
           onSelect: () => {
-            selectRightPluginPanel(item.tabKey);
             const preferredPlacement =
               pluginPanelPlacementOverrides[item.tabKey] ??
               item.panel.defaultPlacement ??
               "sidebar";
-            if (item.panel.allowMainTab && preferredPlacement === "mainTab" && !inMainTab) {
+            if (item.panel.allowMainTab && preferredPlacement === "mainTab") {
               openPluginPanelTab(item.pluginKey, item.panel.id);
+              return;
             }
+            selectRightPluginPanel(item.tabKey);
           },
           onCloseEphemeral: selectFallbackGlobalTab,
           onOpenInMainTab: item.panel.allowMainTab
@@ -338,8 +344,7 @@ export function RightPanel() {
     terminalPosition,
     agentBrowsingIds.length,
     browserTabCount,
-    enabledPluginPanels,
-    openPluginPanelTabs,
+    sidebarPluginPanels,
     pluginPanelPlacementOverrides,
     effectiveOpenTabs,
     globalTab,
@@ -355,10 +360,16 @@ export function RightPanel() {
 
   const activeRailId = useMemo(() => {
     if (tab === "plugins") {
-      return activeRightPluginPanelKey ?? enabledPluginPanels[0]?.tabKey ?? null;
+      if (
+        activeRightPluginPanelKey &&
+        sidebarPluginPanels.some((p) => p.tabKey === activeRightPluginPanelKey)
+      ) {
+        return activeRightPluginPanelKey;
+      }
+      return sidebarPluginPanels[0]?.tabKey ?? null;
     }
     return tab;
-  }, [tab, activeRightPluginPanelKey, enabledPluginPanels]);
+  }, [tab, activeRightPluginPanelKey, sidebarPluginPanels]);
 
   const panelVisible = rightOpen || rightPeekOpen;
 
