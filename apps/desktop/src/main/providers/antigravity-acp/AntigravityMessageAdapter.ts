@@ -17,6 +17,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import type { ProviderContext } from "@contracts/provider";
 import type {
   AskUserQuestionItem,
@@ -36,6 +37,7 @@ import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNa
 import { isPluginToolsMcpTool } from "@main/pluginApp/pluginToolsMcpNames.js";
 import { isAutomationMcpTool } from "@main/automation/automationMcpNames.js";
 import { isBotAutoApprovedMcpTool } from "@main/bots/botMcpNames.js";
+import type { BotCoordinatorGuardResult } from "@main/bots/botCoordinatorGuard.js";
 import { botManager } from "@main/bots/BotManager.js";
 import { shouldAutoApproveNotifyMcpTool } from "@main/notifications/notifyMcpNames.js";
 import {
@@ -120,6 +122,22 @@ export function compactEditHunk(
   };
 }
 
+export const BOT_COORD_GUARD_BLOCKED_CODE = "BOT_COORD_GUARD_BLOCKED";
+
+export interface CoordGuardDenialInfo {
+  toolName: string;
+  target?: string;
+  detail?: string;
+  count: number;
+}
+
+export function formatCoordGuardDenialDetail(denial: CoordGuardDenialInfo): string {
+  const action = denial.target ? `${denial.toolName} (${denial.target})` : denial.toolName;
+  const countPart = denial.count > 1 ? ` [x${denial.count}]` : "";
+  const reasonPart = denial.detail ? ` — ${denial.detail}` : "";
+  return `${action}${countPart}${reasonPart}`;
+}
+
 export interface AntigravityAdapterDeps {
   sessionId: string;
   acpSessionId: string;
@@ -139,6 +157,17 @@ export interface AntigravityAdapterDeps {
   permissionMode?: PermissionMode;
   /** True when this session is a Bot coordinator (`kind === "bot"`). */
   isBotCoordinator?: boolean;
+  /** Optional override for Bot coordinator guard checks (used by headless tests). */
+  coordGuardFn?: (
+    sessionId: string,
+    target: {
+      toolName?: string | null;
+      rawToolName?: string | null;
+      filePath?: string | null;
+      command?: string | null;
+      readOnlyAllowedDirs?: ReadonlyArray<string>;
+    },
+  ) => BotCoordinatorGuardResult;
   ctx: ProviderContext;
   snapshot: FileSnapshot;
   abortSignal: AbortSignal;
@@ -442,6 +471,8 @@ export class AntigravityMessageAdapter {
   private currentTextMsgId: string | null = null;
   private currentThinkingMsgId: string | null = null;
   private emittedPlan = false;
+  private hasEmittedAssistantText = false;
+  private coordGuardDenial: CoordGuardDenialInfo | null = null;
   private retryAttempt = 0;
   private failureMessage: string | null = null;
   private sessionLostNoticeSeen = false;
@@ -505,6 +536,14 @@ export class AntigravityMessageAdapter {
 
   get lastWindowSize(): number | undefined {
     return this.windowSize;
+  }
+
+  get coordGuardDenialCount(): number {
+    return this.coordGuardDenial?.count ?? 0;
+  }
+
+  get lastCoordGuardDenial(): CoordGuardDenialInfo | null {
+    return this.coordGuardDenial;
   }
 
   /** Handle one `session/update` notification from `agy acp`. */
@@ -596,6 +635,9 @@ export class AntigravityMessageAdapter {
         this.currentTextMsgId = `agy-msg-${randomUUID()}`;
       }
 
+      if (text.trim().length > 0) {
+        this.hasEmittedAssistantText = true;
+      }
       this.deps.ctx.emit({
         type: "text.delta",
         sessionId: this.deps.sessionId,
@@ -1059,15 +1101,32 @@ export class AntigravityMessageAdapter {
         rawName && rawName.toLowerCase() !== "call_mcp_tool"
           ? rawName
           : toolCall.title ?? rawName;
-      const coordGuard = botManager.guardCoordinatorToolCall(this.deps.sessionId, {
+      const trimmedAppDataRoot = this.deps.appDataRoot?.trim();
+      const readOnlyAllowedDirs =
+        trimmedAppDataRoot && isAbsolute(trimmedAppDataRoot)
+          ? [join(trimmedAppDataRoot, "mcp", "mcode-bot")]
+          : undefined;
+      const guardFn = this.deps.coordGuardFn ?? ((sid, target) => botManager.guardCoordinatorToolCall(sid, target));
+      const coordGuard = guardFn(this.deps.sessionId, {
         toolName: norm.toolName,
         rawToolName: effectiveRawToolName,
         filePath: norm.filePath,
         command: cmd,
+        ...(readOnlyAllowedDirs ? { readOnlyAllowedDirs } : {}),
       });
       if (coordGuard.blocked) {
+        const displayTool = norm.toolName || effectiveRawToolName || "unknown";
+        const target = norm.filePath || (cmd ? cmd.slice(0, 160) : undefined);
+        const detail = coordGuard.reason;
+        const nextCount = (this.coordGuardDenial?.count ?? 0) + 1;
+        this.coordGuardDenial = {
+          toolName: displayTool,
+          ...(target ? { target } : {}),
+          ...(detail ? { detail } : {}),
+          count: nextCount,
+        };
         this.deps.ctx.log.info(
-          `antigravity-acp: bot-coordinator guard denied ${norm.toolName} (${effectiveRawToolName ?? ""}) (session=${this.deps.sessionId})`,
+          `antigravity-acp: bot-coordinator guard denied ${norm.toolName} (${effectiveRawToolName ?? ""}) (session=${this.deps.sessionId}, count=${nextCount})`,
         );
         return pickRejectOption(options);
       }
@@ -1384,8 +1443,26 @@ export class AntigravityMessageAdapter {
       /* snapshot freeze errors must not prevent turn.done */
     }
 
+    let emittedGuardError = false;
+    if (
+      this.coordGuardDenial &&
+      !this.hasEmittedAssistantText &&
+      reason !== "interrupted" &&
+      !this.deps.abortSignal?.aborted &&
+      !this.failureMessage
+    ) {
+      emittedGuardError = true;
+      this.deps.ctx.emit({
+        type: "error",
+        sessionId: this.deps.sessionId,
+        code: BOT_COORD_GUARD_BLOCKED_CODE,
+        message: formatCoordGuardDenialDetail(this.coordGuardDenial),
+      });
+    }
+
+    const baseReason = emittedGuardError ? "error" : reason;
     const finalReason =
-      reason === "error" ? reason : this.deps.abortSignal?.aborted ? "interrupted" : reason;
+      baseReason === "error" ? baseReason : this.deps.abortSignal?.aborted ? "interrupted" : baseReason;
     this.deps.ctx.emit({
       type: "turn.done",
       sessionId: this.deps.sessionId,

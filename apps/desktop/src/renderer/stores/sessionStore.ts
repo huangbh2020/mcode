@@ -14079,9 +14079,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           // the turn: providers emit mid-turn errors while continuing, and
           // terminal errors always pair with turn.done to seal turnMeta &
           // clear runningBySession.
-          next = [...next, { id: `err_${Date.now()}`, sessionId: sid, role: "assistant", blocks: [{ kind: "error", message: e.message }], createdAt: Date.now() }];
+          const message =
+            e.code === "BOT_COORD_GUARD_BLOCKED"
+              ? translate(get().locale, "store.error.botCoordGuardBlocked", { detail: e.message })
+              : e.message;
+          next = [...next, { id: `err_${Date.now()}`, sessionId: sid, role: "assistant", blocks: [{ kind: "error", message }], createdAt: Date.now() }];
           bumpUnread();
-          pushToast("error", translate(get().locale, "store.toast.errorOccurred"), e.message);
+          pushToast("error", translate(get().locale, "store.toast.errorOccurred"), message);
           clearStreamRate(sid);
           set((s) => ({
             turnErrorBySession: { ...s.turnErrorBySession, [sid]: true },

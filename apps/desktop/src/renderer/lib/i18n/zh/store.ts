@@ -17,4 +17,5 @@ export const zh = {
   "store.toast.sessionDeleteProtected": "无法删除：该会话正被定时任务「{task}」使用",
   "store.toast.sessionDeleteProtectedBody": "请改为在定时任务面板中删除对应任务。",
   "store.toast.sessionDeleteFailed": "删除会话失败：{error}",
+  "store.error.botCoordGuardBlocked": "协调者守卫拦截了工具调用且模型未返回正文：{detail}",
 } as const;

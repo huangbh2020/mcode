@@ -13,6 +13,7 @@
  *     `elicitation/create`) into Mcode's `RuntimeEvent`s via `AntigravityMessageAdapter`.
  */
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import type {
   AgentProvider,
   ProviderCapabilities,
@@ -202,6 +203,16 @@ function formatAcpTurnError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+export function buildAntigravityBotMcpHint(appDataRoot: string | null | undefined): string {
+  const root = appDataRoot?.trim();
+  const schemaDir = root ? join(root, "mcp", "mcode-bot") : "antigravity-cli\\mcp\\mcode-bot";
+  return (
+    `Note: If mcode-bot tools are lazy-loaded via call_mcp_tool, invoke them with ` +
+    `call_mcp_tool({ ServerName: "mcode-bot", ToolName: "<tool>", Arguments: { ... } }) ` +
+    `(not legacy mcp_mcode-bot_* names). Their JSON schemas live in \`${schemaDir}\`.`
+  );
+}
+
 export class AntigravityAcpProvider implements AgentProvider {
   readonly id = ANTIGRAVITY_PROVIDER_ID;
   readonly displayName = "Antigravity";
@@ -274,7 +285,11 @@ export class AntigravityAcpProvider implements AgentProvider {
     const pluginsMcpEnabled = !isBotCoordinator && !mcpState.pluginsDisabled;
     const automationMcpEnabled = !isBotCoordinator && !mcpState.automationDisabled;
     const notifyMcpEnabled = !isBotCoordinator && !mcpState.notifyDisabled;
-    const combinedPrompt = [req.botSystemAppend?.trim(), customPrompt]
+    const botMcpHint =
+      isBotCoordinator && Boolean(req.botMcpUrl)
+        ? buildAntigravityBotMcpHint(launchCtx.appDataRoot)
+        : "";
+    const combinedPrompt = [req.botSystemAppend?.trim(), botMcpHint, customPrompt]
       .filter((s): s is string => Boolean(s))
       .join("\n\n");
     const ac = new AbortController();
@@ -446,6 +461,13 @@ export class AntigravityAcpProvider implements AgentProvider {
         const stopReason = parsedRes.success ? parsedRes.data.stopReason : undefined;
         if (parsedRes.success && parsedRes.data.usage) {
           adapter.handlePromptUsage(parsedRes.data.usage);
+        }
+
+        const guardDeniedCount = adapter.coordGuardDenialCount;
+        if (stopReason !== "end_turn" || guardDeniedCount > 0) {
+          const line = `antigravity-acp: prompt finished session=${req.sessionId} stopReason=${stopReason ?? "unknown"} coordGuardDenied=${guardDeniedCount}`;
+          if (guardDeniedCount > 0) ctx.log.warn(line);
+          else ctx.log.info(line);
         }
 
         if (ac.signal.aborted || stopReason === "cancelled") {

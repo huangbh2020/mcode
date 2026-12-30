@@ -56,6 +56,10 @@ export interface BotCoordinatorGuardInput {
   botHomeDir: string;
   /** Non-hidden Mcode projects (used to give exact `projectId` redirect hints). */
   projects: ReadonlyArray<GuardProjectRef>;
+  /** Optional absolute directories where pure read-only file tools (e.g.
+   *  `read_file`, `list_dir`, `glob`, `grep`) are additionally permitted.
+   *  Mutating tools and shell commands are NEVER allowed here. */
+  readOnlyAllowedDirs?: ReadonlyArray<string>;
   /** Canonical normalized tool name (e.g. "Read", "Edit", "Bash", "WebSearch"). */
   toolName?: string | null;
   /** Optional provider-native tool name / title (e.g. "mcp_mcode-bot_bot_worker_start"). */
@@ -115,13 +119,26 @@ const CWD_SAFE_OMITTED_PATH_TOOLS = new Set<string>([
   "grep_search",
 ]);
 
-/** File tools permitted ONLY when targeting files strictly inside `botHomeDir`. */
-const HOME_SCOPED_FILE_TOOLS = new Set<string>([
+/** Pure read-only file tools permitted inside `botHomeDir` and, when
+ *  explicitly provided, inside `readOnlyAllowedDirs`. */
+const READ_ONLY_FILE_TOOLS = new Set<string>([
   "read",
   "read_file",
   "view_file",
   "view_file_outline",
   "view_code_item",
+  "glob",
+  "grep",
+  "ls",
+  "list",
+  "list_dir",
+  "find_by_name",
+  "grep_search",
+]);
+
+/** Explicitly mutating file tools — permitted ONLY inside `botHomeDir`,
+ *  NEVER inside `readOnlyAllowedDirs`. */
+const MUTATING_FILE_TOOLS = new Set<string>([
   "edit",
   "edit_file",
   "multiedit",
@@ -130,13 +147,12 @@ const HOME_SCOPED_FILE_TOOLS = new Set<string>([
   "write",
   "write_file",
   "write_to_file",
-  "glob",
-  "grep",
-  "ls",
-  "list",
-  "list_dir",
-  "find_by_name",
-  "grep_search",
+]);
+
+/** File tools permitted ONLY when targeting files strictly inside `botHomeDir`. */
+const HOME_SCOPED_FILE_TOOLS = new Set<string>([
+  ...READ_ONLY_FILE_TOOLS,
+  ...MUTATING_FILE_TOOLS,
 ]);
 
 /** Tools that always represent shell / command execution. */
@@ -164,8 +180,9 @@ function normalizeForCompare(absPath: string): string {
 }
 
 /** Resolve symlinks up to the deepest existing ancestor so non-existent child
- *  paths inside a symlinked directory still resolve to their real target. */
-function resolveCanonicalPath(absPath: string): string {
+ *  paths inside a symlinked directory still resolve to their real target.
+ *  Returns `null` if `realpathSync` fails so security-sensitive callers can fail closed. */
+function tryResolveCanonicalPath(absPath: string): string | null {
   const start = resolve(absPath);
   const missing: string[] = [];
   let cur = start;
@@ -179,8 +196,12 @@ function resolveCanonicalPath(absPath: string): string {
     const real = realpathSync(cur);
     return missing.length > 0 ? join(real, ...missing) : real;
   } catch {
-    return start;
+    return null;
   }
+}
+
+function resolveCanonicalPath(absPath: string): string {
+  return tryResolveCanonicalPath(absPath) ?? resolve(absPath);
 }
 
 function isProtectedMetaPath(canonicalAbs: string, canonicalHomeAbs: string): boolean {
@@ -402,6 +423,40 @@ export function checkBotCoordinatorBoundary(
         };
       }
       return { blocked: false };
+    }
+    const isMutatingFileTool =
+      (normLower !== "" && MUTATING_FILE_TOOLS.has(normLower)) ||
+      (rawLower !== "" && MUTATING_FILE_TOOLS.has(rawLower));
+    const isPureReadOnlyFileTool =
+      hasToolName &&
+      !isMutatingFileTool &&
+      (normLower !== ""
+        ? READ_ONLY_FILE_TOOLS.has(normLower)
+        : READ_ONLY_FILE_TOOLS.has(rawLower));
+    if (isPureReadOnlyFileTool && input.readOnlyAllowedDirs?.length) {
+      const canonicalCandidateStrict = tryResolveCanonicalPath(candidateAbs);
+      for (const rawDir of input.readOnlyAllowedDirs) {
+        const trimmedDir = rawDir.trim();
+        if (!trimmedDir) continue;
+        const expandedDir = expandHome(trimmedDir);
+        if (!isAbsolute(expandedDir)) continue;
+        const allowedAbs = resolve(expandedDir);
+        if (!isInsideOrEqual(candidateAbs, allowedAbs)) continue;
+        const canonicalAllowed = tryResolveCanonicalPath(allowedAbs);
+        if (
+          canonicalCandidateStrict === null ||
+          canonicalAllowed === null ||
+          !isInsideOrEqual(canonicalCandidateStrict, canonicalAllowed)
+        ) {
+          return {
+            blocked: true,
+            reason: buildExternalFileRedirectMessage(
+              `${rawPath} (symlink target escapes allowed read-only directory)`,
+            ),
+          };
+        }
+        return { blocked: false };
+      }
     }
     for (const proj of projects) {
       if (isInsideOrEqual(candidateAbs, proj.path) || isInsideOrEqual(canonicalCandidate, proj.path)) {

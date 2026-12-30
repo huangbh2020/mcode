@@ -14,4 +14,5 @@ export const en = {
   "store.toast.sessionDeleteProtected": "Cannot delete: bound to scheduled task \"{task}\"",
   "store.toast.sessionDeleteProtectedBody": "Delete the task from the Schedule panel instead.",
   "store.toast.sessionDeleteFailed": "Failed to delete session: {error}",
+  "store.error.botCoordGuardBlocked": "Coordinator guard blocked a tool call and the model ended without a reply: {detail}",
 } as const;

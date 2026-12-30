@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
@@ -1650,6 +1650,159 @@ async function main() {
       assert.ok(narrow.visibleIds.includes("c3"), "active tab stays visible on narrow width");
       assert.ok(narrow.hiddenRunning, "hidden running tab c2 must raise hiddenRunning");
       assert.equal(narrow.hiddenPending, false, "visible pending tab c3 must not be counted hidden");
+    });
+
+    await check("checkBotCoordinatorBoundary readOnlyAllowedDirs allows pure reads only and blocks escape/mutations", async () => {
+      const guardHome = join(workDir, "bots", "agy-coord");
+      const appDataRoot = join(workDir, "antigravity-homes", "acct-1", "antigravity-cli");
+      const mcodeBotSchemas = join(appDataRoot, "mcp", "mcode-bot");
+      const mcodeBrowserSchemas = join(appDataRoot, "mcp", "mcode-browser");
+      const prefixSibling = join(appDataRoot, "mcp", "mcode-bot-evil");
+      const otherAccountSchemas = join(workDir, "antigravity-homes", "acct-2", "antigravity-cli", "mcp", "mcode-bot");
+      await mkdir(mcodeBotSchemas, { recursive: true });
+      await mkdir(mcodeBrowserSchemas, { recursive: true });
+      await mkdir(prefixSibling, { recursive: true });
+      await mkdir(otherAccountSchemas, { recursive: true });
+      const schemaFile = join(mcodeBotSchemas, "bot_worker_start.json");
+      const browserSchemaFile = join(mcodeBrowserSchemas, "click.json");
+      const evilSiblingFile = join(prefixSibling, "evil.json");
+      const otherAccountFile = join(otherAccountSchemas, "bot_worker_start.json");
+      await writeFile(schemaFile, "{}", "utf8");
+      await writeFile(browserSchemaFile, "{}", "utf8");
+      await writeFile(evilSiblingFile, "{}", "utf8");
+      await writeFile(otherAccountFile, "{}", "utf8");
+
+      const projects = [{ id: "proj-1", name: "sample-project", path: projectDir }];
+      const readOnlyAllowedDirs = [mcodeBotSchemas];
+
+      // 1. Omitted readOnlyAllowedDirs preserves original strict block behavior
+      assert.equal(
+        checkBotCoordinatorBoundary({
+          botHomeDir: guardHome,
+          projects,
+          toolName: "Read",
+          rawToolName: "read_file",
+          filePath: schemaFile,
+        }).blocked,
+        true,
+      );
+
+      // 2. Pure read-only tools inside mcode-bot schema dir are allowed
+      for (const tool of [
+        { toolName: "Read", rawToolName: "read_file", filePath: schemaFile },
+        { toolName: "Read", rawToolName: "Reading bot_worker_start.json", filePath: schemaFile },
+        { rawToolName: "read_file", filePath: schemaFile },
+        { toolName: "view_file", filePath: schemaFile },
+        { toolName: "list_dir", filePath: mcodeBotSchemas },
+        { toolName: "Glob", filePath: mcodeBotSchemas },
+        { toolName: "Grep", filePath: mcodeBotSchemas },
+        { toolName: "Read", filePath: join(mcodeBotSchemas, "missing-subdir", "future.json") },
+      ]) {
+        assert.equal(
+          checkBotCoordinatorBoundary({ botHomeDir: guardHome, projects, readOnlyAllowedDirs, ...tool }).blocked,
+          false,
+          `expected ${JSON.stringify(tool)} to be allowed inside readOnlyAllowedDirs`,
+        );
+      }
+
+      if (process.platform === "win32") {
+        assert.equal(
+          checkBotCoordinatorBoundary({
+            botHomeDir: guardHome,
+            projects,
+            readOnlyAllowedDirs,
+            toolName: "Read",
+            rawToolName: "read_file",
+            filePath: schemaFile.toUpperCase(),
+          }).blocked,
+          false,
+          "Windows case-insensitive match should be allowed",
+        );
+      }
+
+      // 3. Non-existent readOnlyAllowedDirs itself does not crash and matches lexically
+      const nonexistentAllowed = join(workDir, "missing-app-data", "mcp", "mcode-bot");
+      assert.equal(
+        checkBotCoordinatorBoundary({
+          botHomeDir: guardHome,
+          projects,
+          readOnlyAllowedDirs: [nonexistentAllowed],
+          toolName: "Read",
+          filePath: join(nonexistentAllowed, "bot_worker_start.json"),
+        }).blocked,
+        false,
+      );
+
+      // 4. Relative readOnlyAllowedDirs entry is ignored (must not widen access)
+      assert.equal(
+        checkBotCoordinatorBoundary({
+          botHomeDir: guardHome,
+          projects,
+          readOnlyAllowedDirs: ["mcp/mcode-bot"],
+          toolName: "Read",
+          filePath: join(guardHome, "..", "other", "file.json"),
+        }).blocked,
+        true,
+      );
+
+      // 5. Mutating tools and shell commands targeting readOnlyAllowedDirs are BLOCKED
+      for (const denied of [
+        { toolName: "Edit", rawToolName: "edit_file", filePath: schemaFile },
+        { toolName: "Write", rawToolName: "write_file", filePath: schemaFile },
+        { toolName: "replace_file_content", filePath: schemaFile },
+        { toolName: "Read", rawToolName: "write_file", filePath: schemaFile },
+        { toolName: "Bash", command: `type "${schemaFile}"` },
+        { rawToolName: "run_command", command: `cat "${schemaFile}"` },
+      ]) {
+        assert.equal(
+          checkBotCoordinatorBoundary({ botHomeDir: guardHome, projects, readOnlyAllowedDirs, ...denied }).blocked,
+          true,
+          `expected ${JSON.stringify(denied)} to be blocked on readOnlyAllowedDirs`,
+        );
+      }
+
+      // 6. Traversal, sibling prefix, other MCP server, other account, and project files are BLOCKED
+      for (const escapedPath of [
+        join(mcodeBotSchemas, "..", "mcode-browser", "click.json"),
+        browserSchemaFile,
+        evilSiblingFile,
+        otherAccountFile,
+        join(projectDir, "AGENTS.md"),
+        outsideFile,
+      ]) {
+        assert.equal(
+          checkBotCoordinatorBoundary({
+            botHomeDir: guardHome,
+            projects,
+            readOnlyAllowedDirs,
+            toolName: "Read",
+            rawToolName: "read_file",
+            filePath: escapedPath,
+          }).blocked,
+          true,
+          `expected ${escapedPath} to be blocked`,
+        );
+      }
+
+      // 7. Symlink inside readOnlyAllowedDirs pointing outside is BLOCKED (if OS allows symlinks)
+      const symEscape = join(mcodeBotSchemas, "escape-link.json");
+      try {
+        await symlink(browserSchemaFile, symEscape);
+        assert.equal(
+          checkBotCoordinatorBoundary({
+            botHomeDir: guardHome,
+            projects,
+            readOnlyAllowedDirs,
+            toolName: "Read",
+            rawToolName: "read_file",
+            filePath: symEscape,
+          }).blocked,
+          true,
+          "symlink escaping readOnlyAllowedDirs must be blocked",
+        );
+      } catch {
+        // Windows without Developer Mode may disallow symlinks
+      }
     });
 
     console.log(`\nAll ${passed} Phase 1–4 Bot smoke checks passed.`);

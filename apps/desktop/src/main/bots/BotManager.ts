@@ -806,6 +806,7 @@ class BotManager {
       rawToolName?: string | null;
       filePath?: string | null;
       command?: string | null;
+      readOnlyAllowedDirs?: ReadonlyArray<string>;
     },
   ): BotCoordinatorGuardResult {
     const sess = SessionRepo.getSlim(sessionId);
@@ -823,6 +824,7 @@ class BotManager {
     const result = checkBotCoordinatorBoundary({
       botHomeDir,
       projects,
+      readOnlyAllowedDirs: target.readOnlyAllowedDirs,
       toolName: target.toolName,
       rawToolName: target.rawToolName,
       filePath: target.filePath,
