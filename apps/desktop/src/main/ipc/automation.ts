@@ -19,7 +19,11 @@ import { uid } from "@main/utils.js";
 import { AutomationRepo, SessionRepo } from "@main/store/repositories.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { createOrReuseSession } from "@main/lib/sessionStart.js";
-import { fireTask, registerTaskSession } from "@main/automation/AutomationScheduler.js";
+import {
+  cancelActiveRun,
+  fireTask,
+  registerTaskSession,
+} from "@main/automation/AutomationScheduler.js";
 import { parseScheduleIntent } from "@main/automation/intentParser.js";
 import { sendToRenderer } from "@main/window.js";
 import { broadcastSessionChanged, broadcastSessionDeleted } from "@main/lib/sessionSync.js";
@@ -165,6 +169,7 @@ export function registerAutomationHandlers(ipcMain: IpcMain): void {
     if (!task) return { permanent: false };
 
     // v2: 如果该任务已经打上已删除标识，或者显式指定了 permanent: true，执行彻底硬删除
+    cancelActiveRun(input.id);
     const isPermanent = !!input.permanent || task.deletedAt != null;
     if (isPermanent) {
       if (task.taskSessionId) {

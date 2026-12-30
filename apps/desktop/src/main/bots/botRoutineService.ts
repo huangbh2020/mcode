@@ -15,7 +15,11 @@ import {
 import { IPC } from "@contracts/ipc";
 import { BotRepo } from "@main/store/botRepositories.js";
 import { AutomationRepo, SessionRepo } from "@main/store/repositories.js";
-import { fireTask, registerTaskSession } from "@main/automation/AutomationScheduler.js";
+import {
+  cancelActiveRun,
+  fireTask,
+  registerTaskSession,
+} from "@main/automation/AutomationScheduler.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { broadcastSessionDeleted } from "@main/lib/sessionSync.js";
 import { sendToRenderer } from "@main/window.js";
@@ -213,6 +217,7 @@ export function toggleBotRoutine(
 export function deleteBotRoutine(botId: string, routineId: string): { ok: true } {
   const existing = AutomationRepo.get(routineId);
   if (!existing || existing.botId !== botId) return { ok: true };
+  cancelActiveRun(existing.id);
   if (existing.taskSessionId) {
     runtimeManager.dispose(existing.taskSessionId);
     SessionRepo.delete(existing.taskSessionId);
@@ -325,6 +330,7 @@ export async function runBuiltinBotLoopNow(
 export function cleanupRoutinesForBot(botId: string): void {
   const routines = AutomationRepo.listByBot(botId);
   for (const r of routines) {
+    cancelActiveRun(r.id);
     if (r.taskSessionId) {
       runtimeManager.dispose(r.taskSessionId);
       SessionRepo.delete(r.taskSessionId);

@@ -8,9 +8,10 @@
  *     one-shot `notifyOnce` is armed), respecting `webhookOnlyWhenUnfocused`,
  *     `webhookMinTurnDurationSec`, channel selection, and anti-flood cooldowns.
  *
- * Automation run sessions (`session.kind === "automation"`) are skipped for
- * webhook notifications here because `AutomationScheduler` dispatches rich
- * `automation_run` webhooks with per-task rules.
+ * Automation run sessions (`session.kind === "automation"`) and Bot routine
+ * sessions (`session.kind === "bot"` with `botRole` in `routine`/`look-around`/`tidy`)
+ * are skipped for webhook notifications here because `AutomationScheduler`
+ * dispatches rich `automation_run` webhooks with per-task rules.
  */
 import { Notification } from "electron";
 import { join } from "node:path";
@@ -307,9 +308,17 @@ class NotificationManager {
     const globalEnabled = this.prefs.webhookEnabled;
     if (!globalEnabled && !notifyOnceArmed) return;
 
-    // Skip automation run sessions — AutomationScheduler handles those with per-task rules.
+    // Skip automation & Bot routine sessions — AutomationScheduler handles those with per-task rules.
     const meta = this.sessionMeta(e.sessionId);
-    if (meta.kind === "automation") return;
+    if (
+      meta.kind === "automation" ||
+      (meta.kind === "bot" &&
+        (meta.botRole === "routine" ||
+          meta.botRole === "look-around" ||
+          meta.botRole === "tidy"))
+    ) {
+      return;
+    }
 
     // Focus gate applies to global rules; an explicit one-shot arm notifies regardless of focus.
     if (!notifyOnceArmed && this.prefs.webhookOnlyWhenUnfocused && windowFocused) {
@@ -445,23 +454,25 @@ class NotificationManager {
     }
   }
 
-  /** Resolve session title, project name, and kind for notifications. */
+  /** Resolve session title, project name, kind, and botRole for notifications. */
   private sessionMeta(sessionId: string): {
     sessionTitle: string;
     projectName: string;
     kind: string;
+    botRole: string | null;
   } {
     try {
       const s = SessionRepo.getSlim(sessionId);
-      if (!s) return { sessionTitle: "会话", projectName: "未知项目", kind: "chat" };
+      if (!s) return { sessionTitle: "会话", projectName: "未知项目", kind: "chat", botRole: null };
       const p = s.projectId ? ProjectRepo.get(s.projectId) : null;
       return {
         sessionTitle: s.title || "会话",
         projectName: p?.name || "未知项目",
         kind: s.kind || "chat",
+        botRole: s.botRole ?? null,
       };
     } catch {
-      return { sessionTitle: "会话", projectName: "未知项目", kind: "chat" };
+      return { sessionTitle: "会话", projectName: "未知项目", kind: "chat", botRole: null };
     }
   }
 

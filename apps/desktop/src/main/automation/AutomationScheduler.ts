@@ -38,6 +38,16 @@ import {
   patchTidyState,
   readTidyState,
 } from "@main/bots/botTidyService.js";
+import {
+  addWakeupFailureListener,
+  countActiveWorkersForParent,
+  hasActiveWorkersForParent,
+  hasPendingOrInFlightWakeupsForSession,
+} from "@main/bots/botWorkerDispatcher.js";
+import {
+  countActiveDelegationsForParent,
+  hasActiveDelegationsForParent,
+} from "@main/bots/botDelegationDispatcher.js";
 import { awaitDb } from "@main/store/db.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { resolveSessionCwd } from "@main/lib/sessionCwd.js";
@@ -58,6 +68,7 @@ const FIRST_TICK_DELAY_MS = 20_000;
 let initialized = false;
 let timer: ReturnType<typeof setInterval> | null = null;
 let detachObserver: (() => void) | null = null;
+let detachWakeupFailureListener: (() => void) | null = null;
 /** Task session id → owning task id, for the runtime-event observer. */
 const watched = new Map<string, string>();
 /** Task ids with a dispatch in flight — guards double-fire across ticks. */
@@ -65,12 +76,36 @@ const dispatching = new Set<string>();
 
 /** Per-message text cap when capturing assistant output for webhook delivery. */
 const WEBHOOK_CAPTURE_MAX_CHARS = 60_000;
+/** Default max wait while a Bot routine waits for dispatched Workers,
+ *  peer-Bot delegations, and pending wakeups to converge. */
+export const DEFAULT_WORKER_WAIT_TIMEOUT_MS = 30 * 60 * 1000;
+let workerWaitTimeoutMs = DEFAULT_WORKER_WAIT_TIMEOUT_MS;
+
+/** Override the wait-for-workers timeout (for headless smoke tests).
+ *  Passing `null`/`undefined` restores `DEFAULT_WORKER_WAIT_TIMEOUT_MS`. */
+export function setWorkerWaitTimeoutMsForTests(ms?: number | null): void {
+  workerWaitTimeoutMs =
+    typeof ms === "number" && Number.isFinite(ms) && ms > 0
+      ? ms
+      : DEFAULT_WORKER_WAIT_TIMEOUT_MS;
+}
+
+type RunPhase = "running" | "waiting_workers" | "summarizing";
 
 interface ActiveRunCapture {
   automationId: string;
   projectName: string;
   firedAt: number;
   manual: boolean;
+  isBotRoutine: boolean;
+  phase: RunPhase;
+  /** Latest output from the dispatch turn (kept as fallback on timeout /
+   *  wakeup failure / empty summary; never mixed into final summary text). */
+  dispatchPreview: string;
+  /** Most recent error seen while child work is still pending. */
+  lastErrorMessage?: string;
+  /** Safety timeout timer while waiting on workers/delegations/wakeups. */
+  waitTimer: ReturnType<typeof setTimeout> | null;
   /** Assistant text chunks keyed by messageId (insertion order = chronological). */
   messages: Map<string, string>;
   dispatched: boolean;
@@ -101,18 +136,41 @@ function extractFinalResultText(messages: Map<string, string>): string {
   return "";
 }
 
+function clearWaitTimer(run: ActiveRunCapture | undefined): void {
+  if (run?.waitTimer) {
+    clearTimeout(run.waitTimer);
+    run.waitTimer = null;
+  }
+}
+
+function hasPendingChildWork(sessionId: string): boolean {
+  return (
+    hasActiveWorkersForParent(sessionId) ||
+    hasActiveDelegationsForParent(sessionId) ||
+    hasPendingOrInFlightWakeupsForSession(sessionId)
+  );
+}
+
+function countActiveChildWork(sessionId: string): number {
+  return (
+    countActiveWorkersForParent(sessionId) +
+    countActiveDelegationsForParent(sessionId)
+  );
+}
+
 function fireRunWebhook(
   automationId: string,
   run: ActiveRunCapture,
   status: "success" | "failed",
   errorMessage?: string,
+  fallbackText?: string,
 ): void {
   if (run.dispatched) return;
   run.dispatched = true;
   const freshTask = AutomationRepo.get(automationId);
-  if (!freshTask) return;
+  if (!freshTask || freshTask.deletedAt != null) return;
   const finishedAt = Date.now();
-  const resultText = extractFinalResultText(run.messages);
+  const resultText = extractFinalResultText(run.messages) || fallbackText || "";
   void dispatchAutomationWebhook(freshTask, {
     projectName: run.projectName,
     status,
@@ -123,6 +181,126 @@ function fireRunWebhook(
     resultText,
     ...(errorMessage ? { errorMessage } : {}),
   });
+}
+
+function finalizeRun(
+  sessionId: string,
+  automationId: string,
+  opts: {
+    status: "success" | "failed";
+    sessionStatus: Session["status"];
+    emitWebhook: boolean;
+    errorMessage?: string;
+    fallbackText?: string;
+    tidyOk?: boolean;
+    prune?: boolean;
+  },
+): void {
+  const run = activeRuns.get(sessionId);
+  if (run) {
+    clearWaitTimer(run);
+    activeRuns.delete(sessionId);
+  }
+
+  SessionRepo.updateStatus(sessionId, opts.sessionStatus);
+  AutomationRepo.update(automationId, { lastStatus: opts.status });
+  settleRun(automationId, opts.status);
+  notifyRenderer(automationId);
+
+  const tidyMeta = pendingTidyRuns.get(sessionId);
+  pendingTidyRuns.delete(sessionId);
+  if (tidyMeta) {
+    if (opts.tidyOk ?? opts.status === "success") {
+      void patchTidyState(tidyMeta.homeDir, {
+        ...(tidyMeta.latestMessageAt != null ? { lastTidyAt: tidyMeta.latestMessageAt } : {}),
+        lastDigestAt: tidyMeta.firedAt,
+        lastRunMessageCount: tidyMeta.messageCount,
+      }).catch(() => undefined);
+    } else {
+      void patchTidyState(tidyMeta.homeDir, { lastOutcome: "error" }).catch(() => undefined);
+    }
+  }
+
+  if (run && opts.emitWebhook) {
+    fireRunWebhook(automationId, run, opts.status, opts.errorMessage, opts.fallbackText);
+  }
+
+  if (opts.prune !== false) {
+    pruneExpiredTurns(automationId);
+  }
+  scheduleAutomationSessionDispose(sessionId);
+}
+
+function handleWaitTimeout(sessionId: string, run: ActiveRunCapture, timeoutMs: number): void {
+  if (activeRuns.get(sessionId) !== run) return;
+  clearWaitTimer(run);
+  const unfinishedCount = countActiveChildWork(sessionId);
+  const minutes = Math.max(1, Math.round(timeoutMs / 60_000));
+  const baseNote =
+    unfinishedCount > 0
+      ? `等待子任务超时，仍有 ${unfinishedCount} 个未结束（超过 ${minutes} 分钟）`
+      : `等待子任务汇总超时（超过 ${minutes} 分钟）`;
+  const errorMessage = run.lastErrorMessage
+    ? `${baseNote}；最后错误：${run.lastErrorMessage}`
+    : baseNote;
+  log.warn(`automation ${run.automationId}: ${errorMessage} — force settling failed`);
+  finalizeRun(sessionId, run.automationId, {
+    status: "failed",
+    sessionStatus: "errored",
+    emitWebhook: true,
+    errorMessage,
+    fallbackText: run.dispatchPreview,
+    tidyOk: false,
+    prune: true,
+  });
+}
+
+function ensureWaitTimer(sessionId: string, run: ActiveRunCapture): void {
+  if (run.waitTimer) return;
+  const timeoutMs = workerWaitTimeoutMs;
+  const waitTimer = setTimeout(() => {
+    handleWaitTimeout(sessionId, run, timeoutMs);
+  }, timeoutMs);
+  waitTimer.unref?.();
+  run.waitTimer = waitTimer;
+}
+
+function onWakeupFailure(sessionId: string, reason: string): void {
+  const run = activeRuns.get(sessionId);
+  if (!run || !run.isBotRoutine) return;
+  if (run.phase !== "waiting_workers" && run.phase !== "summarizing") return;
+  if (hasPendingChildWork(sessionId)) {
+    run.lastErrorMessage = reason;
+    ensureWaitTimer(sessionId, run);
+    log.warn(
+      `automation ${run.automationId}: wakeup skipped/failed (${reason}) while child work remains — continuing wait`,
+    );
+    return;
+  }
+  const errorMessage = `子任务唤醒协调者失败/被跳过：${reason}`;
+  log.warn(`automation ${run.automationId}: ${errorMessage} — settling failed`);
+  finalizeRun(sessionId, run.automationId, {
+    status: "failed",
+    sessionStatus: "errored",
+    emitWebhook: true,
+    errorMessage,
+    fallbackText: run.dispatchPreview,
+    tidyOk: false,
+    prune: true,
+  });
+}
+
+/** Cancel any in-memory active run (and its wait timer) for a deleted task so
+ *  no late webhook or status update fires after soft/hard delete. */
+export function cancelActiveRun(automationId: string): void {
+  for (const [sessionId, run] of Array.from(activeRuns.entries())) {
+    if (run.automationId === automationId) {
+      clearWaitTimer(run);
+      activeRuns.delete(sessionId);
+      pendingTidyRuns.delete(sessionId);
+      log.info(`automation ${automationId}: cancelled active run on session ${sessionId}`);
+    }
+  }
 }
 
 function notifyRenderer(automationId: string): void {
@@ -419,11 +597,16 @@ export async function fireTask(
       };
     }
 
+    clearWaitTimer(activeRuns.get(sess.id));
     const runCapture: ActiveRunCapture = {
       automationId: t.id,
       projectName: project.name,
       firedAt: now,
       manual: !opts.advanceSchedule,
+      isBotRoutine: Boolean(owningBot && sess.kind === "bot"),
+      phase: "running",
+      dispatchPreview: "",
+      waitTimer: null,
       messages: new Map(),
       dispatched: false,
     };
@@ -534,6 +717,7 @@ export async function fireTask(
     if (activeTaskSessionId) {
       SessionRepo.updateStatus(activeTaskSessionId, "errored");
       const run = activeRuns.get(activeTaskSessionId);
+      clearWaitTimer(run);
       activeRuns.delete(activeTaskSessionId);
       const tidyMeta = pendingTidyRuns.get(activeTaskSessionId);
       pendingTidyRuns.delete(activeTaskSessionId);
@@ -541,7 +725,7 @@ export async function fireTask(
         void patchTidyState(tidyMeta.homeDir, { lastOutcome: "error" }).catch(() => undefined);
       }
       if (run) {
-        fireRunWebhook(task.id, run, "failed", message);
+        fireRunWebhook(task.id, run, "failed", message, run.dispatchPreview);
       }
     }
     notifyRenderer(task.id);
@@ -687,6 +871,9 @@ function onRuntimeEvent(e: RuntimeEvent): void {
   if (e.type === "text.delta") {
     const run = activeRuns.get(sessionId);
     if (run && e.text) {
+      if (run.phase === "waiting_workers" && e.text.trim()) {
+        run.phase = "summarizing";
+      }
       const prev = run.messages.get(e.messageId) ?? "";
       if (prev.length < WEBHOOK_CAPTURE_MAX_CHARS) {
         run.messages.set(e.messageId, prev + e.text.slice(0, WEBHOOK_CAPTURE_MAX_CHARS - prev.length));
@@ -712,21 +899,24 @@ function onRuntimeEvent(e: RuntimeEvent): void {
   }
 
   if (e.type === "error") {
-    SessionRepo.updateStatus(sessionId, "errored");
-    AutomationRepo.update(automationId, { lastStatus: "failed" });
-    settleRun(automationId, "failed");
-    notifyRenderer(automationId);
     const run = activeRuns.get(sessionId);
-    activeRuns.delete(sessionId);
-    const tidyMeta = pendingTidyRuns.get(sessionId);
-    pendingTidyRuns.delete(sessionId);
-    if (tidyMeta) {
-      void patchTidyState(tidyMeta.homeDir, { lastOutcome: "error" }).catch(() => undefined);
+    if (run && run.isBotRoutine && run.phase !== "running" && hasPendingChildWork(sessionId)) {
+      run.lastErrorMessage = e.message;
+      ensureWaitTimer(sessionId, run);
+      log.warn(
+        `automation ${automationId}: error during ${run.phase} while child work remains (${e.message}) — continuing wait`,
+      );
+      return;
     }
-    if (run) {
-      fireRunWebhook(automationId, run, "failed", e.message);
-    }
-    scheduleAutomationSessionDispose(sessionId);
+    finalizeRun(sessionId, automationId, {
+      status: "failed",
+      sessionStatus: "errored",
+      emitWebhook: true,
+      errorMessage: e.message,
+      fallbackText: run?.dispatchPreview,
+      tidyOk: false,
+      prune: false,
+    });
     return;
   }
 
@@ -735,36 +925,42 @@ function onRuntimeEvent(e: RuntimeEvent): void {
     // (background subagents may still be running) — not terminal.
     if (e.reason === "tool_use") return;
     const ok = e.reason === "end_turn" || e.reason === "max_tokens";
-    SessionRepo.updateStatus(sessionId, ok ? "done" : "errored");
-    AutomationRepo.update(automationId, { lastStatus: ok ? "success" : "failed" });
-    settleRun(automationId, ok ? "success" : "failed");
-    notifyRenderer(automationId);
     const run = activeRuns.get(sessionId);
-    activeRuns.delete(sessionId);
-    const tidyMeta = pendingTidyRuns.get(sessionId);
-    pendingTidyRuns.delete(sessionId);
-    if (tidyMeta) {
-      if (ok) {
-        void patchTidyState(tidyMeta.homeDir, {
-          ...(tidyMeta.latestMessageAt != null ? { lastTidyAt: tidyMeta.latestMessageAt } : {}),
-          lastDigestAt: tidyMeta.firedAt,
-          lastRunMessageCount: tidyMeta.messageCount,
-        }).catch(() => undefined);
-      } else {
-        void patchTidyState(tidyMeta.homeDir, { lastOutcome: "error" }).catch(() => undefined);
+
+    if (run && run.isBotRoutine && e.reason !== "interrupted") {
+      if (ok && hasPendingChildWork(sessionId)) {
+        const preview = extractFinalResultText(run.messages);
+        if (preview) {
+          run.dispatchPreview = preview;
+        }
+        run.messages.clear();
+        run.phase = "waiting_workers";
+        ensureWaitTimer(sessionId, run);
+        log.info(
+          `automation ${automationId}: holding settlement for bot routine ${sessionId} (waiting for child work/wakeups)`,
+        );
+        return;
+      }
+      if (!ok && run.phase !== "running" && hasPendingChildWork(sessionId)) {
+        run.lastErrorMessage = `Turn ended with reason: ${e.reason}`;
+        ensureWaitTimer(sessionId, run);
+        log.warn(
+          `automation ${automationId}: abnormal turn.done (${e.reason}) during ${run.phase} while child work remains — continuing wait`,
+        );
+        return;
       }
     }
-    // User-initiated stop (`interrupted`) does not fire an automated alert.
-    if (run && e.reason !== "interrupted") {
-      fireRunWebhook(
-        automationId,
-        run,
-        ok ? "success" : "failed",
-        ok ? undefined : `Turn ended with reason: ${e.reason}`,
-      );
-    }
-    pruneExpiredTurns(automationId);
-    scheduleAutomationSessionDispose(sessionId);
+
+    finalizeRun(sessionId, automationId, {
+      status: ok ? "success" : "failed",
+      sessionStatus: ok ? "done" : "errored",
+      // User-initiated stop (`interrupted`) does not fire an automated alert.
+      emitWebhook: e.reason !== "interrupted",
+      ...(ok ? {} : { errorMessage: `Turn ended with reason: ${e.reason}` }),
+      fallbackText: run?.dispatchPreview,
+      tidyOk: ok,
+      prune: true,
+    });
   }
 }
 
@@ -800,11 +996,19 @@ function pruneExpiredTurns(automationId: string): void {
   }
 }
 
+/** Attach runtime-event and wakeup-failure listeners (idempotent). */
+export function attachAutomationObservers(): void {
+  detachObserver?.();
+  detachObserver = runtimeManager.addObserver(onRuntimeEvent);
+  detachWakeupFailureListener?.();
+  detachWakeupFailureListener = addWakeupFailureListener(onWakeupFailure);
+}
+
 async function start(): Promise<void> {
   await awaitDb();
   reconcileOnBoot();
   seedWatched();
-  detachObserver = runtimeManager.addObserver(onRuntimeEvent);
+  attachAutomationObservers();
   timer = setInterval(() => {
     void tick().catch((err) => log.error(`automation tick failed: ${(err as Error).message}`));
   }, TICK_INTERVAL_MS);
@@ -827,6 +1031,11 @@ export function disposeAutomationScheduler(): void {
   timer = null;
   detachObserver?.();
   detachObserver = null;
+  detachWakeupFailureListener?.();
+  detachWakeupFailureListener = null;
+  for (const run of activeRuns.values()) {
+    clearWaitTimer(run);
+  }
   watched.clear();
   dispatching.clear();
   activeRuns.clear();

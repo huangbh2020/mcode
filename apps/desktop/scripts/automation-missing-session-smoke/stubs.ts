@@ -10,11 +10,22 @@ export const state = {
   ipcHandlers: new Map<string, (evt: unknown, raw: unknown) => unknown>(),
   logs: { info: [] as string[], warn: [] as string[], error: [] as string[] },
   notifications: [] as string[],
-  webhooks: [] as Array<{ automationId: string; status: string; errorMessage?: string }>,
+  webhooks: [] as Array<{
+    automationId: string;
+    status: string;
+    resultText?: string;
+    durationMs?: number;
+    errorMessage?: string;
+  }>,
   sentTurns: [] as Array<{ sessionId: string; prompt: string }>,
   createdRoutineSessions: [] as Array<{ botId: string; role: string; title: string; id: string }>,
   disposedSessions: [] as string[],
   deletedSessions: [] as string[],
+  activeWorkersByParent: new Map<string, number>(),
+  activeDelegationsByParent: new Map<string, number>(),
+  pendingWakeupsBySession: new Map<string, boolean>(),
+  wakeupFailureListeners: new Set<(sessionId: string, reason: string) => void>(),
+  observers: new Set<(e: unknown) => void>(),
   nextSessionSeq: 1,
   failNextEnsureRoutineSession: null as Error | null,
   failNextSendTurn: null as Error | null,
@@ -34,6 +45,9 @@ export function resetState(): void {
   state.createdRoutineSessions.length = 0;
   state.disposedSessions.length = 0;
   state.deletedSessions.length = 0;
+  state.activeWorkersByParent.clear();
+  state.activeDelegationsByParent.clear();
+  state.pendingWakeupsBySession.clear();
   state.nextSessionSeq = 1;
   state.failNextEnsureRoutineSession = null;
   state.failNextSendTurn = null;
@@ -73,6 +87,13 @@ export const AutomationRepo = {
     const cur = state.automations.get(id);
     if (!cur) return null;
     const next: Automation = { ...cur, ...patch, updatedAt: Date.now() };
+    state.automations.set(id, next);
+    return next;
+  },
+  softDelete: (id: string) => {
+    const cur = state.automations.get(id);
+    if (!cur) return null;
+    const next: Automation = { ...cur, enabled: false, nextRunAt: null, deletedAt: Date.now() };
     state.automations.set(id, next);
     return next;
   },
@@ -193,9 +214,47 @@ export const runtimeManager = {
     }
     state.sentTurns.push({ sessionId: sess.id, prompt: opts.prompt });
   },
-  addObserver: () => () => undefined,
+  addObserver: (fn: (e: unknown) => void) => {
+    state.observers.add(fn);
+    return () => { state.observers.delete(fn); };
+  },
   runningSessionIds: () => [],
 };
+
+export function emitRuntimeEvent(e: unknown): void {
+  for (const fn of Array.from(state.observers)) fn(e);
+}
+
+export function emitWakeupFailure(sessionId: string, reason: string): void {
+  for (const fn of Array.from(state.wakeupFailureListeners)) fn(sessionId, reason);
+}
+
+export function hasActiveWorkersForParent(parentSessionId: string): boolean {
+  return (state.activeWorkersByParent.get(parentSessionId) ?? 0) > 0;
+}
+
+export function countActiveWorkersForParent(parentSessionId: string): number {
+  return state.activeWorkersByParent.get(parentSessionId) ?? 0;
+}
+
+export function hasActiveDelegationsForParent(parentSessionId: string): boolean {
+  return (state.activeDelegationsByParent.get(parentSessionId) ?? 0) > 0;
+}
+
+export function countActiveDelegationsForParent(parentSessionId: string): number {
+  return state.activeDelegationsByParent.get(parentSessionId) ?? 0;
+}
+
+export function hasPendingOrInFlightWakeupsForSession(sessionId: string): boolean {
+  return Boolean(state.pendingWakeupsBySession.get(sessionId));
+}
+
+export function addWakeupFailureListener(
+  fn: (sessionId: string, reason: string) => void,
+): () => void {
+  state.wakeupFailureListeners.add(fn);
+  return () => { state.wakeupFailureListeners.delete(fn); };
+}
 
 export async function resolveSessionCwd(_s: Session, p: Project): Promise<string> {
   return p.path;
@@ -209,11 +268,13 @@ export async function resolvePluginMention(): Promise<{ ok: false; error: string
 
 export async function dispatchAutomationWebhook(
   a: Automation,
-  payload: { status: string; errorMessage?: string },
+  payload: { status: string; resultText?: string; durationMs?: number; errorMessage?: string },
 ): Promise<void> {
   state.webhooks.push({
     automationId: a.id,
     status: payload.status,
+    resultText: payload.resultText,
+    durationMs: payload.durationMs,
     errorMessage: payload.errorMessage,
   });
 }

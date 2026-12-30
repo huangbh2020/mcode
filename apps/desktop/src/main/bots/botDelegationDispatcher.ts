@@ -36,7 +36,7 @@ import { getDb } from "@main/store/db.js";
 import {
   clearPendingWakeupsForSession,
   hasActiveWorkersForParent,
-  hasPendingWakeupsForSession,
+  hasPendingOrInFlightWakeupsForSession,
   listBotParentSessionIds,
   registerWorkerObserverBridge,
   stopAllWorkersForParent,
@@ -269,6 +269,14 @@ export function hasActiveDelegationsForParent(parentSessionId: string): boolean 
   return false;
 }
 
+export function countActiveDelegationsForParent(parentSessionId: string): number {
+  let count = 0;
+  for (const track of activeDelegations.values()) {
+    if (!track.settled && track.parentSessionId === parentSessionId) count++;
+  }
+  return count;
+}
+
 function hasPendingNeedsYouForSession(botId: string, sessionId: string): boolean {
   return botItemService
     .list(botId)
@@ -282,7 +290,7 @@ function isWaitingForSubwork(delegationSessionId: string, targetBotId: string): 
   if (hasActiveDelegationsForParent(delegationSessionId)) {
     return "Waiting for peer Bot";
   }
-  if (hasPendingWakeupsForSession(delegationSessionId)) {
+  if (hasPendingOrInFlightWakeupsForSession(delegationSessionId)) {
     return "Synthesizing results";
   }
   if (hasPendingNeedsYouForSession(targetBotId, delegationSessionId)) {

@@ -132,6 +132,11 @@ interface PendingWakeupEntry {
 
 const activeWorkers = new Map<string, ActiveWorkerTrack>();
 const pendingParentWakeups = new Map<string, PendingWakeupEntry[]>();
+/** Count of `flushPendingWakeups` 50ms timers currently in flight per session. */
+const scheduledWakeups = new Map<string, number>();
+const scheduledWakeupTimers = new Map<string, Set<ReturnType<typeof setTimeout>>>();
+/** Count of `wakeBotSession` calls currently awaiting `executeSendTurn` per session. */
+const inFlightWakeups = new Map<string, number>();
 /** In-memory record of `on-mention` plugin keys activated on each Worker
  *  session so follow-up `bot_worker_send` calls keep them active even after
  *  `WORKER_IDLE_DISPOSE_MS` tears down `RuntimeManager` state. (Zero SQLite
@@ -175,6 +180,48 @@ export function registerWorkerObserverBridge(bridge: WorkerObserverBridge | null
   workerObserverBridge = bridge;
 }
 
+export type WakeupFailureListener = (sessionId: string, reason: string) => void;
+const wakeupFailureListeners = new Set<WakeupFailureListener>();
+
+/** Subscribe to skipped/failed coordinator wakeups so `AutomationScheduler`
+ *  can re-check waiting runs without introducing circular module dependencies.
+ *  Returns an unsubscribe callback. */
+export function addWakeupFailureListener(fn: WakeupFailureListener): () => void {
+  wakeupFailureListeners.add(fn);
+  return () => {
+    wakeupFailureListeners.delete(fn);
+  };
+}
+
+function notifyWakeupFailure(sessionId: string, reason: string): void {
+  for (const fn of Array.from(wakeupFailureListeners)) {
+    try {
+      fn(sessionId, reason);
+    } catch (err) {
+      log.warn(`bot-worker: wakeup failure listener threw: ${(err as Error).message}`);
+    }
+  }
+}
+
+function incrementCount(map: Map<string, number>, sessionId: string): void {
+  map.set(sessionId, (map.get(sessionId) ?? 0) + 1);
+}
+
+function decrementCount(map: Map<string, number>, sessionId: string): void {
+  const cur = map.get(sessionId) ?? 0;
+  if (cur <= 1) map.delete(sessionId);
+  else map.set(sessionId, cur - 1);
+}
+
+function clearScheduledWakeupsForSession(sessionId: string): void {
+  const timers = scheduledWakeupTimers.get(sessionId);
+  if (timers) {
+    for (const t of timers) clearTimeout(t);
+    scheduledWakeupTimers.delete(sessionId);
+  }
+  scheduledWakeups.delete(sessionId);
+}
+
 export function hasActiveWorkersForParent(parentSessionId: string): boolean {
   for (const track of activeWorkers.values()) {
     if (!track.settled && track.parentSessionId === parentSessionId) return true;
@@ -182,13 +229,29 @@ export function hasActiveWorkersForParent(parentSessionId: string): boolean {
   return false;
 }
 
+export function countActiveWorkersForParent(parentSessionId: string): number {
+  let count = 0;
+  for (const track of activeWorkers.values()) {
+    if (!track.settled && track.parentSessionId === parentSessionId) count++;
+  }
+  return count;
+}
+
 export function hasPendingWakeupsForSession(sessionId: string): boolean {
   const q = pendingParentWakeups.get(sessionId);
   return Boolean(q && q.length > 0);
 }
 
+export function hasPendingOrInFlightWakeupsForSession(sessionId: string): boolean {
+  if (hasPendingWakeupsForSession(sessionId)) return true;
+  if ((scheduledWakeups.get(sessionId) ?? 0) > 0) return true;
+  if ((inFlightWakeups.get(sessionId) ?? 0) > 0) return true;
+  return false;
+}
+
 export function clearPendingWakeupsForSession(sessionId: string): void {
   pendingParentWakeups.delete(sessionId);
+  clearScheduledWakeupsForSession(sessionId);
 }
 
 /** Stop active workers and drop in-memory tracking / queued wakeups owned by `botId`. */
@@ -208,6 +271,7 @@ export function cleanupWorkersForBot(botId: string): void {
   const ownedSessionIds = new Set(SessionRepo.listByBot(botId, true, true).map((s) => s.id));
   for (const sid of ownedSessionIds) {
     pendingParentWakeups.delete(sid);
+    clearScheduledWakeupsForSession(sid);
     workerActivatedPluginKeys.delete(sid);
     cancelWorkerDispose(sid);
   }
@@ -338,13 +402,24 @@ export async function wakeBotSession(
   },
 ): Promise<void> {
   const sess = SessionRepo.getSlim(sessionId);
-  if (!sess || sess.archived) return;
+  if (!sess) {
+    log.info(`bot-worker: skipped wakeup for missing session ${sessionId}`);
+    notifyWakeupFailure(sessionId, "会话不存在");
+    return;
+  }
+  if (sess.archived) {
+    log.info(`bot-worker: skipped wakeup for archived session ${sessionId}`);
+    notifyWakeupFailure(sessionId, "会话已归档");
+    return;
+  }
   if (sess.kind === "bot" && sess.botId) {
     const ownerBot = BotRepo.get(sess.botId);
     if (!ownerBot || ownerBot.paused) {
+      const reason = !ownerBot ? "Bot 已删除" : "Bot 已暂停";
       log.info(
         `bot-worker: skipped wakeup for ${!ownerBot ? "missing" : "paused"} bot session ${sessionId}`,
       );
+      notifyWakeupFailure(sessionId, reason);
       return;
     }
   }
@@ -365,6 +440,14 @@ export async function wakeBotSession(
     return;
   }
 
+  incrementCount(inFlightWakeups, sessionId);
+  let inFlightReleased = false;
+  const releaseInFlight = () => {
+    if (inFlightReleased) return;
+    inFlightReleased = true;
+    decrementCount(inFlightWakeups, sessionId);
+  };
+
   const wakeT0 = performance.now();
   try {
     await executeSendTurn(
@@ -382,12 +465,17 @@ export async function wakeBotSession(
     // re-queue instead of silently dropping the worker/delegation completion report.
     if (/currently running/i.test(msg)) {
       enqueueWakeup();
+      releaseInFlight();
       if (!runtimeManager.isSessionBusy(sessionId)) {
         flushPendingWakeups(sessionId);
       }
       return;
     }
+    releaseInFlight();
     log.warn(`bot-worker: failed to wake bot session ${sessionId}: ${msg}`);
+    notifyWakeupFailure(sessionId, msg);
+  } finally {
+    releaseInFlight();
   }
 }
 
@@ -407,8 +495,17 @@ function flushPendingWakeups(sessionId: string): void {
           blocks: queuedUserBlocks,
         }
       : undefined;
-  // Dispatch on next macrotask after the current turn unwinds cleanly.
-  setTimeout(() => {
+  // Hold the session in `scheduledWakeups` across the 50ms macrotask handoff
+  // so `hasPendingOrInFlightWakeupsForSession` never observes a false empty gap.
+  incrementCount(scheduledWakeups, sessionId);
+  const timerSet =
+    scheduledWakeupTimers.get(sessionId) ?? new Set<ReturnType<typeof setTimeout>>();
+  const timer = setTimeout(() => {
+    timerSet.delete(timer);
+    if (timerSet.size === 0) scheduledWakeupTimers.delete(sessionId);
+    // Decrement synchronously before calling `wakeBotSession` so a synchronous
+    // skip/failure notification observes the true remaining wakeup count.
+    decrementCount(scheduledWakeups, sessionId);
     void wakeBotSession(
       sessionId,
       combined,
@@ -416,6 +513,8 @@ function flushPendingWakeups(sessionId: string): void {
       mergedUserMessage,
     );
   }, 50);
+  timerSet.add(timer);
+  scheduledWakeupTimers.set(sessionId, timerSet);
 }
 
 function settleWorker(
@@ -1033,6 +1132,13 @@ export function disposeBotRuntimeObservers(): void {
   worktreeCleanupInFlight.clear();
   activeWorkers.clear();
   pendingParentWakeups.clear();
+  for (const timers of scheduledWakeupTimers.values()) {
+    for (const t of timers) clearTimeout(t);
+  }
+  scheduledWakeupTimers.clear();
+  scheduledWakeups.clear();
+  inFlightWakeups.clear();
+  wakeupFailureListeners.clear();
   workerActivatedPluginKeys.clear();
 }
 
