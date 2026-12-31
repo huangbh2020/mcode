@@ -320,6 +320,8 @@ export function broadcastRuntimeEvent(e: RuntimeEvent): void {
   emitEvent(e);
 }
 export function broadcastSessionChanged(): void {}
+export function broadcastBotUpdated(): void {}
+export function broadcastAutomationChanged(): void {}
 export function broadcastSessionDeleted(): void {}
 export async function resolveSessionCwd(_s: Session, p: Project): Promise<string> { return p.path; }
 export async function removeWorktree() { return { ok: true }; }

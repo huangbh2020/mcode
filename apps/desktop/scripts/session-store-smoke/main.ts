@@ -33,7 +33,13 @@
  */
 import "./prelude.js";
 import { smokeSettings, smokeSettingWrites } from "./prelude.js";
-import { useSessionStore, parseExpandedFlagMap } from "@renderer/stores/sessionStore.js";
+import {
+  useSessionStore,
+  parseExpandedFlagMap,
+  resolveEffectiveAntigravityAccountId,
+  resolveSessionAntigravityAccountId,
+} from "@renderer/stores/sessionStore.js";
+import { BOT_HOME_PROJECT_ID } from "@contracts/bot";
 import type { Block, ChatMessage } from "@renderer/stores/sessionStore.js";
 import type { TurnFileEntry } from "@renderer/lib/turnFiles.js";
 import { normWorktreeKey } from "@renderer/lib/worktree.js";
@@ -753,6 +759,123 @@ console.log("\n[9] session.turnReplay restores user prompt + streamed progress i
     "tool.use without messageId uses deterministic a_<toolCallId> id",
     toolOnlyMsgs[0]?.id === "a_call_xyz",
     toolOnlyMsgs[0]?.id,
+  );
+}
+
+/* ────────── Antigravity account resolution & orphan fallback ────────── */
+{
+  console.log("\n[antigravity-account-resolution]");
+  const liveAccounts = [
+    { id: "default", name: "Default", method: "default" as const, createdAt: 0 },
+    { id: "acc-a", name: "Account A", method: "oauth-personal" as const, createdAt: 1 },
+    { id: "acc-b", name: "Account B", method: "oauth-personal" as const, createdAt: 2 },
+  ];
+
+  check(
+    "accountsLoaded=false preserves candidate account id",
+    resolveEffectiveAntigravityAccountId({
+      sessionAccountId: "maybe-valid",
+      projectId: "p1",
+      projectAccounts: { p1: "acc-a" },
+      activeAccountId: "acc-b",
+      accounts: liveAccounts,
+      accountsLoaded: false,
+    }) === "maybe-valid",
+  );
+
+  check(
+    "accountsLoaded=true with empty list does not falsely discard id",
+    resolveEffectiveAntigravityAccountId({
+      sessionAccountId: "acc-a",
+      projectId: "p1",
+      projectAccounts: {},
+      activeAccountId: "default",
+      accounts: [],
+      accountsLoaded: true,
+    }) === "acc-a",
+  );
+
+  check(
+    "accountsLoaded=true skips missing session id and falls back to real project preference",
+    resolveEffectiveAntigravityAccountId({
+      sessionAccountId: "orphan-sess",
+      projectId: "p1",
+      projectAccounts: { p1: "acc-a" },
+      activeAccountId: "acc-b",
+      accounts: liveAccounts,
+      accountsLoaded: true,
+    }) === "acc-a",
+  );
+
+  check(
+    "accountsLoaded=true skips missing session & project ids and falls back to active account",
+    resolveEffectiveAntigravityAccountId({
+      sessionAccountId: "orphan-sess",
+      projectId: "p1",
+      projectAccounts: { p1: "orphan-proj" },
+      activeAccountId: "acc-b",
+      accounts: liveAccounts,
+      accountsLoaded: true,
+    }) === "acc-b",
+  );
+
+  check(
+    "accountsLoaded=true skips missing active account and falls back to default",
+    resolveEffectiveAntigravityAccountId({
+      sessionAccountId: "orphan-sess",
+      projectId: "p1",
+      projectAccounts: { p1: "orphan-proj" },
+      activeAccountId: "orphan-active",
+      accounts: liveAccounts,
+      accountsLoaded: true,
+    }) === "default",
+  );
+
+  check(
+    "BOT_HOME_PROJECT_ID preference is ignored so Bots do not ping-pong with activeAccountId",
+    resolveEffectiveAntigravityAccountId({
+      sessionAccountId: null,
+      projectId: BOT_HOME_PROJECT_ID,
+      projectAccounts: { [BOT_HOME_PROJECT_ID]: "acc-a" },
+      activeAccountId: "acc-b",
+      accounts: liveAccounts,
+      accountsLoaded: true,
+    }) === "acc-b",
+  );
+
+  const botSess = mkSession("bot_home_1", {
+    projectId: BOT_HOME_PROJECT_ID,
+    providerId: "antigravity-acp",
+    antigravityAccountId: "orphan-bot-acc",
+  });
+  const projSess = mkSession("proj_sess_1", {
+    projectId: "p1",
+    providerId: "antigravity-acp",
+    antigravityAccountId: "orphan-sess-acc",
+  });
+  useSessionStore.setState({
+    antigravityAccounts: liveAccounts,
+    antigravityAccountsLoaded: true,
+    antigravityActiveAccountId: "acc-b",
+    antigravityAccountByProject: {
+      [BOT_HOME_PROJECT_ID]: "acc-a",
+      p1: "acc-a",
+    },
+    sessionsByProject: {
+      ...useSessionStore.getState().sessionsByProject,
+      [BOT_HOME_PROJECT_ID]: [botSess],
+      p1: [projSess],
+    },
+  });
+  check(
+    "resolveSessionAntigravityAccountId skips orphan bot session id AND BOT_HOME_PROJECT_ID",
+    resolveSessionAntigravityAccountId(useSessionStore.getState(), "bot_home_1") === "acc-b",
+    resolveSessionAntigravityAccountId(useSessionStore.getState(), "bot_home_1"),
+  );
+  check(
+    "resolveSessionAntigravityAccountId skips orphan session id and falls back to real project",
+    resolveSessionAntigravityAccountId(useSessionStore.getState(), "proj_sess_1") === "acc-a",
+    resolveSessionAntigravityAccountId(useSessionStore.getState(), "proj_sess_1"),
   );
 }
 

@@ -20,6 +20,7 @@ import { WorktreeMergeBackDialog } from "@renderer/components/chat/WorktreeMerge
 import { cn } from "@renderer/lib/cn.js";
 import { normWorktreeKey } from "@renderer/lib/worktree.js";
 import {
+  IconAlertTriangle,
   IconArrowRight,
   IconArrowLeft,
   IconBrain,
@@ -164,6 +165,9 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
   const opencodeModelVariants = useSessionStore((s) => s.opencodeModelVariants);
   const antigravityModelVariants = useSessionStore((s) => s.antigravityModelVariants);
   const antigravityModelsByAccount = useSessionStore((s) => s.antigravityModelsByAccount);
+  const antigravityAccounts = useSessionStore((s) => s.antigravityAccounts);
+  const antigravityAccountsLoaded = useSessionStore((s) => s.antigravityAccountsLoaded);
+  const reloadAntigravityAccounts = useSessionStore((s) => s.reloadAntigravityAccounts);
   const antigravityActiveAccountId = useSessionStore((s) => s.antigravityActiveAccountId);
   const runningBySession = useSessionStore((s) => s.runningBySession);
   const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
@@ -244,6 +248,8 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
   const [model, setModel] = useState("default");
   const [customModelId, setCustomModelId] = useState<string | null>(null);
   const [antigravityAccountId, setAntigravityAccountId] = useState<string | null>(null);
+  const [staleAgyAccountId, setStaleAgyAccountId] = useState<string | null>(null);
+  const warnedStaleAgyRef = useRef<string | null>(null);
   const [effort, setEffort] = useState("default");
   const [permissionMode, setPermissionMode] = useState("default");
   const [itemsStaleDays, setItemsStaleDays] = useState(5);
@@ -304,6 +310,7 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
     setModel(nextModel);
     setCustomModelId(nextCustomId);
     setAntigravityAccountId(nextAgyAccount);
+    setStaleAgyAccountId(null);
     setEffort(coerceEffortValue(remembered?.effort ?? "default", levels));
     setPermissionMode((cur) => {
       if (cur !== "plan" && nextPerms.some((m) => m.value === cur)) return cur;
@@ -345,13 +352,57 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
     setProviderId(bot.providerId);
     setModel(bot.model || "default");
     setCustomModelId(bot.customModelId ?? null);
-    setAntigravityAccountId(bot.antigravityAccountId ?? null);
+    const agyState = useSessionStore.getState();
+    const rawAgyAccount = bot.antigravityAccountId ?? null;
+    const isStaleAgy =
+      Boolean(rawAgyAccount) &&
+      agyState.antigravityAccountsLoaded &&
+      agyState.antigravityAccounts.length > 0 &&
+      rawAgyAccount !== "default" &&
+      !agyState.antigravityAccounts.some((a) => a.id === rawAgyAccount);
+    setAntigravityAccountId(isStaleAgy ? null : rawAgyAccount);
+    setStaleAgyAccountId(isStaleAgy ? rawAgyAccount : null);
     setEffort(bot.effort || "default");
     setPermissionMode(bot.permissionMode);
     setItemsStaleDays(bot.prefs.itemsStaleDays ?? 5);
     setPaused(bot.paused);
     setDeleteFolder(false);
   }, [bot]);
+
+  useEffect(() => {
+    if (!antigravityAccountsLoaded) {
+      void reloadAntigravityAccounts();
+    }
+  }, [antigravityAccountsLoaded, reloadAntigravityAccounts]);
+
+  // Detect stale/deleted `bot.antigravityAccountId` after accounts load (without
+  // resetting unrelated unsaved fields) and clear it so saving never writes a
+  // dangling ID back to SQLite.
+  useEffect(() => {
+    const rawAgyAccount = bot?.antigravityAccountId?.trim() || null;
+    if (!bot || !rawAgyAccount || rawAgyAccount === "default") {
+      setStaleAgyAccountId(null);
+      warnedStaleAgyRef.current = null;
+      return;
+    }
+    if (!antigravityAccountsLoaded || antigravityAccounts.length === 0) return;
+    if (antigravityAccounts.some((a) => a.id === rawAgyAccount)) {
+      setStaleAgyAccountId(null);
+      warnedStaleAgyRef.current = null;
+      return;
+    }
+    setAntigravityAccountId((cur) => (cur === rawAgyAccount ? null : cur));
+    setStaleAgyAccountId(rawAgyAccount);
+    const warnKey = `${bot.id}:${rawAgyAccount}`;
+    if (warnedStaleAgyRef.current !== warnKey) {
+      warnedStaleAgyRef.current = warnKey;
+      useToastStore.getState().push({
+        kind: "warning",
+        title: t("bots.detail.staleAgyAccountToast"),
+        dedupKey: `bot-stale-agy:${warnKey}`,
+      });
+    }
+  }, [bot, antigravityAccountsLoaded, antigravityAccounts, t]);
 
   useEffect(() => {
     if (tab !== "settings") return;
@@ -449,6 +500,14 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
     try {
       const nextGroup = folderGroup.trim() || null;
       if (nextGroup) addGroup(nextGroup);
+      const safeAntigravityAccountId =
+        antigravityAccountId &&
+        antigravityAccountId !== "default" &&
+        antigravityAccountsLoaded &&
+        antigravityAccounts.length > 0 &&
+        !antigravityAccounts.some((a) => a.id === antigravityAccountId)
+          ? null
+          : antigravityAccountId;
       await updateBot({
         id: bot.id,
         name: name.trim(),
@@ -466,11 +525,12 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
         model,
         effort,
         customModelId,
-        antigravityAccountId,
+        antigravityAccountId: safeAntigravityAccountId,
         permissionMode,
         paused,
         prefs: { itemsStaleDays: Math.min(60, Math.max(1, Math.round(itemsStaleDays) || 5)) },
       });
+      setStaleAgyAccountId(null);
       useToastStore.getState().push({ kind: "info", title: t("bots.detail.savedToast") });
     } catch (err) {
       useToastStore.getState().push({
@@ -1294,6 +1354,15 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
                         </span>
                       )}
                     </label>
+                    {staleAgyAccountId && (
+                      <div
+                        role="status"
+                        className="mb-2 flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11.5px] leading-snug text-amber-600 dark:text-amber-300"
+                      >
+                        <IconAlertTriangle size={14} className="mt-0.5 shrink-0" />
+                        <span>{t("bots.detail.staleAgyAccountNotice", { id: staleAgyAccountId })}</span>
+                      </div>
+                    )}
                     <div
                       className={cn(
                         "composer-card relative flex min-w-0 flex-col overflow-hidden rounded-[20px] border border-edge/80 bg-surface-card shadow-[0_6px_24px_-12px_rgba(0,0,0,0.28)] transition-all duration-200",
@@ -1322,6 +1391,7 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
                               antigravityAccountId,
                               onAccountChange: (nextAccountId) => {
                                 setAntigravityAccountId(nextAccountId);
+                                setStaleAgyAccountId(null);
                                 const accKey =
                                   nextAccountId ?? antigravityActiveAccountId ?? "default";
                                 const cached = antigravityModelsByAccount[accKey];

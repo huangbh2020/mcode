@@ -92,3 +92,20 @@ export function broadcastSessionDeleted(sessionId: string): void {
 export function broadcastGitChanged(repoPath: string): void {
   broadcastRuntimeEvent({ type: "git.changed", sessionId: "", repoPath });
 }
+
+/** Notify the renderer that a Bot row changed out-of-band (e.g. account deletion cascade). */
+export function broadcastBotUpdated(botId: string): void {
+  sendToRenderer(IPC.BOT_EVENT, {
+    channel: IPC.BOT_EVENT,
+    botId,
+    kind: "updated",
+  });
+}
+
+/** Notify the renderer that an Automation row changed out-of-band (e.g. account deletion cascade). */
+export function broadcastAutomationChanged(automationId: string): void {
+  sendToRenderer(IPC.AUTOMATION_EVENT, {
+    channel: IPC.AUTOMATION_EVENT,
+    automationId,
+  });
+}

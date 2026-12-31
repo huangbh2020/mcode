@@ -144,6 +144,8 @@ export const zh = {
   "bots.detail.staleDaysLabel": "工作项自动过期天数",
   "bots.detail.staleDaysHint": "进行中或等待中的工作项超过该天数无更新时自动标为「已过期」。",
   "bots.detail.settingsScopeNote": "提示：修改默认引擎/权限会同步至主对话 (Home)。若在某个话题窗口工具栏单独切换了模型，该窗口及其派发的 Worker 将优先使用窗口设置。",
+  "bots.detail.staleAgyAccountNotice": "该 Bot 原先绑定的 Antigravity 账号（{id}）已不存在，已自动重置为跟随当前全局账号；点击「保存修改」即可持久化。",
+  "bots.detail.staleAgyAccountToast": "原绑定的 Antigravity 账号已失效，已自动重置为跟随当前账号",
   "bots.detail.workersQuota": "并发 {active}/{max}",
   "bots.detail.workerModeLocal": "原目录",
   "bots.detail.workerModeWorktree": "隔离 Worktree",

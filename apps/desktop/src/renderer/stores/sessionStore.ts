@@ -4623,13 +4623,59 @@ function findAnySessionById(
   return undefined;
 }
 
-/** Resolve the Antigravity account id bound to `sessionId`, falling back to the
- *  global active Antigravity account when the session has no explicit binding. */
+/** Canonical Antigravity account precedence shared across renderer resolvers
+ *  and main process:
+ *    1. explicit session/controller binding
+ *    2. real project preference (never `BOT_HOME_PROJECT_ID`, which is shared
+ *       by every Bot and would otherwise hijack Bots following activeAccountId)
+ *    3. global active account
+ *    4. `"default"`
+ *
+ *  When `accountsLoaded` is true and `accounts` is non-empty, any non-existent
+ *  candidate id is skipped so callers fall back to a live account instead of
+ *  missing the model cache and showing "Select model". */
+export function resolveEffectiveAntigravityAccountId(params: {
+  sessionAccountId?: string | null;
+  projectId?: string | null;
+  projectAccounts: Readonly<Record<string, string>>;
+  activeAccountId?: string | null;
+  accounts?: ReadonlyArray<{ id: string }>;
+  accountsLoaded?: boolean;
+}): string {
+  const {
+    sessionAccountId,
+    projectId,
+    projectAccounts,
+    activeAccountId,
+    accounts,
+    accountsLoaded,
+  } = params;
+  const shouldValidate = Boolean(accountsLoaded && accounts && accounts.length > 0);
+  const isUsable = (raw?: string | null): raw is string => {
+    const id = raw?.trim();
+    if (!id) return false;
+    if (!shouldValidate) return true;
+    return id === "default" || accounts!.some((a) => a.id === id);
+  };
+
+  if (isUsable(sessionAccountId)) return sessionAccountId.trim();
+  const pid = projectId?.trim();
+  if (pid && pid !== BOT_HOME_PROJECT_ID && isUsable(projectAccounts[pid])) {
+    return projectAccounts[pid]!.trim();
+  }
+  if (isUsable(activeAccountId)) return activeAccountId.trim();
+  return "default";
+}
+
+/** Resolve the Antigravity account id bound to `sessionId`, falling back to
+ *  the real project's preference and then the global active Antigravity account. */
 export function resolveSessionAntigravityAccountId(
   s: Pick<
     SessionState,
     | "antigravityActiveAccountId"
     | "antigravityAccountByProject"
+    | "antigravityAccounts"
+    | "antigravityAccountsLoaded"
     | "activeProjectId"
     | "sessionsByProject"
     | "archivedSessionsByProject"
@@ -4641,20 +4687,15 @@ export function resolveSessionAntigravityAccountId(
   sessionId?: string | null,
   projectIdOverride?: string | null,
 ): string {
-  if (sessionId) {
-    const row = findAnySessionById(s, sessionId);
-    if (row?.antigravityAccountId) return row.antigravityAccountId;
-    const rowProjectId = row?.projectId ?? projectIdOverride ?? s.activeProjectId;
-    if (rowProjectId && s.antigravityAccountByProject[rowProjectId]) {
-      return s.antigravityAccountByProject[rowProjectId];
-    }
-  } else {
-    const pid = projectIdOverride ?? s.activeProjectId;
-    if (pid && s.antigravityAccountByProject[pid]) {
-      return s.antigravityAccountByProject[pid];
-    }
-  }
-  return s.antigravityActiveAccountId || "default";
+  const row = sessionId ? findAnySessionById(s, sessionId) : undefined;
+  return resolveEffectiveAntigravityAccountId({
+    sessionAccountId: row?.antigravityAccountId,
+    projectId: row?.projectId ?? projectIdOverride ?? s.activeProjectId,
+    projectAccounts: s.antigravityAccountByProject,
+    activeAccountId: s.antigravityActiveAccountId,
+    accounts: s.antigravityAccounts,
+    accountsLoaded: s.antigravityAccountsLoaded,
+  });
 }
 
 function patchSessionAntigravityAccount(
@@ -5624,7 +5665,7 @@ function buildSessionConfigPatch(
     sess.providerId === "antigravity-acp"
       ? resolveAntigravityVariantsForAccount(
           s,
-          sess.antigravityAccountId ?? resolveSessionAntigravityAccountId(s, sess.id, sess.projectId),
+          resolveSessionAntigravityAccountId(s, sess.id, sess.projectId),
         )
       : s.antigravityModelVariants;
   const coerced = coerceSlotsForProvider(
@@ -17370,7 +17411,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           }
         }
         const activeAccount = resolveSessionAntigravityAccountId(
-          { ...s, antigravityActiveAccountId: activeAccountId },
+          {
+            ...s,
+            antigravityAccounts: accounts,
+            antigravityAccountsLoaded: true,
+            antigravityActiveAccountId: activeAccountId,
+          },
           s.activeSessionId,
         );
         const activeCached = nextByAccount[activeAccount];
@@ -17424,7 +17470,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         (sessionId ? findAnySessionById(get(), sessionId)?.projectId : null) ??
         get().activeProjectId;
       let nextProjectAccounts: Record<string, string> | undefined;
-      if (targetProjectId && get().antigravityAccountByProject[targetProjectId] !== res.activeAccountId) {
+      if (
+        targetProjectId &&
+        targetProjectId !== BOT_HOME_PROJECT_ID &&
+        get().antigravityAccountByProject[targetProjectId] !== res.activeAccountId
+      ) {
         nextProjectAccounts = {
           ...get().antigravityAccountByProject,
           [targetProjectId]: res.activeAccountId,
@@ -17495,7 +17545,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             console.error("updateSettings(antigravityAccountId) failed:", err);
           });
       }
-      if (activeSess?.projectId && activeSess.projectId !== targetProjectId) {
+      if (
+        activeSess?.projectId &&
+        activeSess.projectId !== BOT_HOME_PROJECT_ID &&
+        activeSess.projectId !== targetProjectId
+      ) {
         const baseMap = nextProjectAccounts ?? get().antigravityAccountByProject;
         if (baseMap[activeSess.projectId] !== res.activeAccountId) {
           nextProjectAccounts = { ...baseMap, [activeSess.projectId]: res.activeAccountId };
@@ -17569,7 +17623,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         await get().selectAntigravityAccount(accountId, opts.sessionId);
       } else {
         const pid = get().activeProjectId;
-        if (pid && get().antigravityAccountByProject[pid] !== accountId) {
+        if (
+          pid &&
+          pid !== BOT_HOME_PROJECT_ID &&
+          get().antigravityAccountByProject[pid] !== accountId
+        ) {
           const nextProjectAccounts = { ...get().antigravityAccountByProject, [pid]: accountId };
           set({ antigravityAccountByProject: nextProjectAccounts });
           void api.setting

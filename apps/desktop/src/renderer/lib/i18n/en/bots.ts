@@ -146,6 +146,8 @@ export const en: Record<keyof typeof zh, string> = {
   "bots.detail.staleDaysLabel": "Auto-stale items after (days)",
   "bots.detail.staleDaysHint": "In-progress or waiting items with no activity beyond this threshold are marked stale.",
   "bots.detail.settingsScopeNote": "Note: Changing default engine/permission updates the Home chat. If you override the model in a topic chat toolbar, that chat and its dispatched Workers will prefer the chat override.",
+  "bots.detail.staleAgyAccountNotice": "The previously bound Antigravity account ({id}) no longer exists and has been reset to follow the active account. Click Save Changes to persist.",
+  "bots.detail.staleAgyAccountToast": "The bound Antigravity account no longer exists and was reset",
   "bots.detail.workersQuota": "Active {active}/{max}",
   "bots.detail.workerModeLocal": "Local",
   "bots.detail.workerModeWorktree": "Worktree",
