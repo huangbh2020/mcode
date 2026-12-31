@@ -1,14 +1,14 @@
 /**
  * Nested conversation list rendered directly beneath an expanded Bot row in
- * `BotsSidebarSection`.
+ * `BotsSidebarSection`, plus the compact `BotArchivedChatsPopover` triggered
+ * from the Bot row's right action bar.
  *
- * Replaces the horizontal `BotChatTabs` bar inside the desktop editor area so
- * all Bot conversations (`home`, `chat`, `channel`, `delegated`, plus a
- * collapsible archived-history group) live naturally under their Bot in the
- * left sidebar tree — mirroring the Project → Session hierarchy.
+ * Only shown when the Bot has >= 2 unarchived conversations so a Bot with only
+ * its primary `home` chat stays a single compact row in the sidebar tree.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Popover } from "@base-ui/react/popover";
 import type { Bot } from "@contracts/bot";
 import type { Session } from "@contracts/session";
 import { ConfirmDialog } from "@renderer/components/ui/index.js";
@@ -17,7 +17,6 @@ import {
   IconAlertTriangle,
   IconArchive,
   IconArrowDownLeft,
-  IconChevronRight,
   IconHome,
   IconLink,
   IconLoader2,
@@ -25,6 +24,7 @@ import {
   IconPencil,
   IconPlus,
   IconRotateClockwise,
+  IconSearch,
   IconShieldLock,
   IconTrash,
   IconX,
@@ -33,7 +33,6 @@ import { useI18n } from "@renderer/lib/i18n/index.js";
 import { formatRelativeTime } from "@renderer/lib/time.js";
 import {
   EMPTY_BOT_SESSIONS,
-  getBotArchivedChatSessions,
   getBotChatSessions,
   useBotStore,
 } from "@renderer/stores/botStore.js";
@@ -45,6 +44,89 @@ interface ContextMenuState {
   sessionId: string;
   x: number;
   y: number;
+}
+
+type TranslateFn = ReturnType<typeof useI18n>["t"];
+
+function getBotChatLabel(
+  bot: Pick<Bot, "homeSessionId" | "name">,
+  s: Session,
+  chatSessions: ReadonlyArray<Session>,
+  t: TranslateFn,
+  index?: number,
+): string {
+  const isHome = s.botRole === "home" || s.id === bot.homeSessionId;
+  if (isHome) {
+    if (!s.title || s.title === bot.name || s.title === `${bot.name} · Home`) {
+      return t("bots.tabs.home");
+    }
+    return s.title;
+  }
+  if (!s.title || s.title === "New session") {
+    const resolvedIdx =
+      index !== undefined && index >= 0
+        ? index
+        : chatSessions.findIndex((c) => c.id === s.id);
+    return t("bots.tabs.chatFallback", { n: Math.max(1, resolvedIdx + 1) });
+  }
+  return s.title;
+}
+
+function activateBotChatView(
+  botId: string,
+  sessionId: string,
+  openBotChatTab: (botId: string, sessionId: string) => Promise<void>,
+) {
+  const st = useSessionStore.getState();
+  if (st.rightPanelMaximized) st.setRightPanelMaximized(false);
+  if (st.leftPeekOpen) st.setLeftPeekOpen(false);
+  if (st.rightPeekOpen) st.setRightPeekOpen(false);
+  if (st.planTabActiveBySession[sessionId]) st.setPlanTabActive(sessionId, false);
+  if (st.centerTabFocus !== "chat") st.setCenterTabFocus("chat");
+  return openBotChatTab(botId, sessionId);
+}
+
+function BotChatDeleteDialog({
+  target,
+  title,
+  isRunning,
+  onClose,
+  onConfirm,
+}: {
+  target: Session | null;
+  title: string;
+  isRunning: boolean;
+  onClose: () => void;
+  onConfirm: (session: Session) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <ConfirmDialog
+      open={target != null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={t("bots.tabs.deleteConfirmTitle")}
+      description={
+        <div className="space-y-2">
+          <div>{t("bots.tabs.deleteConfirmDesc", { title })}</div>
+          {isRunning && (
+            <div className="flex items-start gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11.5px] leading-snug text-amber-600 dark:text-amber-400">
+              <IconAlertTriangle size={14} className="mt-0.5 shrink-0" />
+              <span>{t("bots.tabs.deleteRunningWarning")}</span>
+            </div>
+          )}
+        </div>
+      }
+      confirmText={t("bots.tabs.closePermanent")}
+      danger
+      onConfirm={() => {
+        if (!target) return;
+        onClose();
+        onConfirm(target);
+      }}
+    />
+  );
 }
 
 function ChatRoleIcon({
@@ -139,15 +221,10 @@ export const BotSidebarChats = memo(function BotSidebarChats({
     () => getBotChatSessions(bot, rawSessions, orchWorkersById),
     [bot, rawSessions, orchWorkersById],
   );
-  const archivedSessions = useMemo(
-    () => getBotArchivedChatSessions(bot, rawSessions, orchWorkersById),
-    [bot, rawSessions, orchWorkersById],
-  );
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [confirmArchiveRunning, setConfirmArchiveRunning] = useState<Session | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Session | null>(null);
   const [confirmCloseOthers, setConfirmCloseOthers] = useState<string | null>(null);
@@ -176,24 +253,9 @@ export const BotSidebarChats = memo(function BotSidebarChats({
   }, [ctxMenu]);
 
   const getLabel = useCallback(
-    (s: Session, index?: number): string => {
-      const isHome = s.botRole === "home" || s.id === bot.homeSessionId;
-      if (isHome) {
-        if (!s.title || s.title === bot.name || s.title === `${bot.name} · Home`) {
-          return t("bots.tabs.home");
-        }
-        return s.title;
-      }
-      if (!s.title || s.title === "New session") {
-        const resolvedIdx =
-          index !== undefined && index >= 0
-            ? index
-            : chatSessions.findIndex((c) => c.id === s.id);
-        return t("bots.tabs.chatFallback", { n: Math.max(1, resolvedIdx + 1) });
-      }
-      return s.title;
-    },
-    [bot.homeSessionId, bot.name, chatSessions, t],
+    (s: Session, index?: number): string =>
+      getBotChatLabel(bot, s, chatSessions, t, index),
+    [bot, chatSessions, t],
   );
 
   const isSessionEmpty = useCallback((s: Session): boolean => {
@@ -215,13 +277,7 @@ export const BotSidebarChats = memo(function BotSidebarChats({
 
   const handleActivate = useCallback(
     (s: Session) => {
-      const st = useSessionStore.getState();
-      if (st.rightPanelMaximized) st.setRightPanelMaximized(false);
-      if (st.leftPeekOpen) st.setLeftPeekOpen(false);
-      if (st.rightPeekOpen) st.setRightPeekOpen(false);
-      if (st.planTabActiveBySession[s.id]) st.setPlanTabActive(s.id, false);
-      if (st.centerTabFocus !== "chat") st.setCenterTabFocus("chat");
-      void openBotChatTab(bot.id, s.id);
+      void activateBotChatView(bot.id, s.id, openBotChatTab);
     },
     [bot.id, openBotChatTab],
   );
@@ -264,27 +320,6 @@ export const BotSidebarChats = memo(function BotSidebarChats({
       });
     }
   }, [bot.id, chatSessions, editDraft, editingId, getLabel, renameBotChat, t]);
-
-  const handleReopenChat = useCallback(
-    async (s: Session) => {
-      try {
-        await archiveBotChat(bot.id, s.id, false);
-        await openBotChatTab(bot.id, s.id);
-        useToastStore.getState().push({
-          kind: "info",
-          title: t("bots.tabs.reopenedToast", { title: getLabel(s) }),
-          dedupKey: `bot-reopen:${s.id}`,
-          duration: 3500,
-        });
-      } catch (err) {
-        useToastStore.getState().push({
-          kind: "error",
-          title: t("bots.tabs.reopenFailed", { error: (err as Error).message }),
-        });
-      }
-    },
-    [archiveBotChat, bot.id, getLabel, openBotChatTab, t],
-  );
 
   const performArchiveChat = useCallback(
     async (s: Session) => {
@@ -407,6 +442,11 @@ export const BotSidebarChats = memo(function BotSidebarChats({
       : workerOrigin && chatSessions.some((c) => c.id === workerOrigin)
         ? workerOrigin
         : null;
+
+  // Hide the tree entirely when there is only the primary home chat (or fewer).
+  if (!hasLoadedSessions || chatSessions.length <= 1) {
+    return null;
+  }
 
   return (
     <>
@@ -533,69 +573,6 @@ export const BotSidebarChats = memo(function BotSidebarChats({
           );
         })}
 
-        {!hasLoadedSessions && chatSessions.length === 0 && (
-          <div className="flex h-[24px] items-center gap-1.5 px-1.5 text-[11px] text-content-subtle/75">
-            <IconLoader2 size={11} className="animate-spin" />
-            <span>…</span>
-          </div>
-        )}
-
-        {/* Collapsible archived/history conversations */}
-        {archivedSessions.length > 0 && (
-          <div className="pt-0.5">
-            <button
-              type="button"
-              onClick={() => setHistoryOpen((v) => !v)}
-              className="flex h-[22px] w-full items-center gap-1 rounded-md px-1.5 text-left text-[10.5px] font-medium text-content-subtle transition-colors hover:bg-surface-hover/40 hover:text-content-muted"
-            >
-              <IconChevronRight
-                size={10.5}
-                className={cn("shrink-0 transition-transform", historyOpen && "rotate-90")}
-              />
-              <IconArchive size={10.5} className="shrink-0 opacity-75" />
-              <span className="truncate">{t("bots.tabs.popoverGroupArchived")}</span>
-              <span className="tabular-nums opacity-65">{archivedSessions.length}</span>
-            </button>
-
-            {historyOpen && (
-              <div className="mt-0.5 space-y-0.5 pl-2">
-                {archivedSessions.map((s) => {
-                  const label = getLabel(s);
-                  const isRunning = Boolean(runningBySession[s.id]);
-                  return (
-                    <div
-                      key={s.id}
-                      onClick={() => void handleReopenChat(s)}
-                      title={`${label} · ${formatRelativeTime(s.updatedAt ?? s.createdAt)}`}
-                      className="group/arch flex h-[25px] cursor-pointer select-none items-center gap-1.5 rounded-md px-1.5 text-[11px] text-content-subtle transition-colors hover:bg-surface-hover/50 hover:text-content"
-                    >
-                      {isRunning ? (
-                        <IconLoader2 size={11.5} className="shrink-0 animate-spin text-accent" />
-                      ) : (
-                        <IconRotateClockwise size={11} className="shrink-0 opacity-70" />
-                      )}
-                      <span className="min-w-0 flex-1 truncate">{label}</span>
-                      {s.botRole === "chat" && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setConfirmDelete(s);
-                          }}
-                          title={t("bots.tabs.closePermanent")}
-                          aria-label={t("bots.tabs.closePermanent")}
-                          className="hidden h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-colors hover:bg-red-500/12 hover:text-red-500 group-hover/arch:flex"
-                        >
-                          <IconTrash size={10.5} />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Right-click context menu */}
@@ -700,33 +677,12 @@ export const BotSidebarChats = memo(function BotSidebarChats({
       />
 
       {/* Explicit permanent delete confirmation */}
-      <ConfirmDialog
-        open={confirmDelete != null}
-        onOpenChange={(open) => {
-          if (!open) setConfirmDelete(null);
-        }}
-        title={t("bots.tabs.deleteConfirmTitle")}
-        description={
-          <div className="space-y-2">
-            <div>
-              {t("bots.tabs.deleteConfirmDesc", {
-                title: confirmDelete ? getLabel(confirmDelete) : "",
-              })}
-            </div>
-            {confirmDelete && runningBySession[confirmDelete.id] && (
-              <div className="flex items-start gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11.5px] leading-snug text-amber-600 dark:text-amber-400">
-                <IconAlertTriangle size={14} className="mt-0.5 shrink-0" />
-                <span>{t("bots.tabs.deleteRunningWarning")}</span>
-              </div>
-            )}
-          </div>
-        }
-        confirmText={t("bots.tabs.closePermanent")}
-        danger
-        onConfirm={() => {
-          const target = confirmDelete;
-          setConfirmDelete(null);
-          if (!target) return;
+      <BotChatDeleteDialog
+        target={confirmDelete}
+        title={confirmDelete ? getLabel(confirmDelete) : ""}
+        isRunning={Boolean(confirmDelete && runningBySession[confirmDelete.id])}
+        onClose={() => setConfirmDelete(null)}
+        onConfirm={(target) => {
           void deleteBotChat(bot.id, target.id).catch(() => undefined);
         }}
       />
@@ -757,6 +713,272 @@ export const BotSidebarChats = memo(function BotSidebarChats({
           setConfirmCloseOthers(null);
           if (!keepId) return;
           void executeCloseOthers(keepId);
+        }}
+      />
+    </>
+  );
+});
+
+/**
+ * Compact archive/history trigger + popover placed in the Bot row's right
+ * action bar (next to `+` / pin / `…`). Replaces the always-present
+ * "History N" tree row inside `BotSidebarChats`.
+ */
+export const BotArchivedChatsPopover = memo(function BotArchivedChatsPopover({
+  bot,
+  chatSessions,
+  archivedSessions,
+}: {
+  bot: Bot;
+  chatSessions: ReadonlyArray<Session>;
+  archivedSessions: ReadonlyArray<Session>;
+}) {
+  const { t } = useI18n();
+  const archiveBotChat = useBotStore((s) => s.archiveBotChat);
+  const openBotChatTab = useBotStore((s) => s.openBotChatTab);
+  const deleteBotChat = useBotStore((s) => s.deleteBotChat);
+  const runningBySession = useSessionStore((s) => s.runningBySession);
+
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState<Session | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const showSearch = archivedSessions.length >= 4;
+
+  useEffect(() => {
+    if (open && showSearch) {
+      const id = window.setTimeout(() => inputRef.current?.focus(), 0);
+      return () => window.clearTimeout(id);
+    }
+    return undefined;
+  }, [open, showSearch]);
+
+  const getLabel = useCallback(
+    (s: Session): string => getBotChatLabel(bot, s, chatSessions, t),
+    [bot, chatSessions, t],
+  );
+
+  const handleOpenOrRestore = useCallback(
+    async (s: Session) => {
+      setOpen(false);
+      setQuery("");
+      try {
+        if (s.botRole === "chat") {
+          await archiveBotChat(bot.id, s.id, false);
+        }
+        await activateBotChatView(bot.id, s.id, openBotChatTab);
+        if (s.botRole === "chat") {
+          useToastStore.getState().push({
+            kind: "info",
+            title: t("bots.tabs.reopenedToast", { title: getLabel(s) }),
+            dedupKey: `bot-reopen:${s.id}`,
+            duration: 3500,
+          });
+        }
+      } catch (err) {
+        useToastStore.getState().push({
+          kind: "error",
+          title: t("bots.tabs.reopenFailed", { error: (err as Error).message }),
+        });
+      }
+    },
+    [archiveBotChat, bot.id, getLabel, openBotChatTab, t],
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return archivedSessions;
+    return archivedSessions.filter((s) => getLabel(s).toLowerCase().includes(q));
+  }, [archivedSessions, getLabel, query]);
+
+  if (archivedSessions.length === 0 && !open && !confirmDelete) {
+    return null;
+  }
+
+  const triggerLabel = t("bots.tabs.historyButtonTitle", { n: archivedSessions.length });
+
+  return (
+    <>
+      {(archivedSessions.length > 0 || open) && (
+        <Popover.Root
+          open={open}
+          onOpenChange={(next) => {
+            setOpen(next);
+            if (!next) setQuery("");
+          }}
+        >
+          <Popover.Trigger
+            type="button"
+            onClick={(e) => e.stopPropagation()}
+            title={triggerLabel}
+            aria-label={triggerLabel}
+            className="flex h-5 shrink-0 items-center gap-0.5 rounded px-1 text-content-subtle outline-none transition-colors hover:bg-surface-hover hover:text-content data-[popup-open]:bg-surface-hover data-[popup-open]:text-content"
+          >
+            <IconArchive size={11.5} />
+            <span className="text-[10px] font-medium leading-none tabular-nums">
+              {archivedSessions.length}
+            </span>
+          </Popover.Trigger>
+
+          <Popover.Portal>
+            <Popover.Positioner
+              side="bottom"
+              align="end"
+              sideOffset={6}
+              className="z-[70]"
+            >
+              <Popover.Popup
+                onClick={(e) => e.stopPropagation()}
+                className="flex w-[280px] max-w-[90vw] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl outline-none"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-edge/70 bg-surface-card/65 px-2.5 py-2">
+                  <div className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-content">
+                    <IconArchive size={13} className="shrink-0 text-content-muted" />
+                    <span className="truncate">{t("bots.tabs.popoverGroupArchived")}</span>
+                    <span className="rounded bg-surface-muted px-1.5 py-0 text-[10px] font-medium tabular-nums text-content-subtle">
+                      {archivedSessions.length}
+                    </span>
+                  </div>
+                </div>
+
+                {showSearch && (
+                  <div className="flex items-center gap-1.5 border-b border-edge/65 px-2.5 py-1.5">
+                    <IconSearch size={12.5} className="shrink-0 text-content-subtle" />
+                    <input
+                      ref={inputRef}
+                      type="text"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.stopPropagation();
+                          setOpen(false);
+                        } else if (e.key === "Enter") {
+                          const first = filtered[0];
+                          if (first) void handleOpenOrRestore(first);
+                        }
+                      }}
+                      placeholder={t("bots.tabs.historySearchPlaceholder")}
+                      className="min-w-0 flex-1 bg-transparent text-xs text-content placeholder:text-content-subtle focus:outline-none"
+                    />
+                    {query && (
+                      <button
+                        type="button"
+                        onClick={() => setQuery("")}
+                        aria-label={t("bots.tabs.popoverClearSearch")}
+                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle hover:bg-surface-hover hover:text-content"
+                      >
+                        <IconX size={11} />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="max-h-[min(56vh,300px)] overflow-y-auto p-1.5" role="listbox">
+                  {filtered.length > 0 ? (
+                    <div className="space-y-0.5">
+                      {filtered.map((s) => {
+                        const label = getLabel(s);
+                        const isRunning = Boolean(runningBySession[s.id]);
+                        const canManage = s.botRole === "chat";
+                        return (
+                          <div
+                            key={s.id}
+                            role="option"
+                            aria-selected={false}
+                            onClick={() => void handleOpenOrRestore(s)}
+                            title={label}
+                            className="group/item flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-content transition-colors hover:bg-surface-hover/65"
+                          >
+                            <div className="flex h-4 w-4 shrink-0 items-center justify-center">
+                              <ChatRoleIcon
+                                session={s}
+                                isHome={false}
+                                isActive={false}
+                                isRunning={isRunning}
+                                hasPending={false}
+                              />
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="truncate text-xs font-medium text-content">
+                                  {label}
+                                </span>
+                                {s.botRole === "channel" && (
+                                  <span className="shrink-0 rounded border border-emerald-500/30 bg-emerald-500/10 px-1 py-0 text-[9.5px] leading-[14px] text-emerald-600 dark:text-emerald-400">
+                                    {t("bots.tabs.badgeChannel")}
+                                  </span>
+                                )}
+                                {s.botRole === "delegated" && (
+                                  <span className="shrink-0 rounded border border-sky-500/30 bg-sky-500/10 px-1 py-0 text-[9.5px] leading-[14px] text-sky-600 dark:text-sky-400">
+                                    {t("bots.tabs.badgeDelegated")}
+                                  </span>
+                                )}
+                                {isRunning && (
+                                  <span className="shrink-0 rounded bg-accent/15 px-1 py-0 text-[9.5px] font-medium leading-[14px] text-accent-strong">
+                                    {t("bots.tabs.badgeRunning")}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 text-[10.5px] tabular-nums text-content-subtle">
+                                <span>{formatRelativeTime(s.updatedAt ?? s.createdAt)}</span>
+                              </div>
+                            </div>
+
+                            {canManage && (
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleOpenOrRestore(s);
+                                  }}
+                                  title={t("bots.tabs.reopen")}
+                                  aria-label={t("bots.tabs.reopen")}
+                                  className="flex h-6 w-6 items-center justify-center rounded-md text-content-subtle transition-colors hover:bg-surface-hover hover:text-content"
+                                >
+                                  <IconRotateClockwise size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpen(false);
+                                    setConfirmDelete(s);
+                                  }}
+                                  title={t("bots.tabs.closePermanent")}
+                                  aria-label={t("bots.tabs.closePermanent")}
+                                  className="flex h-6 w-6 items-center justify-center rounded-md text-content-subtle transition-colors hover:bg-red-500/12 hover:text-red-500"
+                                >
+                                  <IconTrash size={13} />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="px-3 py-5 text-center text-xs text-content-subtle">
+                      {t("bots.tabs.popoverEmpty")}
+                    </div>
+                  )}
+                </div>
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
+      )}
+
+      <BotChatDeleteDialog
+        target={confirmDelete}
+        title={confirmDelete ? getLabel(confirmDelete) : ""}
+        isRunning={Boolean(confirmDelete && runningBySession[confirmDelete.id])}
+        onClose={() => setConfirmDelete(null)}
+        onConfirm={(target) => {
+          void deleteBotChat(bot.id, target.id).catch(() => undefined);
         }}
       />
     </>

@@ -380,6 +380,8 @@ export const en: Record<keyof typeof zh, string> = {
   "bots.tabs.closeOthersConfirmDesc": "All secondary chats except Home and the selected chat will be moved to history and can be reopened anytime.",
   "bots.tabs.closeOthersRunningNote": "{n} of them are currently running; closing will stop their active turns.",
   "bots.tabs.popoverTriggerTitle": "All chats & history ({n} total)",
+  "bots.tabs.historyButtonTitle": "History chats ({n})",
+  "bots.tabs.historySearchPlaceholder": "Search history chats…",
   "bots.tabs.popoverSearchPlaceholder": "Search open & history chats…",
   "bots.tabs.popoverClearSearch": "Clear search",
   "bots.tabs.popoverFilterAll": "All",

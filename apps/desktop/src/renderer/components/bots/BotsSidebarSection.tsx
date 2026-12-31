@@ -14,6 +14,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import type { Bot, BotNeedsYouSummary } from "@contracts/bot";
+import type { Session } from "@contracts/session";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconAlertCircle,
@@ -33,7 +34,9 @@ import {
 import { isWebTransport } from "@renderer/lib/api.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import {
+  EMPTY_BOT_SESSIONS,
   EMPTY_NEEDS_YOU_SUMMARIES,
+  getBotArchivedChatSessions,
   getBotChatSessions,
   useBotStore,
 } from "@renderer/stores/botStore.js";
@@ -42,7 +45,7 @@ import { useToastStore } from "@renderer/stores/toastStore.js";
 import { BotAvatarView, type BotAvatarStatus } from "./BotAvatarView.js";
 import { BotCreateDialog } from "./BotCreateDialog.js";
 import { BotDetailDialog } from "./BotDetailDialog.js";
-import { BotSidebarChats } from "./BotSidebarChats.js";
+import { BotArchivedChatsPopover, BotSidebarChats } from "./BotSidebarChats.js";
 import {
   buildBotSessionIndex,
   getBotAttentionSummaryFromIndex,
@@ -64,6 +67,7 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
   const needsYouCounts = useBotStore((s) => s.needsYouCounts);
   const needsYouSummariesByBot = useBotStore((s) => s.needsYouSummariesByBot);
   const loadBots = useBotStore((s) => s.loadBots);
+  const loadBotSessions = useBotStore((s) => s.loadBotSessions);
   const toggleSectionOpen = useBotStore((s) => s.toggleSectionOpen);
   const toggleBotExpanded = useBotStore((s) => s.toggleBotExpanded);
   const setBotExpanded = useBotStore((s) => s.setBotExpanded);
@@ -99,12 +103,25 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
 
   const newGroupInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const prefetchedBotIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!loaded && !isWebTransport) {
       void loadBots();
     }
   }, [loaded, loadBots]);
+
+  // Hydrate each Bot's session list once so we know whether it has >= 2
+  // unarchived chats (chevron visibility) and its archived chat count.
+  useEffect(() => {
+    if (!sectionOpen || !loaded || isWebTransport) return;
+    for (const bot of bots) {
+      if (sessionsByBot[bot.id] !== undefined) continue;
+      if (prefetchedBotIdsRef.current.has(bot.id)) continue;
+      prefetchedBotIdsRef.current.add(bot.id);
+      void loadBotSessions(bot.id);
+    }
+  }, [sectionOpen, loaded, bots, sessionsByBot, loadBotSessions]);
 
   useEffect(() => {
     if (addingGroup) newGroupInputRef.current?.focus();
@@ -136,6 +153,8 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
         botNeedsYou: number;
         needsYouSummaries: BotNeedsYouSummary[];
         avatarStatus: BotAvatarStatus;
+        chatSessions: Session[];
+        archivedSessions: Session[];
       }
     >();
     let pendingSum = 0;
@@ -152,6 +171,11 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
       );
       pendingSum += attention.totalPending;
       const chatSessions = getBotChatSessions(bot, sessionsByBot[bot.id], orchWorkersById);
+      const archivedSessions = getBotArchivedChatSessions(
+        bot,
+        sessionsByBot[bot.id],
+        orchWorkersById,
+      );
       const ownChatIds =
         chatSessions.length > 0
           ? chatSessions.map((cs) => cs.id)
@@ -184,6 +208,8 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
         botNeedsYou,
         needsYouSummaries,
         avatarStatus,
+        chatSessions,
+        archivedSessions,
       });
     }
     return { botMetaById: metaMap, totalNeedsYou: needsSum, totalPendingApprovals: pendingSum };
@@ -234,6 +260,8 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
       botNeedsYou: 0,
       needsYouSummaries: EMPTY_NEEDS_YOU_SUMMARIES,
       avatarStatus: (bot.paused ? "paused" : "online") as BotAvatarStatus,
+      chatSessions: EMPTY_BOT_SESSIONS,
+      archivedSessions: EMPTY_BOT_SESSIONS,
     };
 
   const formatNeedsYouTooltip = (summaries: BotNeedsYouSummary[], count: number): string => {
@@ -269,6 +297,7 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
 
   const pinnedBots = filteredBots.filter((b) => b.pinnedAt != null);
   const ungroupedBots = filteredBots.filter((b) => b.pinnedAt == null && !b.folderGroup);
+  const hasAnyExpandableBot = filteredBots.some((b) => getBotMeta(b).chatSessions.length >= 2);
 
   const commitAddGroup = () => {
     const created = addGroup(newGroupName);
@@ -311,10 +340,12 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
 
   const renderBotRow = (bot: Bot) => {
     const m = getBotMeta(bot);
+    const hasChildChats = m.chatSessions.length >= 2;
     const isExpanded = Boolean(expandedBots[bot.id]);
-    // When expanded, the active child conversation row carries the highlight
+    const showChildren = isExpanded && hasChildChats;
+    // When child chats are visible, the active child row carries the highlight
     // so parent + child don't read as a double selection (mirrors LeftBar).
-    const showParentHighlight = m.isContactActive && !isExpanded;
+    const showParentHighlight = m.isContactActive && !showChildren;
     const firstNeedsYou = m.needsYouSummaries[0] ?? null;
     const needsYouTooltip =
       m.botNeedsYou > 0 ? formatNeedsYouTooltip(m.needsYouSummaries, m.botNeedsYou) : "";
@@ -355,26 +386,30 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
             />
           )}
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleBotExpanded(bot.id);
-            }}
-            aria-label={isExpanded ? t("layout.collapse") : t("layout.expand")}
-            aria-expanded={isExpanded}
-            className="flex h-5 w-4 shrink-0 items-center justify-center rounded text-content-subtle/75 transition-colors hover:bg-surface-hover hover:text-content"
-          >
-            <IconChevronRight
-              size={11}
-              className={cn("transition-transform", isExpanded && "rotate-90")}
-            />
-          </button>
+          {hasChildChats ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleBotExpanded(bot.id);
+              }}
+              aria-label={isExpanded ? t("layout.collapse") : t("layout.expand")}
+              aria-expanded={isExpanded}
+              className="flex h-5 w-4 shrink-0 items-center justify-center rounded text-content-subtle/75 transition-colors hover:bg-surface-hover hover:text-content"
+            >
+              <IconChevronRight
+                size={11}
+                className={cn("transition-transform", isExpanded && "rotate-90")}
+              />
+            </button>
+          ) : hasAnyExpandableBot ? (
+            <span aria-hidden className="h-5 w-4 shrink-0" />
+          ) : null}
 
           <button
             type="button"
             onClick={() => {
-              setBotExpanded(bot.id, true);
+              if (hasChildChats) setBotExpanded(bot.id, true);
               void openBotLastChat(bot.id);
             }}
             title={needsYouTooltip || undefined}
@@ -469,14 +504,14 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
 
           {m.unreadCount > 0 &&
             !m.isContactActive &&
-            !isExpanded &&
+            !showChildren &&
             m.botNeedsYou === 0 &&
             m.pendingApprovalCount === 0 && (
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent group-hover:hidden group-has-[[data-popup-open]]:hidden" />
             )}
 
-          {/* Hover actions: new chat + pin + move/more + profile/settings.
-              Keep visible while the menu is open (`has-[[data-popup-open]]:flex`);
+          {/* Hover actions: new chat + history + pin + move/more + profile/settings.
+              Keep visible while a menu/popover is open (`has-[[data-popup-open]]:flex`);
               otherwise opening the modal Menu drops :hover, collapsing this container
               to `display: none` so Menu.Positioner measures a (0,0) anchor and jumps
               to the top-left corner. */}
@@ -498,6 +533,11 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
             >
               <IconPlus size={12} />
             </button>
+            <BotArchivedChatsPopover
+              bot={bot}
+              chatSessions={m.chatSessions}
+              archivedSessions={m.archivedSessions}
+            />
             <button
               type="button"
               onClick={() => void setPinned(bot.id, bot.pinnedAt == null)}
@@ -556,7 +596,7 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
           </div>
         </div>
 
-        {isExpanded && <BotSidebarChats bot={bot} activeSessionId={activeSessionId} />}
+        {showChildren && <BotSidebarChats bot={bot} activeSessionId={activeSessionId} />}
       </div>
     );
   };

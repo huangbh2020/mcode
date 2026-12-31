@@ -378,6 +378,8 @@ export const zh = {
   "bots.tabs.closeOthersConfirmDesc": "将把除主对话与当前所选窗口外的其他对话收起至历史列表，随时可重新打开。",
   "bots.tabs.closeOthersRunningNote": "其中有 {n} 个对话正在运行中，收起将停止它们的当前回复。",
   "bots.tabs.popoverTriggerTitle": "全部对话与历史（共 {n} 个）",
+  "bots.tabs.historyButtonTitle": "历史对话（{n}）",
+  "bots.tabs.historySearchPlaceholder": "搜索历史对话…",
   "bots.tabs.popoverSearchPlaceholder": "搜索当前与历史对话…",
   "bots.tabs.popoverClearSearch": "清空搜索",
   "bots.tabs.popoverFilterAll": "全部",
