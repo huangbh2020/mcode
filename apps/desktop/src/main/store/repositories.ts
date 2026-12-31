@@ -1717,10 +1717,10 @@ export const MessageRepo = {
       const stmt = db.prepare(
         `INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
-           session_id = excluded.session_id,
            role = excluded.role,
            content = excluded.content,
-           created_at = excluded.created_at`,
+           created_at = excluded.created_at
+         WHERE messages.session_id = excluded.session_id`,
       );
       for (const m of messages) {
         stmt.run(
@@ -1783,10 +1783,10 @@ export const MessageRepo = {
         const stmt = db.prepare(
           `INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
-             session_id = excluded.session_id,
              role = excluded.role,
              content = excluded.content,
-             created_at = excluded.created_at`,
+             created_at = excluded.created_at
+           WHERE messages.session_id = excluded.session_id`,
         );
         for (const m of messages) {
           stmt.run(

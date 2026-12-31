@@ -468,6 +468,7 @@ export function extractAgyToolOutput(update: AcpToolCallUpdate): unknown {
 
 export class AntigravityMessageAdapter {
   private readonly tools = new Map<string, TrackedTool>();
+  private readonly messageTurnScope = randomUUID();
   private currentTextMsgId: string | null = null;
   private currentThinkingMsgId: string | null = null;
   private emittedPlan = false;
@@ -546,6 +547,14 @@ export class AntigravityMessageAdapter {
     return this.coordGuardDenial;
   }
 
+  /** Scope `agy acp`'s bare `messageId` (e.g. `step-5`) by Mcode session, ACP
+   *  session, and adapter turn instance so concurrent sessions, `session/new`
+   *  carryover fallbacks, and later turns never collide on `messages.id`, while
+   *  streaming deltas for the same step within a turn still merge stably. */
+  private scopeMessageId(rawMsgId: string, role: "assistant" | "thinking"): string {
+    return `agy:${this.deps.sessionId}:${this.deps.acpSessionId}:${this.messageTurnScope}:${rawMsgId}:${role}`;
+  }
+
   /** Handle one `session/update` notification from `agy acp`. */
   handleSessionNotification(rawParams: unknown): void {
     if (this.finalized) return;
@@ -568,13 +577,14 @@ export class AntigravityMessageAdapter {
       if (!contentRec || contentRec.type !== "text") return;
       const text = typeof contentRec.text === "string" ? contentRec.text : "";
       if (!text) return;
-      const msgId = typeof rawUpdate.messageId === "string" ? rawUpdate.messageId : undefined;
+      const rawMsgId = typeof rawUpdate.messageId === "string" ? rawUpdate.messageId.trim() : "";
+      const msgId = rawMsgId.length > 0 ? rawMsgId : undefined;
 
       if (kind === "agent_thought_chunk") {
         this.currentTextMsgId = null;
         if (!this.currentThinkingMsgId) {
           this.currentThinkingMsgId = msgId
-            ? `${msgId}:thinking`
+            ? this.scopeMessageId(msgId, "thinking")
             : `agy-think-${randomUUID()}`;
         }
         this.deps.ctx.emit({
@@ -630,7 +640,7 @@ export class AntigravityMessageAdapter {
 
       this.currentThinkingMsgId = null;
       if (msgId) {
-        this.currentTextMsgId = `${msgId}:assistant`;
+        this.currentTextMsgId = this.scopeMessageId(msgId, "assistant");
       } else if (!this.currentTextMsgId) {
         this.currentTextMsgId = `agy-msg-${randomUUID()}`;
       }
