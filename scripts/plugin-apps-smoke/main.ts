@@ -15,9 +15,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   buildPluginAuthorPrompt,
+  isCustomEditorReadOnly,
   makePluginPanelTabKey,
   parsePluginPanelTabKey,
   PluginAppManifestSchema,
+  shouldHideCustomEditorSourceToggle,
 } from "@contracts/pluginApp";
 import {
   derivePublisher,
@@ -654,6 +656,84 @@ try {
     assert.equal(reloaded.version, 3);
 
     closePluginEditorSession(opened.sessionId!);
+  });
+
+  await test("P2.5: custom editor bytes default readOnly & explicit readOnly protocol flag", async () => {
+    assert.equal(isCustomEditorReadOnly({ contentKind: "bytes" }), true);
+    assert.equal(shouldHideCustomEditorSourceToggle({ contentKind: "bytes" }), true);
+    assert.equal(isCustomEditorReadOnly({ contentKind: "bytes", readOnly: false }), false);
+    assert.equal(shouldHideCustomEditorSourceToggle({ contentKind: "bytes", readOnly: false }), true);
+    assert.equal(isCustomEditorReadOnly({ contentKind: "text" }), false);
+    assert.equal(shouldHideCustomEditorSourceToggle({ contentKind: "text" }), false);
+    assert.equal(isCustomEditorReadOnly({ contentKind: "text", readOnly: true }), true);
+    assert.equal(shouldHideCustomEditorSourceToggle({ contentKind: "text", readOnly: true }), true);
+
+    const binPluginDir = path.join(workTmp, "fixture-bytes-editor");
+    writeJson(path.join(binPluginDir, "mcode-plugin.json"), {
+      id: "bin-viewers",
+      version: "1.0.0",
+      displayName: "Binary & ReadOnly Viewers",
+      execution: "sandboxed-ui",
+      capabilities: ["ui:editor"],
+      customEditors: [
+        { id: "docx-viewer", extensions: [".docx"], entry: "editor.html", contentKind: "bytes" },
+        { id: "bin-editor", extensions: [".bin"], entry: "editor.html", contentKind: "bytes", readOnly: false },
+        { id: "ro-text", extensions: [".rotxt"], entry: "editor.html", contentKind: "text", readOnly: true },
+      ],
+    });
+    writeText(path.join(binPluginDir, "editor.html"), "<html>viewer</html>");
+    const inst = await installPluginAppFromLocal(binPluginDir);
+    assert.equal(inst.ok, true);
+    approvePluginApp("local.bin-viewers", inst.plugin!.fingerprint, true);
+
+    // 1) contentKind === "bytes" without readOnly defaults to read-only
+    const docxFile = path.join(workTmp, "sample.docx");
+    writeFileSync(docxFile, Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    const docxSes = openPluginEditorSession({
+      pluginKey: "local.bin-viewers",
+      editorId: "docx-viewer",
+      filePath: docxFile,
+    });
+    assert.equal(docxSes.ok, true);
+    assert.equal(docxSes.contentKind, "bytes");
+    assert.equal(docxSes.readOnly, true);
+    const docxEdit = applyPluginEditorEdit(docxSes.sessionId!, 1, Buffer.from([1, 2]).toString("base64"));
+    assert.equal(docxEdit.ok, false);
+    if (!docxEdit.ok) assert.equal(docxEdit.code, "not_permitted");
+    const docxSave = await savePluginEditorSession(docxSes.sessionId!);
+    assert.equal(docxSave.ok, false);
+    closePluginEditorSession(docxSes.sessionId!);
+
+    // 2) contentKind === "bytes" with explicit readOnly: false stays writable
+    const binFile = path.join(workTmp, "data.bin");
+    writeFileSync(binFile, Buffer.from([1, 2, 3]));
+    const binSes = openPluginEditorSession({
+      pluginKey: "local.bin-viewers",
+      editorId: "bin-editor",
+      filePath: binFile,
+    });
+    assert.equal(binSes.ok, true);
+    assert.equal(binSes.readOnly, false);
+    const binEdit = applyPluginEditorEdit(binSes.sessionId!, 1, Buffer.from([4, 5, 6]).toString("base64"));
+    assert.equal(binEdit.ok, true);
+    const binSave = await savePluginEditorSession(binSes.sessionId!);
+    assert.equal(binSave.ok, true);
+    assert.deepEqual(readFileSync(binFile), Buffer.from([4, 5, 6]));
+    closePluginEditorSession(binSes.sessionId!);
+
+    // 3) contentKind === "text" with explicit readOnly: true is read-only
+    const roFile = path.join(workTmp, "notes.rotxt");
+    writeText(roFile, "immutable");
+    const roSes = openPluginEditorSession({
+      pluginKey: "local.bin-viewers",
+      editorId: "ro-text",
+      filePath: roFile,
+    });
+    assert.equal(roSes.ok, true);
+    assert.equal(roSes.readOnly, true);
+    const roEdit = applyPluginEditorEdit(roSes.sessionId!, 1, "changed");
+    assert.equal(roEdit.ok, false);
+    closePluginEditorSession(roSes.sessionId!);
   });
 
   /* ── P3: Trusted Worker Env Sanitization & Live Node Worker RPC ── */

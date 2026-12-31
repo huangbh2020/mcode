@@ -6,7 +6,11 @@ import { cn } from "@renderer/lib/cn.js";
 import { dirname, extname, relativePath } from "@renderer/lib/path.js";
 import { useSessionStore, selectActiveEnvPath } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
-import type { FileViewMode } from "@contracts/ipc";
+import {
+  isCustomEditorReadOnly,
+  shouldHideCustomEditorSourceToggle,
+  type FileViewMode,
+} from "@contracts/ipc";
 import type { TurnFileEntry } from "@renderer/lib/turnFiles.js";
 import { ideDirtyTracker, useDirtyFiles } from "./OpenTabsBar.js";
 import {
@@ -143,6 +147,10 @@ export function FileEditor({
     }
     return null;
   })();
+  const customEditorReadOnly =
+    matchedCustomEditor != null && isCustomEditorReadOnly(matchedCustomEditor.editor);
+  const hideCustomEditorSourceToggle =
+    matchedCustomEditor != null && shouldHideCustomEditorSourceToggle(matchedCustomEditor.editor);
   const defaultViewMode: FileViewMode = markdown
     ? "wysiwyg"
     : image || video || unsupported || matchedCustomEditor != null
@@ -189,7 +197,7 @@ export function FileEditor({
       ? "diff"
       : markdown && (viewMode === "wysiwyg" || viewMode === "preview")
         ? "wysiwyg"
-        : viewMode === "preview"
+        : hideCustomEditorSourceToggle || viewMode === "preview"
           ? "preview"
           : viewMode === "diff"
             ? defaultViewMode
@@ -255,7 +263,13 @@ export function FileEditor({
         onToggleMode={() =>
           setViewMode(
             filePath,
-            effectiveMode === "diff" ? (markdown ? "wysiwyg" : "edit") : "diff",
+            effectiveMode === "diff"
+              ? markdown
+                ? "wysiwyg"
+                : hideCustomEditorSourceToggle
+                  ? "preview"
+                  : "edit"
+              : "diff",
           )
         }
         onOpenDiff={() => setViewMode(filePath, "diff")}
@@ -263,6 +277,7 @@ export function FileEditor({
         isImage={image}
         isVideo={video}
         isUnsupported={unsupported}
+        hidePreviewToggle={hideCustomEditorSourceToggle}
         isHtml={html}
         isExternal={isExternal}
         onSelectViewMode={(m) => void handleSelectViewMode(m)}
@@ -305,7 +320,7 @@ export function FileEditor({
                 pluginKey={matchedCustomEditor.pluginKey}
                 editor={matchedCustomEditor.editor}
                 filePath={filePath}
-                readOnly={isExternal}
+                readOnly={isExternal || customEditorReadOnly}
               />
             </Suspense>
           ) : unsupported ? (
@@ -337,6 +352,7 @@ function EditorToolbar({
   isImage,
   isVideo,
   isUnsupported,
+  hidePreviewToggle = false,
   isHtml,
   isExternal,
   onSelectViewMode,
@@ -356,6 +372,7 @@ function EditorToolbar({
   isImage: boolean;
   isVideo: boolean;
   isUnsupported: boolean;
+  hidePreviewToggle?: boolean;
   isHtml: boolean;
   isExternal: boolean;
   onSelectViewMode: (mode: "wysiwyg" | "edit" | "preview") => void;
@@ -449,7 +466,8 @@ function EditorToolbar({
   // Files that default to a read-only preview pane (image/video/pdf/unsupported)
   // get a two-state Preview/Edit toggle. Markdown files get a dedicated
   // 2-segment mode pill (Doc / Source) with annotations integrated in Doc mode.
-  const hasPreviewToggle = isImage || isVideo || isUnsupported;
+  // Binary / read-only custom editors suppress the text-source toggle.
+  const hasPreviewToggle = !hidePreviewToggle && (isImage || isVideo || isUnsupported);
   const [copyingToProject, setCopyingToProject] = useState(false);
 
   const handleOpenInBrowser = useCallback(() => {

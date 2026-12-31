@@ -15,7 +15,7 @@ import { useI18n } from "@renderer/lib/i18n/index.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { Button } from "@renderer/components/ui/index.js";
 import { IconDeviceFloppy, IconRefresh } from "@renderer/lib/icons.js";
-import type { PluginAppCustomEditor } from "@contracts/ipc";
+import { isCustomEditorReadOnly, type PluginAppCustomEditor } from "@contracts/ipc";
 import { PluginPanelWebview } from "./PluginPanelWebview.js";
 
 export interface PluginCustomEditorPaneProps {
@@ -32,6 +32,7 @@ export function PluginCustomEditorPane({
   readOnly = false,
 }: PluginCustomEditorPaneProps) {
   const { t } = useI18n();
+  const effectiveReadOnly = readOnly || isCustomEditorReadOnly(editor);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -47,7 +48,7 @@ export function PluginCustomEditorPane({
         pluginKey,
         editorId: editor.id,
         filePath,
-        readOnly,
+        readOnly: effectiveReadOnly,
       })
       .then((res) => {
         if (!active) {
@@ -71,10 +72,10 @@ export function PluginCustomEditorPane({
         void api.pluginApps.editorClose({ sessionId: openedId });
       }
     };
-  }, [pluginKey, editor.id, filePath, readOnly, t]);
+  }, [pluginKey, editor.id, filePath, effectiveReadOnly, t]);
 
   const handleSave = useCallback(async () => {
-    if (!sessionId || readOnly || saving) return;
+    if (!sessionId || effectiveReadOnly || saving) return;
     setSaving(true);
     try {
       const res = await api.pluginApps.editorSave({ sessionId });
@@ -92,7 +93,7 @@ export function PluginCustomEditorPane({
     } finally {
       setSaving(false);
     }
-  }, [sessionId, readOnly, saving, t]);
+  }, [sessionId, effectiveReadOnly, saving, t]);
 
   const handleReload = useCallback(async () => {
     if (!sessionId) return;
@@ -103,6 +104,7 @@ export function PluginCustomEditorPane({
   }, [sessionId]);
 
   useEffect(() => {
+    if (effectiveReadOnly) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
@@ -111,7 +113,7 @@ export function PluginCustomEditorPane({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleSave]);
+  }, [effectiveReadOnly, handleSave]);
 
   if (error) {
     return (
@@ -132,7 +134,7 @@ export function PluginCustomEditorPane({
           <IconRefresh size={12} />
           {t("layout.pluginEditor.reload")}
         </Button>
-        {!readOnly && (
+        {!effectiveReadOnly && (
           <Button
             size="sm"
             variant="secondary"

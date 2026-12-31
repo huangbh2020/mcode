@@ -171,7 +171,8 @@
             "items": { "type": "string", "pattern": "^\\.[A-Za-z0-9._-]+$" }
           },
           "entry": { "type": "string", "minLength": 1 },
-          "contentKind": { "type": "string", "enum": ["text", "bytes"], "default": "text" }
+          "contentKind": { "type": "string", "enum": ["text", "bytes"], "default": "text" },
+          "readOnly": { "type": "boolean" }
         }
       }
     },

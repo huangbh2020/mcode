@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import {
   PLUGIN_APP_LIMITS,
+  isCustomEditorReadOnly,
   type PluginEditorOpenResult,
   type PluginHostErrorCode,
 } from "@contracts/pluginApp";
@@ -103,7 +104,7 @@ export function openPluginEditorSession(opts: {
     editorId: opts.editorId,
     filePath: opts.filePath,
     contentKind: editorDef.contentKind,
-    readOnly: Boolean(opts.readOnly),
+    readOnly: Boolean(opts.readOnly) || isCustomEditorReadOnly(editorDef),
     version: 1,
     content: readRes.content,
     baselineContent: readRes.content,

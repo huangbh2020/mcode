@@ -223,6 +223,7 @@ export const PluginAppCustomEditorSchema = z
       .min(1),
     entry: z.string().min(1),
     contentKind: z.enum(["text", "bytes"]).default("text"),
+    readOnly: z.boolean().optional(),
   })
   .strict();
 export type PluginAppCustomEditor = z.infer<typeof PluginAppCustomEditorSchema>;
@@ -937,4 +938,18 @@ export function parsePluginPanelTabKey(tabKey: string): { pluginKey: string; pan
   const colon = rest.indexOf(":");
   if (colon <= 0 || colon >= rest.length - 1) return null;
   return { pluginKey: rest.slice(0, colon), panelId: rest.slice(colon + 1) };
+}
+
+/** Whether a custom editor defaults to read-only (explicit `readOnly`, else true for `"bytes"`). */
+export function isCustomEditorReadOnly(
+  editor: Pick<PluginAppCustomEditor, "contentKind" | "readOnly">,
+): boolean {
+  return editor.readOnly ?? editor.contentKind === "bytes";
+}
+
+/** Whether the host breadcrumb should hide the text/source edit toggle (✎) for this custom editor. */
+export function shouldHideCustomEditorSourceToggle(
+  editor: Pick<PluginAppCustomEditor, "contentKind" | "readOnly">,
+): boolean {
+  return editor.contentKind === "bytes" || isCustomEditorReadOnly(editor);
 }
