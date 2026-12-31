@@ -502,4 +502,10 @@ export const zh = {
   "bots.overview.openSettings": "设置",
   "bots.overview.routinesShort": "例行",
   "bots.overview.openWorkbench": "打开工作台",
+  "bots.overview.workersGroupRecent": "刚刚 · 1 小时内",
+  "bots.overview.workersGroupToday": "今天早些时候",
+  "bots.overview.workersGroupEarlier": "更早",
+  "bots.overview.workersShowMore": "展开其余 {n} 条历史记录",
+  "bots.overview.workersShowMoreStep": "展开更多 {step} 条（剩余 {n} 条）",
+  "bots.overview.workersCollapse": "收起历史记录",
 } as const;

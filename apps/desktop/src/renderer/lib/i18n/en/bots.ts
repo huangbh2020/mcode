@@ -504,4 +504,10 @@ export const en: Record<keyof typeof zh, string> = {
   "bots.overview.openSettings": "Settings",
   "bots.overview.routinesShort": "Routines",
   "bots.overview.openWorkbench": "Open workbench",
+  "bots.overview.workersGroupRecent": "Just now · Last hour",
+  "bots.overview.workersGroupToday": "Earlier today",
+  "bots.overview.workersGroupEarlier": "Earlier",
+  "bots.overview.workersShowMore": "Show {n} more history items",
+  "bots.overview.workersShowMoreStep": "Show {step} more ({n} remaining)",
+  "bots.overview.workersCollapse": "Collapse history",
 };
