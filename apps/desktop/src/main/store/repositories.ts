@@ -1235,22 +1235,25 @@ export const SessionRepo = {
     id: string;
     providerId: string;
     customModelId: string | null;
+    antigravityAccountId: string | null;
     usageHistory: TurnUsageRecord[];
   }> {
     const rows = getDb()
       .prepare(
-        "SELECT id, provider_id, custom_model_id, usage_history FROM sessions WHERE usage_history IS NOT NULL",
+        "SELECT id, provider_id, custom_model_id, antigravity_account_id, usage_history FROM sessions WHERE usage_history IS NOT NULL",
       )
       .all() as unknown as Array<{
       id: string;
       provider_id: string | null;
       custom_model_id: string | null;
+      antigravity_account_id: string | null;
       usage_history: string | null;
     }>;
     const out: Array<{
       id: string;
       providerId: string;
       customModelId: string | null;
+      antigravityAccountId: string | null;
       usageHistory: TurnUsageRecord[];
     }> = [];
     for (const row of rows) {
@@ -1260,6 +1263,7 @@ export const SessionRepo = {
         id: row.id,
         providerId: row.provider_id ?? "claude-sdk",
         customModelId: row.custom_model_id ?? null,
+        antigravityAccountId: row.antigravity_account_id ?? null,
         usageHistory: parsed as TurnUsageRecord[],
       });
     }

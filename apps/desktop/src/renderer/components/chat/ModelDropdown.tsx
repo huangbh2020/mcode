@@ -20,6 +20,7 @@ import {
   resolveSessionAntigravityAccountId,
   useSessionStore,
 } from "@renderer/stores/sessionStore.js";
+import { useAntigravityUsageStore } from "@renderer/stores/antigravityUsageStore.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import { useNarrowViewport } from "@renderer/hooks/useNarrowViewport.js";
 import { resolveEffortLevels } from "@renderer/lib/thinkingLevels.js";
@@ -527,6 +528,8 @@ export function ModelDropdown({
     ? (controller.antigravityAccountId || storeAntigravityActiveAccountId)
     : storeAntigravityActiveAccountId;
   const antigravityModelsAccountId = useSessionStore((s) => s.antigravityModelsAccountId);
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const isActiveSessionPane = !sessionId || sessionId === activeSessionId;
   const reloadAntigravityAccounts = useSessionStore((s) => s.reloadAntigravityAccounts);
   const selectAntigravityAccount = useSessionStore((s) => s.selectAntigravityAccount);
   const deleteAntigravityAccount = useSessionStore((s) => s.deleteAntigravityAccount);
@@ -559,41 +562,35 @@ export function ModelDropdown({
   const isAntigravity = provider?.id === "antigravity-acp";
   const isClaude = provider?.id === "claude-sdk";
 
-  // Per-account Antigravity surface: in controlled mode, read THIS draft's
-  // selected account from `antigravityModelsByAccount` so switching accounts
-  // in a scheduled task shows that account's models, variants, and errors
-  // without ever touching the active chat session's account.
+  // Per-account Antigravity surface: always read THIS pane/draft's bound
+  // account from `antigravityModelsByAccount` first (falling back to the
+  // active-session slot only when its accountId matches), so split panes,
+  // keep-alive tabs, and controlled drafts never bleed models across accounts.
   const agyAccountEntry = isAntigravity
     ? antigravityModelsByAccount[antigravityActiveAccountId]
     : undefined;
   const effectiveAgyModels = isAntigravity
-    ? isControlledAgy
-      ? (agyAccountEntry?.models ??
-          (antigravityModelsAccountId === antigravityActiveAccountId
-            ? antigravityAvailableModels
-            : EMPTY_AGY_MODELS))
-      : antigravityAvailableModels
+    ? (agyAccountEntry?.models ??
+        (antigravityModelsAccountId === antigravityActiveAccountId
+          ? antigravityAvailableModels
+          : EMPTY_AGY_MODELS))
     : EMPTY_AGY_MODELS;
   const effectiveAgyVariants = isAntigravity
-    ? isControlledAgy
-      ? (agyAccountEntry?.variants ??
-          (antigravityModelsAccountId === antigravityActiveAccountId
-            ? antigravityModelVariants
-            : EMPTY_AGY_VARIANTS))
-      : antigravityModelVariants
+    ? (agyAccountEntry?.variants ??
+        (antigravityModelsAccountId === antigravityActiveAccountId
+          ? antigravityModelVariants
+          : EMPTY_AGY_VARIANTS))
     : EMPTY_AGY_VARIANTS;
   const effectiveAgyError = isAntigravity
-    ? isControlledAgy
-      ? (agyAccountEntry?.error ??
-          (antigravityModelsAccountId === antigravityActiveAccountId
-            ? antigravityModelsError
-            : null))
-      : antigravityModelsError
+    ? (agyAccountEntry?.error ??
+        (antigravityModelsAccountId === antigravityActiveAccountId
+          ? antigravityModelsError
+          : null))
     : null;
   const agyLoading =
     isAntigravity &&
     (controlledAgyLoading ||
-      ((!isControlledAgy || antigravityModelsAccountId === antigravityActiveAccountId) &&
+      (antigravityModelsAccountId === antigravityActiveAccountId &&
         antigravityModelsLoading));
   const groupLoading =
     (isPi && !piModelsLoaded) ||
@@ -638,7 +635,10 @@ export function ModelDropdown({
         if (!hasEntry && !antigravityModelsLoaded) {
           void ensureProviderModelsLoaded("antigravity-acp", antigravityActiveAccountId);
         }
-      } else if (!antigravityModelsLoaded || antigravityModelsAccountId !== antigravityActiveAccountId) {
+      } else if (
+        isActiveSessionPane &&
+        (!hasEntry || !antigravityModelsLoaded || antigravityModelsAccountId !== antigravityActiveAccountId)
+      ) {
         void ensureProviderModelsLoaded("antigravity-acp", antigravityActiveAccountId);
       }
     }
@@ -649,6 +649,7 @@ export function ModelDropdown({
     isOpencode,
     isAntigravity,
     isControlledAgy,
+    isActiveSessionPane,
     piModelsLoaded,
     codexModelsLoaded,
     opencodeModelsLoaded,
@@ -873,10 +874,7 @@ export function ModelDropdown({
         }
       } else if (isAntigravity) {
         void reloadAntigravityAccounts();
-        const needsFetch = isControlledAgy
-          ? !agyAccountEntry || agyAccountEntry.models.length === 0
-          : antigravityAvailableModels.length === 0 ||
-            antigravityModelsAccountId !== antigravityActiveAccountId;
+        const needsFetch = !agyAccountEntry || agyAccountEntry.models.length === 0;
         if (needsFetch && !agyLoading) {
           void refreshAgyModels(false, antigravityActiveAccountId);
         }
@@ -919,8 +917,12 @@ export function ModelDropdown({
     setSwitchingAccountId(accountId);
     try {
       if (controller?.onAccountChange) {
+        const accountChanged = accountId !== antigravityActiveAccountId;
         controller.onAccountChange(accountId);
         setView("models");
+        if (accountChanged) {
+          void useAntigravityUsageStore.getState().refresh(accountId, { force: true });
+        }
         if (!cachedForAccount || cachedForAccount.models.length === 0 || cachedForAccount.error) {
           await refreshAgyModels(false, accountId);
         }

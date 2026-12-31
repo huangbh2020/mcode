@@ -82,6 +82,9 @@ export function formatAgyLoginFailure(
   if (rawOutput.includes("SUBSCRIPTION_REQUIRED")) {
     return "当前 Google 账号尚未开通可用的 Antigravity 订阅，请确认订阅状态后重试。";
   }
+  if (/unified Google session is active/i.test(rawOutput)) {
+    return "本机已有 agy 统一登录会话，旧版登录入口（agy acp --login）已被新版 CLI 停用。请升级 Mcode 后使用新版登录流程，或在终端运行 `agy login` 重新登录。";
+  }
   if (/onboarding failed|ineligible/i.test(rawOutput)) {
     return "当前 Google 账号暂不符合 Antigravity 使用资格，请更换账号重试。";
   }

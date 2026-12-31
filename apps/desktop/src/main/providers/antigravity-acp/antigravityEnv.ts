@@ -3,8 +3,38 @@
  * Antigravity (`agy acp`) account isolation (`--gemini-dir`).
  */
 import type { AntigravityAuthMethod } from "@contracts/ipc";
+import { compareVersions } from "@main/lib/claudeExecutable.js";
 
 export const AGY_APP_DATA_DIR_NAME = "antigravity-cli";
+
+/**
+ * agy 1.6.x moved interactive login to the top-level `agy login` command and
+ * introduced the host-wide "unified Google session": `agy acp --login` now
+ * refuses with "unified Google session is active; run 'agy login' to sign in
+ * again" whenever the marker exists (it is global, NOT isolated by
+ * `--gemini-dir`), so the in-app URL+paste flow must use `agy login
+ * --no-browser`, which prints the Google OAuth URL and reads the pasted
+ * authorization code from stdin — the exact contract Mcode's in-app login
+ * already implements (URL parser + stdin submit are unchanged).
+ */
+export const AGY_LOGIN_COMMAND_MIN_VERSION = "1.6.0";
+
+/**
+ * Build the argv for the in-app Google OAuth login.
+ *  - agy ≥ 1.6.0: `agy login --no-browser` (top-level command; does NOT accept
+ *    the `--gemini-dir`/`--app-data-dir` isolation flags — do not append them).
+ *  - older agy: legacy `agy acp --login` + isolated home flags.
+ */
+export function resolveAgyLoginInvocation(version: string | null): {
+  args: string[];
+  modernLogin: boolean;
+} {
+  const modernLogin =
+    version != null && compareVersions(version, AGY_LOGIN_COMMAND_MIN_VERSION) >= 0;
+  return modernLogin
+    ? { args: ["login", "--no-browser"], modernLogin }
+    : { args: ["acp", "--login"], modernLogin };
+}
 
 const AUTH_KEPT_ENV_KEYS: Partial<Record<AntigravityAuthMethod, ReadonlySet<string>>> = {
   "gemini-api-key": new Set(["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]),

@@ -42,6 +42,7 @@ import {
 } from "@main/providers/antigravity-acp/antigravityAccounts.js";
 import { sendToRenderer } from "@main/window.js";
 import { logSlowIpcAsync } from "@main/lib/perfLog.js";
+import { invalidateUsageStats } from "@main/lib/usageStats.js";
 
 const SelectAccountSchema = z.object({
   accountId: z.string().min(1),
@@ -108,22 +109,29 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
 
   ipcMain.handle(IPC.ANTIGRAVITY_SELECT_ACCOUNT, async (_evt, raw) => {
     const { accountId, sessionId } = SelectAccountSchema.parse(raw);
-    return selectAntigravityAccount(accountId, sessionId);
+    const res = await selectAntigravityAccount(accountId, sessionId);
+    if (res.ok && sessionId) invalidateUsageStats();
+    return res;
   });
 
   ipcMain.handle(IPC.ANTIGRAVITY_SAVE_ACCOUNT, (_evt, raw) => {
     const parsed = SaveAccountSchema.parse(raw);
     const res = saveAntigravityAccount(parsed);
-    if (res.ok && res.account && res.authChanged !== false) {
-      invalidateAntigravityModelsCache(res.account.id);
-      invalidateAntigravityUsageCache(res.account.id);
+    if (res.ok && res.account) {
+      invalidateUsageStats();
+      if (res.authChanged !== false) {
+        invalidateAntigravityModelsCache(res.account.id);
+        invalidateAntigravityUsageCache(res.account.id);
+      }
     }
     return res;
   });
 
   ipcMain.handle(IPC.ANTIGRAVITY_CAPTURE_GOOGLE_ACCOUNT, async (_evt, raw) => {
     const { name } = CaptureGoogleSchema.parse(raw);
-    return captureGoogleAntigravityAccount(name);
+    const res = await captureGoogleAntigravityAccount(name);
+    if (res.ok) invalidateUsageStats();
+    return res;
   });
 
   ipcMain.handle(IPC.ANTIGRAVITY_PROBE_GOOGLE_LOGIN, () => probeGoogleAntigravityLogin());
@@ -140,6 +148,7 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
       onAccountSaved: (accountId) => {
         invalidateAntigravityModelsCache(accountId);
         invalidateAntigravityUsageCache(accountId);
+        invalidateUsageStats();
       },
     });
   });
@@ -155,7 +164,9 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
 
   ipcMain.handle(IPC.ANTIGRAVITY_RENAME_ACCOUNT, (_evt, raw) => {
     const { accountId, name } = RenameAccountSchema.parse(raw);
-    return renameAntigravityAccount(accountId, name);
+    const res = renameAntigravityAccount(accountId, name);
+    if (res.ok) invalidateUsageStats();
+    return res;
   });
 
   ipcMain.handle(IPC.ANTIGRAVITY_GET_API_KEY, (_evt, raw) => {
@@ -169,6 +180,7 @@ export function registerAntigravityHandlers(ipcMain: IpcMain): void {
     if (res.ok) {
       invalidateAntigravityModelsCache(accountId);
       invalidateAntigravityUsageCache(accountId);
+      invalidateUsageStats();
     }
     return res;
   });

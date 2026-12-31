@@ -41,3 +41,19 @@ export const session = {
   fromPartition: () => ({}),
   fromPath: () => ({}),
 };
+
+export const clipboard = {
+  readText: () => "",
+  writeText: () => {},
+};
+
+export const ipcMain = {
+  handle: () => {},
+  on: () => {},
+};
+
+export const Menu = {
+  buildFromTemplate: () => ({ popup: () => {} }),
+};
+
+export class WebContentsView {}

@@ -17440,6 +17440,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         const accountChanged = res.activeAccountId !== prevSessionAccountId;
         const cached = get().antigravityModelsByAccount[res.activeAccountId];
         const hasValidCached = Boolean(cached && cached.models.length > 0 && !cached.error);
+        const needsModelReload =
+          isActiveSession &&
+          !hasValidCached &&
+          (accountChanged ||
+            get().antigravityAvailableModels.length === 0 ||
+            get().antigravityModelsAccountId !== res.activeAccountId);
         set((s) => ({
           antigravityAccountVersion: s.antigravityAccountVersion + 1,
           ...(nextProjectAccounts ? { antigravityAccountByProject: nextProjectAccounts } : {}),
@@ -17452,7 +17458,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
                 antigravityModelsError: cached.error,
                 antigravityModelsAccountId: res.activeAccountId,
               }
-            : isActiveSession && (accountChanged || s.antigravityAvailableModels.length === 0)
+            : needsModelReload
               ? {
                   antigravityAvailableModels: EMPTY_ANTIGRAVITY_MODELS,
                   antigravityModelVariants: EMPTY_ANTIGRAVITY_VARIANTS,
@@ -17463,23 +17469,55 @@ export const useSessionStore = create<SessionState>((set, get) => ({
                 }
               : {}),
         }));
-        if (isActiveSession && !hasValidCached && (accountChanged || get().antigravityAvailableModels.length === 0)) {
+        if (isActiveSession && hasValidCached) {
+          validateComposerSelection(set, get);
+        } else if (needsModelReload) {
           void get().reloadAntigravityAvailableModels(false, res.activeAccountId);
+        }
+        if (accountChanged) {
+          void useAntigravityUsageStore.getState().refresh(res.activeAccountId, { force: true });
         }
         return { ok: true };
       }
 
       const accountChanged = res.activeAccountId !== prevGlobalId;
       const activeSess = get().activeSessionId ? findAnySessionById(get(), get().activeSessionId!) : undefined;
-      const activeUsesGlobal = !activeSess?.antigravityAccountId;
+      const rebindActiveAgySession = Boolean(
+        activeSess &&
+          activeSess.providerId === "antigravity-acp" &&
+          activeSess.antigravityAccountId !== res.activeAccountId,
+      );
+      if (rebindActiveAgySession && activeSess) {
+        patchSessionAntigravityAccount(set, activeSess.id, res.activeAccountId);
+        void api.session
+          .updateSettings({ sessionId: activeSess.id, antigravityAccountId: res.activeAccountId })
+          .catch((err) => {
+            console.error("updateSettings(antigravityAccountId) failed:", err);
+          });
+      }
+      if (activeSess?.projectId && activeSess.projectId !== targetProjectId) {
+        const baseMap = nextProjectAccounts ?? get().antigravityAccountByProject;
+        if (baseMap[activeSess.projectId] !== res.activeAccountId) {
+          nextProjectAccounts = { ...baseMap, [activeSess.projectId]: res.activeAccountId };
+          void api.setting
+            .set({ key: ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY, value: JSON.stringify(nextProjectAccounts) })
+            .catch(() => {});
+        }
+      }
+      const activeAffectsAntigravity = !activeSess || activeSess.providerId === "antigravity-acp";
       const cached = get().antigravityModelsByAccount[res.activeAccountId];
       const hasValidCached = Boolean(cached && cached.models.length > 0 && !cached.error);
-      const shouldReload = activeUsesGlobal && (accountChanged || get().antigravityAvailableModels.length === 0);
+      const shouldReload =
+        activeAffectsAntigravity &&
+        (accountChanged ||
+          rebindActiveAgySession ||
+          get().antigravityAvailableModels.length === 0 ||
+          get().antigravityModelsAccountId !== res.activeAccountId);
       set((s) => ({
         antigravityActiveAccountId: res.activeAccountId,
         antigravityAccountVersion: s.antigravityAccountVersion + 1,
         ...(nextProjectAccounts ? { antigravityAccountByProject: nextProjectAccounts } : {}),
-        ...(activeUsesGlobal && hasValidCached && cached
+        ...(activeAffectsAntigravity && hasValidCached && cached
           ? {
               antigravityAvailableModels: cached.models,
               antigravityModelVariants: cached.variants,
@@ -17499,7 +17537,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               }
             : {}),
       }));
-      if (shouldReload && !hasValidCached) {
+      if (activeAffectsAntigravity && hasValidCached) {
+        validateComposerSelection(set, get);
+      } else if (shouldReload && !hasValidCached) {
         void get().reloadAntigravityAvailableModels(false, res.activeAccountId);
       }
       useAntigravityUsageStore.getState().onAccountChanged(res.activeAccountId);

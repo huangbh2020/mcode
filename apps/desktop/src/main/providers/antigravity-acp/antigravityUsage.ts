@@ -22,7 +22,15 @@ import {
 import { compareVersions } from "@main/lib/claudeExecutable.js";
 import { log } from "@main/lib/logger.js";
 
-const USAGE_ARGS = ["-p", "/usage", "--output-format", "json", "--print-timeout", "15s"] as const;
+const USAGE_ARGS = [
+  "--no-server",
+  "-p",
+  "/usage",
+  "--output-format",
+  "json",
+  "--print-timeout",
+  "15s",
+] as const;
 const USAGE_TIMEOUT_MS = 20_000;
 const USAGE_MAX_BUFFER = 512 * 1024;
 const CACHE_MS = 10 * 60_000;

@@ -568,7 +568,7 @@ export const zh = {
   "settings.gemini.methodGcpTitle": "Vertex AI (GCP)",
   "settings.gemini.methodGcpDesc": "绑定 Google Cloud Project 与区域按量计费",
   "settings.gemini.inAppTitle": "在软件内直接登录 Google 账号",
-  "settings.gemini.inAppDesc": "点击下方按钮将通过 agy acp --login 打开浏览器进行 Google 授权；完成后把页面显示的授权码（或回调页链接）粘贴回软件即可自动识别邮箱、加密保存并设为当前激活账号。",
+  "settings.gemini.inAppDesc": "点击下方按钮将通过 agy 命令发起 Google 授权并打开浏览器；完成后把页面显示的授权码（或回调页链接）粘贴回软件即可自动识别邮箱、加密保存并设为当前激活账号。",
   "settings.gemini.nameOptionalLabel": "账号备注名（可选，留空自动使用登录邮箱前缀）",
   "settings.gemini.nameOptionalPlaceholder": "例如：工作号 / 个人号",
   "settings.gemini.signInGoogleBtn": "使用 Google 账号登录",

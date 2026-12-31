@@ -29,10 +29,23 @@ import {
 } from "@main/providers/antigravity-acp/antigravityUsage.js";
 import { withAntigravityCredentialLock } from "@main/providers/antigravity-acp/antigravityAccounts.js";
 import {
+  credentialsMatchSameAccount,
+  extractEmailHintFromCredentialBase64,
+  extractRefreshTokenFromCredentialBase64,
+  getWinCredTargetName,
+  getWinCredUserName,
+  inferCredentialTargetFromBase64,
+} from "@main/providers/antigravity-acp/antigravityWinCred.js";
+import {
   buildAgyHomeSettingsJson,
   buildAgyIsolatedHomeArgs,
   buildSanitizedAntigravityEnv,
+  resolveAgyLoginInvocation,
 } from "@main/providers/antigravity-acp/antigravityEnv.js";
+import {
+  formatAgyLoginFailure,
+  parseAgyLoginLink,
+} from "@main/providers/antigravity-acp/antigravityLoginParse.js";
 import {
   buildAntigravityCarryoverPrompt,
   detectAntigravitySessionMissReason,
@@ -408,7 +421,9 @@ async function run(): Promise<void> {
     );
   }
 
-  // 7. Verify host MCP read-only browser & orch_submit_plan tools are auto-approved in default mode
+  // 7. Verify host MCP read-only browser tools are auto-approved in default mode,
+  // while an unknown tool still prompts (`orch_submit_plan` is Claude-only — the
+  // Antigravity provider never mounts it).
   let defaultApprovalCalls = 0;
   const mcpAdapter = new AntigravityMessageAdapter({
     sessionId: "s-mcp",
@@ -444,16 +459,16 @@ async function run(): Promise<void> {
     new AbortController().signal,
   );
   assert.deepEqual(roBrowserClaudePerm, { outcome: { outcome: "selected", optionId: "allow_once" } });
-  const orchPerm = await mcpAdapter.handlePermissionRequest(
+  const unknownPerm = await mcpAdapter.handlePermissionRequest(
     {
       sessionId: "agy-sess-mcp",
-      toolCall: { toolCallId: "tc_2", title: "orch_submit_plan" },
+      toolCall: { toolCallId: "tc_2", title: "some_unknown_tool" },
       options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
     },
     new AbortController().signal,
   );
-  assert.deepEqual(orchPerm, { outcome: { outcome: "selected", optionId: "allow_once" } });
-  assert.equal(defaultApprovalCalls, 0, "read-only browser & orch_submit_plan tools must auto-approve");
+  assert.deepEqual(unknownPerm, { outcome: { outcome: "selected", optionId: "allow_once" } });
+  assert.equal(defaultApprovalCalls, 1, "only the two read-only browser tools must auto-approve; unknown tool prompts");
 
   // 8. Verify --gemini-dir isolation args, settings.json builder, and env sanitization
   assert.deepEqual(buildAgyIsolatedHomeArgs(null), []);
@@ -1650,6 +1665,121 @@ async function run(): Promise<void> {
   );
   assert.deepEqual(autoDecision, { outcome: { outcome: "selected", optionId: "allow-once" } });
   assert.equal(mcpApprovalCalls.length, 1, "auto-approved bot tool must not prompt");
+
+  // ── WinCred identity matching & email extraction (prevents cross-account overwrite) ──
+  const toB64 = (obj: unknown) => Buffer.from(JSON.stringify(obj), "utf8").toString("base64");
+  const makeJwt = (payload: Record<string, unknown>) =>
+    `${Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url")}.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.sig`;
+
+  const credA1 = toB64({
+    access_token: "tok-a-1",
+    refresh_token: "rt-a",
+    id_token: makeJwt({ email: "alice@example.com" }),
+  });
+  const credA2 = toB64({
+    access_token: "tok-a-2",
+    refresh_token: "rt-a",
+    id_token: makeJwt({ email: "alice@example.com" }),
+  });
+  const credB = toB64({
+    access_token: "tok-b-1",
+    refresh_token: "rt-b",
+    id_token: makeJwt({ email: "bob@example.com" }),
+  });
+  const opaque1 = Buffer.from("opaque-blob-1", "utf8").toString("base64");
+  const opaque2 = Buffer.from("opaque-blob-2", "utf8").toString("base64");
+  const utf16Email = Buffer.from("user=carol@example.com", "utf16le").toString("base64");
+
+  assert.equal(extractEmailHintFromCredentialBase64(credA1), "alice@example.com");
+  assert.equal(extractEmailHintFromCredentialBase64(utf16Email), "carol@example.com");
+  assert.equal(credentialsMatchSameAccount(credA1, credA2, "alice@example.com"), true);
+  assert.equal(credentialsMatchSameAccount(credA1, credB, "alice@example.com"), false);
+  assert.equal(credentialsMatchSameAccount(credA1, credB, "Google OAuth"), false);
+  assert.equal(credentialsMatchSameAccount(opaque1, opaque2, "Google OAuth"), false);
+  assert.equal(credentialsMatchSameAccount(opaque1, opaque1, "Google OAuth"), true);
+
+  // Dual-slot WinCred helpers (agy <1.6 legacy vs agy ≥1.6 unified) + nested token.refresh_token
+  assert.equal(getWinCredTargetName("legacy"), "gemini:antigravity");
+  assert.equal(getWinCredTargetName("unified"), "gemini:antigravity-unified");
+  assert.equal(getWinCredUserName("legacy"), null);
+  assert.equal(getWinCredUserName("unified"), "antigravity-unified");
+  const agyLegacyBlob = toB64({
+    token: { access_token: "at-1", refresh_token: "rt-nested-a", expiry: "2026-12-30T10:00:00Z" },
+    auth_method: "consumer",
+    id_token_email: "alice@example.com",
+  });
+  const agyUnifiedBlob1 = toB64({
+    token: { access_token: "at-2", refresh_token: "rt-nested-b", expiry: "2026-12-30T10:00:00Z" },
+    auth_method: "consumer",
+    unified: true,
+    id_token_email: "bob@example.com",
+    tier_display_name: "Google AI Pro",
+  });
+  const agyUnifiedBlob2 = toB64({
+    token: { access_token: "at-3", refresh_token: "rt-nested-b", expiry: "2026-12-30T11:00:00Z" },
+    auth_method: "consumer",
+    unified: true,
+    id_token_email: "bob@example.com",
+  });
+  const agyUnifiedOtherRt = toB64({
+    token: { access_token: "at-4", refresh_token: "rt-nested-other", expiry: "2026-12-30T11:00:00Z" },
+    auth_method: "consumer",
+    unified: true,
+    id_token_email: "bob@example.com",
+  });
+  assert.equal(inferCredentialTargetFromBase64(agyLegacyBlob), "legacy");
+  assert.equal(inferCredentialTargetFromBase64(agyUnifiedBlob1), "unified");
+  assert.equal(extractRefreshTokenFromCredentialBase64(agyUnifiedBlob1), "rt-nested-b");
+  assert.equal(credentialsMatchSameAccount(agyUnifiedBlob1, agyUnifiedBlob2, "bob@example.com"), true);
+  assert.equal(credentialsMatchSameAccount(agyUnifiedBlob1, agyUnifiedOtherRt, "bob@example.com"), false);
+  assert.equal(credentialsMatchSameAccount(agyLegacyBlob, agyUnifiedBlob1, "alice@example.com"), false);
+
+  // 9. agy ≥1.6 login invocation switch (`agy login --no-browser` replaces the
+  //    legacy `agy acp --login`, which refuses when a unified session exists).
+  const modern = resolveAgyLoginInvocation("1.6.6");
+  assert.equal(modern.modernLogin, true, "1.6.6 must use the modern login command");
+  assert.deepEqual(modern.args, ["login", "--no-browser"]);
+  const legacy = resolveAgyLoginInvocation("1.5.5");
+  assert.equal(legacy.modernLogin, false, "1.5.5 must keep the legacy acp --login flow");
+  assert.deepEqual(legacy.args, ["acp", "--login"]);
+  const unknownVersion = resolveAgyLoginInvocation(null);
+  assert.equal(unknownVersion.modernLogin, false, "unknown version must fall back to legacy");
+  const boundary = resolveAgyLoginInvocation("1.6.0");
+  assert.equal(boundary.modernLogin, true, "1.6.0 itself is the modern boundary");
+
+  // 10. The OAuth URL printed by `agy login --no-browser` (verbatim shape from
+  //     agy 1.6.6, indented on its own line) must pass parseAgyLoginLink.
+  const liveUrl =
+    "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=884354919052-36trc1jjb3tguiac32ov6cod268c5blh.apps.googleusercontent.com&code_challenge=1KDa5uUic5PtmXCxXc3wY6qA-8Z7lqEForFiURZyzD0&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fflexible-api&state=rDw3hbOUmb6ONh53oX_D2w";
+  const parsedLink = parseAgyLoginLink(`Open this URL in a browser to sign in with Google:\n\n  ${liveUrl}\n`);
+  assert.equal(parsedLink, liveUrl, "agy login --no-browser URL must be captured");
+  assert.equal(
+    parseAgyLoginLink(
+      "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A43123%2Fauth%2Fcallback&state=abc123",
+    ),
+    null,
+    "loopback redirect_uri must be rejected (not the antigravity.google callback)",
+  );
+  assert.equal(
+    parseAgyLoginLink("https://evil.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s"),
+    null,
+    "non-Google origin must be rejected",
+  );
+
+  // 11. agy 1.6.x unified-session refusal translates to an actionable message.
+  const refusal = formatAgyLoginFailure(
+    "\nunified Google session is active; run 'agy login' to sign in again\n",
+    1,
+    { beforeLink: true },
+  );
+  assert.ok(refusal.includes("统一登录会话"), "unified-session refusal must be translated");
+  assert.ok(!refusal.includes("unified Google session is active"), "raw English must not leak");
+  assert.equal(
+    formatAgyLoginFailure("Error: login cancelled: no authorization code was entered", 1, {
+      beforeLink: true,
+    }).length > 0,
+    true,
+  );
 
   console.log("antigravity-acp-smoke: ALL ASSERTIONS PASSED");
 }

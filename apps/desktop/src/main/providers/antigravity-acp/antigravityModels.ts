@@ -391,7 +391,7 @@ function execModels(
   return new Promise((resolve, reject) => {
     execFile(
       exePath,
-      ["models"],
+      ["--no-server", "models"],
       {
         timeout: timeoutMs,
         windowsHide: true,

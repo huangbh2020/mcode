@@ -565,7 +565,7 @@ export const en = {
   "settings.gemini.methodGcpTitle": "Vertex AI (GCP)",
   "settings.gemini.methodGcpDesc": "Use Google Cloud Project & region billing",
   "settings.gemini.inAppTitle": "Sign in with Google directly in Mcode",
-  "settings.gemini.inAppDesc": "Click below to run agy acp --login and sign in with Google in your browser. Once approved, paste the authorization code (or landing callback URL) back here to verify, encrypt, isolate, and activate the account.",
+  "settings.gemini.inAppDesc": "Click below to launch the agy sign-in flow and authorize with Google in your browser. Once approved, paste the authorization code (or landing callback URL) back here to verify, encrypt, isolate, and activate the account.",
   "settings.gemini.nameOptionalLabel": "Account label (optional, defaults to email prefix)",
   "settings.gemini.nameOptionalPlaceholder": "e.g. Work / Personal",
   "settings.gemini.signInGoogleBtn": "Sign in with Google",

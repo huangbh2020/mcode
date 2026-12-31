@@ -76,6 +76,7 @@ import { AcpTransport } from "./acpTransport.js";
 import { AntigravityMessageAdapter } from "./AntigravityMessageAdapter.js";
 import { AntigravityBackgroundTaskTracker } from "./antigravityBackgroundTasks.js";
 import type { AntigravitySubagentCarryover } from "./antigravitySubagentTracker.js";
+import { resolveExecutionMcpFlags } from "@main/bots/botTokenOpts.js";
 import {
   getCachedAntigravityCatalog,
   hydrateAntigravityModelCatalog,
@@ -182,7 +183,7 @@ function isSessionLostError(err: unknown, acpSessionId: string): boolean {
 
 function formatAcpTurnError(err: unknown): string {
   if (err instanceof AcpAuthRequiredError) {
-    return "Antigravity 尚未登录或凭据已失效。请在终端运行 `agy acp --login` 完成 Google 登录后重试。";
+    return "Antigravity 尚未登录或凭据已失效。请在设置「模型配置 → Gemini」使用「使用 Google 账号登录」，或在终端运行 `agy login` 完成 Google 登录后重试。";
   }
   if (err instanceof AcpRpcError) {
     const detail = extractAcpErrorText(err.data);
@@ -278,13 +279,14 @@ export class AntigravityAcpProvider implements AgentProvider {
     const isBotCoordinator = Boolean(req.botMcpUrl) || Boolean(req.isBotInit);
     const customPrompt = customPromptRaw?.trim() || "";
     // Bot Coordinators strictly dispatch to Workers via `mcode-bot` and NEVER
-    // receive execution MCP servers (browser, desktop, plugins, automation, notify).
-    // Workers (`kind === "bot-worker"`) have `botMcpUrl === undefined` and get the full toolset.
-    const browserMcpEnabled = !isBotCoordinator && !mcpState.browserDisabled;
-    const desktopMcpEnabled = !isBotCoordinator && Boolean(mcpState.desktopEnabled);
-    const pluginsMcpEnabled = !isBotCoordinator && !mcpState.pluginsDisabled;
-    const automationMcpEnabled = !isBotCoordinator && !mcpState.automationDisabled;
-    const notifyMcpEnabled = !isBotCoordinator && !mcpState.notifyDisabled;
+    // receive execution MCP servers. Bot Workers mount execution MCPs on-demand
+    // via `req.workerCapabilities` (+ forwarded `@`-mentioned plugins).
+    const execMcp = resolveExecutionMcpFlags(req, mcpState);
+    const browserMcpEnabled = execMcp.browser;
+    const desktopMcpEnabled = execMcp.desktop;
+    const pluginsMcpEnabled = execMcp.plugins;
+    const automationMcpEnabled = execMcp.automation;
+    const notifyMcpEnabled = execMcp.notify;
     const botMcpHint =
       isBotCoordinator && Boolean(req.botMcpUrl)
         ? buildAntigravityBotMcpHint(launchCtx.appDataRoot)
@@ -292,6 +294,11 @@ export class AntigravityAcpProvider implements AgentProvider {
     const combinedPrompt = [req.botSystemAppend?.trim(), botMcpHint, customPrompt]
       .filter((s): s is string => Boolean(s))
       .join("\n\n");
+    // Use stable fingerprint key (excluding volatile MEMORY.md) when provided so
+    // editing MEMORY.md keeps the warm ACP host & prompt cache intact.
+    const promptFingerprintPart = req.botStableFingerprint
+      ? `${req.botStableFingerprint}\0${botMcpHint}\0${customPrompt}`
+      : combinedPrompt;
     const ac = new AbortController();
     const activePluginToolKeys = req.activePluginToolKeys ?? [];
     if (pluginsMcpEnabled) {
@@ -301,7 +308,7 @@ export class AntigravityAcpProvider implements AgentProvider {
       ? getActivePluginToolNames(activePluginToolKeys)
       : [];
     const profileRev = getAntigravityProfileRevision(launchCtx.accountId);
-    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${pluginsMcpEnabled ? "1" : "0"}\0${automationMcpEnabled ? "1" : "0"}\0${notifyMcpEnabled ? "1" : "0"}\0${req.botMcpUrl ?? ""}\0${activePluginToolNames.join(",")}\0${launchCtx.accountId}:${profileRev}\0${combinedPrompt}`;
+    const fingerprint = `${req.cwd}\0${bypass ? "1" : "0"}\0${browserMcpEnabled ? "1" : "0"}\0${desktopMcpEnabled ? "1" : "0"}\0${pluginsMcpEnabled ? "1" : "0"}\0${automationMcpEnabled ? "1" : "0"}\0${notifyMcpEnabled ? "1" : "0"}\0${req.botMcpUrl ?? ""}\0${activePluginToolNames.join(",")}\0${launchCtx.accountId}:${profileRev}\0${promptFingerprintPart}`;
 
     let finished = false;
     let host = this.hostPool.get(req.sessionId);

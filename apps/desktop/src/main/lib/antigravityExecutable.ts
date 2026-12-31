@@ -136,6 +136,56 @@ export class AntigravityCliUnavailableError extends Error {
   }
 }
 
+export interface AgyLoginStatus {
+  signedIn: boolean;
+  email?: string;
+  /** "oauth-personal" when the status line says Google OAuth; undefined otherwise. */
+  method?: "oauth-personal";
+  raw?: string;
+}
+
+const AGY_STATUS_EMAIL_RE = /Signed in as\s+([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/i;
+
+/**
+ * Run `agy login --status` and parse the host-level sign-in state. Used by the
+ * in-app Google login completion as the agy ≥1.6 fallback: the unified session
+ * may no longer mirror the OAuth credential into the Windows Credential
+ * Manager blob that Mcode snapshots, so host-level status is the source of
+ * truth for "did the login actually succeed".
+ */
+export function probeAgyLoginStatus(
+  exePath: string,
+  timeoutMs = 10_000,
+): Promise<AgyLoginStatus> {
+  return new Promise((resolve) => {
+    execFile(
+      exePath,
+      ["login", "--status"],
+      {
+        timeout: timeoutMs,
+        windowsHide: true,
+        env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+      },
+      (err, stdout) => {
+        const raw = String(stdout ?? "").trim();
+        if (err) {
+          // Non-zero exit = not signed in; anything else is a probe failure.
+          resolve({ signedIn: false, raw: raw || err.message });
+          return;
+        }
+        const emailMatch = AGY_STATUS_EMAIL_RE.exec(raw);
+        const oauth = /Google OAuth/i.test(raw);
+        resolve({
+          signedIn: Boolean(emailMatch?.[1]) || oauth,
+          ...(emailMatch?.[1] ? { email: emailMatch[1] } : {}),
+          ...(oauth ? { method: "oauth-personal" as const } : {}),
+          raw,
+        });
+      },
+    );
+  });
+}
+
 /** Verify `agy` is installed and meets {@link MIN_ANTIGRAVITY_CLI_VERSION}. */
 export async function assertAntigravityCliUsable(force = false): Promise<{
   path: string;

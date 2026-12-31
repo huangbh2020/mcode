@@ -34,6 +34,10 @@ import type {
 import type { TurnUsageRecord } from "@contracts/runtime";
 import { SessionRepo } from "../store/repositories.js";
 import { CustomModelStore } from "./secretStore.js";
+import {
+  DEFAULT_ANTIGRAVITY_ACCOUNT_ID,
+  listAntigravityAccounts,
+} from "@main/providers/antigravity-acp/antigravityAccounts.js";
 
 /** Heatmap span: 53 weeks (366 days, today inclusive) — a full year, so the
  *  month-label row walks through all twelve months instead of a half-year. */
@@ -130,7 +134,9 @@ function diffCumulative(prev: number | null, cur: number | null): number | null 
 }
 
 /** Vendor label for one session's records:
- *  - Pi / Antigravity / Codex / OpenCode sessions → their respective platform name.
+ *  - Antigravity sessions → split per account (`Antigravity · <accountName>` or
+ *    `Antigravity · Default`) when bound, falling back to `"Antigravity"`.
+ *  - Pi / Codex / OpenCode sessions → their respective platform name.
  *  - Claude sessions bound to a custom-model config → the config's user-chosen
  *    name (that name IS the user's mental "vendor" — e.g. "浩联云", "ds",
  *    "opencode", "智谱"). null when the binding config no longer exists.
@@ -139,9 +145,18 @@ function vendorFor(
   providerId: string,
   customModelId: string | null,
   nameById: Map<string, string>,
+  antigravityAccountId: string | null,
+  agyNameById: Map<string, string>,
 ): string | null {
   if (providerId === PI_PROVIDER_ID) return PI_VENDOR;
-  if (providerId === ANTIGRAVITY_PROVIDER_ID) return ANTIGRAVITY_VENDOR;
+  if (providerId === ANTIGRAVITY_PROVIDER_ID) {
+    if (!antigravityAccountId) return ANTIGRAVITY_VENDOR;
+    if (antigravityAccountId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+      return `${ANTIGRAVITY_VENDOR} · Default`;
+    }
+    const accountName = agyNameById.get(antigravityAccountId);
+    return accountName ? `${ANTIGRAVITY_VENDOR} · ${accountName}` : ANTIGRAVITY_VENDOR;
+  }
   if (providerId === CODEX_PROVIDER_ID) return CODEX_VENDOR;
   if (providerId === OPENCODE_PROVIDER_ID) return OPENCODE_VENDOR;
   if (customModelId) return nameById.get(customModelId) ?? null;
@@ -153,10 +168,24 @@ function loadTurnRecords(): NormalizedTurn[] {
   const nameById = new Map(
     CustomModelStore.listPublic().map((m) => [m.id, m.name]),
   );
+  const agyNameById = new Map<string, string>();
+  try {
+    for (const acc of listAntigravityAccounts().accounts) {
+      agyNameById.set(acc.id, acc.name);
+    }
+  } catch {
+    // Fallback to plain "Antigravity" vendor if account store is unavailable.
+  }
   const out: NormalizedTurn[] = [];
   for (const row of SessionRepo.listUsageRows()) {
     const cumulative = row.providerId === PI_PROVIDER_ID;
-    const vendor = vendorFor(row.providerId, row.customModelId, nameById);
+    const vendor = vendorFor(
+      row.providerId,
+      row.customModelId,
+      nameById,
+      row.antigravityAccountId,
+      agyNameById,
+    );
     const records = [...row.usageHistory].sort((a, b) => a.endedAt - b.endedAt);
     let prev: TurnUsageRecord | null = null;
     for (const r of records) {

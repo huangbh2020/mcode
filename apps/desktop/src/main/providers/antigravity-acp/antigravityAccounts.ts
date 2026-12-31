@@ -26,7 +26,12 @@ import type {
   AntigravityStartGoogleLoginInput,
 } from "@contracts/ipc";
 import { SessionRepo, SettingRepo } from "@main/store/repositories.js";
-import { assertAntigravityCliUsable } from "@main/lib/antigravityExecutable.js";
+import {
+  assertAntigravityCliUsable,
+  probeAgyLoginStatus,
+  probeAntigravityCliVersion,
+  resolveAntigravityExecutableAsync,
+} from "@main/lib/antigravityExecutable.js";
 import { killProcessTree } from "@main/lib/procTree.js";
 import { log } from "@main/lib/logger.js";
 import { broadcastSessionChanged } from "@main/lib/sessionSync.js";
@@ -35,12 +40,17 @@ import {
   buildAgyHomeSettingsJson,
   buildAgyIsolatedHomeArgs,
   buildSanitizedAntigravityEnv,
+  resolveAgyLoginInvocation,
 } from "./antigravityEnv.js";
 import {
+  credentialsMatchSameAccount,
   deleteAntigravityWindowsCredential,
   extractEmailHintFromCredentialBase64,
+  getWinCredTargetName,
+  inferCredentialTargetFromBase64,
   readAntigravityWindowsCredentialBase64,
   writeAntigravityWindowsCredentialBase64,
+  type AntigravityWinCredTarget,
 } from "./antigravityWinCred.js";
 import {
   formatAgyLoginFailure,
@@ -53,6 +63,8 @@ export const DEFAULT_ANTIGRAVITY_ACCOUNT_ID = "default";
 const ACCOUNTS_KEY = "antigravity.accounts";
 const ACTIVE_ACCOUNT_KEY = "antigravity.activeAccountId";
 const WIN_CRED_OWNER_KEY = "antigravity.winCredOwnerId";
+const WIN_CRED_UNIFIED_OWNER_KEY = "antigravity.winCredUnifiedOwnerId";
+const DEFAULT_UNIFIED_SECRET_KEY = `${DEFAULT_ANTIGRAVITY_ACCOUNT_ID}:unified`;
 const SECRETS_KEY = "antigravity.accountSecrets";
 
 interface StoredAccountMeta {
@@ -64,20 +76,76 @@ interface StoredAccountMeta {
   gcpProject?: string;
   gcpLocation?: string;
   createdAt: number;
+  /**
+   * Which Windows Credential Manager slot holds this account's OAuth snapshot:
+   *  - `"unified"` (`gemini:antigravity-unified`, agy ≥1.6 `agy login --no-browser`)
+   *  - `"legacy"` (`gemini:antigravity`, agy <1.6 `agy acp --login`)
+   * Absent on accounts created before dual-slot tracking; inferred from the
+   * decrypted payload (`unified === true`) or treated as `"legacy"`.
+   */
+  credentialTarget?: AntigravityWinCredTarget;
+  /**
+   * agy ≥1.6 unified-session login: no Windows Credential Manager snapshot
+   * exists for this account (agy keeps the OAuth credential inside its own
+   * host-wide session store), so credential swapping is a no-op and selecting
+   * the account simply records ownership. The host login itself was verified
+   * via `agy login --status` at capture time.
+   */
+  hostSession?: boolean;
 }
 
 type SecretMap = Record<string, string>; // accountId → base64(safeStorage encrypted or plain fallback)
 
 let accountRevision = 1;
 const profileRevisions = new Map<string, number>();
-/** Remember the last account verified/written to Windows Credential Manager so
- *  back-to-back turns and `/usage` polls for the SAME OAuth owner skip spawning
- *  `powershell.exe` on every call. Switching away always syncs live tokens back. */
+/** Remember the last account verified/written per Windows Credential Manager
+ *  slot so back-to-back turns and `/usage` polls for the SAME OAuth owner skip
+ *  spawning `powershell.exe` on every call. Switching away always syncs live tokens back. */
 const WIN_CRED_VERIFY_TTL_MS = 10 * 60_000;
-let lastVerifiedWinCred: { accountId: string; at: number } | null = null;
+let lastVerifiedWinCred: Partial<Record<AntigravityWinCredTarget, { accountId: string; at: number }>> = {};
 
-function invalidateWinCredVerifyCache(): void {
-  lastVerifiedWinCred = null;
+function invalidateWinCredVerifyCache(target?: AntigravityWinCredTarget): void {
+  if (target) {
+    delete lastVerifiedWinCred[target];
+  } else {
+    lastVerifiedWinCred = {};
+  }
+}
+
+function defaultSecretKey(target: AntigravityWinCredTarget): string {
+  return target === "unified" ? DEFAULT_UNIFIED_SECRET_KEY : DEFAULT_ANTIGRAVITY_ACCOUNT_ID;
+}
+
+function winCredOwnerKey(target: AntigravityWinCredTarget): string {
+  return target === "unified" ? WIN_CRED_UNIFIED_OWNER_KEY : WIN_CRED_OWNER_KEY;
+}
+
+function resolveAccountWinCredTarget(
+  account: StoredAccountMeta,
+  credB64?: string | null,
+): AntigravityWinCredTarget {
+  if (account.credentialTarget === "unified" || account.credentialTarget === "legacy") {
+    return account.credentialTarget;
+  }
+  if (credB64) {
+    return inferCredentialTargetFromBase64(credB64);
+  }
+  return "legacy";
+}
+
+function otherWinCredTarget(target: AntigravityWinCredTarget): AntigravityWinCredTarget {
+  return target === "unified" ? "legacy" : "unified";
+}
+
+async function resolveHostLoginWinCredTarget(): Promise<AntigravityWinCredTarget> {
+  try {
+    const exePath = await resolveAntigravityExecutableAsync();
+    if (!exePath) return "legacy";
+    const version = await probeAntigravityCliVersion(exePath);
+    return resolveAgyLoginInvocation(version).modernLogin ? "unified" : "legacy";
+  } catch {
+    return "legacy";
+  }
 }
 
 export function getAntigravityAccountRevision(): number {
@@ -358,92 +426,165 @@ export function withAntigravityCredentialLock<T>(fn: () => Promise<T>): Promise<
   return credentialGate.runExclusive(fn);
 }
 
-function getWinCredOwnerId(): string {
-  return SettingRepo.get(WIN_CRED_OWNER_KEY) || getActiveAntigravityAccountId();
+function getWinCredOwnerId(target: AntigravityWinCredTarget = "legacy"): string {
+  const saved = SettingRepo.get(winCredOwnerKey(target));
+  if (saved) return saved;
+  if (target === "unified") {
+    // Existing pre-1.6 activeAccountId must NOT claim ownership of the new
+    // unified slot — default owns it until a unified account is explicitly saved.
+    return DEFAULT_ANTIGRAVITY_ACCOUNT_ID;
+  }
+  const activeId = getActiveAntigravityAccountId();
+  if (activeId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) return DEFAULT_ANTIGRAVITY_ACCOUNT_ID;
+  const active = loadStoredAccounts().find((a) => a.id === activeId);
+  if (active?.credentialTarget === "unified") return DEFAULT_ANTIGRAVITY_ACCOUNT_ID;
+  return activeId;
 }
 
-function setWinCredOwnerId(accountId: string): void {
-  SettingRepo.set(WIN_CRED_OWNER_KEY, accountId);
-  lastVerifiedWinCred = { accountId, at: Date.now() };
+function setWinCredOwnerId(accountId: string, target: AntigravityWinCredTarget = "legacy"): void {
+  SettingRepo.set(winCredOwnerKey(target), accountId);
+  lastVerifiedWinCred[target] = { accountId, at: Date.now() };
 }
 
 /** Persist any refreshed token from live Windows Credential Manager back into
- *  `secrets[ownerId]` when `ownerId` is an `oauth-personal` account with a matching email. */
+ *  `secrets[ownerId]` ONLY when we can positively verify it belongs to the same
+ *  OAuth account and credential slot (preventing silent cross-account overwrites). */
 async function syncLiveCredentialBackToOAuthOwner(
   secrets: SecretMap,
   ownerId: string,
+  target: AntigravityWinCredTarget = "legacy",
 ): Promise<void> {
   if (process.platform !== "win32" || ownerId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) return;
   const owner = loadStoredAccounts().find((a) => a.id === ownerId);
   if (!owner || owner.method !== "oauth-personal") return;
   try {
-    const liveB64 = await readAntigravityWindowsCredentialBase64();
-    if (!liveB64) return;
-    const liveEmail = extractEmailHintFromCredentialBase64(liveB64);
-    if (owner.hint?.includes("@") && liveEmail && liveEmail.toLowerCase() !== owner.hint.toLowerCase()) {
+    const existing = secrets[ownerId] ? decryptSecret(secrets[ownerId]!) : null;
+    if (!existing) return;
+    if (resolveAccountWinCredTarget(owner, existing) !== target) {
+      log.warn(
+        `antigravity: skipping live credential sync back to ${ownerId} (slot mismatch: expected ${target})`,
+      );
       return;
     }
-    const existing = secrets[ownerId] ? decryptSecret(secrets[ownerId]!) : null;
-    if (existing !== liveB64) {
-      secrets[ownerId] = encryptSecret(liveB64);
-      saveSecretMap(secrets);
+    const liveB64 = await readAntigravityWindowsCredentialBase64(target);
+    if (!liveB64 || liveB64 === existing) return;
+    if (!credentialsMatchSameAccount(existing, liveB64, owner.hint)) {
+      log.warn(
+        `antigravity: skipping live credential sync back to ${ownerId} (identity mismatch or unverifiable)`,
+      );
+      return;
     }
+    secrets[ownerId] = encryptSecret(liveB64);
+    saveSecretMap(secrets);
   } catch (err) {
     log.warn(`antigravity sync live oauth credential failed: ${(err as Error).message}`);
   }
 }
 
 /** Snapshot the host's `default` Windows Credential Manager entry before an
- *  `oauth-personal` account overwrites `gemini:antigravity`. */
+ *  `oauth-personal` account overwrites that slot.
+ *  MUST only run when `prevOwnerId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID` so we
+ *  never snapshot another OAuth account's credential into `default`. */
 async function snapshotDefaultWindowsCredentialIfNeeded(
   secrets: SecretMap,
   prevOwnerId: string,
+  target: AntigravityWinCredTarget = "legacy",
 ): Promise<void> {
   if (process.platform !== "win32") return;
-  if (prevOwnerId !== DEFAULT_ANTIGRAVITY_ACCOUNT_ID && DEFAULT_ANTIGRAVITY_ACCOUNT_ID in secrets) {
+  if (prevOwnerId !== DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
     return;
   }
+  const key = defaultSecretKey(target);
   try {
-    const currentB64 = await readAntigravityWindowsCredentialBase64();
+    const currentB64 = await readAntigravityWindowsCredentialBase64(target);
     if (currentB64) {
-      secrets[DEFAULT_ANTIGRAVITY_ACCOUNT_ID] = encryptSecret(currentB64);
+      secrets[key] = encryptSecret(currentB64);
       saveSecretMap(secrets);
-    } else if (prevOwnerId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID && DEFAULT_ANTIGRAVITY_ACCOUNT_ID in secrets) {
-      delete secrets[DEFAULT_ANTIGRAVITY_ACCOUNT_ID];
+    } else if (key in secrets) {
+      delete secrets[key];
       saveSecretMap(secrets);
     }
   } catch (err) {
-    log.warn(`antigravity default credential snapshot failed: ${(err as Error).message}`);
+    log.warn(`antigravity default credential snapshot failed (${getWinCredTargetName(target)}): ${(err as Error).message}`);
   }
 }
 
 /** Restore the snapshotted `default` Windows Credential Manager entry when
  *  switching back to `default` (or clear a stale OAuth entry if `default` had none). */
-async function restoreDefaultWindowsCredential(prevOwnerId = getWinCredOwnerId()): Promise<void> {
+async function restoreDefaultWindowsCredential(
+  prevOwnerId?: string,
+  target: AntigravityWinCredTarget = "legacy",
+): Promise<void> {
   if (process.platform !== "win32") return;
+  const resolvedPrevOwner = prevOwnerId ?? getWinCredOwnerId(target);
   const secrets = loadSecretMap();
-  const enc = secrets[DEFAULT_ANTIGRAVITY_ACCOUNT_ID];
+  const enc = secrets[defaultSecretKey(target)];
   const credB64 = enc ? decryptSecret(enc) : null;
   if (credB64) {
-    await writeAntigravityWindowsCredentialBase64(credB64);
-  } else if (prevOwnerId !== DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
-    await deleteAntigravityWindowsCredential();
+    await writeAntigravityWindowsCredentialBase64(credB64, target);
+  } else if (resolvedPrevOwner !== DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+    await deleteAntigravityWindowsCredential(target);
   }
 }
 
-/** Ensure Windows Credential Manager `gemini:antigravity` matches `targetId`.
- *  Must only be called inside `withAntigravityCredentialLock`. */
+async function restoreDefaultSlotIfOwned(
+  secrets: SecretMap,
+  slot: AntigravityWinCredTarget,
+): Promise<void> {
+  const ownerId = getWinCredOwnerId(slot);
+  if (ownerId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) return;
+  await syncLiveCredentialBackToOAuthOwner(secrets, ownerId, slot);
+  await restoreDefaultWindowsCredential(ownerId, slot);
+  setWinCredOwnerId(DEFAULT_ANTIGRAVITY_ACCOUNT_ID, slot);
+}
+
+/** Ensure Windows Credential Manager matches `targetId` in the appropriate slot
+ *  (`gemini:antigravity-unified` for agy ≥1.6 accounts, `gemini:antigravity`
+ *  for legacy accounts). Must only be called inside `withAntigravityCredentialLock`
+ *  or `credentialGate`. */
 async function ensureWindowsCredentialForAccountUnlocked(targetId: string): Promise<void> {
   if (process.platform !== "win32") return;
-  const currentOwnerId = getWinCredOwnerId();
 
   if (targetId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
-    if (currentOwnerId !== DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+    const unifiedOwner = getWinCredOwnerId("unified");
+    const legacyOwner = getWinCredOwnerId("legacy");
+    if (
+      unifiedOwner !== DEFAULT_ANTIGRAVITY_ACCOUNT_ID ||
+      legacyOwner !== DEFAULT_ANTIGRAVITY_ACCOUNT_ID
+    ) {
       const secrets = loadSecretMap();
-      await syncLiveCredentialBackToOAuthOwner(secrets, currentOwnerId);
-      await restoreDefaultWindowsCredential(currentOwnerId);
-      setWinCredOwnerId(DEFAULT_ANTIGRAVITY_ACCOUNT_ID);
+      if (unifiedOwner !== DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+        await restoreDefaultSlotIfOwned(secrets, "unified");
+      }
+      if (legacyOwner !== DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+        await restoreDefaultSlotIfOwned(secrets, "legacy");
+      }
+      return;
     }
+
+    const hostSlot = await resolveHostLoginWinCredTarget();
+    const verified = lastVerifiedWinCred[hostSlot];
+    if (
+      verified &&
+      verified.accountId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID &&
+      Date.now() - verified.at < WIN_CRED_VERIFY_TTL_MS
+    ) {
+      return;
+    }
+    const secrets = loadSecretMap();
+    const key = defaultSecretKey(hostSlot);
+    const defaultEnc = secrets[key];
+    const defaultCred = defaultEnc ? decryptSecret(defaultEnc) : null;
+    if (defaultCred) {
+      const liveB64 = await readAntigravityWindowsCredentialBase64(hostSlot).catch(() => null);
+      if (!liveB64 || !credentialsMatchSameAccount(defaultCred, liveB64)) {
+        await writeAntigravityWindowsCredentialBase64(defaultCred, hostSlot);
+      } else if (liveB64 !== defaultCred) {
+        secrets[key] = encryptSecret(liveB64);
+        saveSecretMap(secrets);
+      }
+    }
+    setWinCredOwnerId(DEFAULT_ANTIGRAVITY_ACCOUNT_ID, hostSlot);
     return;
   }
 
@@ -456,40 +597,62 @@ async function ensureWindowsCredentialForAccountUnlocked(targetId: string): Prom
   const enc = secrets[target.id];
   const credB64 = enc ? decryptSecret(enc) : null;
   if (!credB64) {
+    if (target.hostSession === true) {
+      // Host-level unified session account (agy ≥1.6): there is no snapshot to
+      // write into Windows Credential Manager — agy reads its own host-wide
+      // session store. Sync the previous owner's live token back, then just
+      // record ownership so back-to-back turns skip redundant work.
+      const slot = target.credentialTarget ?? "unified";
+      const currentOwnerId = getWinCredOwnerId(slot);
+      if (currentOwnerId !== target.id) {
+        if (currentOwnerId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+          await snapshotDefaultWindowsCredentialIfNeeded(secrets, currentOwnerId, slot);
+        } else {
+          await syncLiveCredentialBackToOAuthOwner(secrets, currentOwnerId, slot);
+        }
+        setWinCredOwnerId(target.id, slot);
+      }
+      return;
+    }
     throw new Error("无法读取该 Google 账号的已保存凭据，请删除后重新捕获");
   }
 
+  const slot = resolveAccountWinCredTarget(target, credB64);
+  const otherSlot = otherWinCredTarget(slot);
+  if (slot === "legacy" && getWinCredOwnerId(otherSlot) !== DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+    // Switching to a legacy account must not leave another account active in
+    // the unified slot (agy ≥1.6 reads unified).
+    await restoreDefaultSlotIfOwned(secrets, otherSlot);
+  }
+
+  const currentOwnerId = getWinCredOwnerId(slot);
   if (currentOwnerId === target.id) {
+    const verified = lastVerifiedWinCred[slot];
     if (
-      lastVerifiedWinCred &&
-      lastVerifiedWinCred.accountId === target.id &&
-      Date.now() - lastVerifiedWinCred.at < WIN_CRED_VERIFY_TTL_MS
+      verified &&
+      verified.accountId === target.id &&
+      Date.now() - verified.at < WIN_CRED_VERIFY_TTL_MS
     ) {
       return;
     }
-    const liveB64 = await readAntigravityWindowsCredentialBase64().catch(() => null);
-    if (!liveB64) {
-      await writeAntigravityWindowsCredentialBase64(credB64);
-    } else {
-      const liveEmail = extractEmailHintFromCredentialBase64(liveB64);
-      if (target.hint?.includes("@") && liveEmail && liveEmail.toLowerCase() !== target.hint.toLowerCase()) {
-        await writeAntigravityWindowsCredentialBase64(credB64);
-      } else if (liveB64 !== credB64 && (!target.hint?.includes("@") || liveEmail)) {
-        secrets[target.id] = encryptSecret(liveB64);
-        saveSecretMap(secrets);
-      }
+    const liveB64 = await readAntigravityWindowsCredentialBase64(slot).catch(() => null);
+    if (!liveB64 || !credentialsMatchSameAccount(credB64, liveB64, target.hint)) {
+      await writeAntigravityWindowsCredentialBase64(credB64, slot);
+    } else if (liveB64 !== credB64) {
+      secrets[target.id] = encryptSecret(liveB64);
+      saveSecretMap(secrets);
     }
-    setWinCredOwnerId(target.id);
+    setWinCredOwnerId(target.id, slot);
     return;
   }
 
   if (currentOwnerId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
-    await snapshotDefaultWindowsCredentialIfNeeded(secrets, currentOwnerId);
+    await snapshotDefaultWindowsCredentialIfNeeded(secrets, currentOwnerId, slot);
   } else {
-    await syncLiveCredentialBackToOAuthOwner(secrets, currentOwnerId);
+    await syncLiveCredentialBackToOAuthOwner(secrets, currentOwnerId, slot);
   }
-  await writeAntigravityWindowsCredentialBase64(credB64);
-  setWinCredOwnerId(target.id);
+  await writeAntigravityWindowsCredentialBase64(credB64, slot);
+  setWinCredOwnerId(target.id, slot);
 }
 
 /** Switch the active Antigravity account (globally or bound to a specific `sessionId`).
@@ -641,12 +804,41 @@ export function getAntigravityAccountApiKey(accountId: string): string | null {
 const LOGGED_IN_EMAIL_RE = /(?:Logged in as|Authenticated as)\s+([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/i;
 const LOGIN_TIMEOUT_MS = 5 * 60_000;
 const LOGIN_OUTPUT_TAIL_CHARS = 4_000;
+/** Bound the pre-login credential-gate acquisition: a wedged credential
+ *  operation (provider turn / account switch) used to hang the login invoke
+ *  forever with the UI spinning. Proceeding without the snapshot only risks
+ *  the legacy CredMan blob — never worth deadlocking the user's click. */
+const LOGIN_GATE_TIMEOUT_MS = 20_000;
+/** Same bound for the post-login completion (secret save + ownership swap). */
+const COMPLETION_GATE_TIMEOUT_MS = 30_000;
+
+/** Resolve with `timeoutValue()` if `task` hasn't settled within `timeoutMs`. */
+function raceWithTimeout<T>(task: Promise<T>, timeoutMs: number, timeoutValue: () => T): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(timeoutValue()), timeoutMs);
+    task.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
 
 interface ActiveGoogleLogin {
   child: ChildProcess;
   cancelled: boolean;
   timedOut: boolean;
   answered: boolean;
+  /** agy ≥1.6 `agy login --no-browser` flow (stores credentials in
+   *  `gemini:antigravity-unified`; legacy `acp --login` uses `gemini:antigravity`). */
+  modernLogin: boolean;
+  loginTarget: AntigravityWinCredTarget;
+  cliPath: string;
   reauthAccountId?: string;
   capturedUrl?: string;
   tempGeminiDir: string;
@@ -668,14 +860,25 @@ export function getGoogleAntigravityLoginState(): AntigravityLoginState {
   return currentLoginState;
 }
 
-async function restorePreLoginWindowsCredential(preLoginCredB64: string | null): Promise<void> {
-  if (process.platform !== "win32" || !preLoginCredB64) return;
-  try {
-    invalidateWinCredVerifyCache();
-    await writeAntigravityWindowsCredentialBase64(preLoginCredB64);
-  } catch (err) {
-    log.warn(`antigravity restore pre-login credential failed: ${(err as Error).message}`);
-  }
+async function restorePreLoginWindowsCredential(
+  preLoginCredB64: string | null,
+  target: AntigravityWinCredTarget,
+): Promise<void> {
+  if (process.platform !== "win32") return;
+  await withAntigravityCredentialLock(async () => {
+    try {
+      invalidateWinCredVerifyCache(target);
+      if (preLoginCredB64) {
+        await writeAntigravityWindowsCredentialBase64(preLoginCredB64, target);
+      } else {
+        await deleteAntigravityWindowsCredential(target);
+      }
+    } catch (err) {
+      log.warn(
+        `antigravity restore pre-login credential failed (${getWinCredTargetName(target)}): ${(err as Error).message}`,
+      );
+    }
+  });
 }
 
 /**
@@ -713,18 +916,51 @@ export async function startGoogleAntigravityLogin(
   }
 
   let exePath: string;
+  let cliVersion: string | null = null;
   try {
-    ({ path: exePath } = await assertAntigravityCliUsable());
+    const usable = await assertAntigravityCliUsable();
+    exePath = usable.path;
+    cliVersion = usable.version;
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 
-  const prevOwnerId = getWinCredOwnerId();
-  await snapshotDefaultWindowsCredentialIfNeeded(loadSecretMap(), prevOwnerId);
-  const preLoginCredB64 = await readAntigravityWindowsCredentialBase64().catch(() => null);
+  const { args: baseLoginArgs, modernLogin } = resolveAgyLoginInvocation(cliVersion);
+  const loginTarget: AntigravityWinCredTarget = modernLogin ? "unified" : "legacy";
+  const loginTargetName = getWinCredTargetName(loginTarget);
+  log.info(
+    `antigravity google login: starting (agy ${cliVersion ?? "version-unknown"}, mode=${
+      modernLogin ? "login --no-browser" : "acp --login"
+    }, credTarget=${loginTargetName}, target=${reauthId ?? "new account"})`,
+  );
+
+  const preLoginCredB64 = await raceWithTimeout(
+    withAntigravityCredentialLock(async () => {
+      const prevOwnerId = getWinCredOwnerId(loginTarget);
+      const secrets = loadSecretMap();
+      if (prevOwnerId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
+        await snapshotDefaultWindowsCredentialIfNeeded(secrets, prevOwnerId, loginTarget);
+      } else {
+        await syncLiveCredentialBackToOAuthOwner(secrets, prevOwnerId, loginTarget);
+      }
+      invalidateWinCredVerifyCache(loginTarget);
+      return readAntigravityWindowsCredentialBase64(loginTarget).catch(() => null);
+    }),
+    LOGIN_GATE_TIMEOUT_MS,
+    () => {
+      log.warn(
+        `antigravity google login: pre-login credential gate stuck >${LOGIN_GATE_TIMEOUT_MS}ms — proceeding without a snapshot (some other credential operation is not resolving; account switches / turns may also be queued)`,
+      );
+      return null;
+    },
+  );
 
   const tempGeminiDir = await mkdtemp(join(tmpdir(), "mcode-agy-login-"));
-  const args = ["acp", "--login", ...buildAgyIsolatedHomeArgs(tempGeminiDir)];
+  // `agy login` (≥1.6) rejects the isolation flags; only the legacy
+  // `acp --login` path isolates the login into the temp home.
+  const args = modernLogin
+    ? baseLoginArgs
+    : [...baseLoginArgs, ...buildAgyIsolatedHomeArgs(tempGeminiDir)];
   const env = buildSanitizedAntigravityEnv(process.env, "oauth-personal");
 
   const emitState = (next: AntigravityLoginState) => {
@@ -744,12 +980,16 @@ export async function startGoogleAntigravityLogin(
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
+  log.info(`antigravity google login: spawned (pid=${child.pid ?? "?"}, args=${args.join(" ")})`);
 
   const session: ActiveGoogleLogin = {
     child,
     cancelled: false,
     timedOut: false,
     answered: false,
+    modernLogin,
+    loginTarget,
+    cliPath: exePath,
     ...(reauthId ? { reauthAccountId: reauthId } : {}),
     tempGeminiDir,
     preLoginCredB64,
@@ -777,6 +1017,7 @@ export async function startGoogleAntigravityLogin(
         if (link) {
           capturedUrl = link;
           session.capturedUrl = link;
+          log.info("antigravity google login: captured OAuth URL");
           emitState({
             active: true,
             phase: "waiting_auth",
@@ -796,6 +1037,7 @@ export async function startGoogleAntigravityLogin(
       if (link) {
         capturedUrl = link;
         session.capturedUrl = link;
+        log.info("antigravity google login: captured OAuth URL");
         emitState({
           active: true,
           phase: "waiting_auth",
@@ -818,13 +1060,16 @@ export async function startGoogleAntigravityLogin(
     clearTimeout(session.timeoutHandle);
     if (activeGoogleLogin === session) activeGoogleLogin = null;
     await rm(tempGeminiDir, { recursive: true, force: true }).catch(() => {});
-    await restorePreLoginWindowsCredential(preLoginCredB64);
+    log.warn(`antigravity google login: spawn failed — ${err.message}`);
+    // Emit the final state BEFORE the credential restore: the restore takes the
+    // credential gate, which may be wedged — the UI must never wait on it.
     emitState({
       active: false,
       phase: session.cancelled ? "cancelled" : "error",
       ...(reauthId ? { reauthAccountId: reauthId } : {}),
       ...(!session.cancelled ? { error: err.message } : {}),
     });
+    void restorePreLoginWindowsCredential(preLoginCredB64, loginTarget);
   });
 
   child.on("close", async (code) => {
@@ -834,26 +1079,31 @@ export async function startGoogleAntigravityLogin(
     await rm(tempGeminiDir, { recursive: true, force: true }).catch(() => {});
 
     if (session.cancelled) {
-      await restorePreLoginWindowsCredential(preLoginCredB64);
       emitState({
         active: false,
         phase: "cancelled",
         ...(reauthId ? { reauthAccountId: reauthId } : {}),
       });
+      void restorePreLoginWindowsCredential(preLoginCredB64, loginTarget);
       return;
     }
 
     if (session.timedOut || code !== 0) {
-      await restorePreLoginWindowsCredential(preLoginCredB64);
       const errMsg = session.timedOut
         ? "Google 登录等待超时（5 分钟），请重试。"
         : formatAgyLoginFailure(outputTail, code, { beforeLink: !capturedUrl });
+      log.warn(
+        `antigravity google login: exited code=${code} timedOut=${session.timedOut} — ${errMsg} | tail=${JSON.stringify(outputTail.slice(-300))}`,
+      );
+      // Emit BEFORE the credential restore: the restore takes the credential
+      // gate and must never delay or swallow the user-visible outcome.
       emitState({
         active: false,
         phase: "error",
         ...(reauthId ? { reauthAccountId: reauthId } : {}),
         error: errMsg,
       });
+      void restorePreLoginWindowsCredential(preLoginCredB64, loginTarget);
       return;
     }
 
@@ -864,74 +1114,146 @@ export async function startGoogleAntigravityLogin(
       ...(reauthId ? { reauthAccountId: reauthId } : {}),
     });
 
-    let credB64: string | null = null;
-    try {
-      credB64 = await readAntigravityWindowsCredentialBase64();
-    } catch (err) {
-      await restorePreLoginWindowsCredential(preLoginCredB64);
+    const completion = await raceWithTimeout(
+      withAntigravityCredentialLock(async (): Promise<
+        | { ok: true; savedAccount: AntigravityAccountPublic }
+        | { ok: false; error: string }
+      > => {
+        let credB64: string | null = null;
+        let credReadError: string | null = null;
+        try {
+          credB64 = await readAntigravityWindowsCredentialBase64(loginTarget);
+        } catch (err) {
+          credReadError = err instanceof Error ? err.message : String(err);
+        }
+
+        if (!credB64 && !session.modernLogin) {
+          return {
+            ok: false,
+            error:
+              credReadError ?? "浏览器登录已结束，但未检测到写入的 Google OAuth 凭据。",
+          };
+        }
+
+        let emailHint: string | undefined;
+        if (credB64) {
+          if (!reauthId && preLoginCredB64 && credB64 === preLoginCredB64) {
+            log.warn(
+              `antigravity in-app login exited 0 with unchanged ${loginTargetName} credential blob`,
+            );
+          }
+          emailHint = extractEmailHintFromCredentialBase64(credB64) ?? stdoutHint;
+        } else {
+          // agy ≥1.6 fallback when the unified credential blob is absent from
+          // Windows Credential Manager. Verify the host login status instead
+          // and save a host-session account (no swappable snapshot).
+          const status = await probeAgyLoginStatus(session.cliPath);
+          if (!status.signedIn) {
+            return {
+              ok: false,
+              error:
+                credReadError ??
+                "浏览器登录已结束，但未检测到登录凭据（Windows 凭据管理器无条目，且 `agy login --status` 报告未登录）。请重试。",
+            };
+          }
+          emailHint = status.email ?? stdoutHint;
+          log.info(
+            `antigravity google login: no ${loginTargetName} credential blob — accepted as host session${
+              status.email ? ` (${status.email})` : ""
+            }`,
+          );
+        }
+
+        const secrets = loadSecretMap();
+        const accounts = loadStoredAccounts();
+        let savedAccount: AntigravityAccountPublic;
+
+        if (reauthId) {
+          const idx = accounts.findIndex((a) => a.id === reauthId);
+          if (idx < 0) {
+            return { ok: false, error: "目标账号已不存在" };
+          }
+          if (credB64) {
+            secrets[reauthId] = encryptSecret(credB64);
+          } else {
+            // Stale snapshot of the pre-reauth identity must not survive.
+            delete secrets[reauthId];
+          }
+          saveSecretMap(secrets);
+          const prev = accounts[idx]!;
+          const { hostSession: _prevHostSession, ...rest } = prev;
+          const updated: StoredAccountMeta = {
+            ...rest,
+            credentialTarget: loginTarget,
+            hint: emailHint ?? prev.hint ?? "Google OAuth",
+            ...(credB64 ? {} : { hostSession: true }),
+          };
+          accounts[idx] = updated;
+          saveStoredAccounts(accounts);
+          savedAccount = updated;
+
+          // If reauth migrated the account between legacy and unified slots,
+          // release ownership of the old slot back to default.
+          const oldSlot = otherWinCredTarget(loginTarget);
+          if (getWinCredOwnerId(oldSlot) === reauthId) {
+            try {
+              await restoreDefaultWindowsCredential(reauthId, oldSlot);
+            } catch (err) {
+              log.warn(
+                `antigravity restore old slot failed after reauth migration: ${(err as Error).message}`,
+              );
+            }
+            setWinCredOwnerId(DEFAULT_ANTIGRAVITY_ACCOUNT_ID, oldSlot);
+          }
+        } else {
+          const id = randomUUID();
+          const name = input.name?.trim() || suggestNameFromEmail(emailHint) || "Google";
+          if (credB64) {
+            secrets[id] = encryptSecret(credB64);
+            saveSecretMap(secrets);
+          }
+          const meta: StoredAccountMeta = {
+            id,
+            name,
+            method: "oauth-personal",
+            credentialTarget: loginTarget,
+            hint: emailHint ?? "Google OAuth",
+            createdAt: Date.now(),
+            ...(credB64 ? {} : { hostSession: true }),
+          };
+          accounts.push(meta);
+          saveStoredAccounts(accounts);
+          savedAccount = meta;
+        }
+
+        setWinCredOwnerId(savedAccount.id, loginTarget);
+        if (!reauthId) {
+          SettingRepo.set(ACTIVE_ACCOUNT_KEY, savedAccount.id);
+        }
+        bumpProfileRevision(savedAccount.id);
+        return { ok: true, savedAccount };
+      }),
+      COMPLETION_GATE_TIMEOUT_MS,
+      () => ({
+        ok: false as const,
+        error:
+          "Google 登录已完成，但后台凭据操作队列阻塞，未能保存账号（其他 Antigravity 操作可能卡住）。请重启应用后重试。",
+      }),
+    );
+
+    if (!completion.ok) {
+      log.warn(`antigravity google login: completion failed — ${completion.error}`);
       emitState({
         active: false,
         phase: "error",
         ...(reauthId ? { reauthAccountId: reauthId } : {}),
-        error: err instanceof Error ? err.message : String(err),
+        error: completion.error,
       });
+      void restorePreLoginWindowsCredential(preLoginCredB64, loginTarget);
       return;
     }
 
-    if (!credB64) {
-      await restorePreLoginWindowsCredential(preLoginCredB64);
-      emitState({
-        active: false,
-        phase: "error",
-        ...(reauthId ? { reauthAccountId: reauthId } : {}),
-        error: "浏览器登录已结束，但未检测到写入的 Google OAuth 凭据。",
-      });
-      return;
-    }
-
-    const emailHint = extractEmailHintFromCredentialBase64(credB64) ?? stdoutHint;
-    const secrets = loadSecretMap();
-    const accounts = loadStoredAccounts();
-    let savedAccount: AntigravityAccountPublic;
-
-    if (reauthId) {
-      const idx = accounts.findIndex((a) => a.id === reauthId);
-      if (idx < 0) {
-        await restorePreLoginWindowsCredential(preLoginCredB64);
-        emitState({ active: false, phase: "error", error: "目标账号已不存在" });
-        return;
-      }
-      secrets[reauthId] = encryptSecret(credB64);
-      saveSecretMap(secrets);
-      const updated: StoredAccountMeta = {
-        ...accounts[idx]!,
-        hint: emailHint ?? accounts[idx]!.hint ?? "Google OAuth",
-      };
-      accounts[idx] = updated;
-      saveStoredAccounts(accounts);
-      savedAccount = updated;
-    } else {
-      const id = randomUUID();
-      const name = input.name?.trim() || suggestNameFromEmail(emailHint) || "Google";
-      secrets[id] = encryptSecret(credB64);
-      saveSecretMap(secrets);
-      const meta: StoredAccountMeta = {
-        id,
-        name,
-        method: "oauth-personal",
-        hint: emailHint ?? "Google OAuth",
-        createdAt: Date.now(),
-      };
-      accounts.push(meta);
-      saveStoredAccounts(accounts);
-      savedAccount = meta;
-    }
-
-    setWinCredOwnerId(savedAccount.id);
-    if (!reauthId) {
-      SettingRepo.set(ACTIVE_ACCOUNT_KEY, savedAccount.id);
-    }
-    bumpProfileRevision(savedAccount.id);
+    const { savedAccount } = completion;
     callbacks.onAccountSaved?.(savedAccount.id);
     emitState({
       active: false,
@@ -1002,7 +1324,8 @@ export async function cancelGoogleAntigravityLogin(): Promise<{ ok: boolean }> {
  *  credential (never exposes raw secret bytes to the renderer). */
 export async function probeGoogleAntigravityLogin(): Promise<AntigravityGoogleLoginProbeResult> {
   try {
-    const credB64 = await readAntigravityWindowsCredentialBase64();
+    const target = await resolveHostLoginWinCredTarget();
+    const credB64 = await readAntigravityWindowsCredentialBase64(target);
     if (!credB64) {
       return { ok: true, found: false };
     }
@@ -1025,36 +1348,49 @@ export async function captureGoogleAntigravityAccount(
   const name = rawName.trim();
   if (!name) return { ok: false, error: "请输入账号名称" };
 
-  let credB64: string | null;
-  try {
-    credB64 = await readAntigravityWindowsCredentialBase64();
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
-  if (!credB64) {
-    return {
-      ok: false,
-      error: "未检测到当前本机 agy Google 登录凭据，请先在终端运行 `agy acp --login` 完成登录后再保存。",
+  return withAntigravityCredentialLock(async () => {
+    const target = await resolveHostLoginWinCredTarget();
+    let credB64: string | null;
+    try {
+      credB64 = await readAntigravityWindowsCredentialBase64(target);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    if (!credB64) {
+      return {
+        ok: false,
+        error:
+          target === "unified"
+            ? "未检测到当前本机 agy Google 登录凭据，请先在终端运行 `agy login` 完成登录后再保存。"
+            : "未检测到当前本机 agy Google 登录凭据，请先在终端运行 `agy acp --login` 完成登录后再保存。",
+      };
+    }
+
+    const id = randomUUID();
+    const secrets = loadSecretMap();
+    secrets[id] = encryptSecret(credB64);
+    saveSecretMap(secrets);
+
+    const emailHint = extractEmailHintFromCredentialBase64(credB64);
+    const meta: StoredAccountMeta = {
+      id,
+      name,
+      method: "oauth-personal",
+      credentialTarget: target,
+      hint: emailHint ?? "Google OAuth",
+      createdAt: Date.now(),
     };
-  }
+    const accounts = loadStoredAccounts();
+    accounts.push(meta);
+    saveStoredAccounts(accounts);
 
-  const id = randomUUID();
-  const secrets = loadSecretMap();
-  secrets[id] = encryptSecret(credB64);
-  saveSecretMap(secrets);
-
-  const emailHint = extractEmailHintFromCredentialBase64(credB64);
-  const meta: StoredAccountMeta = {
-    id,
-    name,
-    method: "oauth-personal",
-    hint: emailHint ?? "Google OAuth",
-    createdAt: Date.now(),
-  };
-  const accounts = loadStoredAccounts();
-  accounts.push(meta);
-  saveStoredAccounts(accounts);
-  return { ok: true, account: meta };
+    // Live Windows Credential Manager currently holds this captured credential,
+    // so attribute ownership to `id` to prevent subsequent switches from syncing
+    // this token back onto an unrelated previous owner.
+    setWinCredOwnerId(id, target);
+    bumpProfileRevision(id);
+    return { ok: true, account: meta };
+  });
 }
 
 /** Delete a saved account, its encrypted secret, and its isolated home dir. */
@@ -1072,7 +1408,9 @@ export async function deleteAntigravityAccount(
       return { ok: false, activeAccountId: getActiveAntigravityAccountId(), error: "账号不存在" };
     }
     const wasActive = getActiveAntigravityAccountId() === accountId;
-    const wasWinCredOwner = getWinCredOwnerId() === accountId;
+    const ownedSlots: AntigravityWinCredTarget[] = [];
+    if (getWinCredOwnerId("unified") === accountId) ownedSlots.push("unified");
+    if (getWinCredOwnerId("legacy") === accountId) ownedSlots.push("legacy");
     saveStoredAccounts(next);
 
     const secrets = loadSecretMap();
@@ -1089,22 +1427,20 @@ export async function deleteAntigravityAccount(
 
     await rm(getIsolatedGeminiDir(accountId), { recursive: true, force: true }).catch(() => {});
 
-    if (wasWinCredOwner) {
+    for (const slot of ownedSlots) {
       try {
-        await restoreDefaultWindowsCredential(accountId);
+        await restoreDefaultWindowsCredential(accountId, slot);
       } catch (err) {
-        log.warn(`antigravity default credential restore failed after delete: ${(err as Error).message}`);
+        log.warn(
+          `antigravity default credential restore failed after delete (${getWinCredTargetName(slot)}): ${(err as Error).message}`,
+        );
       }
-      setWinCredOwnerId(DEFAULT_ANTIGRAVITY_ACCOUNT_ID);
+      setWinCredOwnerId(DEFAULT_ANTIGRAVITY_ACCOUNT_ID, slot);
     }
     if (wasActive) {
       SettingRepo.set(ACTIVE_ACCOUNT_KEY, DEFAULT_ANTIGRAVITY_ACCOUNT_ID);
     }
-    if (wasActive || wasWinCredOwner || affectedSessionIds.length > 0) {
-      bumpProfileRevision(accountId);
-    } else {
-      bumpProfileRevision(accountId);
-    }
+    bumpProfileRevision(accountId);
     return { ok: true, activeAccountId: getActiveAntigravityAccountId() };
   });
 }

@@ -1,5 +1,7 @@
 /**
- * Windows Credential Manager bridge for Antigravity (`gemini:antigravity`).
+ * Windows Credential Manager bridge for Antigravity:
+ *   - `agy < 1.6.0` (legacy `acp --login`): `gemini:antigravity`
+ *   - `agy >= 1.6.0` (unified `login --no-browser`): `gemini:antigravity-unified`
  *
  * Uses PowerShell + P/Invoke (`advapi32.dll` `CredReadW` / `CredWriteW` /
  * `CredDeleteW`) so Mcode needs no native C++ addon. Secret payloads are
@@ -15,7 +17,21 @@ import { stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const TARGET_NAME = "gemini:antigravity";
+export const LEGACY_ANTIGRAVITY_WIN_CRED_TARGET = "gemini:antigravity";
+export const UNIFIED_ANTIGRAVITY_WIN_CRED_TARGET = "gemini:antigravity-unified";
+export const UNIFIED_ANTIGRAVITY_WIN_CRED_USER = "antigravity-unified";
+
+export type AntigravityWinCredTarget = "legacy" | "unified";
+
+export function getWinCredTargetName(target: AntigravityWinCredTarget = "legacy"): string {
+  return target === "unified"
+    ? UNIFIED_ANTIGRAVITY_WIN_CRED_TARGET
+    : LEGACY_ANTIGRAVITY_WIN_CRED_TARGET;
+}
+
+export function getWinCredUserName(target: AntigravityWinCredTarget = "legacy"): string | null {
+  return target === "unified" ? UNIFIED_ANTIGRAVITY_WIN_CRED_USER : null;
+}
 
 const BRIDGE_CS = `
 using System;
@@ -68,7 +84,7 @@ public static class McodeWinCredBridge {
     }
   }
 
-  public static void WriteBase64(string target, string b64) {
+  public static void WriteBase64(string target, string userName, string b64) {
     byte[] bytes = Convert.FromBase64String(b64);
     IntPtr blob = Marshal.AllocHGlobal(bytes.Length);
     try {
@@ -80,7 +96,7 @@ public static class McodeWinCredBridge {
         CredentialBlobSize = (uint)bytes.Length,
         CredentialBlob = blob,
         Persist = 2,
-        UserName = Environment.UserName
+        UserName = string.IsNullOrEmpty(userName) ? Environment.UserName : userName
       };
       if (!CredWriteW(ref cred, 0)) {
         throw new Exception("CredWriteW failed with win32 error " + Marshal.GetLastWin32Error());
@@ -153,9 +169,21 @@ ${actionLine}
 `.trim();
 }
 
-const READ_ACTION = `[Console]::Out.Write([McodeWinCredBridge]::ReadBase64('${TARGET_NAME}'))`;
-const WRITE_ACTION = `$b64 = [Console]::In.ReadToEnd().Trim()\n[McodeWinCredBridge]::WriteBase64('${TARGET_NAME}', $b64)`;
-const DELETE_ACTION = `[McodeWinCredBridge]::Delete('${TARGET_NAME}')`;
+function buildReadAction(target: AntigravityWinCredTarget): string {
+  const targetName = psSingleQuote(getWinCredTargetName(target));
+  return `[Console]::Out.Write([McodeWinCredBridge]::ReadBase64('${targetName}'))`;
+}
+
+function buildWriteAction(target: AntigravityWinCredTarget): string {
+  const targetName = psSingleQuote(getWinCredTargetName(target));
+  const userName = psSingleQuote(getWinCredUserName(target) ?? "");
+  return `$b64 = [Console]::In.ReadToEnd().Trim()\n[McodeWinCredBridge]::WriteBase64('${targetName}', '${userName}', $b64)`;
+}
+
+function buildDeleteAction(target: AntigravityWinCredTarget): string {
+  const targetName = psSingleQuote(getWinCredTargetName(target));
+  return `[McodeWinCredBridge]::Delete('${targetName}')`;
+}
 
 /** Serialize concurrent first-time DLL compiles so parallel callers don't spawn
  *  duplicate `csc.exe` compilations on cold start. */
@@ -249,46 +277,153 @@ function runPowerShell(script: string, stdinData?: string): Promise<string> {
   });
 }
 
-/** Read raw `gemini:antigravity` credential blob as base64, or null when not signed in. */
-export async function readAntigravityWindowsCredentialBase64(): Promise<string | null> {
+/** Read raw Antigravity credential blob as base64, or null when not signed in. */
+export async function readAntigravityWindowsCredentialBase64(
+  target: AntigravityWinCredTarget = "legacy",
+): Promise<string | null> {
   if (process.platform !== "win32") {
     throw new Error("当前仅支持在 Windows 上自动捕获并切换 Google OAuth 凭据快照");
   }
-  const b64 = await runBridgeAction(READ_ACTION);
+  const b64 = await runBridgeAction(buildReadAction(target));
   return b64.length > 0 ? b64 : null;
 }
 
 /** Write a saved base64 credential blob back to Windows Credential Manager. */
-export async function writeAntigravityWindowsCredentialBase64(b64: string): Promise<void> {
+export async function writeAntigravityWindowsCredentialBase64(
+  b64: string,
+  target: AntigravityWinCredTarget = "legacy",
+): Promise<void> {
   if (process.platform !== "win32") {
     throw new Error("当前仅支持在 Windows 上切换 Google OAuth 凭据快照");
   }
-  await runBridgeAction(WRITE_ACTION, b64);
+  await runBridgeAction(buildWriteAction(target), b64);
 }
 
-/** Delete the `gemini:antigravity` entry from Windows Credential Manager (no-op if absent). */
-export async function deleteAntigravityWindowsCredential(): Promise<void> {
+/** Delete an Antigravity entry from Windows Credential Manager (no-op if absent). */
+export async function deleteAntigravityWindowsCredential(
+  target: AntigravityWinCredTarget = "legacy",
+): Promise<void> {
   if (process.platform !== "win32") {
     return;
   }
-  await runBridgeAction(DELETE_ACTION);
+  await runBridgeAction(buildDeleteAction(target));
 }
 
-/** Best-effort extract an email hint from a UTF-8 JSON credential payload. */
-export function extractEmailHintFromCredentialBase64(b64: string): string | undefined {
+const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+
+function tryParseCredentialJson(b64: string): Record<string, unknown> | null {
   try {
     const text = Buffer.from(b64, "base64").toString("utf8");
-    try {
-      const parsed = JSON.parse(text) as { id_token_email?: unknown };
-      if (typeof parsed?.id_token_email === "string" && parsed.id_token_email.includes("@")) {
-        return parsed.id_token_email.trim();
-      }
-    } catch {
-      // Fallback to regex scan below if blob isn't plain JSON.
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractEmailFromJwt(token: string): string | undefined {
+  const parts = token.split(".");
+  if (parts.length < 2 || !parts[1]) return undefined;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as {
+      email?: unknown;
+    };
+    if (typeof payload?.email === "string" && payload.email.includes("@")) {
+      return payload.email.trim();
     }
-    const match = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.exec(text);
-    return match?.[0];
+  } catch {
+    // Malformed JWT payload; ignore.
+  }
+  return undefined;
+}
+
+/** Best-effort extract an email hint from a credential payload (JSON fields,
+ *  JWT `id_token` claims, or UTF-8 / UTF-16LE fallback scan). */
+export function extractEmailHintFromCredentialBase64(b64: string): string | undefined {
+  try {
+    const parsed = tryParseCredentialJson(b64);
+    if (parsed) {
+      for (const field of ["id_token_email", "email", "user_email", "account_email"] as const) {
+        const val = parsed[field];
+        if (typeof val === "string" && val.includes("@")) {
+          return val.trim();
+        }
+      }
+      if (typeof parsed.id_token === "string") {
+        const jwtEmail = extractEmailFromJwt(parsed.id_token);
+        if (jwtEmail) return jwtEmail;
+      }
+    }
+    const buf = Buffer.from(b64, "base64");
+    const utf8Match = EMAIL_RE.exec(buf.toString("utf8"));
+    if (utf8Match?.[0]) return utf8Match[0];
+    const utf16Match = EMAIL_RE.exec(buf.toString("utf16le"));
+    return utf16Match?.[0];
   } catch {
     return undefined;
   }
+}
+
+/** Infer which Windows Credential Manager slot a JSON credential blob belongs to. */
+export function inferCredentialTargetFromBase64(b64: string): AntigravityWinCredTarget {
+  const parsed = tryParseCredentialJson(b64);
+  return parsed?.unified === true ? "unified" : "legacy";
+}
+
+/** Best-effort extract an OAuth `refresh_token` from a JSON credential blob
+ *  (supports both top-level `refresh_token` and agy's nested `token.refresh_token`). */
+export function extractRefreshTokenFromCredentialBase64(b64: string): string | undefined {
+  const parsed = tryParseCredentialJson(b64);
+  if (!parsed) return undefined;
+  const rt = parsed.refresh_token;
+  if (typeof rt === "string" && rt.trim().length > 0) return rt.trim();
+  const token = parsed.token;
+  if (token && typeof token === "object" && !Array.isArray(token)) {
+    const nested = (token as Record<string, unknown>).refresh_token;
+    if (typeof nested === "string" && nested.trim().length > 0) return nested.trim();
+  }
+  return undefined;
+}
+
+/**
+ * Strictly verify that `liveB64` belongs to the SAME Google OAuth account as
+ * `existingB64` / `ownerHint` before syncing a refreshed token back into stored
+ * secrets. Failing closed prevents silently overwriting Account A's secret with
+ * Account B's credential when emails are missing or WinCred changed externally.
+ */
+export function credentialsMatchSameAccount(
+  existingB64: string,
+  liveB64: string,
+  ownerHint?: string,
+): boolean {
+  if (existingB64 === liveB64) return true;
+
+  const existingRefresh = extractRefreshTokenFromCredentialBase64(existingB64);
+  const liveRefresh = extractRefreshTokenFromCredentialBase64(liveB64);
+  if (existingRefresh && liveRefresh && existingRefresh !== liveRefresh) {
+    return false;
+  }
+
+  const normalizedHint = ownerHint?.includes("@") ? ownerHint.trim().toLowerCase() : undefined;
+  const existingEmail = extractEmailHintFromCredentialBase64(existingB64)?.toLowerCase();
+  const liveEmail = extractEmailHintFromCredentialBase64(liveB64)?.toLowerCase();
+
+  if (normalizedHint) {
+    if (!liveEmail || liveEmail !== normalizedHint) return false;
+  }
+  if (existingEmail) {
+    if (!liveEmail || liveEmail !== existingEmail) return false;
+  }
+
+  // Require at least one positive identity match (verified email or matching refresh_token)
+  // before trusting a different credential blob to overwrite the saved account secret.
+  if (existingRefresh && liveRefresh && existingRefresh === liveRefresh) {
+    return true;
+  }
+  if (liveEmail && (liveEmail === normalizedHint || liveEmail === existingEmail)) {
+    return true;
+  }
+  return false;
 }
