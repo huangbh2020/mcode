@@ -37,6 +37,7 @@ import {
   BotRoutineUpsertSchema,
   BotSaveHomeFileSchema,
   BotStartChatSchema,
+  BotSwitchSessionProviderSchema,
   BotUpdateSchema,
   BotWorkerStopSchema,
 } from "@contracts/bot";
@@ -109,7 +110,10 @@ export function registerBotsHandlers(ipcMain: IpcMain): void {
 
   ipcMain.handle(IPC.BOT_UPDATE, async (_e, raw: unknown) => {
     const input = BotUpdateSchema.parse(raw);
-    const bot = await botManager.update(input);
+    const bot = await botManager.update(input, {
+      isRunning: (sessionId) => runtimeManager.runningSessionIds().includes(sessionId),
+      disposeSession: (sessionId) => runtimeManager.dispose(sessionId),
+    });
     return { bot };
   });
 
@@ -219,6 +223,14 @@ export function registerBotsHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.BOT_RESET_CONTEXT, async (_e, raw: unknown) => {
     const input = BotResetContextSchema.parse(raw);
     return botManager.resetContext(input, {
+      isRunning: (sessionId) => runtimeManager.runningSessionIds().includes(sessionId),
+      disposeSession: (sessionId) => runtimeManager.dispose(sessionId),
+    });
+  });
+
+  ipcMain.handle(IPC.BOT_SWITCH_SESSION_PROVIDER, async (_e, raw: unknown) => {
+    const input = BotSwitchSessionProviderSchema.parse(raw);
+    return botManager.switchSessionProvider(input, {
       isRunning: (sessionId) => runtimeManager.runningSessionIds().includes(sessionId),
       disposeSession: (sessionId) => runtimeManager.dispose(sessionId),
     });

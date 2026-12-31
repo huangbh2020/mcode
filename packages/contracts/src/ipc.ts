@@ -52,6 +52,7 @@ import type {
   BotWorkerStopInput,
   BotDelegationStopInput,
   BotResetContextInput,
+  BotSwitchSessionProviderInput,
   BotHomeFiles,
   BotTemplateInfo,
   BotChannelLink,
@@ -6708,6 +6709,9 @@ export interface RpcMap {
   "bot.resetContext": (
     input: BotResetContextInput,
   ) => Promise<{ session: Session; dividerMessage: MessageRecord }>;
+  "bot.switchSessionProvider": (
+    input: BotSwitchSessionProviderInput,
+  ) => Promise<{ session: Session; switched: boolean }>;
   "bot.getMemorySnapshot": (input: { id: string; snapshotId: string }) => Promise<BotMemorySnapshotDetail>;
   "bot.readMemoryTopic": (input: { id: string; fileName: string }) => Promise<{ fileName: string; content: string }>;
   "bot.saveMemoryTopic": (input: { id: string; fileName: string; content: string }) => Promise<{ fileName: string; content: string }>;
@@ -7190,6 +7194,7 @@ export const IPC = {
   BOT_WORKER_STOP: "bot:workerStop",
   BOT_DELEGATION_STOP: "bot:delegationStop",
   BOT_RESET_CONTEXT: "bot:resetContext",
+  BOT_SWITCH_SESSION_PROVIDER: "bot:switchSessionProvider",
   BOT_GET_MEMORY_SNAPSHOT: "bot:getMemorySnapshot",
   BOT_READ_MEMORY_TOPIC: "bot:readMemoryTopic",
   BOT_SAVE_MEMORY_TOPIC: "bot:saveMemoryTopic",

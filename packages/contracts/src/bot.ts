@@ -446,6 +446,18 @@ export const BotResetContextSchema = z.object({
 });
 export type BotResetContextInput = z.infer<typeof BotResetContextSchema>;
 
+export const BotSwitchSessionProviderSchema = z.object({
+  id: z.string().min(1),
+  sessionId: z.string().min(1),
+  providerId: z.string().min(1).max(64),
+  model: z.string().min(1).max(160).optional(),
+  customModelId: z.string().nullable().optional(),
+  antigravityAccountId: z.string().nullable().optional(),
+  effort: z.string().min(1).max(32).optional(),
+  permissionMode: z.string().min(1).max(64).optional(),
+});
+export type BotSwitchSessionProviderInput = z.infer<typeof BotSwitchSessionProviderSchema>;
+
 /* ── P1 Transparency & Governance Schemas ── */
 
 export const BotMemorySnapshotGetSchema = z.object({

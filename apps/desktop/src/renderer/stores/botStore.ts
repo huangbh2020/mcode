@@ -300,6 +300,18 @@ interface BotState {
   stopWorker: (botId: string, workerSessionId: string) => Promise<void>;
   stopDelegation: (botId: string, delegationSessionId: string) => Promise<void>;
   resetBotContext: (botId: string, sessionId?: string) => Promise<void>;
+  switchSessionProvider: (
+    botId: string,
+    sessionId: string,
+    providerId: string,
+    opts?: {
+      model?: string;
+      customModelId?: string | null;
+      antigravityAccountId?: string | null;
+      effort?: string;
+      permissionMode?: string;
+    },
+  ) => Promise<{ session: Session; switched: boolean }>;
   handleBotEvent: (
     botId: string | null,
     kind: "updated" | "deleted" | "files" | "items" | "channel" | "needs-you",
@@ -1064,6 +1076,35 @@ export const useBotStore = create<BotState>((set, get) => ({
   resetBotContext: async (botId, sessionId) => {
     const res = await api.bot.resetContext({ id: botId, sessionId });
     useSessionStore.getState().applyContextReset(res.session.id, res.dividerMessage);
+  },
+
+  switchSessionProvider: async (botId, sessionId, providerId, opts) => {
+    const res = await api.bot.switchSessionProvider({
+      id: botId,
+      sessionId,
+      providerId,
+      ...opts,
+    });
+    useSessionStore.getState().cacheExternalSessions([res.session]);
+    set((s) => {
+      const list = s.sessionsByBot[botId];
+      if (!list) return {};
+      return {
+        sessionsByBot: {
+          ...s.sessionsByBot,
+          [botId]: list.map((x) => (x.id === res.session.id ? { ...x, ...res.session } : x)),
+        },
+      };
+    });
+    if (res.switched) {
+      void useSessionStore
+        .getState()
+        .ensureProviderModelsLoaded(
+          res.session.providerId,
+          res.session.antigravityAccountId ?? undefined,
+        );
+    }
+    return res;
   },
 
   handleBotEvent: (botId, kind, needsYou) => {

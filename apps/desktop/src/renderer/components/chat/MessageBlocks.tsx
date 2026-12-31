@@ -69,6 +69,13 @@ import { TurnFilesCard } from "./TurnFilesCard.js";
 import { useFoldHold } from "./streamAnchorPause.js";
 import { CurrentOpTicker } from "./CurrentOpTicker.js";
 import { RenderErrorBoundary } from "./RenderErrorBoundary.js";
+import {
+  TurnMetaHeader,
+  SequentialHistoryRow,
+  ActiveStepView,
+  isBlankTextBlock,
+  isExemptInteractiveBlock,
+} from "./SequentialProcess.js";
 import { lineDiff, diffSummary, parseUnifiedDiff, analyzeCompactDiff } from "@renderer/lib/lineDiff.js";
 import { FileLink } from "./FileLink.js";
 import { ToolPathDisplay } from "./ToolPathDisplay.js";
@@ -1802,7 +1809,7 @@ export const TurnPanel = memo(function TurnPanel({
   beforeMap,
   turnActive = false,
   turnEnded = false,
-  defaultCollapsed = false,
+  defaultCollapsed: _defaultCollapsed = false,
   leadingAvatar,
   turnMeta,
   stats,
@@ -1810,383 +1817,114 @@ export const TurnPanel = memo(function TurnPanel({
   onToggleCollapse,
   projectPath,
 }: {
-  /** The turn's process blocks in order: thinking, tool calls, and any text
-   *  the model produced between tools. Text blocks are rendered inline inside
-   *  the expanded panel (as process narration), NOT as the user-facing reply. */
+  /** The turn's process blocks in exact arrival order: thinking, tool calls,
+   *  and any interim text the model produced between tools. */
   blocks: Block[];
-  /** Pre-turn file contents for Write-tool diffing. Forwarded down to
-   *  WriteToolCard so diffs render inside the expanded panel. */
   beforeMap?: BeforeContentMap;
-  /** Whether this turn is the live streaming tail. Drives the header's
-   *  "current operation" ticker (shows what the model is doing right now) and
-   *  clears it when the turn ends so completed cards never show a stale
-   *  operation. Does NOT control collapse - that's tied to turnMeta.endedAt
-   *  so the panel stays open for the whole run. */
   turnActive?: boolean;
-  /** Structural end-of-turn signal from the stream grouper (e.g. session is
-   *  idle or a subsequent user turn already started). Prevents a TurnPanel
-   *  from staying in running/scanning state forever if turnMeta.endedAt was
-   *  never stamped. */
   turnEnded?: boolean;
-  /** When true (Bot contact chats), never auto-expand thinking/process blocks
-   *  while streaming or on turn completion — stay quietly collapsed unless the
-   *  user explicitly clicks to expand. */
   defaultCollapsed?: boolean;
-  /** Optional leading avatar rendered at the left of the reply header (e.g.
-   *  Bot contact avatar). Replaces the default static status icon when done. */
   leadingAvatar?: React.ReactNode;
-  /** The turn's timing metadata. `startedAt` feeds the header clock and the
-   *  duration baseline; `endedAt` undefined means the turn is still running
-   *  (duration ticks live via useNow). */
   turnMeta?: TurnMeta;
-  /** Completed-turn receipt stats for the done-state header (step count,
-   *  files touched, +/- line deltas). Computed by ChatPane; omitted for turns
-   *  with no tool calls (nothing worth receipting). */
   stats?: {
     steps: number;
     files?: number;
     adds?: number;
     dels?: number;
   };
-  /** Forwarded to BlockView for plan blocks (opens the PlanDrawer). */
   onOpenPlan?: (plan: string) => void;
-  /** Fired the instant the panel is toggled by the user OR auto-collapsed at
-   *  the reply boundary. The parent (ChatPane) uses it to briefly suspend
-   *  LegendList's maintainScrollAtEnd so the height transition doesn't fight
-   *  a snap-to-bottom on every transition frame ("往上挤/闪一下").
-   *  `suspendDataChange: true` (the auto-collapse path only) also suspends
-   *  the dataChange trigger, because the post-turn.done regroup itself IS a
-   *  data change and turn-files/plan cards keep landing for a few hundred ms
-   *  after the turn ends — a live dataChange snap would yank scroll against
-   *  the running fold transition. */
   onToggleCollapse?: (opts?: { suspendDataChange?: boolean }) => void;
-  /** Project root for file-path resolution, forwarded to BlockView. */
   projectPath?: string | null;
 }) {
-  const { t } = useI18n();
   const completed = Boolean(turnEnded) || turnMeta?.endedAt !== undefined;
-  // A turn that JUST completed mounts OPEN for one painted frame and then
-  // folds shut via the .chat-fold transition (mount effect below). While
-  // streaming, the raw stream renders flat — no TurnPanel at all (see ChatPane's
-  // groupMessagesForRender) — and at turn.done the regroup swaps those rows for
-  // this panel in a single layout pass. Mounting already collapsed made that
-  // swap instantaneous: thousands of px of process rows vanishing in one frame,
-  // which read as the stream "jumping". Mounting open keeps frame #1 visually
-  // continuous with the streaming view (both states are rows of collapsed
-  // single-line cards), and the transition then folds it away smoothly.
-  // isCompletionFoldDue() + markCompletionFoldPlayed() keep this to one play
-  // per turn: hydrated history and ordinary recycle-remounts mount collapsed,
-  // and the latch lands only when the fold actually starts.
-  //
-  // useState initializer — deliberately NOT recomputed on later renders. A
-  // re-render during the fold must not flip this back (the initializer's value
-  // is the mount-time answer, which is what the one-shot effect keys off).
-  const [justCompleted] = useState(() => !defaultCollapsed && isCompletionFoldDue(turnMeta));
-  // Defaults OPEN while the turn is still running AND the model hasn't moved
-  // into its final reply yet (turnActive) — unless `defaultCollapsed` is set
-  // (Bot contact chats keep internal thinking/tool steps quietly collapsed).
-  const [open, setOpen] = useState(
-    !defaultCollapsed && (justCompleted || (!completed && turnActive)),
+  const renderBlock = useCallback(
+    (
+      block: Block,
+      opts: { liveTurn?: boolean; thinkingActive?: boolean; defaultOpen?: boolean },
+    ) => (
+      <BlockView
+        block={block}
+        defaultOpen={opts.defaultOpen}
+        beforeMap={beforeMap}
+        liveTurn={opts.liveTurn}
+        thinkingActive={opts.thinkingActive}
+        onOpenPlan={onOpenPlan}
+        projectPath={projectPath}
+      />
+    ),
+    [beforeMap, onOpenPlan, projectPath],
   );
-  const [fullHeight, setFullHeight] = useState(false);
-  const [overflowing, setOverflowing] = useState(false);
+  const renderToolIcon = useCallback(
+    (name: string, className?: string) => <ToolIcon name={name} className={className} />,
+    [],
+  );
 
-  // UNMOUNT THE BODY WHEN COLLAPSED.
-  //
-  // The fold is a CSS clip (grid-template-rows 0fr + overflow hidden), so the
-  // process body stays in the React tree AND the DOM while collapsed: every
-  // tool card, every diff, every highlighted code block of every settled turn
-  // in the timeline keeps its React elements, its DOM nodes and its memo
-  // caches alive. With a long conversation that is the single largest
-  // resident cost in the renderer — and it grows with EVERY turn, while the
-  // user mostly reads the replies.
-  //
-  // The body is therefore unmounted once the fold transition has finished.
-  // The delay matches the CSS (260ms grid-template-rows) so the collapse
-  // still animates; expanding mounts it again immediately (the transition
-  // then plays from the freshly mounted content).
-  //
-  // `mounted` also covers the just-completed turn: it mounts OPEN, plays its
-  // one-shot fold, and unmounts when the transition ends.
-  const [bodyMounted, setBodyMounted] = useState(open);
-  useEffect(() => {
-    if (open) {
-      // Expanding: the body must exist for the transition to reveal it.
-      setBodyMounted(true);
-      return;
+  // Separate exempt interactive/result blocks so they always stay visible outside
+  // the collapsible "已执行 N 步" summary line.
+  const { seqBlocks, exemptBlocks } = useMemo(() => {
+    const seq: Block[] = [];
+    const exempt: Block[] = [];
+    for (const b of blocks) {
+      if (isBlankTextBlock(b)) continue;
+      if (isExemptInteractiveBlock(b)) exempt.push(b);
+      else seq.push(b);
     }
-    // Collapsing: keep the body mounted for the duration of the transition,
-    // then drop it. The timer is the transition's length (260ms) plus a frame.
-    const timer = window.setTimeout(() => setBodyMounted(false), 300);
-    return () => window.clearTimeout(timer);
-  }, [open]);
+    return { seqBlocks: seq, exemptBlocks: exempt };
+  }, [blocks]);
 
-  // One-shot fold-away for the just-completed turn.
-  //
-  // TIMING IS THE WHOLE POINT HERE. A CSS transition needs the element to have
-  // ALREADY been rendered at the start value; for an element inserted in this
-  // commit that means the browser must have done a style pass with the grid
-  // track at 1fr. A bare passive effect can run before that pass ever happens
-  // (React flushes passive effects in a scheduler task that may land ahead of
-  // the next paint), in which case the browser only ever sees the element's
-  // FIRST computed value — 0fr — and no transition fires at all: the panel
-  // snaps shut in one frame. That race is exactly the irregular "卡了一下"
-  // hitch. Two rAFs force a painted 1fr frame before the flip, so the fold
-  // always animates from a real starting position.
-  //
-  // onToggleCollapse runs BEFORE the flip: it suspends LegendList's
-  // bottom-anchoring for the fold's duration (plus room for the turn-files /
-  // plan cards landing right after turn.done), and settling that state first
-  // keeps the flip's own re-render small.
-  useEffect(() => {
-    if (!justCompleted) return;
-    onToggleCollapse?.({ suspendDataChange: true });
-    let raf1 = 0;
-    let raf2 = 0;
-    let fallback = 0;
-    let done = false;
-    const fold = () => {
-      if (done) return;
-      done = true;
-      if (fallback) window.clearTimeout(fallback);
-      markCompletionFoldPlayed(turnMeta);
-      setOpen(false);
-    };
-    raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(fold);
-    });
-    // Fallback: rAF is suspended while the window is hidden/minimized, which
-    // would leave a completed turn's panel sitting EXPANDED indefinitely. The
-    // timer collapses it anyway (no animation in that case — nothing is
-    // watching), so the state always lands where it belongs.
-    fallback = window.setTimeout(fold, 400);
-    return () => {
-      done = true;
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-      if (fallback) window.clearTimeout(fallback);
-    };
-    // Mount-only: justCompleted is a mount-time constant by construction.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Auto-collapse the runtime turnActive true→false edge: a remount isn't
-  // guaranteed at the reply boundary (the panel often stays mounted across
-  // the flip), so watch the prop directly. Collapse happens once, when the
-  // model stops doing process work; a user manually re-expanding a finished
-  // panel afterwards is never force-collapsed by this effect (no further
-  // true→false edge occurs).
-  const prevTurnActive = useRef(turnActive);
-  useEffect(() => {
-    if (prevTurnActive.current && !turnActive) {
-      // Pause bottom-anchoring for the collapse transition too — otherwise the
-      // auto-collapse at the reply boundary snaps scroll and re-flashes.
-      onToggleCollapse?.();
-      setOpen(false);
-    }
-    prevTurnActive.current = turnActive;
-  }, [turnActive, onToggleCollapse]);
-
-  const toolBlocks = blocks.filter((b): b is ToolUseBlock => b.kind === "tool_use");
-
-  // The newest tool currently executing in this turn (drives the header
-  // ticker). Reverse scan picks the most recent running tool so the ticker
-  // always reflects the live operation, not a stale earlier one.
-  const runningTool = useMemo(() => {
-    for (let i = toolBlocks.length - 1; i >= 0; i--) {
-      if (toolBlocks[i].status === "running") return toolBlocks[i];
-    }
-    return null;
-  }, [toolBlocks]);
-
-  // Live duration via the app-wide 1s clock (only subscribed while running so
-  // completed TurnPanels never re-render on ticks).
-  const now = useNow(!completed);
-  const startedAt = turnMeta?.startedAt ?? now;
-  const duration = Math.max(0, (turnMeta?.endedAt ?? now) - startedAt);
-
-  // 明细里的工具调用数与思考数 —— 台头摘要汇总用。
-  const liveStepCount = toolBlocks.length;
-  const hasThinking = blocks.some((b) => b.kind === "thinking");
-  const hasProcess = blocks.length > 0;
-  const running = !completed;
-
-  const doneSummaryText = (() => {
-    if (!hasProcess) {
-      return `${t("chatStream.repliedAt")} ${fmtClock(startedAt)}`;
-    }
-    const steps = stats?.steps ?? liveStepCount;
-    if (steps > 0) {
-      return hasThinking
-        ? t("chatStream.thoughtAndSteps", { n: steps })
-        : t("chatStream.stepsOnly", { n: steps });
-    }
-    return t("chatStream.thinkingOnly");
-  })();
+  const running = !completed && turnActive;
+  const foldedBlocks = running ? seqBlocks.slice(0, -1) : seqBlocks;
+  const activeBlock = running && seqBlocks.length > 0 ? seqBlocks[seqBlocks.length - 1] : null;
+  const totalStepCount = stats?.steps ?? seqBlocks.length;
 
   return (
-    <div className="[font-size:var(--chat-fs-sm)]">
-      {/* 方案 B「极简社论导轨」：紧凑行内/胶囊触发器台头（仅步骤汇总 + 次级统计，
-          模型与用时已移至正文底部复制按钮右侧）；展开体去掉多余圆点，仅保留
-          1.5px 淡雅左侧导轨，保持极致呼吸感。 */}
-      <div
-        className="chat-ledger"
-        data-phase={completed ? "done" : "running"}
-        data-open={open ? "true" : "false"}
-        data-empty={!hasProcess || undefined}
-      >
-      <div className="chat-ledger-head-row">
-        <button
-          type="button"
-          disabled={!hasProcess}
-          onClick={(e) => {
-            if (!hasProcess) return;
-            onToggleCollapse?.();
-            toggleHoldPosition(e, setOpen);
-          }}
-          className="chat-ledger-head"
-        >
-          {leadingAvatar}
-          {running ? (
-            <span className="flex min-w-0 items-center gap-1.5">
-              <IconLoader2 size={12} className="shrink-0 animate-spin text-accent" />
-              <span className="chat-ledger-live shimmer-text">
-                {liveStepCount > 0
-                  ? t("chatStream.liveStepProgress", { n: liveStepCount })
-                  : t("chatStream.ledgerRunning")}
-              </span>
-              <span className="shrink-0 opacity-50">·</span>
-              <span className="shrink-0 tabular-nums text-content-subtle">
-                {fmtDuration(duration)}
-              </span>
-              <CurrentOpTicker op={runningTool} turnActive />
-            </span>
-          ) : (
-            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-              {!leadingAvatar &&
-                (hasProcess ? (
-                  <IconListDetails size={13} className="shrink-0 text-content-subtle/80" />
-                ) : (
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-content-subtle/50" aria-hidden />
-                ))}
-              <span className="font-medium text-content-muted">{doneSummaryText}</span>
-              {!!stats?.files && stats.files > 0 && (
-                <>
-                  <span className="opacity-50">·</span>
-                  <span className="chat-ledger-files-long text-content-subtle">
-                    {t("chatStream.filesChanged", { n: stats.files })}
-                  </span>
-                  <span className="chat-ledger-files-short text-content-subtle">
-                    {t("chatStream.filesChangedShort", { n: stats.files })}
-                  </span>
-                </>
-              )}
-              {!!stats?.adds && stats.adds > 0 && (
-                <span className="font-semibold text-success">+{stats.adds}</span>
-              )}
-              {!!stats?.dels && stats.dels > 0 && (
-                <span className="font-semibold text-danger">−{stats.dels}</span>
-              )}
-            </span>
-          )}
-          {hasProcess && <Chevron open={open} className="shrink-0" />}
-        </button>
-        {hasProcess && open && (overflowing || fullHeight) && (
-          <ProcessHeightToggle
-            fullHeight={fullHeight}
-            onToggle={() => {
-              onToggleCollapse?.();
-              setFullHeight((v) => !v);
-            }}
-          />
-        )}
-      </div>
-      {hasProcess && bodyMounted && (
-      <div className="chat-fold" data-open={open ? "true" : "false"}>
-        <div className="chat-fold-inner">
-          <div className="chat-ledger-body">
-            <ProcessViewport
-              bounded={!fullHeight}
-              phase={completed ? "done" : "running"}
-              autoFollow={!completed}
-              followKey={blocks.length}
-              stepCount={liveStepCount}
-              onOverflowChange={setOverflowing}
-            >
-            <div className="ml-[7px] border-l-[1.5px] border-edge/55 pl-4 space-y-1 py-1">
-              {(() => {
-                const segments = groupBlocks(blocks);
-                const segKeys = segmentKeys(segments);
-                return segments.map((seg, i) => {
-                  const hasFollowingText = segments.slice(i + 1).some(
-                    (s) => s.kind === "single" && s.block.kind === "text" && s.block.text.trim().length > 0,
-                  );
-                  if (seg.kind === "single" && seg.block.kind === "text") {
-                    return (
-                      <RenderErrorBoundary key={segKeys[i]}>
-                        <div className="px-2 py-0.5 text-content-muted">
-                          <BlockView
-                            block={seg.block}
-                            defaultOpen={seg.defaultOpen}
-                            beforeMap={beforeMap}
-                            liveTurn={turnActive}
-                            thinkingActive={false}
-                            onOpenPlan={onOpenPlan}
-                            projectPath={projectPath}
-                          />
-                        </div>
-                      </RenderErrorBoundary>
-                    );
-                  }
-                  return (
-                    <RenderErrorBoundary key={segKeys[i]}>
-                      <div>
-                        {seg.kind === "single" ? (
-                          <BlockView
-                            block={seg.block}
-                            defaultOpen={seg.defaultOpen}
-                            beforeMap={beforeMap}
-                            liveTurn={turnActive}
-                            thinkingActive={turnActive && seg.block.kind === "thinking" && i === segments.length - 1}
-                            onOpenPlan={onOpenPlan}
-                            projectPath={projectPath}
-                          />
-                        ) : seg.kind === "editRun" ? (
-                          <EditRunRow blocks={seg.blocks} beforeMap={beforeMap} live={turnActive} projectPath={projectPath} />
-                        ) : seg.kind === "readRun" ? (
-                          <ReadRunRow blocks={seg.blocks} live={turnActive} projectPath={projectPath} />
-                        ) : seg.kind === "bashRun" ? (
-                          <BashRunRow blocks={seg.blocks} live={turnActive} />
-                        ) : seg.kind === "toolRun" ? (
-                          <ToolRunRow blocks={seg.blocks} live={turnActive} projectPath={projectPath} />
-                        ) : seg.kind === "media" ? (
-                          <MediaGallery blocks={seg.blocks} />
-                        ) : seg.kind === "attachments" ? (
-                          <AttachmentRow blocks={seg.blocks} />
-                        ) : (
-                          <BatchToolGroup
-                            blocks={seg.blocks}
-                            beforeMap={beforeMap}
-                            turnActive={turnActive}
-                            hasFollowingText={hasFollowingText}
-                            thinkingActive={
-                              turnActive && i === segments.length - 1 && seg.blocks[seg.blocks.length - 1].kind === "thinking"
-                            }
-                            projectPath={projectPath}
-                          />
-                        )}
-                      </div>
-                    </RenderErrorBoundary>
-                  );
-                });
-              })()}
-            </div>
-            </ProcessViewport>
-          </div>
-        </div>
-      </div>
+    <div className="seq-turn-wrap [font-size:var(--chat-fs-sm)]">
+      {/* 有已执行步骤时直接合并进单行可点击回合头；无步骤时仍常驻回复头元信息。 */}
+      {foldedBlocks.length > 0 ? (
+        <SequentialHistoryRow
+          blocks={foldedBlocks}
+          completed={!running}
+          turnMeta={turnMeta}
+          leadingAvatar={leadingAvatar}
+          stats={stats}
+          onToggleCollapse={onToggleCollapse ? () => onToggleCollapse() : undefined}
+          renderBlock={renderBlock}
+          renderToolIcon={renderToolIcon}
+          getToolSummary={toolSummary}
+        />
+      ) : (
+        <TurnMetaHeader
+          turnMeta={turnMeta}
+          completed={!running}
+          leadingAvatar={leadingAvatar}
+          stepCount={seqBlocks.length > 0 ? totalStepCount : undefined}
+        />
       )}
-      </div>
+      {activeBlock && (
+        <ActiveStepView
+          block={activeBlock}
+          renderBlock={renderBlock}
+          renderToolIcon={renderToolIcon}
+          getToolSummary={toolSummary}
+        />
+      )}
+      {exemptBlocks.length > 0 && (
+        <div className="mt-1 space-y-1">
+          {exemptBlocks.map((b, i) => (
+            <RenderErrorBoundary key={b.kind === "tool_use" ? b.toolCallId : `${b.kind}:${i}`}>
+              <BlockView
+                block={b}
+                defaultOpen={false}
+                beforeMap={beforeMap}
+                liveTurn={running}
+                thinkingActive={false}
+                onOpenPlan={onOpenPlan}
+                projectPath={projectPath}
+              />
+            </RenderErrorBoundary>
+          ))}
+        </div>
+      )}
     </div>
   );
 }, (prev, next) =>

@@ -1527,7 +1527,9 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
             ? (parentSession.customModelId ?? bot.customModelId)
             : (parentSession.customModelId ?? null),
         antigravityAccountId:
-          parentSession.antigravityAccountId ?? bot.antigravityAccountId,
+          parentSession.providerId === bot.providerId
+            ? (parentSession.antigravityAccountId ?? bot.antigravityAccountId)
+            : (parentSession.antigravityAccountId ?? null),
         permissionMode: parentSession.permissionMode || bot.permissionMode,
       }
     : bot;
@@ -1789,14 +1791,23 @@ export async function sendMessageToBotWorker(input: {
   parentSessionId: string;
   workerSessionId: string;
   message: string;
+  providerId?: string;
+  model?: string;
+  effort?: string;
   pluginKeys?: string[];
   capabilities?: BotWorkerCapability[];
-}): Promise<{ workerSessionId: string; status: "running"; pluginKeys?: string[] }> {
+}): Promise<{
+  workerSessionId: string;
+  status: "running";
+  providerId: string;
+  switchedProvider?: boolean;
+  pluginKeys?: string[];
+}> {
   const bot = BotRepo.get(input.botId);
   if (!bot) throw new Error(`Bot not found: ${input.botId}`);
   if (bot.paused) throw new Error(`Bot "${bot.name}" is currently paused.`);
 
-  const worker = SessionRepo.getSlim(input.workerSessionId);
+  let worker = SessionRepo.getSlim(input.workerSessionId);
   if (!worker || worker.kind !== "bot-worker" || worker.botId !== input.botId) {
     throw new Error(`Worker session not found for this bot: ${input.workerSessionId}`);
   }
@@ -1814,6 +1825,43 @@ export async function sendMessageToBotWorker(input: {
     throw new Error(
       `Concurrency limit reached: Bot "${bot.name}" already has ${activeCountForBot} active Workers (max ${MAX_CONCURRENT_WORKERS_PER_BOT}).`,
     );
+  }
+
+  let switchedProvider = false;
+  if (input.providerId?.trim() || input.model?.trim() || input.effort?.trim()) {
+    const availableProviders = await probeWorkerProviders();
+    const launch = resolveWorkerProviderSelection({
+      requestedProvider: input.providerId?.trim() || worker.providerId,
+      requestedModel: input.model,
+      requestedEffort: input.effort,
+      bot: {
+        providerId: worker.providerId,
+        model: worker.model,
+        effort: worker.effort,
+        customModelId: worker.customModelId ?? null,
+        antigravityAccountId: worker.antigravityAccountId ?? null,
+        permissionMode: worker.permissionMode,
+      },
+      availableProviders,
+    });
+    const res = await botManager.switchSessionProvider(
+      {
+        id: bot.id,
+        sessionId: worker.id,
+        providerId: launch.providerId,
+        model: launch.model,
+        effort: launch.effort,
+        customModelId: launch.customModelId,
+        antigravityAccountId: launch.antigravityAccountId,
+        permissionMode: launch.permissionMode,
+      },
+      {
+        isRunning: (sid) => runtimeManager.runningSessionIds().includes(sid),
+        disposeSession: (sid) => runtimeManager.dispose(sid),
+      },
+    );
+    worker = res.session;
+    switchedProvider = res.switched;
   }
   const project = ProjectRepo.get(worker.projectId);
   const itemNumber = worker.botItemId
@@ -1951,6 +1999,8 @@ export async function sendMessageToBotWorker(input: {
     return {
       workerSessionId: worker.id,
       status: "running",
+      providerId: worker.providerId,
+      ...(switchedProvider ? { switchedProvider: true } : {}),
       ...(forwardedPlugins.pluginKeys.length > 0 ? { pluginKeys: forwardedPlugins.pluginKeys } : {}),
     };
   } catch (err) {

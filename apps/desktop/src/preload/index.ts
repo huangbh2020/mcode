@@ -979,6 +979,11 @@ const api = {
       ipcRenderer.invoke(IPC.BOT_DELEGATION_STOP, input)) as RpcMap["bot.stopDelegation"],
     resetContext: ((input) =>
       ipcRenderer.invoke(IPC.BOT_RESET_CONTEXT, input)) as RpcMap["bot.resetContext"],
+    switchSessionProvider: ((input) =>
+      ipcRenderer.invoke(
+        IPC.BOT_SWITCH_SESSION_PROVIDER,
+        input,
+      )) as RpcMap["bot.switchSessionProvider"],
     getMemorySnapshot: ((input) =>
       ipcRenderer.invoke(IPC.BOT_GET_MEMORY_SNAPSHOT, input)) as RpcMap["bot.getMemorySnapshot"],
     readMemoryTopic: ((input) =>

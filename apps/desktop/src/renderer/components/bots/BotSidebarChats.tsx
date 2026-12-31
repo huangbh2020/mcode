@@ -1,10 +1,11 @@
 /**
- * Nested conversation list rendered directly beneath an expanded Bot row in
- * `BotsSidebarSection`, plus the compact `BotArchivedChatsPopover` triggered
- * from the Bot row's right action bar.
+ * Nested secondary conversation list rendered directly beneath an expanded Bot
+ * row in `BotsSidebarSection`, plus the compact `BotArchivedChatsPopover`
+ * triggered from the Bot row's right action bar.
  *
- * Only shown when the Bot has >= 2 unarchived conversations so a Bot with only
- * its primary `home` chat stays a single compact row in the sidebar tree.
+ * The Bot row itself represents the primary `home` chat, so only non-home
+ * conversations (`chat`, `channel`, `delegated`) appear here. Hidden entirely
+ * when the Bot has no secondary unarchived conversations.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -220,6 +221,10 @@ export const BotSidebarChats = memo(function BotSidebarChats({
   const chatSessions = useMemo(
     () => getBotChatSessions(bot, rawSessions, orchWorkersById),
     [bot, rawSessions, orchWorkersById],
+  );
+  const secondaryChats = useMemo(
+    () => chatSessions.filter((s) => !(s.botRole === "home" || s.id === bot.homeSessionId)),
+    [bot.homeSessionId, chatSessions],
   );
 
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -443,8 +448,8 @@ export const BotSidebarChats = memo(function BotSidebarChats({
         ? workerOrigin
         : null;
 
-  // Hide the tree entirely when there is only the primary home chat (or fewer).
-  if (!hasLoadedSessions || chatSessions.length <= 1) {
+  // The Bot row itself acts as the primary home chat; only show secondary chats here.
+  if (!hasLoadedSessions || secondaryChats.length === 0) {
     return null;
   }
 
@@ -455,9 +460,9 @@ export const BotSidebarChats = memo(function BotSidebarChats({
         role="group"
         aria-label={t("bots.tabs.ariaLabel", { name: bot.name })}
       >
-        {chatSessions.map((s, idx) => {
-          const isHome = s.botRole === "home" || s.id === bot.homeSessionId;
-          const isCloseable = !isHome && s.botRole === "chat";
+        {secondaryChats.map((s) => {
+          const idx = chatSessions.findIndex((c) => c.id === s.id);
+          const isCloseable = s.botRole === "chat";
           const isActive = s.id === effectiveActiveId;
           const isRunning = Boolean(runningBySession[s.id]);
           const hasPending = Boolean(
@@ -504,7 +509,7 @@ export const BotSidebarChats = memo(function BotSidebarChats({
 
               <ChatRoleIcon
                 session={s}
-                isHome={isHome}
+                isHome={false}
                 isActive={isActive}
                 isRunning={isRunning}
                 hasPending={hasPending}

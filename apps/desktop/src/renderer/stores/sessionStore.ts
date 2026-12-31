@@ -13337,6 +13337,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // them). Route their session.changed patches into orchWorkersById so
       // ChatPane, SessionTabs, and composer config sync always see fresh rows.
       if (entry.kind === "bot" || entry.kind === "bot-worker") {
+        let switchedActiveProvider: { providerId: string; accountId?: string } | null = null;
         set((s) => {
           const prev = s.orchWorkersById[entry.id];
           const merged = prev ? { ...prev, ...entry } : materializeSessionEntry(entry);
@@ -13344,6 +13345,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             orchWorkersById: { ...s.orchWorkersById, [entry.id]: merged },
           };
           if (entry.id === s.activeSessionId) {
+            if (prev?.providerId && prev.providerId !== merged.providerId) {
+              switchedActiveProvider = {
+                providerId: merged.providerId,
+                accountId: merged.antigravityAccountId ?? undefined,
+              };
+            }
             patch.model = merged.model;
             patch.effort = merged.effort;
             patch.permissionMode = merged.permissionMode;
@@ -13352,6 +13359,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           }
           return patch;
         });
+        if (switchedActiveProvider) {
+          const target = switchedActiveProvider as { providerId: string; accountId?: string };
+          void get().ensureProviderModelsLoaded(target.providerId, target.accountId);
+        }
         return;
       }
       set((s) => {

@@ -42,6 +42,7 @@ import { pickBrowserFiles, uploadMobileFile } from "@renderer/lib/webApi.js";
 import { MOBILE_UPLOAD_MAX_BYTES } from "@contracts/mobile";
 import { findNormalizedTextRange, highlightRange } from "@renderer/lib/textFind.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { coerceEffortValue, resolveEffortLevels } from "@renderer/lib/thinkingLevels.js";
 import { useNow } from "@renderer/hooks/useNow.js";
 import { useComposerRowFit } from "@renderer/hooks/useComposerRowFit.js";
 import type { ApprovalRequestEvent, SubagentSnapshot } from "@contracts/runtime";
@@ -74,7 +75,14 @@ import {
   FILE_DRAG_MIME,
 } from "@renderer/lib/contentTag.js";
 import type { SkillInfo, BuiltInCommand } from "@renderer/lib/slashCommands.js";
-import { MessageBlocks, TurnPanel, BatchToolGroup, Chevron, ProcessViewport, ProcessHeightToggle, isFoldableBlock, fileEditRowInfo, fileReadRowInfo, fileCommandRowInfo, genericToolRowInfo, EditRunRow, ReadRunRow, BashRunRow, ToolRunRow, TURN_FOLD_MS, type ProceduralBlock, type BeforeContentMap, type ToolUseBlock, type FileEditOpKind } from "./MessageBlocks.js";
+import { MessageBlocks, TurnPanel, BatchToolGroup, BlockView, ToolIcon, toolSummary, Chevron, ProcessViewport, ProcessHeightToggle, isFoldableBlock, fileEditRowInfo, fileReadRowInfo, fileCommandRowInfo, genericToolRowInfo, EditRunRow, ReadRunRow, BashRunRow, ToolRunRow, TURN_FOLD_MS, type ProceduralBlock, type BeforeContentMap, type ToolUseBlock, type FileEditOpKind } from "./MessageBlocks.js";
+import {
+  TurnMetaHeader,
+  SequentialHistoryRow,
+  ActiveStepView,
+  isBlankTextBlock,
+  isExemptInteractiveBlock,
+} from "./SequentialProcess.js";
 import { TurnFileOwnerContext } from "./TurnFilesCard.js";
 import { flattenFileCitations } from "@renderer/lib/fileCitation.js";
 import { MediaLightbox, MediaThumbImage, type MediaBlock, type MediaItem } from "./mediaGallery.js";
@@ -2300,6 +2308,114 @@ function ChatPaneForSession({
       : frozenHasRunningSubagentsRef.current,
   );
   const sessionBusy = isRunning || hasRunningSubagents;
+  const [switchingBotProvider, setSwitchingBotProvider] = useState(false);
+  const botProviderController = useMemo(() => {
+    const targetBotId = activeBotContact?.id ?? effectiveBotSession?.botId ?? null;
+    const isSwitchableBotSession =
+      Boolean(targetBotId) &&
+      Boolean(effectiveBotSession) &&
+      effectiveBotSession!.botRole !== "init" &&
+      (effectiveBotSession!.kind === "bot" || effectiveBotSession!.kind === "bot-worker");
+    if (!isSwitchableBotSession || !targetBotId || !effectiveBotSession) {
+      return undefined;
+    }
+    const currentBotId = targetBotId;
+    const currentSessionId = effectiveBotSession.id;
+    const currentProviderId = effectiveBotSession.providerId;
+    const currentPermissionMode = effectiveBotSession.permissionMode;
+    return {
+      providerId: currentProviderId,
+      disabled: sessionBusy || switchingBotProvider,
+      onChange: (nextProviderId: string) => {
+        if (!nextProviderId || nextProviderId === currentProviderId || switchingBotProvider) {
+          return;
+        }
+        const st = useSessionStore.getState();
+        const nextProv = st.providers.find((p) => p.id === nextProviderId);
+        const nextPerms = (nextProv?.capabilities.permissionModes ?? []).filter(
+          (m) => m.value !== "plan",
+        );
+        const remembered = st.lastModelByProvider[nextProviderId];
+        const nextModel = remembered?.model ?? "default";
+        const nextCustomId =
+          nextProviderId === "claude-sdk" ? (remembered?.customModelId ?? null) : null;
+        const nextAgyAccount =
+          nextProviderId === "antigravity-acp" ? (st.antigravityActiveAccountId ?? null) : null;
+        const agyAccKey = nextAgyAccount ?? st.antigravityActiveAccountId ?? "default";
+        const agyVariants =
+          nextProviderId === "antigravity-acp"
+            ? (st.antigravityModelsByAccount[agyAccKey]?.variants ?? st.antigravityModelVariants)
+            : st.antigravityModelVariants;
+        const levels = resolveEffortLevels({
+          providerLevels: nextProv?.capabilities.thinkingLevels,
+          customModels: st.customModels,
+          customModelId: nextCustomId,
+          model: nextModel,
+          providerId: nextProviderId,
+          piModelMaps: st.piModelMaps,
+          opencodeModelVariants: st.opencodeModelVariants,
+          antigravityModelVariants: agyVariants,
+        });
+        const nextEffort = coerceEffortValue(remembered?.effort ?? "default", levels);
+        const nextPermissionMode =
+          currentPermissionMode !== "plan" &&
+          nextPerms.some((m) => m.value === currentPermissionMode)
+            ? currentPermissionMode
+            : nextPerms.some((m) => m.value === "bypassPermissions")
+              ? "bypassPermissions"
+              : nextPerms.some((m) => m.value === "full-access")
+                ? "full-access"
+                : (nextPerms[0]?.value ?? "default");
+        const hadMessages = (st.messagesBySession[currentSessionId]?.length ?? 0) > 0;
+        const nextDisplayName = nextProv?.displayName ?? nextProviderId;
+
+        setSwitchingBotProvider(true);
+        void useBotStore
+          .getState()
+          .switchSessionProvider(currentBotId, currentSessionId, nextProviderId, {
+            model: nextModel,
+            customModelId: nextCustomId,
+            antigravityAccountId: nextAgyAccount,
+            effort: nextEffort,
+            permissionMode: nextPermissionMode,
+          })
+          .then((res) => {
+            if (!res.switched) return;
+            useToastStore.getState().push({
+              kind: "info",
+              title: t(
+                hadMessages
+                  ? "bots.provider.switchedToast"
+                  : "bots.provider.switchedEmptyToast",
+                { provider: nextDisplayName },
+              ),
+            });
+          })
+          .catch((err) => {
+            useToastStore.getState().push({
+              kind: "error",
+              title: t("bots.provider.switchFailedToast", {
+                error: (err as Error).message,
+              }),
+            });
+          })
+          .finally(() => {
+            setSwitchingBotProvider(false);
+          });
+      },
+    };
+  }, [
+    activeBotContact,
+    effectiveBotSession?.id,
+    effectiveBotSession?.botId,
+    effectiveBotSession?.kind,
+    effectiveBotSession?.botRole,
+    effectiveBotSession?.providerId,
+    effectiveBotSession?.permissionMode,
+    sessionBusy,
+    switchingBotProvider,
+    t,
+  ]);
   // Imperative handle to the composer-top activity cluster: the in-stream
   // background bar's rows open the console on the matching node via this.
   const activityClusterHandle = useRef<ActivityClusterHandle | null>(null);
@@ -5900,6 +6016,28 @@ function ChatPaneForSession({
   /** Wrap the live segment's rows in the `.chat-turn` root (the structural
    *  turn marker shared with the completed shape). Returns null when the list
    *  holds no live-segment rows. */
+  const renderSeqBlock = useCallback(
+    (
+      block: Block,
+      opts: { liveTurn?: boolean; thinkingActive?: boolean; defaultOpen?: boolean },
+    ) => (
+      <BlockView
+        block={block}
+        defaultOpen={opts.defaultOpen}
+        beforeMap={beforeMap}
+        liveTurn={opts.liveTurn}
+        thinkingActive={opts.thinkingActive}
+        onOpenPlan={handleOpenPlan}
+        projectPath={projectPath}
+      />
+    ),
+    [beforeMap, handleOpenPlan, projectPath],
+  );
+  const renderSeqToolIcon = useCallback(
+    (name: string, className?: string) => <ToolIcon name={name} className={className} />,
+    [],
+  );
+
   const wrapLiveSpine = useCallback((items: RenderItem[], keyPrefix: string) => {
     let start = -1;
     let end = -1;
@@ -5910,298 +6048,64 @@ function ChatPaneForSession({
     }
     if (start < 0 || end <= start) return null;
 
-    // 全程卡内（2026-09-11）后支架覆盖回合全部行，流式尾必然落在支架内——
-    // 本段绘制唯一的光标。保留反向扫描作为防御：万一未来再引入支架外的行，
-    // 那行经自己的 MessageRow 画光标，两边都画就是正文末尾的两枚闪烁光标。
-    let lastRenderableIdx = -1;
-    for (let i = items.length - 1; i >= 0; i--) {
-      const k = items[i].kind;
-      if (k === "single" || k === "opsGroup" || k === "editRun" || k === "readRun" || k === "bashRun" || k === "toolRun") {
-        lastRenderableIdx = i;
-        break;
-      }
-    }
-    const tailInsideSegment = lastRenderableIdx > start && lastRenderableIdx < end;
-
-    const rows: SegmentRow[] = [];
-    // 收拢态行集（liveProcessOpen=false 时 inner 改画这份）：过程行（ops 卡、
-    // 纯思考行）整体缺席，行内的展示内容（ops 卡的 leading 叙述、消息里的
-    // 展示块子集）单独成行。与 rows 同序，key 稳定——切换展开/收拢时 React
-    // 按 key 复用，已挂载的展示行不重挂。
-    const compactRows: SegmentRow[] = [];
-    // 台头要用：回合起点（走时基准）、当前执行中的工具（实时操作）、步数。
-    // The head reads the WHOLE spine — not just the folded runs: since
-    // thinking / Read / Write / Edit render as their own rows (2026-09-11),
-    // counting only the runs would drop those steps from "N 步" and hide a
-    // currently-running Read/Edit from the live operation ticker.
+    // Collect every block across the live turn in STRICT arrival order.
     let turnMeta: TurnMeta | undefined;
-    const liveLedgerBlocks: Block[] = [];
-    // 回合元数据在支架起点的哨兵上，而下面的收集循环从 start+1 起步——永远
-    // 扫不到它（循环内那个 liveSpineStart 分支是死代码，只为防御嵌套）。思考/
-    // 叙述型开场消息以 single 行落地（2026-09-11），回合还没产生 opsGroup 行时
-    // 台头就会退回 `now` 计时并丢掉模型徽标，和正文行 stat 的真实起点拼成
-    // "两行回合栏、两个时钟"。这里直接读哨兵。
     const spineOpener = items[start];
     if (spineOpener.kind === "liveSpineStart" && spineOpener.turnMeta) {
       turnMeta = spineOpener.turnMeta;
     }
+    const orderedBlocks: Block[] = [];
     for (let i = start + 1; i < end; i++) {
       const it = items[i];
       if (it.kind === "liveSpineStart") {
-        // 防御：正常分区一个回合只有一副支架，不会在支架内再遇到起点哨兵。
         if (it.turnMeta) turnMeta = it.turnMeta;
         continue;
       }
       if (it.kind === "liveSpineEnd") continue;
       if (it.kind === "opsGroup") {
         if (it.turnMeta) turnMeta = it.turnMeta;
-        liveLedgerBlocks.push(...it.blocks);
-        let hasFollowingText = false;
-        // 本组之后是否还有正文行/ops 行：没有 → 本组持有回合的收尾块，末块是
-        // 流式中的思考时，其卡片要显示 loading（thinkingActive）。
-        let laterRowExists = false;
-        for (let j = i + 1; j < end; j++) {
-          const nextItem = items[j];
-          if (nextItem.kind === "single" || nextItem.kind === "opsGroup" || nextItem.kind === "editRun" || nextItem.kind === "readRun" || nextItem.kind === "bashRun" || nextItem.kind === "toolRun") {
-            laterRowExists = true;
-          }
-          if (
-            nextItem.kind === "single" &&
-            nextItem.msg.blocks.some((b) => b.kind === "text" && b.text.trim().length > 0)
-          ) {
-            hasFollowingText = true;
-          }
-          if (
-            nextItem.kind === "opsGroup" &&
-            nextItem.leading?.some((b) => b.kind === "text" && b.text.trim().length > 0)
-          ) {
-            hasFollowingText = true;
-          }
-        }
-        const tailBlock = it.blocks[it.blocks.length - 1];
-        const thinkingActive = !laterRowExists && tailBlock?.kind === "thinking";
-        const opsSig =
-          tailBlock?.kind === "thinking"
-            ? tailBlock.text.length
-            : tailBlock?.kind === "tool_use"
-              ? `${it.blocks.length}:${tailBlock.status}`
-              : it.blocks.length;
-        rows.push({
-          key: `ops:${it.liveKey ?? it.anchorId}`,
-          followSig: opsSig,
-          node: (
-            // No stat row here: the ledger HEAD already carries this turn's
-            // summary (model · clock · duration · current op · step count).
-            // Rendering it again as the body's first row duplicated the whole
-            // line — the "两行汇总信息" bug.
-            //
-            // 行间距归内容自己（2026-09-11）：动画壳 .chat-enter 不再带
-            // margin——否则壳和行内容各带一份，间距会随行形态变化（文本行被
-            // MessageRow 的 margin 吃掉、批次行只剩壳那一份）。批次行的外壳
-            // 没有自己的上边距，就在这里补上，与文本行同档（块间距）。
-            <div className="mt-[var(--chat-block-gap)]">
-              {it.leading && it.leading.length > 0 && (
-                <RenderErrorBoundary>
-                  <MessageBlocks
-                    blocks={it.leading}
-                    beforeMap={beforeMap}
-                    onOpenPlan={handleOpenPlan}
-                    projectPath={projectPath}
-                  />
-                </RenderErrorBoundary>
-              )}
-              <RenderErrorBoundary>
-                <BatchToolGroup
-                  blocks={it.blocks}
-                  turnActive
-                  hasFollowingText={hasFollowingText}
-                  thinkingActive={thinkingActive}
-                  projectPath={projectPath}
-                />
-              </RenderErrorBoundary>
-            </div>
-          ),
-        });
-        // 收拢态：ops 卡整卡隐藏；被它吸收的 leading 展示块（叙述行）仍可见，
-        // 单独成行（同一 MessageBlocks 渲染，只是没有卡）。
-        if (it.leading && it.leading.length > 0) {
-          compactRows.push({
-            key: `ops:${it.liveKey ?? it.anchorId}:lead`,
-            followSig: it.leading.length,
-            node: (
-              <div className="mt-[var(--chat-block-gap)]">
-                <RenderErrorBoundary>
-                  <MessageBlocks
-                    blocks={it.leading}
-                    beforeMap={beforeMap}
-                    onOpenPlan={handleOpenPlan}
-                    projectPath={projectPath}
-                  />
-                </RenderErrorBoundary>
-              </div>
-            ),
-          });
-        }
-      } else if (it.kind === "editRun" || it.kind === "readRun" || it.kind === "bashRun" || it.kind === "toolRun") {
-        // 同文件编辑/读取/命令/同类工具组行：与 ops 卡同档的上边距；块照常喂给台头
-        // （实时操作 ticker / N 步依赖 liveLedgerBlocks）。收拢态整行隐藏——
-        // 与单张过程工具卡的 isProcessCollapsibleBlock 行为一致。
-        liveLedgerBlocks.push(...it.blocks);
-        const keyPrefix =
-          it.kind === "editRun" ? "edit" :
-          it.kind === "readRun" ? "read" :
-          it.kind === "bashRun" ? "bash" :
-          "tool";
-        const lastRunBlock = it.blocks[it.blocks.length - 1];
-        rows.push({
-          key: it.liveKey ?? `${keyPrefix}:${it.anchorId}`,
-          followSig: `${it.blocks.length}:${lastRunBlock?.status ?? ""}`,
-          node: (
-            <div className="mt-[var(--chat-block-gap)]">
-              <RenderErrorBoundary>
-                {it.kind === "editRun" ? (
-                  <EditRunRow blocks={it.blocks} beforeMap={beforeMap} live projectPath={projectPath} />
-                ) : it.kind === "readRun" ? (
-                  <ReadRunRow blocks={it.blocks} live projectPath={projectPath} />
-                ) : it.kind === "bashRun" ? (
-                  <BashRunRow blocks={it.blocks} live />
-                ) : (
-                  <ToolRunRow blocks={it.blocks} live projectPath={projectPath} />
-                )}
-              </RenderErrorBoundary>
-            </div>
-          ),
-        });
+        if (it.leading && it.leading.length > 0) orderedBlocks.push(...it.leading);
+        orderedBlocks.push(...it.blocks);
+      } else if (
+        it.kind === "editRun" ||
+        it.kind === "readRun" ||
+        it.kind === "bashRun" ||
+        it.kind === "toolRun"
+      ) {
+        orderedBlocks.push(...it.blocks);
       } else if (it.kind === "single") {
-        // 兜底：哨兵没带元数据时取正文首行消息自带的（同一回合的 opener），
-        // 保证台头的模型徽标与走时基准永远正确。
         if (!turnMeta && it.msg.turnMeta) turnMeta = it.msg.turnMeta;
-        liveLedgerBlocks.push(...it.msg.blocks);
-        const rowKey = `msg:${it.liveKey ?? it.msg.id}`;
-        const rowNode = (
-          // 台账台头已承载本回合的汇总（模型 · 时钟 · 走时 · 实时操作），
-          // 正文行不再渲染自己的 stat 行——否则同一回合出现两行回合栏。
-          // tightTop 恒真：卡内文本行也用块间距，与批次行同档（上边距由
-          // MessageRow 自己给，动画壳不再带 margin）。
-          <MessageRow
-            msg={it.msg}
-            liveTurn
-            tightTop
-            beforeMap={beforeMap}
-            hideTurnStat
-            projectPath={projectPath}
-          />
-        );
-        const hasCollapsible = it.msg.blocks.some(isProcessCollapsibleBlock);
-        const lastMsgBlock = it.msg.blocks[it.msg.blocks.length - 1];
-        const msgSig =
-          lastMsgBlock?.kind === "thinking" || lastMsgBlock?.kind === "text"
-            ? `${it.msg.blocks.length}:${lastMsgBlock.text.length}`
-            : lastMsgBlock?.kind === "tool_use"
-              ? `${it.msg.blocks.length}:${lastMsgBlock.status}`
-              : it.msg.blocks.length;
-        // Pure display rows trailing after the last process step render
-        // directly below the bounded process viewport from the first character
-        // so streaming prose never unmounts/remounts mid-sentence across the
-        // container boundary.
-        const trailingEligible = !hasCollapsible;
-        rows.push({ key: rowKey, node: rowNode, trailingEligible, followSig: msgSig });
-        // 收拢态：思考行与普通工具卡隐藏，展示块（叙述/回复/计划/改动文件/
-        // 问询与计划审批/子代理派发）单独成行。无过程块的消息直接复用展开态
-        // 行（同一 node，不重挂）；全过程块的消息整行缺席。
-        if (!liveProcessOpen) {
-          const kept = it.msg.blocks.filter((b) => !isProcessCollapsibleBlock(b));
-          if (kept.length === it.msg.blocks.length) {
-            compactRows.push({ key: rowKey, node: rowNode, followSig: msgSig });
-          } else if (kept.length > 0) {
-            compactRows.push({
-              key: rowKey,
-              followSig: kept.length,
-              node: (
-                <MessageRow
-                  msg={{ ...it.msg, blocks: kept }}
-                  liveTurn
-                  tightTop
-                  beforeMap={beforeMap}
-                  hideTurnStat
-                  projectPath={projectPath}
-                />
-              ),
-            });
-          }
-        }
+        orderedBlocks.push(...it.msg.blocks);
       }
     }
 
-    const hasProcessContent = liveLedgerBlocks.some(isProcessCollapsibleBlock);
-    const liveStepCount = liveLedgerBlocks.filter((b) => b.kind === "tool_use").length;
-
-    // 展开态下若存在过程步骤，将尾部纯展示回复/交互卡片直接置于限高过程框下方，
-    // 确保最终流式回复与审批卡始终完整铺开、且不因字符阈值中途跨框重挂。
-    let splitAt = rows.length;
-    if (liveProcessOpen && hasProcessContent) {
-      while (splitAt > 0 && rows[splitAt - 1].trailingEligible) {
-        splitAt -= 1;
-      }
+    // Partition into:
+    // - seqBlocks: non-blank thinking / tool_use / interim prose (FIFO folding)
+    // - exemptBlocks: interactive approvals / plans / turn-files / media / errors (always visible)
+    const seqBlocks: Block[] = [];
+    const exemptBlocks: Block[] = [];
+    for (const b of orderedBlocks) {
+      if (isBlankTextBlock(b)) continue;
+      if (isExemptInteractiveBlock(b)) exemptBlocks.push(b);
+      else seqBlocks.push(b);
     }
-    const visibleProcessRows = liveProcessOpen ? rows.slice(0, splitAt) : compactRows;
-    const trailingDisplayRows = liveProcessOpen && hasProcessContent ? rows.slice(splitAt) : [];
-    // Compute ProcessViewport's followKey EXCLUSIVELY from rows inside the
-    // process viewport — once final reply prose streams outside in
-    // `trailingDisplayRows`, the process viewport stays completely idle instead
-    // of running 60 Hz scrollTop writes & layout reflows.
-    const lastProcessRow = visibleProcessRows[visibleProcessRows.length - 1];
-    const liveFollowKey = `${visibleProcessRows.length}:${lastProcessRow?.key ?? ""}:${lastProcessRow?.followSig ?? ""}`;
-    const caretNode = tailInsideSegment ? (
-      <div className="mt-1.5 flex items-center gap-1.5">
-        <IconLoader2 size={12} className="animate-spin text-accent" />
-        {upstreamIssue && <UpstreamRetryHint issue={upstreamIssue} />}
-      </div>
-    ) : null;
 
-    const renderSegmentRows = (list: SegmentRow[]) =>
-      list.map((row) => (
-        <div
-          key={row.key}
-          // 纯入场动画壳，不带任何布局属性：行间距由行内容自己给（文本行走
-          // MessageRow 的 tightTop，批次行走节点自己的 mt-[var(--chat-block-gap)]）。
-          // 这里再带一份 margin 会和内容那份叠加/抵消不定，间距随行形态漂移。
-          className="chat-enter"
-        >
-          {row.node}
-        </div>
-      ));
-
-    const processBounded = liveProcessOpen && hasProcessContent && !liveProcessFullHeight;
-
-    const inner = (
-      <ProcessViewport
-        bounded={processBounded}
-        phase="running"
-        active={isActive}
-        autoFollow={liveProcessOpen && hasProcessContent}
-        followKey={liveFollowKey}
-        stepCount={liveStepCount}
-        onOverflowChange={setLiveProcessOverflowing}
-      >
-        {renderSegmentRows(visibleProcessRows)}
-        {/* 光标：若尾部正文已拆到过程框下方则跟在正文末尾，否则留在过程框底部一起贴底滚动。 */}
-        {trailingDisplayRows.length === 0 && caretNode}
-      </ProcessViewport>
-    );
+    const foldedBlocks = seqBlocks.length > 1 ? seqBlocks.slice(0, -1) : [];
+    const activeBlock = seqBlocks.length > 0 ? seqBlocks[seqBlocks.length - 1] : null;
+    const totalStepCount = seqBlocks.length;
 
     const spineFollowsAssistant =
       spineOpener.kind === "liveSpineStart" && Boolean(spineOpener.followsAssistant);
     const spineReplyTo = turnMeta?.replyTo;
+    const resolvedMeta: TurnMeta = turnMeta?.model
+      ? turnMeta
+      : { ...turnMeta, startedAt: turnMeta?.startedAt ?? Date.now(), model: sessionModel ?? undefined };
+
     return (
       <div key={`${keyPrefix}:live-spine`} className="px-[var(--chat-gutter)]">
-        {/* 运行中的过程面与完成态共用同一张台账卡：台头在数步子、回合结束后由
-            TurnPanel 接手同一形态，只把台头翻成回执。台头整行是过程明细的展开
-            开关（2026-09-30）——收拢态 data-open=false，台头下不发分隔发丝线，
-            与完成态折叠面板同形。 */}
         <div
           className={cn(
-            "chat-turn mx-auto max-w-5xl",
+            "chat-turn seq-turn-wrap mx-auto max-w-5xl",
             spineReplyTo?.length || spineFollowsAssistant
               ? "mt-[var(--chat-row-gap-turn-lead)]"
               : "mt-[var(--chat-row-gap-assistant)]",
@@ -6215,45 +6119,58 @@ function ChatPaneForSession({
               onJumpToOrigin={handleJumpToOrigin}
             />
           )}
-          <div className="chat-ledger" data-phase="running" data-open={liveProcessOpen ? "true" : "false"}>
-            <div className="chat-ledger-head-row">
-              <LiveLedgerHead
-                turnMeta={
-                  turnMeta?.model
-                    ? turnMeta
-                    : { ...turnMeta, startedAt: turnMeta?.startedAt ?? Date.now(), model: sessionModel ?? undefined }
-                }
-                blocks={liveLedgerBlocks}
-                open={liveProcessOpen}
-                leadingAvatar={botReplyAvatar}
-                onToggle={() => {
-                  // 展开高度剧变，先挂起贴底跟随再翻转（与 TurnPanel 手动折叠同款）。
-                  pauseBottomAnchor();
-                  setLiveProcessOpen((v) => !v);
-                }}
-              />
-              {liveProcessOpen && hasProcessContent && (liveProcessOverflowing || liveProcessFullHeight) && (
-                <ProcessHeightToggle
-                  fullHeight={liveProcessFullHeight}
-                  onToggle={() => {
-                    pauseBottomAnchor();
-                    setLiveProcessFullHeight((v) => !v);
-                  }}
+          {/* 有已执行步骤时与回合头合并为单行可点击栏；无步骤时仍保留回复头元信息。 */}
+          {foldedBlocks.length > 0 ? (
+            <SequentialHistoryRow
+              blocks={foldedBlocks}
+              completed={false}
+              turnMeta={resolvedMeta}
+              leadingAvatar={botReplyAvatar}
+              onToggleCollapse={pauseBottomAnchor}
+              renderBlock={renderSeqBlock}
+              renderToolIcon={renderSeqToolIcon}
+              getToolSummary={toolSummary}
+            />
+          ) : (
+            <TurnMetaHeader
+              turnMeta={resolvedMeta}
+              completed={false}
+              leadingAvatar={botReplyAvatar}
+              stepCount={totalStepCount > 0 ? totalStepCount : undefined}
+            />
+          )}
+          {/* 当前唯一外露项：无框轻量导轨操作行 / 纯净正文段落 */}
+          {activeBlock && (
+            <ActiveStepView
+              block={activeBlock}
+              renderBlock={renderSeqBlock}
+              renderToolIcon={renderSeqToolIcon}
+              getToolSummary={toolSummary}
+            />
+          )}
+          {/* 豁免的交互/审批/计划/媒体/错误卡片始终外显 */}
+          {exemptBlocks.length > 0 && (
+            <div className="mt-1.5">
+              <RenderErrorBoundary>
+                <MessageBlocks
+                  blocks={exemptBlocks}
+                  beforeMap={beforeMap}
+                  liveTurn
+                  onOpenPlan={handleOpenPlan}
+                  projectPath={projectPath}
                 />
-              )}
+              </RenderErrorBoundary>
             </div>
-            <div className="chat-ledger-body">{inner}</div>
-          </div>
-          {trailingDisplayRows.length > 0 && (
-            <div className="mt-2">
-              {renderSegmentRows(trailingDisplayRows)}
-              {caretNode}
+          )}
+          {upstreamIssue && (
+            <div className="mt-1.5 flex items-center gap-1.5">
+              <UpstreamRetryHint issue={upstreamIssue} />
             </div>
           )}
         </div>
       </div>
     );
-  }, [beforeMap, botReplyAvatar, botTaskGraph, handleJumpToOrigin, handleOpenPlan, isActive, isBotContact, jumpToMessage, liveProcessFullHeight, liveProcessOpen, liveProcessOverflowing, pauseBottomAnchor, projectPath, sessionModel, upstreamIssue]);
+  }, [beforeMap, botReplyAvatar, botTaskGraph, handleJumpToOrigin, handleOpenPlan, isBotContact, jumpToMessage, pauseBottomAnchor, projectPath, renderSeqBlock, renderSeqToolIcon, sessionModel, upstreamIssue]);
 
   // Precompute per-turn usage details once per `usageHistory` update so
   // `MessageRow` receives a stable `turnFooterUsage` reference across renders
@@ -7863,7 +7780,7 @@ function ChatPaneForSession({
                     to a read-only chip once the thread has messages. At
                     collapsed tiers the label folds away through the same grid
                     shell mechanism, leaving the brand icon. */}
-                <ProviderDropdown compact={composerTier >= 1} />
+                <ProviderDropdown compact={composerTier >= 1} controller={botProviderController} />
                 {(visualBusy && !hasComposerContent) ? (
                   <button
                     onClick={() => {

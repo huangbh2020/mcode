@@ -88,6 +88,9 @@ export interface BotMcpRuntimeDeps {
     parentSessionId: string;
     workerSessionId: string;
     message: string;
+    providerId?: string;
+    model?: string;
+    effort?: string;
     pluginKeys?: string[];
     capabilities?: BotWorkerCapability[];
   }) => Promise<unknown>;
@@ -235,13 +238,25 @@ export const BOT_MCP_TOOL_DESCRIPTORS: ReadonlyArray<McpToolDescriptor> = [
   {
     name: BOT_TOOL_WORKER_SEND,
     description:
-      "Send a follow-up instruction to an existing Worker (preferred over spawning a new Worker on the same project/topic while usedTokens < 150K).",
+      "Send a follow-up instruction to an existing Worker (preferred over spawning a new Worker on the same project/topic while usedTokens < 150K). Pass `providerId` (and optional `model`/`effort`) to switch that Worker onto another Agent in place while keeping its conversation and worktree context.",
     inputSchema: {
       type: "object",
       required: ["workerSessionId", "message"],
       properties: {
         workerSessionId: { type: "string", description: "Existing worker session id." },
         message: { type: "string", description: "Concise follow-up instruction or feedback." },
+        providerId: {
+          type: "string",
+          description: "Optional engine override to switch this Worker to another Agent while keeping its history and worktree.",
+        },
+        model: {
+          type: "string",
+          description: "Optional model id override.",
+        },
+        effort: {
+          type: "string",
+          description: "Optional thinking/effort level override.",
+        },
         capabilities: {
           type: "array",
           items: { type: "string", enum: ["browser", "desktop", "automation", "notify"] },
@@ -472,6 +487,9 @@ const WorkerStartSchema = z.object({
 const WorkerSendSchema = z.object({
   workerSessionId: z.string().trim().min(1),
   message: z.string().trim().min(1).max(100_000),
+  providerId: z.string().trim().min(1).max(64).optional(),
+  model: z.string().trim().min(1).max(160).optional(),
+  effort: z.string().trim().min(1).max(32).optional(),
   capabilities: z.array(BotWorkerCapabilitySchema).max(8).optional(),
   pluginKeys: z.array(z.string().trim().min(1)).max(20).optional(),
 });

@@ -7,7 +7,6 @@
  * - Collapsed group headers still surface live pending-approval / running dots.
  * - HTML5 drag-and-drop to move Bots across groups (or back to Ungrouped).
  * - Inline group creation, renaming, and dissolution (no native `window.prompt`).
- * - Lightweight search + quick filter chips (All / Active / Needs you).
  * - Uniform squircle avatars (`BotAvatarView`) where live status sits in the
  *   bottom-right badge so uploaded custom images stay crisp and unobstructed.
  */
@@ -27,7 +26,6 @@ import {
   IconPinnedFilled,
   IconPlus,
   IconRobot,
-  IconSearch,
   IconSettings,
   IconTrash,
 } from "@renderer/lib/icons.js";
@@ -50,8 +48,6 @@ import {
   buildBotSessionIndex,
   getBotAttentionSummaryFromIndex,
 } from "./botPendingAttention.js";
-
-type FilterMode = "all" | "active" | "attention";
 
 const UNGROUPED_DROP_KEY = "__mcode_ungrouped__";
 
@@ -77,7 +73,9 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
   const toggleGroupCollapsed = useBotStore((s) => s.toggleGroupCollapsed);
   const moveBotToGroup = useBotStore((s) => s.moveBotToGroup);
   const openCreateDialog = useBotStore((s) => s.openCreateDialog);
+  const openBotHomeChat = useBotStore((s) => s.openBotHomeChat);
   const openBotLastChat = useBotStore((s) => s.openBotLastChat);
+  const openBotChatTab = useBotStore((s) => s.openBotChatTab);
   const startBotChat = useBotStore((s) => s.startBotChat);
   const openBotDetail = useBotStore((s) => s.openBotDetail);
   const openBotNeedsYou = useBotStore((s) => s.openBotNeedsYou);
@@ -85,6 +83,9 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
 
   const projects = useSessionStore((s) => s.projects);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const activeWorkerOrigin = useBotStore((s) =>
+    activeSessionId ? (s.workerOriginsById[activeSessionId] ?? null) : null,
+  );
   const runningBySession = useSessionStore((s) => s.runningBySession);
   const unreadBySession = useSessionStore((s) => s.unreadBySession);
   const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
@@ -92,8 +93,6 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
   const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
   const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
 
-  const [search, setSearch] = useState("");
-  const [filterMode, setFilterMode] = useState<FilterMode>("all");
   const [addingGroup, setAddingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
@@ -146,15 +145,19 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
       string,
       {
         isContactActive: boolean;
+        isHomeActive: boolean;
         runningWorkerCount: number;
         pendingApprovalCount: number;
         isAnyRunning: boolean;
         unreadCount: number;
+        homeUnreadCount: number;
         botNeedsYou: number;
         needsYouSummaries: BotNeedsYouSummary[];
         avatarStatus: BotAvatarStatus;
         chatSessions: Session[];
         archivedSessions: Session[];
+        homeSession: Session | null;
+        hasChildChats: boolean;
       }
     >();
     let pendingSum = 0;
@@ -176,18 +179,32 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
         sessionsByBot[bot.id],
         orchWorkersById,
       );
+      const homeSession =
+        chatSessions.find((cs) => cs.botRole === "home" || cs.id === bot.homeSessionId) ?? null;
+      const homeSessionId = homeSession?.id ?? bot.homeSessionId ?? null;
+      const hasChildChats = chatSessions.some(
+        (cs) => !(cs.botRole === "home" || cs.id === bot.homeSessionId),
+      );
       const ownChatIds =
         chatSessions.length > 0
           ? chatSessions.map((cs) => cs.id)
-          : bot.homeSessionId
-            ? [bot.homeSessionId]
+          : homeSessionId
+            ? [homeSessionId]
             : [];
+      const effectiveActiveId =
+        activeSessionId && ownChatIds.includes(activeSessionId)
+          ? activeSessionId
+          : activeWorkerOrigin && ownChatIds.includes(activeWorkerOrigin)
+            ? activeWorkerOrigin
+            : null;
       const isContactActive = activeSessionId != null && ownChatIds.includes(activeSessionId);
+      const isHomeActive = homeSessionId != null && effectiveActiveId === homeSessionId;
       const isHomeRunning = ownChatIds.some((sid) => !!runningBySession[sid]);
       const runningWorkerCount = attention.runningWorkers;
       const pendingApprovalCount = attention.totalPending;
       const isAnyRunning = isHomeRunning || runningWorkerCount > 0;
       const unreadCount = ownChatIds.reduce((sum, sid) => sum + (unreadBySession[sid] ?? 0), 0);
+      const homeUnreadCount = homeSessionId ? (unreadBySession[homeSessionId] ?? 0) : 0;
       const needsYouSummaries = needsYouSummariesByBot[bot.id] ?? EMPTY_NEEDS_YOU_SUMMARIES;
       const botNeedsYou = needsYouCounts[bot.id] ?? needsYouSummaries.length;
       needsSum += botNeedsYou;
@@ -201,15 +218,19 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
               : "online";
       metaMap.set(bot.id, {
         isContactActive,
+        isHomeActive,
         runningWorkerCount,
         pendingApprovalCount,
         isAnyRunning,
         unreadCount,
+        homeUnreadCount,
         botNeedsYou,
         needsYouSummaries,
         avatarStatus,
         chatSessions,
         archivedSessions,
+        homeSession,
+        hasChildChats,
       });
     }
     return { botMetaById: metaMap, totalNeedsYou: needsSum, totalPendingApprovals: pendingSum };
@@ -218,6 +239,7 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
     sessionsByBot,
     orchWorkersById,
     activeSessionId,
+    activeWorkerOrigin,
     runningBySession,
     unreadBySession,
     needsYouCounts,
@@ -253,15 +275,19 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
   const getBotMeta = (bot: Bot) =>
     botMetaById.get(bot.id) ?? {
       isContactActive: false,
+      isHomeActive: false,
       runningWorkerCount: 0,
       pendingApprovalCount: 0,
       isAnyRunning: false,
       unreadCount: 0,
+      homeUnreadCount: 0,
       botNeedsYou: 0,
       needsYouSummaries: EMPTY_NEEDS_YOU_SUMMARIES,
       avatarStatus: (bot.paused ? "paused" : "online") as BotAvatarStatus,
       chatSessions: EMPTY_BOT_SESSIONS,
       archivedSessions: EMPTY_BOT_SESSIONS,
+      homeSession: null,
+      hasChildChats: false,
     };
 
   const formatNeedsYouTooltip = (summaries: BotNeedsYouSummary[], count: number): string => {
@@ -277,27 +303,9 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
     return lines.join("\n");
   };
 
-  const normalizedQuery = search.trim().toLowerCase();
-  const filteredBots = bots.filter((bot) => {
-    if (normalizedQuery) {
-      const sub = describeSubtitle(bot).toLowerCase();
-      if (!bot.name.toLowerCase().includes(normalizedQuery) && !sub.includes(normalizedQuery)) {
-        return false;
-      }
-    }
-    if (filterMode !== "all") {
-      const m = getBotMeta(bot);
-      if (filterMode === "active" && !m.isAnyRunning) return false;
-      if (filterMode === "attention" && m.pendingApprovalCount === 0 && m.botNeedsYou === 0) {
-        return false;
-      }
-    }
-    return true;
-  });
-
-  const pinnedBots = filteredBots.filter((b) => b.pinnedAt != null);
-  const ungroupedBots = filteredBots.filter((b) => b.pinnedAt == null && !b.folderGroup);
-  const hasAnyExpandableBot = filteredBots.some((b) => getBotMeta(b).chatSessions.length >= 2);
+  const pinnedBots = bots.filter((b) => b.pinnedAt != null);
+  const ungroupedBots = bots.filter((b) => b.pinnedAt == null && !b.folderGroup);
+  const hasAnyExpandableBot = bots.some((b) => getBotMeta(b).hasChildChats);
 
   const commitAddGroup = () => {
     const created = addGroup(newGroupName);
@@ -340,12 +348,16 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
 
   const renderBotRow = (bot: Bot) => {
     const m = getBotMeta(bot);
-    const hasChildChats = m.chatSessions.length >= 2;
+    const hasChildChats = m.hasChildChats;
     const isExpanded = Boolean(expandedBots[bot.id]);
     const showChildren = isExpanded && hasChildChats;
-    // When child chats are visible, the active child row carries the highlight
-    // so parent + child don't read as a double selection (mirrors LeftBar).
-    const showParentHighlight = m.isContactActive && !showChildren;
+    // The Bot row itself represents the primary home chat: when expanded,
+    // highlight it only when the home chat is active so a secondary child
+    // doesn't double-highlight with its parent.
+    const showParentHighlight = showChildren ? m.isHomeActive : m.isContactActive;
+    const showParentUnreadDot = showChildren
+      ? m.homeUnreadCount > 0 && !m.isHomeActive
+      : m.unreadCount > 0 && !m.isContactActive;
     const firstNeedsYou = m.needsYouSummaries[0] ?? null;
     const needsYouTooltip =
       m.botNeedsYou > 0 ? formatNeedsYouTooltip(m.needsYouSummaries, m.botNeedsYou) : "";
@@ -410,7 +422,14 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
             type="button"
             onClick={() => {
               if (hasChildChats) setBotExpanded(bot.id, true);
-              void openBotLastChat(bot.id);
+              if (
+                m.homeSession &&
+                (bot.firstRunCompleted || bot.description.trim().length === 0)
+              ) {
+                void openBotChatTab(bot.id, m.homeSession.id);
+              } else {
+                void openBotHomeChat(bot.id);
+              }
             }}
             title={needsYouTooltip || undefined}
             className="flex min-w-0 flex-1 items-center gap-2 text-left"
@@ -429,7 +448,7 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
                 <span
                   className={cn(
                     "truncate text-xs text-content",
-                    m.isContactActive ? "font-semibold" : "font-medium",
+                    showParentHighlight ? "font-semibold" : "font-medium",
                   )}
                 >
                   {bot.name}
@@ -502,9 +521,7 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
             </div>
           )}
 
-          {m.unreadCount > 0 &&
-            !m.isContactActive &&
-            !showChildren &&
+          {showParentUnreadDot &&
             m.botNeedsYou === 0 &&
             m.pendingApprovalCount === 0 && (
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent group-hover:hidden group-has-[[data-popup-open]]:hidden" />
@@ -767,7 +784,6 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
     );
   };
 
-  const showFilterBar = bots.length >= 4 || search.length > 0 || filterMode !== "all";
   const hasGroups = allGroups.length > 0 || pinnedBots.length > 0;
 
   return (
@@ -868,43 +884,6 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
             </div>
           )}
 
-          {showFilterBar && (
-            <div className="space-y-1 px-0.5">
-              <div className="flex h-7 items-center gap-1.5 rounded-lg border border-edge/45 bg-surface-muted/75 px-2 text-content-subtle">
-                <IconSearch size={12} className="shrink-0" />
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder={t("bots.groups.searchPlaceholder")}
-                  className="min-w-0 flex-1 bg-transparent text-[11.5px] text-content outline-none placeholder:text-content-subtle/70"
-                />
-              </div>
-              <div className="flex items-center gap-0.5 px-0.5">
-                {(
-                  [
-                    ["all", "bots.groups.filterAll"],
-                    ["active", "bots.groups.filterActive"],
-                    ["attention", "bots.groups.filterAttention"],
-                  ] as const
-                ).map(([mode, labelKey]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setFilterMode(mode)}
-                    className={cn(
-                      "rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors",
-                      filterMode === mode
-                        ? "bg-accent/15 text-accent-strong"
-                        : "text-content-subtle hover:bg-surface-hover/45 hover:text-content",
-                    )}
-                  >
-                    {t(labelKey)}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
           {bots.length === 0 ? (
             <button
               type="button"
@@ -913,10 +892,6 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
             >
               {t("bots.empty")}
             </button>
-          ) : filteredBots.length === 0 && allGroups.length === 0 ? (
-            <div className="px-2 py-2 text-center text-[11px] text-content-subtle">
-              {t("bots.groups.emptyFiltered")}
-            </div>
           ) : hasGroups ? (
             <div className="space-y-1">
               {renderGroupSection({
@@ -929,7 +904,7 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
                 renderGroupSection({
                   groupKey: `g:${g}`,
                   title: g,
-                  items: filteredBots.filter((b) => b.pinnedAt == null && b.folderGroup === g),
+                  items: bots.filter((b) => b.pinnedAt == null && b.folderGroup === g),
                   droppableKey: g,
                   groupName: g,
                 }),
@@ -942,7 +917,7 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
               })}
             </div>
           ) : (
-            <div className="space-y-0.5">{filteredBots.map(renderBotRow)}</div>
+            <div className="space-y-0.5">{bots.map(renderBotRow)}</div>
           )}
         </div>
       )}

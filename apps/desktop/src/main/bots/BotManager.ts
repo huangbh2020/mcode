@@ -23,6 +23,7 @@ import {
   type BotMemorySnapshotDetail,
   type BotResetContextInput,
   type BotSkillSummary,
+  type BotSwitchSessionProviderInput,
   type BotTemplateInfo,
   type BotUpdateInput,
 } from "@contracts/bot";
@@ -33,6 +34,7 @@ import { MessageRepo, ProjectRepo, SessionRepo } from "@main/store/repositories.
 import { sendToRenderer } from "@main/window.js";
 import { broadcastSessionChanged, broadcastSessionDeleted } from "@main/lib/sessionSync.js";
 import { addReadGuardAllowedRoot } from "@main/lib/readGuard.js";
+import { invalidateUsageStats } from "@main/lib/usageStats.js";
 import { is, uid } from "@main/utils.js";
 import { log } from "@main/lib/logger.js";
 import { BOT_TEMPLATES, findBotTemplate } from "./botTemplates.js";
@@ -544,10 +546,47 @@ class BotManager {
     });
   }
 
-  update(input: BotUpdateInput): Promise<Bot> {
+  update(
+    input: BotUpdateInput,
+    hooks?: {
+      isRunning: (sessionId: string) => boolean;
+      disposeSession: (sessionId: string) => void;
+    },
+  ): Promise<Bot> {
     return this.serialize(async () => {
       const existing = BotRepo.get(input.id);
       if (!existing) throw new Error(`Bot not found: ${input.id}`);
+
+      const homeSessBefore = existing.homeSessionId
+        ? SessionRepo.get(existing.homeSessionId)
+        : null;
+      const nextProviderId = input.providerId ?? existing.providerId;
+      const homeProviderChanging =
+        Boolean(homeSessBefore) && homeSessBefore!.providerId !== nextProviderId;
+
+      if (homeProviderChanging && homeSessBefore && hooks?.isRunning(homeSessBefore.id)) {
+        throw new Error(
+          "Bot is currently replying; wait for the turn to finish or stop it before switching Agent.",
+        );
+      }
+
+      if (input.providerId !== undefined && input.providerId !== existing.providerId) {
+        const { providerRegistry } = await import("@main/providers/registry.js");
+        if (!providerRegistry.get(input.providerId)) {
+          throw new Error(`Unknown provider: ${input.providerId}`);
+        }
+      }
+
+      const sanitizedCustomModelId =
+        nextProviderId === "claude-sdk"
+          ? (input.customModelId !== undefined ? input.customModelId : existing.customModelId)
+          : null;
+      const sanitizedAntigravityAccountId =
+        nextProviderId === "antigravity-acp"
+          ? (input.antigravityAccountId !== undefined
+              ? input.antigravityAccountId
+              : existing.antigravityAccountId)
+          : null;
 
       const updated = BotRepo.update(input.id, {
         ...(input.name !== undefined ? { name: input.name } : {}),
@@ -555,9 +594,11 @@ class BotManager {
         ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
         ...(input.providerId !== undefined ? { providerId: input.providerId } : {}),
         ...(input.model !== undefined ? { model: input.model } : {}),
-        ...(input.customModelId !== undefined ? { customModelId: input.customModelId } : {}),
-        ...(input.antigravityAccountId !== undefined
-          ? { antigravityAccountId: input.antigravityAccountId }
+        ...(input.customModelId !== undefined || input.providerId !== undefined
+          ? { customModelId: sanitizedCustomModelId }
+          : {}),
+        ...(input.antigravityAccountId !== undefined || input.providerId !== undefined
+          ? { antigravityAccountId: sanitizedAntigravityAccountId }
           : {}),
         ...(input.effort !== undefined ? { effort: input.effort } : {}),
         ...(input.permissionMode !== undefined ? { permissionMode: input.permissionMode } : {}),
@@ -574,19 +615,23 @@ class BotManager {
       if (updated.homeSessionId) {
         const homeSess = SessionRepo.get(updated.homeSessionId);
         if (homeSess) {
-          SessionRepo.updateSettings(homeSess.id, {
-            providerId: updated.providerId,
-            model: updated.model,
-            effort: updated.effort,
-            permissionMode: updated.permissionMode,
-            customModelId: updated.customModelId,
-            antigravityAccountId: updated.antigravityAccountId,
-          });
+          const { fresh } = await this.applySessionProviderSwitch(
+            homeSess,
+            {
+              providerId: updated.providerId,
+              model: updated.model,
+              effort: updated.effort,
+              permissionMode: updated.permissionMode,
+              customModelId: updated.customModelId,
+              antigravityAccountId: updated.antigravityAccountId,
+            },
+            hooks,
+          );
           if (input.name && (homeSess.title === existing.name || homeSess.title === `${existing.name} · Home`)) {
             SessionRepo.updateTitle(homeSess.id, updated.name);
           }
-          const fresh = SessionRepo.get(homeSess.id);
-          if (fresh) broadcastSessionChanged(fresh);
+          const latest = SessionRepo.get(fresh.id) ?? fresh;
+          broadcastSessionChanged(latest);
         }
       }
 
@@ -916,6 +961,167 @@ class BotManager {
       emitBotEvent(bot.id, "updated");
       log.info(`bot: context reset for ${bot.name} (${bot.id}), session=${session.id}`);
       return { session: fresh, dividerMessage };
+    });
+  }
+
+  /** Safely switch a Bot session's Agent (provider) even after messages exist.
+   *  CRITICAL ordering:
+   *    1. Reject if the session is currently mid-turn.
+   *    2. Dispose the live runtime BEFORE updating `provider_id` in SQLite,
+   *       because `RuntimeManager.dispose()` looks up the provider from the DB row.
+   *    3. Clear `claudeSessionId` and `contextSnapshot` so the next turn triggers
+   *       `RuntimeManager`'s `<restored_conversation_context>` carryover instead of
+   *       trying to resume a foreign provider session ID. */
+  private async applySessionProviderSwitch(
+    session: Session,
+    next: {
+      providerId: string;
+      model: string;
+      effort: string;
+      permissionMode: string;
+      customModelId: string | null;
+      antigravityAccountId: string | null;
+    },
+    hooks?: {
+      isRunning: (sessionId: string) => boolean;
+      disposeSession: (sessionId: string) => void;
+    },
+  ): Promise<{ fresh: Session; switched: boolean }> {
+    const providerChanged = session.providerId !== next.providerId;
+    const customModelId = next.providerId === "claude-sdk" ? next.customModelId : null;
+    const antigravityAccountId =
+      next.providerId === "antigravity-acp" ? next.antigravityAccountId : null;
+
+    if (providerChanged) {
+      if (hooks?.isRunning(session.id)) {
+        throw new Error(
+          "Bot is currently replying; wait for the turn to finish or stop it before switching Agent.",
+        );
+      }
+      // Dispose while SQLite still holds the OLD providerId so the old CLI/transport closes cleanly.
+      hooks?.disposeSession(session.id);
+      SessionRepo.updateClaudeSessionId(session.id, null);
+      SessionRepo.updateSnapshot(session.id, null);
+    }
+
+    SessionRepo.updateSettings(session.id, {
+      providerId: next.providerId,
+      model: next.model,
+      effort: next.effort,
+      permissionMode: next.permissionMode,
+      customModelId,
+      antigravityAccountId,
+    });
+
+    if (
+      providerChanged ||
+      session.customModelId !== customModelId ||
+      session.antigravityAccountId !== antigravityAccountId
+    ) {
+      invalidateUsageStats();
+    }
+
+    const fresh = SessionRepo.get(session.id) ?? {
+      ...session,
+      providerId: next.providerId,
+      model: next.model,
+      effort: next.effort,
+      permissionMode: next.permissionMode,
+      customModelId,
+      antigravityAccountId,
+      ...(providerChanged ? { claudeSessionId: null, contextSnapshot: null } : {}),
+    };
+    return { fresh, switched: providerChanged };
+  }
+
+  /** Switch a single Bot chat or Worker session (`home`, `chat`, `channel`,
+   *  `delegated`, `routine`, `bot-worker`, etc.) onto another Agent while
+   *  preserving its message history (and worktree) for automatic cross-provider
+   *  carryover on the next turn. */
+  switchSessionProvider(
+    input: BotSwitchSessionProviderInput,
+    hooks: {
+      isRunning: (sessionId: string) => boolean;
+      disposeSession: (sessionId: string) => void;
+    },
+  ): Promise<{ session: Session; switched: boolean }> {
+    return this.serialize(async () => {
+      const bot = BotRepo.get(input.id);
+      if (!bot) throw new Error(`Bot not found: ${input.id}`);
+      const session = SessionRepo.get(input.sessionId);
+      const isSwitchable =
+        Boolean(session) &&
+        session!.botId === bot.id &&
+        ((session!.kind === "bot" && session!.botRole !== "init") ||
+          session!.kind === "bot-worker");
+      if (!session || !isSwitchable) {
+        throw new Error(`Invalid bot session: ${input.sessionId}`);
+      }
+      if (hooks.isRunning(session.id) && session.providerId !== input.providerId) {
+        throw new Error(
+          "Bot is currently replying; wait for the turn to finish or stop it before switching Agent.",
+        );
+      }
+
+      const { providerRegistry } = await import("@main/providers/registry.js");
+      const targetProvider = providerRegistry.get(input.providerId);
+      if (!targetProvider) {
+        throw new Error(`Unknown provider: ${input.providerId}`);
+      }
+
+      const providerChanged = session.providerId !== input.providerId;
+      const targetModes = (targetProvider.capabilities.permissionModes ?? []).filter(
+        (m) => m.value !== "plan",
+      );
+      let nextPermissionMode = input.permissionMode ?? session.permissionMode;
+      if (targetModes.length > 0 && !targetModes.some((m) => m.value === nextPermissionMode)) {
+        nextPermissionMode = targetModes.some((m) => m.value === "bypassPermissions")
+          ? "bypassPermissions"
+          : targetModes.some((m) => m.value === "full-access")
+            ? "full-access"
+            : (targetModes[0]?.value ?? "default");
+      }
+
+      const nextModel = input.model ?? (providerChanged ? "default" : session.model);
+      const nextEffort = input.effort ?? (providerChanged ? "default" : session.effort);
+      const nextCustomModelId =
+        input.providerId === "claude-sdk"
+          ? (input.customModelId !== undefined
+              ? input.customModelId
+              : providerChanged
+                ? null
+                : (session.customModelId ?? null))
+          : null;
+      const nextAntigravityAccountId =
+        input.providerId === "antigravity-acp"
+          ? (input.antigravityAccountId !== undefined
+              ? input.antigravityAccountId
+              : providerChanged
+                ? null
+                : (session.antigravityAccountId ?? null))
+          : null;
+
+      const { fresh, switched } = await this.applySessionProviderSwitch(
+        session,
+        {
+          providerId: input.providerId,
+          model: nextModel,
+          effort: nextEffort,
+          permissionMode: nextPermissionMode,
+          customModelId: nextCustomModelId,
+          antigravityAccountId: nextAntigravityAccountId,
+        },
+        hooks,
+      );
+
+      broadcastSessionChanged(fresh);
+      if (switched) {
+        emitBotEvent(bot.id, "updated");
+        log.info(
+          `bot: switched session ${session.id} (${bot.name}) provider ${session.providerId} -> ${fresh.providerId} (model=${fresh.model})`,
+        );
+      }
+      return { session: fresh, switched };
     });
   }
 }
