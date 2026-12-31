@@ -88,11 +88,15 @@ export const MENU_ITEM_CLASS =
 export function OpenTabsBar({
   trailing,
   tall = false,
+  reserveWindowControls = false,
 }: {
   trailing?: React.ReactNode;
   /** Match the 40px (`h-10`) top toolbar height of LeftBar / RightPanel when
    *  mounted as a top-level column header (center-split mode). */
   tall?: boolean;
+  /** True when this tab bar occupies the window's top-right edge on Windows/Linux
+   *  (center-split with right panel collapsed), reserving 138px for native controls. */
+  reserveWindowControls?: boolean;
 } = {}) {
 
   const { t, locale } = useI18n();
@@ -298,8 +302,16 @@ export function OpenTabsBar({
     <div
       role="tablist"
       aria-label="Open file tabs"
+      style={
+        reserveWindowControls
+          ? ({ WebkitAppRegion: "drag" } as React.CSSProperties)
+          : undefined
+      }
       className={cn(
-        "flex shrink-0 items-center bg-surface-muted/40 dark:bg-surface/40 shadow-[inset_0_-1px_0_0_rgb(var(--edge))]",
+        "flex shrink-0 items-center shadow-[inset_0_-1px_0_0_rgb(var(--edge))]",
+        reserveWindowControls
+          ? "bg-surface pr-[138px]"
+          : "bg-surface-muted/40 dark:bg-surface/40",
         tall
           ? multiRow
             ? "min-h-10"
@@ -323,7 +335,14 @@ export function OpenTabsBar({
       {/* Scrollable tab track. The native scrollbar is hidden; navigation
           is via chevrons + wheel + drag. Edge fades on either side hint at
           overflow. */}
-      <div className="relative min-w-0 flex-1 self-stretch">
+      <div
+        className="relative min-w-0 flex-1 self-stretch"
+        style={
+          reserveWindowControls
+            ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties)
+            : undefined
+        }
+      >
         <div
           ref={scrollRef}
           onScroll={recomputeScrollState}
@@ -505,7 +524,14 @@ export function OpenTabsBar({
       </div>
 
       {(canScrollRight || showOverflowMenu || trailing) && (
-        <div className={cn("flex shrink-0 self-start items-center gap-0.5 px-1", tall ? "h-10" : "h-[38px]")}>
+        <div
+          style={
+            reserveWindowControls
+              ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties)
+              : undefined
+          }
+          className={cn("flex shrink-0 self-start items-center gap-0.5 px-1", tall ? "h-10" : "h-[38px]")}
+        >
           {/* Right chevron — only when there's content scrolled off the right edge. */}
           {canScrollRight && (
             <TabBarChevronButton

@@ -769,7 +769,7 @@ export function RightPanelRail({
   return (
     <div
       ref={railRef}
-      className="relative flex h-10 shrink-0 flex-row items-center gap-1 border-b border-edge bg-surface px-1.5"
+      className="relative flex h-9 shrink-0 flex-row items-center gap-1 border-b border-edge bg-surface px-1.5"
     >
       {/* Left track: leading contextual tabs + visible pinned items + optional group dividers + trailing ephemeral visitor pills */}
       <div className="flex min-w-0 flex-1 items-center gap-[3px] overflow-hidden">
@@ -891,7 +891,7 @@ export function RightPanelRail({
           ref={hubRef}
           role="dialog"
           aria-label={t("layout.rightRail.hubTitle")}
-          className="absolute right-1.5 top-[42px] z-[9999] flex max-h-[min(72vh,440px)] w-[316px] max-w-[calc(100%-12px)] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl"
+          className="absolute right-1.5 top-[38px] z-[9999] flex max-h-[min(72vh,440px)] w-[316px] max-w-[calc(100%-12px)] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl"
         >
           {/* Header: search bar + organize toggle */}
           <div className="flex shrink-0 items-center gap-1.5 border-b border-edge bg-surface-card px-2.5 py-2">

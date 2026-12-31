@@ -46,11 +46,290 @@ interface Props {
   onBack?: () => void;
 }
 
-/** 方案 A 顶部通栏（h-10 / 40px，bg-surface-muted 雾灰底壳，无底部分割线，
- *  与下方三栏独立圆角分舱的 3px 呼吸缝浑然一体）：
- *   - 左侧：BrandLogo（点击折叠/展开左栏）+「动态(含计数) / 项目」分段切换与「+」添加项目按钮
- *   - 中部：动态模式下仅显示当前会话标题与运行态；项目模式下为悬浮胶囊会话 Tab 栏
- *   - 右侧：搜索 + Worktree + Git 快速提交 + 合并回流 + 底部终端 + 右栏开关 + 原生窗口三键预留 */
+/** 左侧贯穿块顶部栏（h-10 / 40px，bg-surface）：
+ *  承载 BrandLogo（点击折叠/展开左栏）+「动态(含计数) / 项目」分段切换与「+」添加项目按钮。
+ *  macOS 交通灯空间直接预留在此处左上角。 */
+export function LeftSidebarHeader({
+  leftOpen,
+  reserveTrafficLights = isMac,
+  onToggleLeft,
+}: {
+  leftOpen: boolean;
+  /** macOS 左上角系统红黄绿按钮占位（78px）。 */
+  reserveTrafficLights?: boolean;
+  onToggleLeft?: () => void;
+}) {
+  const { t } = useI18n();
+  const overrides = useSessionStore((s) => s.shortcutOverrides);
+  const hintFor = (commandId: string): string => {
+    const a = resolveShortcut(commandId, overrides);
+    return a ? ` (${acceleratorToDisplayString(a)})` : "";
+  };
+
+  return (
+    <div
+      className={cn(
+        "flex h-10 shrink-0 items-center gap-1.5 overflow-hidden border-b border-edge bg-surface px-2",
+        reserveTrafficLights && "pl-[78px]",
+      )}
+      style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
+    >
+      <button
+        type="button"
+        onClick={onToggleLeft}
+        className="flex shrink-0 items-center justify-center rounded-lg p-1 transition-colors hover:bg-surface-hover/75"
+        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+        title={
+          (leftOpen ? t("layout.hideLeftPanel") : t("layout.showLeftPanel")) +
+          hintFor("layout.toggle-left")
+        }
+        aria-label={leftOpen ? t("layout.hideLeftPanel") : t("layout.showLeftPanel")}
+      >
+        <BrandLogo size={22} />
+      </button>
+      <TitlebarLeftBarSwitcher aligned />
+    </div>
+  );
+}
+
+/** 右侧边栏顶部栏（h-10 / 40px，bg-surface）：
+ *  承接插件、底部终端、隐藏/显示右面板三个工具按钮，并与左侧/中间顶部栏严格齐平。
+ *  Windows/Linux 右上角预留原生三键（138px）；macOS 右栏最大化时左上角预留交通灯（78px）。 */
+export function RightPanelHeader({
+  rightOpen,
+  reserveWindowControls = false,
+  reserveTrafficLights = false,
+  onToggleRight,
+}: {
+  rightOpen: boolean;
+  reserveWindowControls?: boolean;
+  reserveTrafficLights?: boolean;
+  onToggleRight?: () => void;
+}) {
+  const { t } = useI18n();
+  const terminalPosition = useSessionStore((s) => s.terminalPosition);
+  const bottomTerminalOpen = useSessionStore((s) => s.bottomTerminalOpen);
+  const setBottomTerminalOpen = useSessionStore((s) => s.setBottomTerminalOpen);
+
+  const overrides = useSessionStore((s) => s.shortcutOverrides);
+  const hintFor = (commandId: string): string => {
+    const a = resolveShortcut(commandId, overrides);
+    return a ? ` (${acceleratorToDisplayString(a)})` : "";
+  };
+
+  return (
+    <div
+      className={cn(
+        "relative z-20 flex h-10 shrink-0 items-center justify-end gap-1 border-b border-edge bg-surface px-2",
+        reserveTrafficLights && "pl-[78px]",
+        reserveWindowControls && "pr-[138px]",
+      )}
+      style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
+    >
+      {isElectron && <TitlebarPluginAppsButton />}
+
+      {terminalPosition === "bottom" && (
+        <button
+          type="button"
+          onClick={() => setBottomTerminalOpen(!bottomTerminalOpen)}
+          className={cn(
+            "flex shrink-0 items-center justify-center rounded-md p-1.5 transition-colors",
+            bottomTerminalOpen
+              ? "bg-accent/15 text-accent"
+              : "text-content-muted hover:bg-surface-hover hover:text-content",
+          )}
+          title={
+            (bottomTerminalOpen ? t("layout.hideTerminal") : t("layout.showTerminal")) +
+            hintFor("layout.toggle-bottom-terminal")
+          }
+          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+        >
+          <IconTerminal2 size={16} className="shrink-0" />
+        </button>
+      )}
+
+      <button
+        type="button"
+        onClick={onToggleRight}
+        className={cn(
+          "flex shrink-0 items-center justify-center rounded-md p-1.5 transition-colors",
+          rightOpen
+            ? "bg-accent/15 text-accent"
+            : "text-content-muted hover:bg-surface-hover hover:text-content",
+        )}
+        title={
+          (rightOpen ? t("layout.hideRightPanel") : t("layout.showRightPanel")) +
+          hintFor("layout.toggle-right")
+        }
+        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+      >
+        <IconLayoutSidebarRightExpand
+          size={18}
+          className={cn("shrink-0 transition-transform", !rightOpen && "scale-x-[-1]")}
+        />
+      </button>
+    </div>
+  );
+}
+
+/** 中间「聊天区域」顶部栏（h-10 / 40px，bg-surface）：
+ *  与左侧栏头部及右侧边栏顶部栏严格等高齐平。
+ *  左栏收起时自动显示 BrandLogo 展开入口（macOS 下同时预留交通灯空间）；
+ *  右栏收起或处于悬停抽屉态时，承接插件/终端/显示右栏按钮（Windows/Linux 上同时预留原生三键空间）。 */
+export function ChatTopbar({
+  leftOpen,
+  rightOpen,
+  showRightTools = !rightOpen,
+  reserveWindowControls = false,
+  reserveTrafficLights = false,
+  onToggleLeft,
+  onToggleRight,
+}: {
+  leftOpen: boolean;
+  rightOpen: boolean;
+  /** 右栏隐藏时在中栏临时展示插件/终端/显示右栏按钮，避免入口失联。 */
+  showRightTools?: boolean;
+  /** Windows/Linux 右上角原生最小化/最大化/关闭按钮占位（138px）。 */
+  reserveWindowControls?: boolean;
+  /** macOS 左上角系统红黄绿按钮占位（78px，左栏收起或宽屏模式时由中栏承接）。 */
+  reserveTrafficLights?: boolean;
+  onToggleLeft?: () => void;
+  onToggleRight?: () => void;
+}) {
+  const { t } = useI18n();
+  const widePanelOpen = useSessionStore((s) => s.widePanelOpen);
+  const setWidePanelOpen = useSessionStore((s) => s.setWidePanelOpen);
+  const terminalPosition = useSessionStore((s) => s.terminalPosition);
+  const bottomTerminalOpen = useSessionStore((s) => s.bottomTerminalOpen);
+  const setBottomTerminalOpen = useSessionStore((s) => s.setBottomTerminalOpen);
+  const setCommandPaletteOpen = useSessionStore((s) => s.setCommandPaletteOpen);
+  const leftBarMode = useSessionStore((s) => s.leftBarMode);
+
+  const overrides = useSessionStore((s) => s.shortcutOverrides);
+  const hintFor = (commandId: string): string => {
+    const a = resolveShortcut(commandId, overrides);
+    return a ? ` (${acceleratorToDisplayString(a)})` : "";
+  };
+
+  const showLeftRestore = !leftOpen || widePanelOpen;
+
+  return (
+    <div
+      className={cn(
+        "relative z-20 flex h-10 shrink-0 items-center gap-1 overflow-hidden border-b border-edge bg-surface px-2",
+        reserveWindowControls && "pr-[138px]",
+        reserveTrafficLights && "pl-[78px]",
+      )}
+      style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
+    >
+      {showLeftRestore && !widePanelOpen && (
+        <button
+          type="button"
+          onClick={onToggleLeft}
+          className="flex shrink-0 items-center justify-center rounded-lg p-1 transition-colors hover:bg-surface-hover/75"
+          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+          title={t("layout.showLeftPanel") + hintFor("layout.toggle-left")}
+          aria-label={t("layout.showLeftPanel")}
+        >
+          <BrandLogo size={22} />
+        </button>
+      )}
+      {widePanelOpen && (
+        <>
+          <div className="flex shrink-0 items-center justify-center p-1">
+            <BrandLogo size={22} />
+          </div>
+          <span className="mx-0.5 h-3.5 w-px shrink-0 bg-edge" aria-hidden />
+          <button
+            type="button"
+            onClick={() => setWidePanelOpen(false)}
+            className={cn(
+              "flex shrink-0 items-center gap-1.5 rounded px-1.5 py-1 text-xs font-medium",
+              "text-content-muted transition-colors hover:bg-surface-hover hover:text-content",
+            )}
+            style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+            title={t("layout.exitWideMode") + hintFor("layout.toggle-wide-panel")}
+          >
+            <IconArrowLeft size={16} className="shrink-0" />
+            {t("layout.exitWideMode")}
+          </button>
+          <span className="mx-0.5 h-4 w-px shrink-0 bg-edge" aria-hidden />
+        </>
+      )}
+
+      {leftBarMode === "stream" ? <StreamActiveSessionBar /> : <UnifiedTabsBar />}
+
+      <div className="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          onClick={() => setCommandPaletteOpen(true)}
+          className="flex shrink-0 items-center justify-center rounded-md p-1.5 text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+          title={t("layout.searchPlaceholder") + hintFor("command.palette")}
+          aria-label={t("layout.searchPlaceholder")}
+        >
+          <IconSearch size={16} className="shrink-0" />
+        </button>
+
+        <ActiveWorktreeChip />
+        <ToolbarGitCommit />
+        <WorktreeMergeToolbarButton />
+
+        {!widePanelOpen && <EditorPlacementMenu variant="titlebar" />}
+
+        {showRightTools && (
+          <>
+            {isElectron && <TitlebarPluginAppsButton />}
+
+            {terminalPosition === "bottom" && (
+              <button
+                type="button"
+                onClick={() => setBottomTerminalOpen(!bottomTerminalOpen)}
+                className={cn(
+                  "flex shrink-0 items-center justify-center rounded-md p-1.5 transition-colors",
+                  bottomTerminalOpen
+                    ? "bg-accent/15 text-accent"
+                    : "text-content-muted hover:bg-surface-hover hover:text-content",
+                )}
+                title={
+                  (bottomTerminalOpen ? t("layout.hideTerminal") : t("layout.showTerminal")) +
+                  hintFor("layout.toggle-bottom-terminal")
+                }
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+              >
+                <IconTerminal2 size={16} className="shrink-0" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onToggleRight}
+              className={cn(
+                "flex shrink-0 items-center justify-center rounded-md p-1.5 transition-colors",
+                rightOpen
+                  ? "bg-accent/15 text-accent"
+                  : "text-content-muted hover:bg-surface-hover hover:text-content",
+              )}
+              title={
+                (rightOpen ? t("layout.hideRightPanel") : t("layout.showRightPanel")) +
+                hintFor("layout.toggle-right")
+              }
+              style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+            >
+              <IconLayoutSidebarRightExpand
+                size={18}
+                className={cn("shrink-0 transition-transform", !rightOpen && "scale-x-[-1]")}
+              />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 覆盖层页面顶栏（设置 / 定时任务 / 浏览器全屏覆盖层复用），背景使用 bg-surface
+ *  以与 Windows 原生三键 overlay 颜色无缝衔接。 */
 export function Titlebar({
   mode,
   leftOpen,
@@ -114,12 +393,12 @@ export function Titlebar({
 
   return (
     <div
-      className="relative z-20 -mx-[3px] flex h-10 shrink-0 items-stretch overflow-hidden bg-surface-muted"
+      className="relative z-20 flex h-10 shrink-0 items-stretch overflow-hidden bg-surface"
       style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
     >
       <div
         className={cn(
-          "relative flex flex-1 items-center gap-1 overflow-hidden bg-surface-muted pl-2.5 pr-2",
+          "relative flex flex-1 items-center gap-1 overflow-hidden bg-surface pl-2.5 pr-2",
           !isMac && "pr-[138px]",
           // 通栏顶栏始终从窗口最左侧开始，macOS 统一预留交通灯空间。
           isMac && "pl-[78px]",
@@ -446,7 +725,7 @@ function TitlebarLeftBarSwitcher({ aligned = false }: { aligned?: boolean }) {
   return (
     <div
       className={cn(
-        "flex items-center gap-1",
+        "flex items-center gap-1 overflow-hidden",
         aligned ? "min-w-0 flex-1" : "shrink-0",
       )}
     >

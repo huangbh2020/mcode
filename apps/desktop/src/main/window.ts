@@ -91,10 +91,12 @@ function overlayColors() {
   const sketch = getThemeStylePreference() === "sketch";
   const sketchChrome = sketch ? SKETCH_CHROME_COLORS[getSketchPalettePreference()][mode] : null;
   return {
-    color: sketchChrome ? sketchChrome.muted : mode === "dark" ? "#20232a" : "#f0f2f6",
+    // 贯穿双块布局下，Windows 原生三键位于右侧大块头部（bg-surface）右上角。
+    color: sketchChrome ? sketchChrome.bg : mode === "dark" ? "#2a2e37" : "#ffffff",
     symbolColor: sketchChrome ? sketchChrome.symbol : mode === "dark" ? "#9ca3b2" : "#71717a",
-    // 与顶栏 h-10 (40px) 完全等高；方案 A 顶栏无底部 1px 分割线，可直接铺满 40px。
-    height: 40,
+    // 独立三栏布局外框有 p-[3px] 边距 + 1px 边框，头部栏 h-10 位于 y=4..44（中心 y=24）。
+    // height: 43 让 Windows 原生三键居中在 ~21.5px 且底边不压住 y=44 的分割线。
+    height: 43,
   };
 }
 
@@ -188,13 +190,10 @@ export function createMainWindow(): BrowserWindow {
     // are set once here and kept in sync by updateTitleBarOverlay().
     titleBarStyle: "hidden",
     titleBarOverlay: overlayColors(),
-    // macOS only: pin the traffic-light buttons (close/min/zoom) so they sit
-    // vertically centered in our 40px (h-10) custom titlebar. Without this,
-    // macOS uses its default Y (~14px from the top), which is tuned for the
-    // standard ~28px titlebar and leaves the buttons sitting too high in our
-    // taller bar. The 12px-diameter circles are vertically centered when the
-    // group origin is at y = (40 - 14) / 2 ≈ 13. Ignored on Windows/Linux.
-    trafficLightPosition: { x: 20, y: 13 },
+    // macOS 交通灯：外框 p-[3px] + 1px 边框使头部 h-10 中心落在 y=24，
+    // 12px 圆点原点设在 y=17（中心 y=23）即可与三栏顶部栏图标基本对齐。
+    // Ignored on Windows/Linux.
+    trafficLightPosition: { x: 18, y: 17 },
     webPreferences: {
       preload: join(__dirname, "../preload/index.mjs"),
       contextIsolation: true,
