@@ -59,7 +59,6 @@ import { SchedCenterButton } from "@renderer/components/automation/SchedCenterBu
 import { describeSchedule, taskNextLine } from "@renderer/components/automation/automationFormat.js";
 import { HoverIconButton, RenameDialog, SessionContextMenu, ArchivedRow } from "./SidebarShared.js";
 import { ForkSessionDialog } from "@renderer/components/chat/ForkSessionDialog.js";
-import { LeftBarTopHeader } from "./StreamSidebar.js";
 import { BotsSidebarSection } from "@renderer/components/bots/BotsSidebarSection.js";
 import { ProjectAvatar } from "./ProjectAvatar.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
@@ -129,7 +128,6 @@ function LeftBarBase() {
     [pinnedSessions],
   );
 
-  const addProject = useSessionStore((s) => s.addProjectFromFolder);
   const toggleProjectExpanded = useSessionStore((s) => s.toggleProjectExpanded);
   const toggleWorktreeExpanded = useSessionStore((s) => s.toggleWorktreeExpanded);
   const renameWorktree = useSessionStore((s) => s.renameWorktree);
@@ -170,26 +168,7 @@ function LeftBarBase() {
   const setProjectPinned = useSessionStore((s) => s.setProjectPinned);
   const projectView = useSessionStore((s) => s.projectView);
   const setProjectView = useSessionStore((s) => s.setProjectView);
-  const selectProject = useSessionStore((s) => s.selectProject);
-  const projectColors = useSessionStore((s) => s.projectColors);
   const setProjectGroup = useSessionStore((s) => s.setProjectGroup);
-  // 方案 4 左栏项目聚焦模式："active" 仅展示当前切换器选中的单个项目（纯净会话列表），
-  // "all" 保留原有的全部项目树（含分组/拖拽排序）。持久化在 localStorage。
-  const [projectScope, setProjectScope] = useState<"active" | "all">(() => {
-    try {
-      return localStorage.getItem("mcode.leftbar.projectScope") === "all" ? "all" : "active";
-    } catch {
-      return "active";
-    }
-  });
-  const updateProjectScope = useCallback((next: "active" | "all") => {
-    setProjectScope(next);
-    try {
-      localStorage.setItem("mcode.leftbar.projectScope", next);
-    } catch {
-      /* ignore storage errors */
-    }
-  }, []);
   const reorderProjects = useSessionStore((s) => s.reorderProjects);
   const groupMeta = useSessionStore((s) => s.groupMeta);
   const setGroupColor = useSessionStore((s) => s.setGroupColor);
@@ -743,128 +722,7 @@ function LeftBarBase() {
 
   return (
     <div className="flex h-full flex-col [font-size:var(--right-panel-font-size)]">
-      {/* 顶部 40px 分段切换头：与中间面板标签栏及动态视图齐平，承载「项目 / 动态」分段切换与添加项目按钮。 */}
-      <LeftBarTopHeader onAddProject={() => void addProject()} />
-
-      <div className="flex min-h-0 flex-1 flex-col px-2 pb-2 pt-1.5">
-      {/* 次级轻筛选条：无边框 Ghost 范围切换 + 常驻分组/平铺轻按钮，替代原有的重边框 Select 和冗余「项目」标题行。 */}
-      <div className="mb-1 flex shrink-0 items-center justify-between gap-1 px-0.5">
-        {activeProjects.length > 0 ? (() => {
-          const focusedProject =
-            activeProjects.find((p) => p.id === (activeProjectId ?? activeSessionProjectId)) ??
-            activeProjects[0] ??
-            null;
-          return (
-            <div className="min-w-0">
-              <Menu.Root>
-                <Menu.Trigger
-                  className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-content-muted transition-colors hover:bg-surface-hover/70 hover:text-content"
-                  title={t("layout.switchProject")}
-                >
-                  {projectScope === "active" && focusedProject ? (
-                    <>
-                      <ProjectAvatar
-                        name={focusedProject.name}
-                        color={projectDisplayColor(focusedProject, projectColors)}
-                      />
-                      <span className="min-w-0 truncate font-medium text-content">{focusedProject.name}</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="shrink-0 text-[11px] text-content-subtle">
-                        {t("layout.sidebar.scopePrefix")}
-                      </span>
-                      <span className="min-w-0 truncate font-medium text-content-muted">
-                        {t("layout.allProjects")}
-                      </span>
-                    </>
-                  )}
-                  <IconChevronDown size={12} className="shrink-0 text-content-subtle" />
-                </Menu.Trigger>
-                <Menu.Portal>
-                  <Menu.Positioner side="bottom" align="start" sideOffset={4}>
-                    <Menu.Popup className="z-50 max-h-80 min-w-[210px] max-w-[260px] overflow-y-auto rounded-xl border border-edge bg-surface p-1 shadow-xl">
-                      <Menu.Item
-                        onClick={() => updateProjectScope("all")}
-                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-content-muted outline-none select-none data-[highlighted]:bg-surface-muted data-[highlighted]:text-content"
-                      >
-                        <span className="flex items-center gap-2 truncate">
-                          <IconFolder size={13} className="shrink-0 opacity-75" />
-                          <span className="truncate">{t("layout.allProjects")}</span>
-                        </span>
-                        {projectScope === "all" && <IconCheck size={13} className="shrink-0 text-accent" />}
-                      </Menu.Item>
-                      <div className="my-1 border-t border-edge/70" />
-                      {activeProjects.map((p) => {
-                        const isSelected = projectScope === "active" && focusedProject?.id === p.id;
-                        return (
-                          <Menu.Item
-                            key={p.id}
-                            onClick={() => {
-                              updateProjectScope("active");
-                              void selectProject(p.id);
-                              if (!expandedProjects[p.id]) {
-                                void toggleProjectExpanded(p.id);
-                              }
-                            }}
-                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-content-muted outline-none select-none data-[highlighted]:bg-surface-muted data-[highlighted]:text-content"
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <ProjectAvatar
-                                name={p.name}
-                                color={projectDisplayColor(p, projectColors)}
-                              />
-                              <span className="truncate">{p.name}</span>
-                            </span>
-                            {isSelected && <IconCheck size={13} className="shrink-0 text-accent" />}
-                          </Menu.Item>
-                        );
-                      })}
-                      <div className="my-1 border-t border-edge/70" />
-                      <Menu.Item
-                        onClick={() => void addProject()}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-accent outline-none select-none data-[highlighted]:bg-surface-muted"
-                      >
-                        <IconPlus size={13} className="shrink-0" />
-                        <span className="truncate font-medium">{t("layout.addProject")}</span>
-                      </Menu.Item>
-                    </Menu.Popup>
-                  </Menu.Positioner>
-                </Menu.Portal>
-              </Menu.Root>
-            </div>
-          );
-        })() : (
-          <span className="truncate px-1.5 py-1 text-xs font-medium text-content-subtle">
-            {t("layout.projects")}
-          </span>
-        )}
-
-        {/* Lightweight flat/grouped toggle — always discoverable (no hover-hide),
-            shown whenever viewing all projects. */}
-        {projectScope === "all" && activeProjects.length > 0 && (
-          <button
-            type="button"
-            onClick={() => void setProjectView(projectView === "grouped" ? "flat" : "grouped")}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-content-subtle transition-colors hover:bg-surface-hover/70 hover:text-content"
-            title={projectView === "grouped" ? t("layout.viewFlat") : t("layout.viewGrouped")}
-            aria-label={t("layout.projectViewMode")}
-          >
-            {projectView === "grouped" ? (
-              <>
-                <IconCategoryFilled size={12} className="shrink-0" />
-                <span>{t("layout.sidebar.groupedShort")}</span>
-              </>
-            ) : (
-              <>
-                <IconList size={12} className="shrink-0" />
-                <span>{t("layout.sidebar.flatShort")}</span>
-              </>
-            )}
-          </button>
-        )}
-      </div>
-
+      <div className="flex min-h-0 flex-1 flex-col px-2 pb-2 pt-2">
       {/* Project → session tree. A single DndContext wraps both view modes:
           flat list reorders in place; grouped view reorders within the
           flattened display order AND supports cross-group drag-to-reassign
@@ -872,6 +730,32 @@ function LeftBarBase() {
           (not draggable) so dropping a project on a header moves it there. */}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <BotsSidebarSection />
+        {activeProjects.length > 0 && (
+          <div className="mb-1 flex items-center justify-between gap-1 px-1 py-0.5">
+            <span className="truncate px-0.5 font-medium uppercase tracking-wide text-content-subtle [font-size:var(--rp-fs-md)]">
+              {t("layout.projects")}
+            </span>
+            <button
+              type="button"
+              onClick={() => void setProjectView(projectView === "grouped" ? "flat" : "grouped")}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-content-subtle transition-colors hover:bg-surface-hover/70 hover:text-content"
+              title={projectView === "grouped" ? t("layout.viewFlat") : t("layout.viewGrouped")}
+              aria-label={t("layout.projectViewMode")}
+            >
+              {projectView === "grouped" ? (
+                <>
+                  <IconCategoryFilled size={12} className="shrink-0" />
+                  <span>{t("layout.sidebar.groupedShort")}</span>
+                </>
+              ) : (
+                <>
+                  <IconList size={12} className="shrink-0" />
+                  <span>{t("layout.sidebar.flatShort")}</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
         {/* Pinned projects — the project-level counterpart of the pinned
             sessions section below: pinned projects leave the flat list /
             their group and live here until unpinned. Rows are full
@@ -962,16 +846,7 @@ function LeftBarBase() {
             )}
           </div>
         )}
-        {projects.length === 0 ? null : projectScope === "active" && activeProjects.length > 0 ? (() => {
-          const focusedProject =
-            activeProjects.find((p) => p.id === (activeProjectId ?? activeSessionProjectId)) ??
-            activeProjects[0];
-          return (
-            <ul className="space-y-0.5">
-              {renderProjectNode(focusedProject)}
-            </ul>
-          );
-        })() : (
+        {projects.length === 0 ? null : (
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}

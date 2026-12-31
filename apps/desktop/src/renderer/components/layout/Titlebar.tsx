@@ -4,8 +4,12 @@ import { isElectron, isMac } from "@renderer/lib/platform.js";
 import {
   IconArrowBackUp,
   IconArrowLeft,
+  IconBolt,
   IconGitFork,
+  IconInbox,
   IconLayoutSidebarRightExpand,
+  IconListTree,
+  IconPlus,
   IconPuzzle,
   IconSearch,
   IconTerminal2,
@@ -13,8 +17,6 @@ import {
 } from "@renderer/lib/icons.js";
 import { EditorPlacementMenu } from "@renderer/components/layout/EditorPlacementMenu.js";
 import { PluginAppsDialog } from "@renderer/components/plugins/PluginAppsDialog.js";
-import { BotAvatarView } from "@renderer/components/bots/BotAvatarView.js";
-import { useBotStore } from "@renderer/stores/botStore.js";
 import {
   useSessionStore,
   orchRunningAnchors,
@@ -27,8 +29,6 @@ import { worktreeDisplayName } from "@renderer/lib/worktree.js";
 import { ToolbarGitCommit } from "@renderer/components/layout/ToolbarGitCommit.js";
 import { WorktreeMergeToolbarButton } from "@renderer/components/chat/WorktreeMergeBack.js";
 import { BrandLogo } from "@renderer/components/layout/BrandLogo.js";
-import { ProjectAvatar } from "@renderer/components/layout/ProjectAvatar.js";
-import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { resolveShortcut, acceleratorToDisplayString } from "@renderer/lib/shortcuts.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
@@ -48,8 +48,8 @@ interface Props {
 
 /** 方案 A 顶部通栏（h-10 / 40px，bg-surface-muted 雾灰底壳，无底部分割线，
  *  与下方三栏独立圆角分舱的 3px 呼吸缝浑然一体）：
- *   - 左侧：仅 BrandLogo（点击折叠/展开左栏）+ `/` + 当前所处项目/Bot 只读标识（ActiveProjectChip）
- *   - 中部：悬浮胶囊会话 Tab 栏（UnifiedTabsBar，含弹性收缩、+ 新建、N ⌄ 速查、最小 44px 窗口拖拽缓冲）
+ *   - 左侧：BrandLogo（点击折叠/展开左栏）+「动态(含计数) / 项目」分段切换与「+」添加项目按钮
+ *   - 中部：动态模式下仅显示当前会话标题与运行态；项目模式下为悬浮胶囊会话 Tab 栏
  *   - 右侧：搜索 + Worktree + Git 快速提交 + 合并回流 + 底部终端 + 右栏开关 + 原生窗口三键预留 */
 export function Titlebar({
   mode,
@@ -83,10 +83,11 @@ export function Titlebar({
   };
 
   const padLeftPx = isMac ? 78 : 10;
-  // leftZone 与 UnifiedTabsBar 之间：gap-1 (4px) + mx-0.5 w-px (5px) + gap-1 (4px) = 13px
+  // leftZone 与中部区域之间：gap-1 (4px) + mx-0.5 w-px (5px) + gap-1 (4px) = 13px
+  // 下限确保容纳 BrandLogo (30px) + 「动态(含计数)/项目」切换栏 + 「+」按钮 (28px)，避免拖窄左栏时挤爆。
   const leftWingWidth =
     !isOverlayPage && !isBrowserMode && alignedCenterStartPx != null
-      ? Math.max(isMac ? 110 : 140, alignedCenterStartPx - padLeftPx - 13)
+      ? Math.max(isMac ? 190 : 212, alignedCenterStartPx - padLeftPx - 13)
       : null;
 
   // 仅 Logo 图标（省出 ~50px 宽度给顶部会话 Tab）
@@ -149,13 +150,13 @@ export function Titlebar({
           </>
         ) : (
           <>
-            {/* 左侧：仅 Logo + 当前所处项目/Bot 标识 + 宽屏/浏览器覆盖层返回按钮（左栏展开时等宽对齐中栏左边界） */}
+            {/* 左侧：Logo + 「动态(含计数)/项目」切换栏与添加项目入口 + 宽屏/浏览器覆盖层返回按钮（左栏展开时等宽对齐中栏左边界） */}
             <div
               className="flex shrink-0 items-center gap-1"
               style={leftWingWidth != null ? { width: leftWingWidth } : undefined}
             >
               {brandElement}
-              {!isBrowserOverlay && <ActiveProjectChip aligned={leftWingWidth != null} />}
+              {!isBrowserOverlay && <TitlebarLeftBarSwitcher aligned={leftWingWidth != null} />}
               {isBrowserMode && (
                 <>
                   <span className="mx-0.5 h-3.5 w-px shrink-0 bg-edge" aria-hidden />
@@ -425,81 +426,107 @@ function StreamActiveSessionBar() {
   );
 }
 
-/** 顶栏左侧「当前所处上下文」只读标识：
- *  随当前激活会话同步显示所属 Bot（含 bot-worker）或项目名称，不再提供下拉切换菜单。 */
-function ActiveProjectChip({ aligned = false }: { aligned?: boolean }) {
-  const projects = useSessionStore((s) => s.projects);
-  const projectColors = useSessionStore((s) => s.projectColors);
-  const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const activeSession = useActiveSession();
-
-  const isBotSession =
-    (activeSession?.kind === "bot" || activeSession?.kind === "bot-worker") &&
-    Boolean(activeSession.botId);
-  const activeBotId = isBotSession ? (activeSession?.botId ?? null) : null;
-  const activeBot = useBotStore((s) =>
-    activeBotId ? (s.bots.find((b) => b.id === activeBotId) ?? null) : null,
-  );
-
-  const activeProjects = useMemo(
-    () => projects.filter((p) => !p.archived),
-    [projects],
-  );
-  const currentProject = useMemo(
-    () =>
-      isBotSession
-        ? null
-        : (activeSession?.projectId
-            ? projects.find((p) => p.id === activeSession.projectId)
-            : null) ??
-          (activeProjectId ? projects.find((p) => p.id === activeProjectId) : null) ??
-          activeProjects[0] ??
-          null,
-    [isBotSession, activeSession?.projectId, activeProjectId, projects, activeProjects],
-  );
-
-  if (!activeBot && !currentProject) return null;
+/** 顶栏左侧「动态(含计数) / 项目」分段切换栏 + 「+」添加项目按钮（严守 h-7，不撑高 40px 顶栏）。 */
+function TitlebarLeftBarSwitcher({ aligned = false }: { aligned?: boolean }) {
+  const { t } = useI18n();
+  const mode = useSessionStore((s) => s.leftBarMode);
+  const setLeftBarMode = useSessionStore((s) => s.setLeftBarMode);
+  const addProject = useSessionStore((s) => s.addProjectFromFolder);
+  const openTabCount = useSessionStore((s) => s.openTabs.length);
+  // Primitive count selector (Zustand stability rule): surfaces pending
+  // approvals right on the 动态 tab even while the user is in the 项目 tree.
+  const pendingApprovalCount = useSessionStore((s) => {
+    const ids = new Set<string>();
+    for (const ap of s.pendingApprovals) ids.add(ap.sessionId);
+    for (const sid of Object.keys(s.pendingPlanApprovalBySession)) ids.add(sid);
+    for (const sid of Object.keys(s.pendingQuestionBySession)) ids.add(sid);
+    return ids.size;
+  });
 
   return (
-    <>
-      <span className="shrink-0 select-none text-[13px] text-content-subtle/45" aria-hidden>
-        /
-      </span>
+    <div
+      className={cn(
+        "flex items-center gap-1",
+        aligned ? "min-w-0 flex-1" : "shrink-0",
+      )}
+    >
       <div
-        title={
-          activeBot
-            ? activeBot.name
-            : currentProject
-              ? `${currentProject.name} (${currentProject.path})`
-              : undefined
-        }
+        role="tablist"
+        aria-label={t("layout.projectViewMode")}
         className={cn(
-          "inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-content select-none",
-          aligned ? "min-w-0 flex-1 max-w-[220px]" : "max-w-[172px] shrink-0",
+          "flex h-7 items-center rounded-lg border border-edge/60 bg-surface-hover/55 p-[2px] text-[12px]",
+          aligned ? "min-w-0 max-w-[204px] flex-1" : "shrink-0",
         )}
+        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
       >
-        {activeBot ? (
-          <>
-            <BotAvatarView
-              avatar={activeBot.avatar}
-              name={activeBot.name}
-              size={16}
-              radius={4}
-              paused={activeBot.paused}
-            />
-            <span className="min-w-0 flex-1 truncate text-left">{activeBot.name}</span>
-          </>
-        ) : currentProject ? (
-          <>
-            <ProjectAvatar
-              name={currentProject.name}
-              color={projectDisplayColor(currentProject, projectColors)}
-            />
-            <span className="min-w-0 flex-1 truncate text-left">{currentProject.name}</span>
-          </>
-        ) : null}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "stream"}
+          onClick={() => void setLeftBarMode("stream")}
+          title={t("layout.stream.switchToStream")}
+          className={cn(
+            "flex h-full min-w-0 items-center justify-center gap-1 rounded-[5px] px-2 font-medium whitespace-nowrap transition-all",
+            aligned && "flex-1",
+            mode === "stream"
+              ? "bg-surface text-content shadow-xs"
+              : "text-content-subtle hover:text-content",
+          )}
+        >
+          <IconInbox size={13} className="shrink-0" />
+          <span className="truncate">{t("layout.sidebar.tabStream")}</span>
+          {pendingApprovalCount > 0 ? (
+            <span
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[#d97706] px-1.5 text-[10px] font-bold leading-[1.4] tabular-nums text-white dark:bg-[#f59e0b] dark:text-[#111318]"
+              title={t("layout.stream.summaryApproval", { n: pendingApprovalCount })}
+            >
+              <IconBolt size={9} className="shrink-0" />
+              {pendingApprovalCount}
+            </span>
+          ) : (
+            openTabCount > 0 && (
+              <span
+                className={cn(
+                  "shrink-0 rounded-full px-1.5 text-[10px] leading-[1.4] tabular-nums",
+                  mode === "stream"
+                    ? "bg-accent/12 text-accent"
+                    : "bg-surface-muted/80 text-content-subtle",
+                )}
+              >
+                {openTabCount}
+              </span>
+            )
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "tree"}
+          onClick={() => void setLeftBarMode("tree")}
+          title={t("layout.stream.switchToTree")}
+          className={cn(
+            "flex h-full min-w-0 items-center justify-center gap-1 rounded-[5px] px-2 font-medium whitespace-nowrap transition-all",
+            aligned && "flex-1",
+            mode === "tree"
+              ? "bg-surface text-content shadow-xs"
+              : "text-content-subtle hover:text-content",
+          )}
+        >
+          <IconListTree size={13} className="shrink-0" />
+          <span className="truncate">{t("layout.projects")}</span>
+        </button>
       </div>
-    </>
+      <button
+        type="button"
+        onClick={() => void addProject()}
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+        title={t("layout.addProject")}
+        aria-label={t("layout.addProject")}
+      >
+        <IconPlus size={14} className="shrink-0" />
+      </button>
+    </div>
   );
 }
 
