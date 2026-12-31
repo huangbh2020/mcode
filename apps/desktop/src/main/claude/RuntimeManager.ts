@@ -13,7 +13,7 @@ import {
   registerPluginToolsSession,
   unregisterPluginToolsSession,
 } from "@main/pluginApp/aiBridge.js";
-import type { RuntimeEvent, PermissionMode, ContextSnapshot, TurnUsageRecord, TurnFileEntry, TurnReplyQuote, UserMessageEvent, UpstreamIssueEvent, SubagentTranscriptBlock, SubagentSnapshot, BashTaskSnapshot, SessionRevisedEvent } from "@contracts/runtime";
+import type { RuntimeEvent, PermissionMode, EffortLevel, ContextSnapshot, TurnUsageRecord, TurnFileEntry, TurnReplyQuote, UserMessageEvent, UpstreamIssueEvent, SubagentTranscriptBlock, SubagentSnapshot, BashTaskSnapshot, SessionRevisedEvent } from "@contracts/runtime";
 import type { Session, MessageRecord } from "@contracts/session";
 import type { ProviderContext, TurnHandle, StartTurnRequest, UserInputAnswers, PlanApprovalDecision, RevisionGuiPrompt } from "@contracts/provider";
 import { providerRegistry } from "@main/providers/registry.js";
@@ -47,8 +47,16 @@ import { unregisterDesktopSession } from "@main/desktop/desktopService.js";
 import { closeHiddenAgentBrowserViewsForSession } from "@main/browser/agentBrowserTools.js";
 import {
   buildBotCompactionRefreshBlock,
+  buildBotMemoryDeltaBlock,
   sliceMessagesAfterLastContextDivider,
 } from "@main/bots/botPreamble.js";
+import {
+  clearPendingRelayedReports,
+  consumePendingRelayedReports,
+  formatPendingRelayedReportsBlock,
+  resolveCoordinatorOverrides,
+} from "@main/bots/botTokenOpts.js";
+import type { BotWorkerCapability } from "@contracts/bot";
 import { log } from "@main/lib/logger.js";
 
 interface SessionRuntime {
@@ -165,6 +173,14 @@ interface SessionRuntime {
    *  consumed on the next turn to re-anchor the bot on its latest SOUL.md,
    *  MEMORY.md, and bound project context across all providers. */
   needsBotCompactionRefresh: boolean;
+  /** Last Coordinator stable system-prompt fingerprint & MEMORY.md hash seen
+   *  on this live runtime. When only MEMORY.md changes, persistent-transport
+   *  providers keep the warm host alive and receive an inline delta instead. */
+  lastBotStableFingerprint?: string;
+  lastBotMemoryHash?: string;
+  /** Execution MCP capabilities enabled on a `kind === "bot-worker"` session
+   *  (unioned across turns so follow-up messages keep active capabilities). */
+  workerCapabilities: Set<BotWorkerCapability>;
 }
 
 const approvalBridge = new ApprovalBridge();
@@ -685,6 +701,7 @@ class RuntimeManager {
       lastTurnPluginMentions: [],
       lastMentionsByPluginKey: new Map(),
       needsBotCompactionRefresh: false,
+      workerCapabilities: new Set(),
     });
   }
 
@@ -844,6 +861,8 @@ class RuntimeManager {
       /** Quote-reply references attached to a main-process-triggered wakeup
        *  turn (e.g. Bot worker completion report). Broadcast on `turn.started`. */
       replyTo?: TurnReplyQuote[];
+      /** Scoped execution MCP capabilities for `bot-worker` turns. */
+      workerCapabilities?: readonly BotWorkerCapability[];
     },
   ): Promise<void> {
     const rt = this.sessions.get(session.id);
@@ -1220,17 +1239,30 @@ class RuntimeManager {
       pluginContexts: pluginContextsSection,
     });
 
+    if (session.kind === "bot-worker" && input.workerCapabilities) {
+      for (const cap of input.workerCapabilities) {
+        rt.workerCapabilities.add(cap);
+      }
+    }
+
     let botSystemAppend: string | undefined;
+    let botStableFingerprint: string | undefined;
+    let botMemoryDeltaBlock: string | undefined;
     let botMcpUrl: string | undefined;
+    let coordinatorModelOverride: string | undefined;
+    let coordinatorEffortOverride: EffortLevel | undefined;
     const isBotInit = session.kind === "bot" && session.botRole === "init";
     const botPrepT0 = session.kind === "bot" ? performance.now() : 0;
     if (session.kind === "bot" && session.botId) {
+      const bot = botManager.get(session.botId);
+      const coordOverrides = resolveCoordinatorOverrides(session, bot);
+      coordinatorModelOverride = coordOverrides.model;
+      coordinatorEffortOverride = coordOverrides.effort;
       if (isBotInit) {
         // Lightweight SOUL initialization: skip mcode-bot MCP server startup,
         // `probeWorkerProviders()`, and bound project `AGENTS.md`/`CLAUDE.md`.
         // Still capture the pre-turn SOUL/MEMORY baseline so post-turn guards
         // snapshot changes and restore any dropped `## Never` rules.
-        const bot = botManager.get(session.botId);
         if (bot) {
           await botManager.captureTurnBaseline(session.id, bot);
         }
@@ -1240,7 +1272,22 @@ class RuntimeManager {
         } catch (err) {
           log.warn(`bot-mcp: init failed for session ${session.id}: ${(err as Error).message}`);
         }
-        botSystemAppend = await botManager.buildSystemAppendForSession(session, Boolean(botMcpUrl));
+        const parts = await botManager.buildSystemAppendPartsForSession(session, Boolean(botMcpUrl));
+        if (parts) {
+          botSystemAppend = parts.full;
+          botStableFingerprint = parts.stableFingerprint;
+          if (
+            rt.lastBotStableFingerprint === parts.stableFingerprint &&
+            rt.lastBotMemoryHash &&
+            rt.lastBotMemoryHash !== parts.memoryHash &&
+            !rt.needsBotCompactionRefresh
+          ) {
+            botMemoryDeltaBlock = buildBotMemoryDeltaBlock(parts.cappedMemory);
+            log.info(`bot: injecting inline MEMORY.md delta on warm session ${session.id} (preserving host cache)`);
+          }
+          rt.lastBotStableFingerprint = parts.stableFingerprint;
+          rt.lastBotMemoryHash = parts.memoryHash;
+        }
       }
       const botPrepDt = performance.now() - botPrepT0;
       if (botPrepDt >= 100) {
@@ -1248,20 +1295,38 @@ class RuntimeManager {
       }
     }
 
-    let finalPrompt = effectivePrompt;
+    const promptPrefixes: string[] = [];
     let botRefreshApplied = false;
     if (session.kind === "bot" && !isBotInit && rt.needsBotCompactionRefresh && botSystemAppend) {
-      finalPrompt = `${buildBotCompactionRefreshBlock(botSystemAppend)}\n\n${effectivePrompt}`;
+      promptPrefixes.push(buildBotCompactionRefreshBlock(botSystemAppend));
       botRefreshApplied = true;
       log.info(`bot: injecting post-compaction SOUL/MEMORY re-anchor on session ${session.id}`);
+    } else if (botMemoryDeltaBlock) {
+      promptPrefixes.push(botMemoryDeltaBlock);
     }
+    if (session.kind === "bot" && !isBotInit) {
+      const relayed = consumePendingRelayedReports(session.id);
+      if (relayed.length > 0) {
+        promptPrefixes.push(formatPendingRelayedReportsBlock(relayed));
+        log.info(`bot: attaching ${relayed.length} zero-wakeup relayed report(s) to next turn on session ${session.id}`);
+      }
+    }
+    const finalPrompt =
+      promptPrefixes.length > 0
+        ? `${promptPrefixes.join("\n\n")}\n\n${effectivePrompt}`
+        : effectivePrompt;
+
+    const effectiveModelForReq =
+      coordinatorModelOverride && !apiConfig ? coordinatorModelOverride : modelForReq;
+    const effectiveEffortForReq =
+      coordinatorEffortOverride ?? (session.effort !== "default" ? session.effort : undefined);
 
     const req: StartTurnRequest = {
       sessionId: session.id,
       prompt: finalPrompt,
       cwd: input.cwd,
-      model: modelForReq,
-      effort: session.effort !== "default" ? session.effort : undefined,
+      model: effectiveModelForReq,
+      effort: effectiveEffortForReq,
       permissionMode: session.permissionMode !== "default" ? session.permissionMode : undefined,
       resumeProviderSessionId: rt.providerSessionId,
       apiConfig,
@@ -1282,8 +1347,15 @@ class RuntimeManager {
       activePluginToolKeys:
         rt.mentionedPluginKeys.size > 0 ? Array.from(rt.mentionedPluginKeys) : undefined,
       ...(botSystemAppend ? { botSystemAppend } : {}),
+      ...(botStableFingerprint ? { botStableFingerprint } : {}),
       ...(botMcpUrl ? { botMcpUrl } : {}),
       ...(isBotInit ? { isBotInit: true } : {}),
+      ...(session.kind === "bot-worker"
+        ? {
+            isBotWorker: true,
+            workerCapabilities: Array.from(rt.workerCapabilities),
+          }
+        : {}),
     };
 
     if (rt.interruptedBeforeStartSeq >= seq) {
@@ -1478,6 +1550,7 @@ class RuntimeManager {
     }
     unregisterPluginToolsSession(sessionId);
     unregisterBotMcpSession(sessionId);
+    clearPendingRelayedReports(sessionId);
     unregisterDesktopSession(sessionId);
     closeHiddenAgentBrowserViewsForSession(sessionId);
     approvalBridge.rejectAll(sessionId);

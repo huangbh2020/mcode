@@ -50,13 +50,28 @@ import {
 } from "../../apps/desktop/src/main/bots/botHome.js";
 import {
   buildBotCompactionRefreshBlock,
+  buildBotMemoryDeltaBlock,
   buildBotSystemAppend,
+  buildBotSystemAppendParts,
   buildSoulBootstrapFallbackGreeting,
   buildSoulBootstrapPrompt,
   buildSoulBootstrapVisibleText,
   isContextDividerMessage,
   sliceMessagesAfterLastContextDivider,
 } from "../../apps/desktop/src/main/bots/botPreamble.js";
+import {
+  buildCompactWorkerExcerpt,
+  clearPendingRelayedReports,
+  consumePendingRelayedReports,
+  describeWorktreeStateForPrompt,
+  formatPendingRelayedReportsBlock,
+  formatWorktreeReportLine,
+  inferWorkerCapabilitiesFromText,
+  mergeWorkerCapabilities,
+  recordPendingRelayedReport,
+  resolveCoordinatorOverrides,
+  resolveExecutionMcpFlags,
+} from "../../apps/desktop/src/main/bots/botTokenOpts.js";
 import {
   enforceForgetBlocklist,
   forgetMemoryFact,
@@ -172,7 +187,7 @@ async function main() {
       assert.ok(!restored.memory.includes("Overwritten"));
     });
 
-    await check("buildBotSystemAppend includes fenced MEMORY, Bound Project AGENTS.md, and first-run toggle", async () => {
+    await check("buildBotSystemAppend includes fenced MEMORY, omits 32KB AGENTS.md, and toggles first-run", async () => {
       await reserveBotHomeDir(workDir, "sample-project").catch(() => undefined);
       await writeFile(join(projectDir, "AGENTS.md"), "# Sample Repo Rules\nAlways run typecheck.\n", "utf8");
       await writeFile(outsideFile, "TOP SECRET", "utf8");
@@ -230,8 +245,42 @@ async function main() {
       assert.ok(promptFirst.includes("<mcode-bot-memory>"));
       assert.ok(promptFirst.includes("25 more lines omitted"));
       assert.ok(promptFirst.includes("## Bound Project & Authorized Scope"));
-      assert.ok(promptFirst.includes("Always run typecheck."));
+      assert.ok(promptFirst.includes("sample-project"));
+      assert.ok(
+        !promptFirst.includes("Always run typecheck."),
+        "Coordinator preamble must not inline 32KB repo AGENTS.md (Workers load it natively)",
+      );
       assert.ok(promptFirst.includes("<mcode-bot-first-run>"));
+
+      // Cache-stability check: MEMORY.md change must keep stableFingerprint identical
+      const partsBefore = await buildBotSystemAppendParts({
+        bot: { ...fakeBot, firstRunCompleted: true },
+        homeDir: firstHome,
+        defaultProject: fakeProject,
+        authorizedProjects: [fakeProject],
+        hasBotMcpTools: true,
+        preloadedHome: { soul: "# Scout\n", memory: "- Fact A\n" },
+      });
+      const partsAfterMem = await buildBotSystemAppendParts({
+        bot: { ...fakeBot, firstRunCompleted: true },
+        homeDir: firstHome,
+        defaultProject: fakeProject,
+        authorizedProjects: [fakeProject],
+        hasBotMcpTools: true,
+        preloadedHome: { soul: "# Scout\n", memory: "- Fact A\n- Fact B\n" },
+      });
+      const partsAfterSoul = await buildBotSystemAppendParts({
+        bot: { ...fakeBot, firstRunCompleted: true },
+        homeDir: firstHome,
+        defaultProject: fakeProject,
+        authorizedProjects: [fakeProject],
+        hasBotMcpTools: true,
+        preloadedHome: { soul: "# Scout v2\n", memory: "- Fact A\n- Fact B\n" },
+      });
+      assert.equal(partsBefore.stableFingerprint, partsAfterMem.stableFingerprint);
+      assert.notEqual(partsBefore.memoryHash, partsAfterMem.memoryHash);
+      assert.notEqual(partsAfterMem.stableFingerprint, partsAfterSoul.stableFingerprint);
+      assert.ok(buildBotMemoryDeltaBlock(partsAfterMem.cappedMemory).includes("<mcode-bot-memory-updated>"));
 
       const promptSecond = await buildBotSystemAppend({
         bot: { ...fakeBot, firstRunCompleted: true },
@@ -1916,6 +1965,174 @@ async function main() {
         }),
         "home-1",
       );
+    });
+
+    await check("botTokenOpts: scoped Worker MCP, Coordinator effort/model decoupling, compact excerpt, and zero-wakeup relay buffer", async () => {
+      const globalAllOn = {
+        browserDisabled: false,
+        desktopEnabled: true,
+        pluginsDisabled: false,
+        automationDisabled: false,
+        notifyDisabled: false,
+      };
+      // Coordinator gets zero execution MCPs
+      assert.deepEqual(resolveExecutionMcpFlags({ botMcpUrl: "http://127.0.0.1:9/s/1" }, globalAllOn), {
+        browser: false,
+        desktop: false,
+        plugins: false,
+        automation: false,
+        notify: false,
+      });
+      // Code-only Bot Worker gets plugins only (no browser/desktop/automation/notify schema tax)
+      assert.deepEqual(resolveExecutionMcpFlags({ isBotWorker: true, workerCapabilities: [] }, globalAllOn), {
+        browser: false,
+        desktop: false,
+        plugins: true,
+        automation: false,
+        notify: false,
+      });
+      // Scoped Bot Worker with explicit capabilities mounts only those requested
+      assert.deepEqual(
+        resolveExecutionMcpFlags({ isBotWorker: true, workerCapabilities: ["browser", "notify"] }, globalAllOn),
+        { browser: true, desktop: false, plugins: true, automation: false, notify: true },
+      );
+      // Regular chat session keeps full global MCP settings
+      assert.deepEqual(resolveExecutionMcpFlags({}, globalAllOn), {
+        browser: true,
+        desktop: true,
+        plugins: true,
+        automation: true,
+        notify: true,
+      });
+
+      // Keyword safety net
+      assert.deepEqual(inferWorkerCapabilitiesFromText("修复 auth.ts 里的类型错误并跑 tsc"), []);
+      assert.deepEqual(inferWorkerCapabilitiesFromText("用浏览器打开网页并页面截图检查样式"), ["browser"]);
+      assert.deepEqual(
+        mergeWorkerCapabilities(["notify"], "请打开浏览器截图检查并发送通知").sort(),
+        ["browser", "notify"],
+      );
+
+      // Coordinator overrides
+      assert.deepEqual(
+        resolveCoordinatorOverrides(
+          { kind: "bot", model: "default", effort: "default" },
+          { model: "default", prefs: {} },
+        ),
+        { effort: "low" },
+      );
+      assert.deepEqual(
+        resolveCoordinatorOverrides(
+          { kind: "bot", model: "gemini-helium", effort: "default" },
+          { model: "gemini-helium", prefs: { coordinatorModel: "gemini-flash", coordinatorEffort: "medium" } },
+        ),
+        { model: "gemini-flash", effort: "medium" },
+      );
+      assert.deepEqual(
+        resolveCoordinatorOverrides(
+          { kind: "bot-worker", model: "gemini-helium", effort: "default" },
+          { model: "gemini-helium", prefs: { coordinatorModel: "gemini-flash", coordinatorEffort: "low" } },
+        ),
+        {},
+      );
+
+      // Head+tail compact excerpt
+      const longText = `${"HEAD_START ".repeat(150)}MIDDLE_NOISE ${"TAIL_END ".repeat(150)}`;
+      const excerpt = buildCompactWorkerExcerpt(longText, 500);
+      assert.ok(excerpt.length <= 520);
+      assert.ok(excerpt.startsWith("HEAD_START"));
+      assert.ok(excerpt.endsWith("TAIL_END"));
+
+      // Zero-wakeup relay buffer (+ worktree status reporting)
+      assert.equal(formatWorktreeReportLine({ worktreePath: null }), null);
+      const dirtyLine = formatWorktreeReportLine({
+        worktreePath: "/wt/master-3",
+        worktreeBranch: "mcode/master-3",
+        worktreeState: "dirty",
+      });
+      assert.ok(dirtyLine?.includes("mcode/master-3"));
+      assert.ok(dirtyLine?.includes("NOT merged back yet"));
+      assert.ok(describeWorktreeStateForPrompt("unmerged").includes("NOT merged back yet"));
+      assert.ok(describeWorktreeStateForPrompt("merged").includes("already merged"));
+      assert.ok(describeWorktreeStateForPrompt("missing").includes("removed or pruned"));
+
+      clearPendingRelayedReports("sess-relay-1");
+      recordPendingRelayedReport("sess-relay-1", {
+        workerSessionId: "w-1",
+        title: "Fix login",
+        projectName: "Mcode",
+        providerId: "antigravity-acp",
+        modifiedFiles: ["src/auth.ts"],
+        worktreePath: "/wt/master-3",
+        worktreeBranch: "mcode/master-3",
+        worktreeState: "unmerged",
+        excerpt: "Fixed race condition.",
+        finishedAt: Date.now(),
+      });
+      const firstConsume = consumePendingRelayedReports("sess-relay-1");
+      assert.equal(firstConsume.length, 1);
+      assert.equal(consumePendingRelayedReports("sess-relay-1").length, 0);
+      const relayBlock = formatPendingRelayedReportsBlock(firstConsume);
+      assert.ok(relayBlock.includes("<mcode-relayed-worker-reports>"));
+      assert.ok(relayBlock.includes('workerSessionId="w-1"'));
+      assert.ok(relayBlock.includes("src/auth.ts"));
+      assert.ok(relayBlock.includes('worktree="/wt/master-3"'));
+      assert.ok(relayBlock.includes('branch="mcode/master-3"'));
+      assert.ok(relayBlock.includes('worktreeState="unmerged"'));
+      assert.ok(relayBlock.includes("NOT merged back yet"));
+
+      // Conditional mcode-bot MCP tools/list: hides 5 peer-delegation tools when no peer bots exist
+      const soloMcp = await createBotMcpServer({
+        listAuthorizedProjects: () => [],
+        listPeerBots: () => [],
+        startWorker: async (inp) => inp,
+        sendWorker: async (inp) => inp,
+        listWorkers: () => [],
+        stopWorker: () => {},
+        listItems: () => [],
+        getItemByNumber: () => null,
+        upsertItem: () => ({}),
+        markNeedsYou: () => ({}),
+        forgetMemoryFact: async () => ({ removedLines: 0, blocklistSize: 0 }),
+      });
+      try {
+        const soloUrl = soloMcp.registerSession({ botId: "solo-bot", sessionId: "solo-sess" });
+        const listRes = await fetch(soloUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        });
+        const listJson = (await listRes.json()) as { result: { tools: Array<{ name: string }> } };
+        const names = listJson.result.tools.map((t) => t.name);
+        assert.equal(names.length, 14, "Should omit 5 delegation tools when bot has 0 peer bots");
+        assert.ok(!names.includes("bot_delegate_start"));
+        assert.ok(names.includes("bot_worker_start"));
+
+        // capabilities array accepted on bot_worker_start
+        const startRes = await fetch(soloUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: {
+              name: "bot_worker_start",
+              arguments: {
+                title: "Check UI",
+                spec: "Open page and screenshot",
+                mode: "local",
+                capabilities: ["browser"],
+              },
+            },
+          }),
+        });
+        const startJson = (await startRes.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+        assert.equal(startJson.result.isError, undefined);
+        assert.ok(startJson.result.content[0]!.text.includes('"browser"'));
+      } finally {
+        await soloMcp.close();
+      }
     });
 
     console.log(`\nAll ${passed} Phase 1–4 Bot smoke checks passed.`);

@@ -38,6 +38,7 @@ import { BotAvatarView } from "./BotAvatarView.js";
 import { BotChatTabs } from "./BotChatTabs.js";
 import { BotWorkerTabs } from "./BotWorkerTabs.js";
 import { useWorkerEngineLabel } from "./workerModelLabel.js";
+import { BotWorktreeControls } from "./BotWorktreeStatus.js";
 import { collectBotWorkerSessions, getBotAttentionSummary } from "./botPendingAttention.js";
 import type { Bot } from "@contracts/bot";
 import type { Project } from "@contracts/session";
@@ -807,16 +808,18 @@ export function BotWorkerHeader({
             {engine.combined}
           </span>
         )}
-        <span
-          className={cn(
-            "shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium",
-            worktreePath
-              ? "border-success/30 bg-success/10 text-success"
-              : "border-warning/35 bg-warning/10 text-warning",
-          )}
-        >
-          {worktreePath ? t("bots.workerHeader.worktree") : t("bots.workerHeader.isolatedSession")}
-        </span>
+        {worktreePath ? (
+          <BotWorktreeControls
+            workerSessionId={sessionId}
+            projectId={projectId}
+            worktreePath={worktreePath}
+            running={isRunning}
+          />
+        ) : (
+          <span className="shrink-0 rounded-full border border-warning/35 bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-warning">
+            {t("bots.workerHeader.isolatedSession")}
+          </span>
+        )}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         {isRunning && (

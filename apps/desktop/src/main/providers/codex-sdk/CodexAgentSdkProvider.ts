@@ -83,6 +83,7 @@ import {
   unregisterDesktopSession,
 } from "@main/desktop/desktopService.js";
 import { getCustomPromptSetting } from "@main/lib/customPrompt.js";
+import { resolveExecutionMcpFlags } from "@main/bots/botTokenOpts.js";
 import { botManager } from "@main/bots/BotManager.js";
 import { BOT_MCP_TOOL_DESCRIPTORS } from "@main/bots/botMcpHost.js";
 import { BOT_AUTO_APPROVED_TOOLS, isBotAutoApprovedMcpTool, isBotMcpTool } from "@main/bots/botMcpNames.js";
@@ -341,8 +342,9 @@ export class CodexAgentSdkProvider implements AgentProvider {
     await ensureCodexHomeIdentity();
     const isBotCoordinator = Boolean(req.botMcpUrl) || Boolean(req.isBotInit);
     const mcpManagement = await getMcpManagement();
-    const browserToolsEnabled = !isBotCoordinator && !mcpManagement.browserDisabled;
-    if (!isBotCoordinator) {
+    const execMcp = resolveExecutionMcpFlags(req, mcpManagement);
+    const browserToolsEnabled = execMcp.browser;
+    if (execMcp.desktop) {
       registerDesktopSession({
         sessionId: req.sessionId,
         providerId: this.id,

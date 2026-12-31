@@ -153,6 +153,11 @@ export interface StartTurnRequest {
    *  Bound Project + delegation rules). Strictly populated ONLY for
    *  `session.kind === "bot"` turns; regular sessions stay untouched. */
   botSystemAppend?: string;
+  /** Stable fingerprint key for `botSystemAppend` excluding volatile sections
+   *  (such as `MEMORY.md`). Persistent-transport providers use this in their
+   *  host fingerprint so edits to `MEMORY.md` never tear down the warm host or
+   *  bust prompt cache; deltas ride inline in the turn prompt instead. */
+  botStableFingerprint?: string;
   /** Loopback Streamable-HTTP MCP URL for `mcode-bot` scoped to this bot
    *  session (Phase 2+). Strictly populated ONLY for `session.kind === "bot"`. */
   botMcpUrl?: string;
@@ -160,6 +165,15 @@ export interface StartTurnRequest {
    *  Disables execution MCP servers (browser/desktop/plugins/automation/notify)
    *  without requiring `mcode-bot` MCP or full coordinator preamble injection. */
   isBotInit?: boolean;
+  /** True for `session.kind === "bot-worker"` turns. Enables scoped execution
+   *  MCP mounting so code-only workers don't pay schema overhead for unused
+   *  browser/desktop/automation/notify MCP servers. */
+  isBotWorker?: boolean;
+  /** Built-in execution MCP capabilities explicitly requested for this
+   *  `bot-worker` turn (`browser` / `desktop` / `automation` / `notify`).
+   *  Omitted/empty on a `bot-worker` means core coding tools + forwarded
+   *  `@`-mentioned plugins only. Ignored for regular chat sessions. */
+  workerCapabilities?: readonly ("browser" | "desktop" | "automation" | "notify")[];
 }
 
 /** Approval request passed from provider → host (for canUseTool-style callbacks). */

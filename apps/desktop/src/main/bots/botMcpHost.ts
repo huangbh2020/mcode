@@ -18,6 +18,8 @@ import {
   BotItemLinkSchema,
   BotItemStatusSchema,
   BotRoutineSchedulePresetSchema,
+  BotWorkerCapabilitySchema,
+  type BotWorkerCapability,
 } from "@contracts/bot";
 import {
   BOT_MCP_SERVER,
@@ -48,13 +50,7 @@ const SERVER_VERSION = "1.0.0";
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 const SERVER_INSTRUCTIONS =
-  "Mcode built-in Bot Coordinator tools. IRON RULE: You are strictly a task Coordinator/Dispatcher and NEVER execute hands-on work yourself. " +
-  "Delegate ALL execution work (files, shell/scripts/builds/tests, browser automation, desktop control, web search, plugins, drafting/editing) " +
-  "to isolated Workers via bot_worker_start / bot_worker_send — Workers have the full execution toolset. " +
-  "When the owner @-mentions a peer Bot or a task fits another Bot's specialty/projects, use bot_peer_list and bot_delegate_start / bot_delegate_send to hand off work to that peer Bot. " +
-  "Use bot_project_list to list authorized project IDs, bot_provider_list to inspect usable AI engines & models for Workers (optionally pass providerId/model/effort to bot_worker_start), " +
-  "bot_item_* to track deliverables and owner decisions, " +
-  "and bot_memory_forget to permanently remove a fact from MEMORY.md.";
+  "Mcode Bot Coordinator tools. Delegate ALL hands-on work (files, shell, browser, desktop, web, plugins) to Workers via bot_worker_start / bot_worker_send. Keep specs concise (<=300 chars), reuse warm Workers on the same topic, and pass `capabilities` only when browser/desktop/automation/notify MCP is needed.";
 
 export interface BotMcpSessionBinding {
   botId: string;
@@ -85,6 +81,7 @@ export interface BotMcpRuntimeDeps {
     model?: string;
     effort?: string;
     pluginKeys?: string[];
+    capabilities?: BotWorkerCapability[];
   }) => Promise<unknown>;
   sendWorker: (input: {
     botId: string;
@@ -92,8 +89,9 @@ export interface BotMcpRuntimeDeps {
     workerSessionId: string;
     message: string;
     pluginKeys?: string[];
+    capabilities?: BotWorkerCapability[];
   }) => Promise<unknown>;
-  listWorkers: (botId: string) => unknown[];
+  listWorkers: (botId: string) => unknown[] | Promise<unknown[]>;
   stopWorker: (botId: string, workerSessionId: string) => void;
   listPeerBots?: (botId: string) => Array<{
     id: string;
@@ -172,66 +170,63 @@ interface McpToolDescriptor {
 export const BOT_MCP_TOOL_DESCRIPTORS: ReadonlyArray<McpToolDescriptor> = [
   {
     name: BOT_TOOL_PROJECT_LIST,
-    description:
-      "List Mcode projects authorized for this Bot (id, name, and whether it is the default bound project). Call before dispatching a worker with bot_worker_start when projectId is unknown.",
+    description: "List authorized Mcode projects (id, name, isDefault).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    _meta: { "anthropic/alwaysLoad": true },
   },
   {
     name: BOT_TOOL_PROVIDER_LIST,
-    description:
-      "List local AI engines/providers available on this machine for dispatching Workers (id, displayName, usable status, builtinModels, thinkingLevels). Call before passing a non-default providerId/model/effort to bot_worker_start.",
+    description: "List usable local AI engines, models, and thinking levels for Workers.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    _meta: { "anthropic/alwaysLoad": true },
   },
   {
     name: BOT_TOOL_WORKER_START,
     description:
-      "MANDATORY for any project-level task: dispatch an isolated Worker session in an authorized Mcode project to inspect files/directories, research, plan content/features, draft or edit docs/code, or run scripts/builds/tests. Set `mode: \"local\"` for lightweight read-only investigation, web search, browser tasks, or non-mutating commands (skips creating a Git worktree/branch for much faster startup); leave `mode` omitted or set `\"worktree\"` whenever the task may edit files or run builds/tests in a Git repo (automatically isolates edits on an `mcode/*` branch). For follow-up lightweight checks on the same topic, prefer `bot_worker_send` to reuse the existing Worker. Optionally choose a specific AI engine (`providerId`), `model`, or `effort` (omit to inherit this Bot's own engine). After calling this tool, reply to the user in 1-2 short lines and end your turn — Mcode automatically wakes you with the Worker's report when it completes.",
+      "Dispatch an isolated Worker for any project/execution task. Pass `mode: \"local\"` for read-only/Q&A/browser/non-mutating checks; omit for file edits (isolated worktree). Prefer `bot_worker_send` to reuse a recent same-topic Worker (`usedTokens < 150K`). Keep `spec` concise and faithful to the owner's ask (<=300 chars; <=100 chars for simple tasks; no unsolicited audits). Pass `capabilities` only if browser/desktop/automation/notify MCP is needed. After calling, reply in 1-2 lines and end your turn.",
     inputSchema: {
       type: "object",
       required: ["title", "spec"],
       properties: {
         projectId: {
           type: "string",
-          description: "Target project id (or exact project name) from bot_project_list; omit to use this Bot's default bound project.",
+          description: "Target project id or name; omit for default bound project.",
         },
-        title: { type: "string", description: "Short descriptive task title for the worker session." },
+        title: { type: "string", description: "Short task title." },
         spec: {
           type: "string",
-          description: "Clear, self-contained specification, context, and expected deliverable for the worker.",
+          description: "Concise, faithful task spec (<=300 chars normal, <=100 chars simple; no scope creep).",
         },
         mode: {
           type: "string",
           enum: ["worktree", "local"],
+          description: "'local' for read-only/browser/non-mutating tasks; omit ('worktree') when editing files.",
+        },
+        capabilities: {
+          type: "array",
+          items: { type: "string", enum: ["browser", "desktop", "automation", "notify"] },
           description:
-            "Execution isolation mode. Omit or pass 'worktree' for any task that edits files, writes code, or may dirty the repo (default, creates an isolated mcode/* Git worktree branch). Pass 'local' for lightweight read-only lookups, code Q&A, web research, browser tasks, or non-mutating commands (runs directly in the project directory without creating a worktree).",
+            "Optional extra built-in MCPs to mount. Omit for pure code/file/shell/plugin work; pass ['browser'] etc. only when needed.",
         },
         itemNumber: {
           type: "integer",
           minimum: 1,
-          description: "Optional Bot Item #number to link this worker to.",
+          description: "Optional Bot Item #number.",
         },
         providerId: {
           type: "string",
-          description:
-            "Optional AI engine for this worker (e.g. 'claude-sdk', 'codex-sdk', 'pi-sdk', 'opencode-sdk', 'antigravity-acp', or short alias like 'codex' / 'claude'). Omit to inherit this Bot's default engine.",
+          description: "Optional engine override (omit to inherit Bot default).",
         },
         model: {
           type: "string",
-          description:
-            "Optional model id for the chosen provider (omit to use the provider's default model; pass only when the user names a model or a specific model is needed).",
+          description: "Optional model id override.",
         },
         effort: {
           type: "string",
-          description:
-            "Optional thinking/effort level supported by the chosen provider (e.g. 'low', 'medium', 'high'). Omit to use default.",
+          description: "Optional thinking/effort level override.",
         },
         pluginKeys: {
           type: "array",
           items: { type: "string" },
-          description:
-            "Optional plugin keys to forward to this Worker (restricted to plugins the owner @-mentioned in this conversation and that are currently enabled). Omit to automatically forward the plugin(s) @-mentioned in the owner's current turn; pass [] to forward no new plugins.",
+          description: "Optional subset of `@`-mentioned plugin keys to forward (omit = auto-forward; [] = none).",
         },
       },
     },
@@ -239,18 +234,23 @@ export const BOT_MCP_TOOL_DESCRIPTORS: ReadonlyArray<McpToolDescriptor> = [
   },
   {
     name: BOT_TOOL_WORKER_SEND,
-    description: "Send a follow-up instruction to an existing worker session previously started by this Bot.",
+    description:
+      "Send a follow-up instruction to an existing Worker (preferred over spawning a new Worker on the same project/topic while usedTokens < 150K).",
     inputSchema: {
       type: "object",
       required: ["workerSessionId", "message"],
       properties: {
-        workerSessionId: { type: "string", description: "Worker session id from bot_worker_start or bot_worker_list." },
-        message: { type: "string", description: "Follow-up prompt or feedback for the worker." },
+        workerSessionId: { type: "string", description: "Existing worker session id." },
+        message: { type: "string", description: "Concise follow-up instruction or feedback." },
+        capabilities: {
+          type: "array",
+          items: { type: "string", enum: ["browser", "desktop", "automation", "notify"] },
+          description: "Optional extra built-in MCPs to add on this follow-up.",
+        },
         pluginKeys: {
           type: "array",
           items: { type: "string" },
-          description:
-            "Optional plugin keys to add/forward on this follow-up (unioned with plugins already active on this Worker; restricted to plugins the owner @-mentioned in this conversation). Omit to automatically forward the plugin(s) @-mentioned in the owner's current turn; pass [] to forward no new plugins.",
+          description: "Optional plugin keys to forward (omit = auto-forward; [] = none).",
         },
       },
     },
@@ -258,13 +258,14 @@ export const BOT_MCP_TOOL_DESCRIPTORS: ReadonlyArray<McpToolDescriptor> = [
   },
   {
     name: BOT_TOOL_WORKER_LIST,
-    description: "List worker sessions dispatched by this Bot, including status, worktree path, and touched files.",
+    description:
+      "List recent Worker sessions (status, mode, worktreePath, worktreeBranch, worktreeState: dirty|unmerged|merged|missing, usedTokens, modifiedFiles).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     _meta: { "anthropic/alwaysLoad": true },
   },
   {
     name: BOT_TOOL_WORKER_STOP,
-    description: "Interrupt a currently running worker session owned by this Bot.",
+    description: "Interrupt a running Worker session.",
     inputSchema: {
       type: "object",
       required: ["workerSessionId"],
@@ -275,109 +276,87 @@ export const BOT_MCP_TOOL_DESCRIPTORS: ReadonlyArray<McpToolDescriptor> = [
   },
   {
     name: BOT_TOOL_PEER_LIST,
-    description:
-      "List other peer Bots configured in Mcode (id, slug, name, description, paused status, authorized project names). Call before delegating a task with bot_delegate_start when targetBotId is unknown.",
+    description: "List peer Bots available for delegation.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    _meta: { "anthropic/alwaysLoad": true },
   },
   {
     name: BOT_TOOL_DELEGATE_START,
     description:
-      "Delegate a task to another peer Bot in Mcode (running in that Bot's own isolated delegated session with its own SOUL, MEMORY, and authorized projects). Use whenever the owner @-mentions another Bot or requests handoff to a peer Bot. After calling this tool, reply to the owner in 1-2 short lines and end your turn — Mcode automatically wakes you with the peer Bot's final report once it (and any Workers it dispatches) finishes.",
+      "Delegate a task to a peer Bot in its own isolated session. Keep `spec` concise; reply in 1-2 lines and end your turn.",
     inputSchema: {
       type: "object",
       required: ["targetBotId", "title", "spec"],
       properties: {
-        targetBotId: {
-          type: "string",
-          description: "Target peer Bot id, slug, or exact name from bot_peer_list or the user's @-mention.",
-        },
-        title: { type: "string", description: "Short descriptive task title for the peer Bot." },
-        spec: {
-          type: "string",
-          description:
-            "Clear, self-contained specification, relevant context distilled from this conversation, and expected deliverables for the peer Bot.",
-        },
-        itemNumber: {
-          type: "integer",
-          minimum: 1,
-          description: "Optional Bot Item #number in this Bot to link the delegation to.",
-        },
+        targetBotId: { type: "string", description: "Target peer Bot id, slug, or name." },
+        title: { type: "string", description: "Short task title." },
+        spec: { type: "string", description: "Concise self-contained spec for the peer Bot." },
+        itemNumber: { type: "integer", minimum: 1, description: "Optional Bot Item #number." },
       },
     },
     _meta: { "anthropic/alwaysLoad": true },
   },
   {
     name: BOT_TOOL_DELEGATE_SEND,
-    description:
-      "Send a follow-up instruction, confirmation, or feedback to an existing peer-Bot delegation session previously started by this Bot.",
+    description: "Send a follow-up instruction to an existing peer-Bot delegation.",
     inputSchema: {
       type: "object",
       required: ["delegationSessionId", "message"],
       properties: {
-        delegationSessionId: {
-          type: "string",
-          description: "Delegation session id from bot_delegate_start or bot_delegate_list.",
-        },
-        message: { type: "string", description: "Follow-up prompt or feedback for the peer Bot." },
+        delegationSessionId: { type: "string", description: "Delegation session id." },
+        message: { type: "string", description: "Follow-up prompt." },
       },
     },
     _meta: { "anthropic/alwaysLoad": true },
   },
   {
     name: BOT_TOOL_DELEGATE_LIST,
-    description:
-      "List peer-Bot delegation sessions started by this Bot, including target Bot, title, and running status.",
+    description: "List peer-Bot delegation sessions started by this Bot.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    _meta: { "anthropic/alwaysLoad": true },
   },
   {
     name: BOT_TOOL_DELEGATE_STOP,
-    description:
-      "Interrupt a currently running peer-Bot delegation started by this Bot (and cascade-stop its active child Workers).",
+    description: "Interrupt a running peer-Bot delegation.",
     inputSchema: {
       type: "object",
       required: ["delegationSessionId"],
       properties: {
-        delegationSessionId: { type: "string", description: "Delegation session id to stop." },
+        delegationSessionId: { type: "string", description: "Delegation session id." },
       },
     },
   },
   {
     name: BOT_TOOL_ITEM_LIST,
-    description: "List all structured work items (deliverables & decisions) tracked by this Bot.",
+    description: "List structured work items tracked by this Bot.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    _meta: { "anthropic/alwaysLoad": true },
   },
   {
     name: BOT_TOOL_ITEM_GET,
-    description: "Read full details, links, and comment timeline of one Bot Item by its #number.",
+    description: "Get full details of one Bot Item by #number.",
     inputSchema: {
       type: "object",
       required: ["number"],
       properties: {
-        number: { type: "integer", minimum: 1, description: "Item number (e.g. 1)." },
+        number: { type: "integer", minimum: 1, description: "Item #number." },
       },
     },
   },
   {
     name: BOT_TOOL_ITEM_UPSERT,
-    description:
-      "Create a new Bot Item (omit `number`) or update an existing item (`number` set). Track deliverables, status transitions (planned/in_progress/waiting/done/cancelled), comments, and external links.",
+    description: "Create (omit `number`) or update a Bot Item's status, notes, comments, or links.",
     inputSchema: {
       type: "object",
       properties: {
-        number: { type: "integer", minimum: 1, description: "Existing item #number to update; omit to create." },
-        title: { type: "string", description: "Concise item title (required when creating)." },
-        description: { type: "string", description: "Detailed context or scope." },
-        doneMeans: { type: "string", description: "Concrete definition of done." },
+        number: { type: "integer", minimum: 1 },
+        title: { type: "string" },
+        description: { type: "string" },
+        doneMeans: { type: "string" },
         status: {
           type: "string",
           enum: ["planned", "in_progress", "waiting", "needs-you", "stale", "done", "cancelled"],
         },
-        waitNote: { type: "string", description: "What external event/review this item is waiting on." },
-        closeNote: { type: "string", description: "Resolution summary when closing." },
-        comment: { type: "string", description: "Progress update comment to append to the timeline." },
+        waitNote: { type: "string" },
+        closeNote: { type: "string" },
+        comment: { type: "string" },
         link: {
           type: "object",
           properties: {
@@ -387,23 +366,22 @@ export const BOT_MCP_TOOL_DESCRIPTORS: ReadonlyArray<McpToolDescriptor> = [
           },
           required: ["kind", "ref"],
         },
-        expectedVersion: { type: "integer", minimum: 1, description: "Optional optimistic lock version." },
+        expectedVersion: { type: "integer", minimum: 1 },
       },
     },
     _meta: { "anthropic/alwaysLoad": true },
   },
   {
     name: BOT_TOOL_ITEM_NEEDS_YOU,
-    description:
-      "Put a Bot Item into `needs-you` status with one or more structured decision questions for the owner. Surfaces an interactive card & sidebar badge; when the owner answers, Mcode wakes this session automatically.",
+    description: "Mark a Bot Item `needs-you` with structured decision questions for the owner.",
     inputSchema: {
       type: "object",
       required: ["asks"],
       properties: {
-        number: { type: "integer", minimum: 1, description: "Existing item #number (omit to create a new item)." },
-        title: { type: "string", description: "Item title when creating a new item." },
+        number: { type: "integer", minimum: 1 },
+        title: { type: "string" },
         doneMeans: { type: "string" },
-        comment: { type: "string", description: "Brief context shown above the questions." },
+        comment: { type: "string" },
         asks: {
           type: "array",
           minItems: 1,
@@ -414,53 +392,45 @@ export const BOT_MCP_TOOL_DESCRIPTORS: ReadonlyArray<McpToolDescriptor> = [
             properties: {
               question: { type: "string" },
               options: { type: "array", items: { type: "string" } },
-              recommended: { type: "integer", minimum: 1, description: "1-based index of recommended option." },
-              multi: { type: "boolean", description: "Allow selecting multiple options." },
+              recommended: { type: "integer", minimum: 1 },
+              multi: { type: "boolean" },
             },
           },
         },
       },
     },
-    _meta: { "anthropic/alwaysLoad": true },
   },
   {
     name: BOT_TOOL_MEMORY_FORGET,
-    description:
-      "Permanently forget a fact from MEMORY.md and register it in the re-add guard blocklist so it does not come back in future turns.",
+    description: "Permanently forget a fact from MEMORY.md and block re-adding it.",
     inputSchema: {
       type: "object",
       required: ["fact"],
       properties: {
-        fact: { type: "string", minLength: 3, description: "Exact phrase or line to forget from MEMORY.md." },
+        fact: { type: "string", minLength: 3 },
       },
     },
-    _meta: { "anthropic/alwaysLoad": true },
   },
   {
     name: BOT_TOOL_ROUTINE_LIST,
-    description:
-      "List this Bot's scheduled routines and proactive loops (look-around, tidy, custom schedules).",
-    inputSchema: {
-      type: "object",
-      properties: {},
-    },
+    description: "List scheduled routines and proactive loops for this Bot.",
+    inputSchema: { type: "object", properties: {} },
   },
   {
     name: BOT_TOOL_ROUTINE_UPSERT,
-    description:
-      "Create or update a scheduled routine for this Bot so it runs automatically at the specified schedule.",
+    description: "Create or update a scheduled routine for this Bot.",
     inputSchema: {
       type: "object",
       required: ["title", "prompt", "schedule"],
       properties: {
-        id: { type: "string", description: "Existing routine id to update (omit to create a new routine)." },
-        title: { type: "string", description: "Short descriptive routine name." },
-        prompt: { type: "string", description: "Prompt executed when the routine fires." },
-        enabled: { type: "boolean", description: "Whether the routine is active (defaults to true)." },
+        id: { type: "string" },
+        title: { type: "string" },
+        prompt: { type: "string" },
+        enabled: { type: "boolean" },
         schedule: {
           type: "object",
           description:
-            'Schedule rule: {type:"daily",time:"09:00"} | {type:"weekly",weekdays:[1,2,3,4,5],time:"09:00"} | {type:"interval",everyMinutes:60} | {type:"monthly",day:1,time:"09:00"} | {type:"cron",expr:"0 9 * * *"} | {type:"once",at:1735689600000}',
+            'daily/weekly/interval/monthly/cron/once rule (e.g. {type:"daily",time:"09:00"}).',
         },
       },
     },
@@ -472,17 +442,26 @@ export const BOT_MCP_TOOL_DESCRIPTORS: ReadonlyArray<McpToolDescriptor> = [
       type: "object",
       required: ["routineId"],
       properties: {
-        routineId: { type: "string", description: "Routine id to delete." },
+        routineId: { type: "string" },
       },
     },
   },
 ];
+
+const PEER_DELEGATION_TOOL_NAMES = new Set<string>([
+  BOT_TOOL_PEER_LIST,
+  BOT_TOOL_DELEGATE_START,
+  BOT_TOOL_DELEGATE_SEND,
+  BOT_TOOL_DELEGATE_LIST,
+  BOT_TOOL_DELEGATE_STOP,
+]);
 
 const WorkerStartSchema = z.object({
   projectId: z.string().trim().min(1).optional(),
   title: z.string().trim().min(1).max(120),
   spec: z.string().trim().min(1).max(100_000),
   mode: z.enum(["worktree", "local"]).optional(),
+  capabilities: z.array(BotWorkerCapabilitySchema).max(8).optional(),
   itemNumber: z.number().int().min(1).optional(),
   providerId: z.string().trim().min(1).max(64).optional(),
   model: z.string().trim().min(1).max(256).optional(),
@@ -493,6 +472,7 @@ const WorkerStartSchema = z.object({
 const WorkerSendSchema = z.object({
   workerSessionId: z.string().trim().min(1),
   message: z.string().trim().min(1).max(100_000),
+  capabilities: z.array(BotWorkerCapabilitySchema).max(8).optional(),
   pluginKeys: z.array(z.string().trim().min(1)).max(20).optional(),
 });
 
@@ -694,7 +674,7 @@ export async function createBotMcpServer(deps: BotMcpRuntimeDeps): Promise<BotMc
         }
 
         case BOT_TOOL_WORKER_LIST:
-          return okText({ workers: deps.listWorkers(binding.botId) });
+          return okText({ workers: await deps.listWorkers(binding.botId) });
 
         case BOT_TOOL_WORKER_STOP: {
           const parsed = WorkerStopSchema.parse(args);
@@ -888,10 +868,18 @@ export async function createBotMcpServer(deps: BotMcpRuntimeDeps): Promise<BotMc
 
       if (msg.method === "tools/list") {
         if (!isNotification) {
+          const binding = bindings.get(sessionId);
+          // Omit the 5 peer-bot delegation tools when this Bot has no peer Bots
+          // configured (saves ~600+ schema tokens on every Coordinator turn).
+          const hasPeers =
+            !binding || !deps.listPeerBots || deps.listPeerBots(binding.botId).length > 0;
+          const tools = hasPeers
+            ? BOT_MCP_TOOL_DESCRIPTORS
+            : BOT_MCP_TOOL_DESCRIPTORS.filter((t) => !PEER_DELEGATION_TOOL_NAMES.has(t.name));
           responses.push({
             jsonrpc: "2.0",
             id: msg.id,
-            result: { tools: BOT_MCP_TOOL_DESCRIPTORS },
+            result: { tools },
           });
         }
         continue;
@@ -1017,7 +1005,7 @@ async function ensureSharedBotMcpServer(): Promise<BotMcpServerHandle> {
       },
       startWorker: (input) => dispatcher.dispatchBotWorker(input),
       sendWorker: (input) => dispatcher.sendMessageToBotWorker(input),
-      listWorkers: (botId) => dispatcher.listBotWorkers(botId),
+      listWorkers: (botId) => dispatcher.listBotWorkersWithStatus(botId),
       stopWorker: (botId, workerSessionId) => dispatcher.stopBotWorker(botId, workerSessionId),
       listPeerBots: (botId) => botManager.listPeerBots(botId),
       startDelegation: (input) => delegationDispatcher.dispatchBotDelegation(input),

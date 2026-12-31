@@ -56,7 +56,12 @@ import { listGuardAudit, recordGuardAudit } from "./botAuditService.js";
 import { listForgottenFacts, removeForgottenFact } from "./botMemoryService.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { buildBotSystemAppend, isContextDividerMessage } from "./botPreamble.js";
+import {
+  buildBotSystemAppend,
+  buildBotSystemAppendParts,
+  isContextDividerMessage,
+  type BotSystemAppendParts,
+} from "./botPreamble.js";
 import { probeWorkerProviders } from "./botWorkerProviders.js";
 import {
   checkBotCoordinatorBoundary,
@@ -157,8 +162,13 @@ class BotManager {
     };
   }
 
-  /** Build the per-turn system prompt supplement for a `kind === "bot"` session. */
-  async buildSystemAppendForSession(session: Session, hasBotMcpTools = false): Promise<string | undefined> {
+  /** Build the per-turn system prompt supplement parts for a `kind === "bot"`
+   *  session (separates the stable prefix fingerprint from volatile `MEMORY.md`
+   *  so persistent-transport providers keep prompt cache warm across memory edits). */
+  async buildSystemAppendPartsForSession(
+    session: Session,
+    hasBotMcpTools = false,
+  ): Promise<BotSystemAppendParts | undefined> {
     if (session.kind !== "bot" || !session.botId) return undefined;
     const bot = BotRepo.get(session.botId);
     if (!bot) return undefined;
@@ -175,7 +185,7 @@ class BotManager {
       readFile(join(homeDir, "MEMORY.md"), "utf8").catch(() => ""),
     ]);
     this.turnBaselines.set(session.id, { soul: baselineSoul, memory: baselineMemory });
-    return buildBotSystemAppend({
+    return buildBotSystemAppendParts({
       bot,
       homeDir,
       defaultProject,
@@ -185,6 +195,12 @@ class BotManager {
       peerBots,
       preloadedHome: { soul: baselineSoul, memory: baselineMemory },
     });
+  }
+
+  /** Build the per-turn system prompt supplement for a `kind === "bot"` session. */
+  async buildSystemAppendForSession(session: Session, hasBotMcpTools = false): Promise<string | undefined> {
+    const parts = await this.buildSystemAppendPartsForSession(session, hasBotMcpTools);
+    return parts?.full;
   }
 
   /** Snapshot `SOUL.md` & `MEMORY.md` before a lightweight `botRole === "init"`

@@ -114,6 +114,11 @@ import { BotWorkerCard } from "@renderer/components/bots/BotWorkerCard.js";
 import { BotDelegationCard } from "@renderer/components/bots/BotDelegationCard.js";
 import { TurnReplyQuoteBar } from "@renderer/components/bots/TurnReplyQuoteBar.js";
 import {
+  buildBotTaskGraph,
+  EMPTY_BOT_TASK_GRAPH,
+  type BotTaskThread,
+} from "@renderer/components/bots/botTaskThreadModel.js";
+import {
   EMPTY_BOT_PENDING_PROMPTS,
   getWorkerPendingPromptsForBot,
   hasAnyPendingAttention,
@@ -2415,6 +2420,19 @@ function ChatPaneForSession({
     }
     return items;
   }, [messages, isRunning, runningTurnStartedAt, runningTurnModel, runningTurnReplyTo]);
+
+  // ── Bot origin-link & Jump-Back stack (Scheme A) ──
+  const botTaskGraph = useMemo(
+    () => (isBotContact ? buildBotTaskGraph(messages) : EMPTY_BOT_TASK_GRAPH),
+    [isBotContact, messages],
+  );
+  const [jumpBackStack, setJumpBackStack] = useState<
+    Array<{ scrollTop: number; messageId?: string; label: string }>
+  >([]);
+
+  useEffect(() => {
+    setJumpBackStack([]);
+  }, [sessionId]);
   const sendPrompt = useSessionStore((s) => s.sendPrompt);
   const openSideChatPanel = useSessionStore((s) => s.openSideChatPanel);
   const interrupt = useSessionStore((s) => s.interrupt);
@@ -3473,6 +3491,72 @@ function ChatPaneForSession({
     },
     [jumpToMessage],
   );
+
+  const handleJumpToOrigin = useCallback(
+    (
+      targetMessageId: string,
+      meta?: { fromMessageId?: string; fromLabel?: string },
+    ) => {
+      const currentScroll = virtualListRef.current?.getState().scroll ?? 0;
+      if (meta?.fromLabel || meta?.fromMessageId) {
+        setJumpBackStack((prev) => [
+          ...prev.slice(-7),
+          {
+            scrollTop: currentScroll,
+            messageId: meta.fromMessageId,
+            label: meta.fromLabel ?? "",
+          },
+        ]);
+      }
+      jumpToMessage(targetMessageId);
+    },
+    [jumpToMessage],
+  );
+
+  const handlePopJumpBack = useCallback(() => {
+    setJumpBackStack((prev) => {
+      if (prev.length === 0) return prev;
+      const top = prev[prev.length - 1]!;
+      const rest = prev.slice(0, -1);
+      window.requestAnimationFrame(() => {
+        if (top.messageId && msgToRenderIndexRef.current.has(top.messageId)) {
+          jumpToMessage(top.messageId);
+        } else {
+          void virtualListRef.current?.scrollToOffset({
+            offset: Math.max(0, top.scrollTop),
+            animated: true,
+          });
+        }
+      });
+      return rest;
+    });
+  }, [jumpToMessage]);
+
+  const handleJumpToTaskLatest = useCallback(
+    (task: BotTaskThread, fromUserMsgId?: string) => {
+      const targetId = task.latestReportMessageId ?? task.cardMessageIds[task.cardMessageIds.length - 1];
+      if (!targetId) return;
+      handleJumpToOrigin(
+        targetId,
+        fromUserMsgId
+          ? { fromMessageId: fromUserMsgId, fromLabel: `#T${task.seq} ${task.shortTitle}` }
+          : undefined,
+      );
+    },
+    [handleJumpToOrigin],
+  );
+
+  // Escape dismisses the Jump-Back pill when no inline editor or picker is open.
+  useEffect(() => {
+    if (!isActive || jumpBackStack.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (editingMessageId || pickerKind !== null) return;
+      setJumpBackStack([]);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isActive, jumpBackStack.length, editingMessageId, pickerKind]);
 
   // Timeline bookmark dashes: live (non-stale) bookmarks resolved to their
   // message + render index. Reference-stabilized so streaming deltas don't
@@ -6124,7 +6208,12 @@ function ChatPaneForSession({
           )}
         >
           {spineReplyTo && spineReplyTo.length > 0 && (
-            <TurnReplyQuoteBar quotes={spineReplyTo} onJumpToCard={jumpToMessage} />
+            <TurnReplyQuoteBar
+              quotes={spineReplyTo}
+              onJumpToCard={jumpToMessage}
+              taskGraph={isBotContact ? botTaskGraph : undefined}
+              onJumpToOrigin={handleJumpToOrigin}
+            />
           )}
           <div className="chat-ledger" data-phase="running" data-open={liveProcessOpen ? "true" : "false"}>
             <div className="chat-ledger-head-row">
@@ -6165,7 +6254,7 @@ function ChatPaneForSession({
         </div>
       </div>
     );
-  }, [beforeMap, botReplyAvatar, handleOpenPlan, isActive, liveProcessFullHeight, liveProcessOpen, liveProcessOverflowing, pauseBottomAnchor, projectPath, sessionModel, upstreamIssue]);
+  }, [beforeMap, botReplyAvatar, botTaskGraph, handleJumpToOrigin, handleOpenPlan, isActive, isBotContact, jumpToMessage, liveProcessFullHeight, liveProcessOpen, liveProcessOverflowing, pauseBottomAnchor, projectPath, sessionModel, upstreamIssue]);
 
   // Precompute per-turn usage details once per `usageHistory` update so
   // `MessageRow` receives a stable `turnFooterUsage` reference across renders
@@ -6193,6 +6282,10 @@ function ChatPaneForSession({
         if (item.liveSpine) return <>{item.liveSpine}</>;
         const m = item.msg;
         const isUser = m.role === "user";
+        const originTask =
+          isUser && isBotContact
+            ? (botTaskGraph.byOriginUserMessageId.get(m.id) ?? null)
+            : null;
         const rowNode = (
           <RenderErrorBoundary>
             <MessageRow
@@ -6223,6 +6316,8 @@ function ChatPaneForSession({
               scrollToTopFallbackId={!isUser && item.isTurnTail ? m.id : undefined}
               onOpenPlan={handleOpenPlan}
               projectPath={projectPath}
+              originTask={originTask}
+              onJumpToTaskLatest={originTask ? handleJumpToTaskLatest : undefined}
             />
           </RenderErrorBoundary>
         );
@@ -6357,7 +6452,12 @@ function ChatPaneForSession({
               )}
             >
               {pendingReplyTo && pendingReplyTo.length > 0 && (
-                <TurnReplyQuoteBar quotes={pendingReplyTo} onJumpToCard={jumpToMessage} />
+                <TurnReplyQuoteBar
+                  quotes={pendingReplyTo}
+                  onJumpToCard={jumpToMessage}
+                  taskGraph={isBotContact ? botTaskGraph : undefined}
+                  onJumpToOrigin={handleJumpToOrigin}
+                />
               )}
               <TurnStatRow meta={item.turnMeta} leadingAvatar={botReplyAvatar} />
               <div className="mt-0.5 flex items-center gap-1.5">
@@ -6530,6 +6630,7 @@ function ChatPaneForSession({
       // 一档，完成时若换成块间距，卡片会在回合结束的瞬间往上跳 4px；它也保证
       // 回合卡与前后其它 assistant 内容同节奏。卡内的行间距另算（块间距）。
       const turnReplyTo = resolvedTurnMeta?.replyTo;
+      const turnSourceMsgId = item.textMsgs[0]?.id;
       return (
         <div
           key={item.textMsgs[0]?.id ?? `turn-${item.turnMeta?.startedAt ?? ""}`}
@@ -6544,7 +6645,13 @@ function ChatPaneForSession({
             )}
           >
             {turnReplyTo && turnReplyTo.length > 0 && (
-              <TurnReplyQuoteBar quotes={turnReplyTo} onJumpToCard={jumpToMessage} />
+              <TurnReplyQuoteBar
+                quotes={turnReplyTo}
+                onJumpToCard={jumpToMessage}
+                taskGraph={isBotContact ? botTaskGraph : undefined}
+                sourceMessageId={turnSourceMsgId}
+                onJumpToOrigin={handleJumpToOrigin}
+              />
             )}
             {/* 生命线竖脊：过程面板与最终回复挂同一根线上（方案A 的识别骨架）。
                 aria-hidden —— 纯装饰，状态语义由摘要行文本承载。 */}
@@ -6558,7 +6665,7 @@ function ChatPaneForSession({
         </div>
       );
     },
-    [beforeMap, sessionBusy, editingMessageId, lastUserMessageId, handleEditSubmit, sessionId, projectPath, upstreamIssue, pauseBottomAnchor, turnUsageByEndedAt, scrollToTurnTop, isBotContact, botReplyAvatar],
+    [beforeMap, sessionBusy, editingMessageId, lastUserMessageId, handleEditSubmit, sessionId, projectPath, upstreamIssue, pauseBottomAnchor, turnUsageByEndedAt, scrollToTurnTop, isBotContact, botReplyAvatar, botTaskGraph, jumpToMessage, handleJumpToOrigin, handleJumpToTaskLatest],
   );
 
   // Footer rendered after all message items. The plan card and per-turn
@@ -6759,6 +6866,7 @@ function ChatPaneForSession({
       upstreamIssue,
       sessionProviderId,
       projectPath,
+      botTaskGraph,
     }),
     [
       editingMessageId,
@@ -6769,6 +6877,7 @@ function ChatPaneForSession({
       upstreamIssue,
       sessionProviderId,
       projectPath,
+      botTaskGraph,
     ],
   );
 
@@ -6924,26 +7033,53 @@ function ChatPaneForSession({
         <BookmarkFly from={bookmarkFlyFrom} targetRef={bookmarkNodeRef} onDone={() => setBookmarkFlyFrom(null)} />
       )}
 
-      {/* Jump-to-bottom button. Shows a new-activity count while a turn is
-          running (updates that landed since the user left the bottom). */}
-      {showJumpBottom && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-2 z-30 flex justify-center">
-          <button
-            onClick={jumpToBottom}
-            className={cn(
-              "pointer-events-auto flex items-center gap-1 rounded-full",
-              "border border-content-subtle/40 bg-surface-hover px-2.5 py-1.5 shadow-md transition-all",
-              "hover:brightness-95 dark:hover:brightness-110",
-            )}
-            title={t("chat.jumpToBottom")}
-          >
-            <IconArrowDown size={14} className="text-content" />
-            {newWhileAway > 0 && (
-              <span className="animate-[live-badge-in_220ms_ease-out] text-xs tabular-nums text-content-muted">
-                {t("chat.live.newActivity", { n: newWhileAway })}
-              </span>
-            )}
-          </button>
+      {/* Floating Jump-Back return stack pill + Jump-to-bottom button */}
+      {(jumpBackStack.length > 0 || showJumpBottom) && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-2 z-30 flex items-center justify-center gap-2">
+          {jumpBackStack.length > 0 && (
+            <div className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-accent/55 bg-surface-card py-1 pl-2.5 pr-1 text-xs shadow-lg">
+              <button
+                type="button"
+                onClick={handlePopJumpBack}
+                className="inline-flex items-center gap-1.5 font-medium text-accent-strong transition-opacity hover:opacity-85"
+              >
+                <IconArrowBackUp size={13} className="shrink-0" />
+                <span>{t("bots.replyQuote.jumpBack")}</span>
+                {jumpBackStack[jumpBackStack.length - 1]?.label && (
+                  <span className="max-w-[180px] truncate text-[11px] font-normal text-content-muted">
+                    ({jumpBackStack[jumpBackStack.length - 1]!.label})
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setJumpBackStack([])}
+                title={t("bots.replyQuote.jumpBackDismiss")}
+                aria-label={t("bots.replyQuote.jumpBackDismiss")}
+                className="flex h-5 w-5 items-center justify-center rounded-full text-content-subtle transition-colors hover:bg-surface-hover hover:text-content"
+              >
+                <IconX size={11} />
+              </button>
+            </div>
+          )}
+          {showJumpBottom && (
+            <button
+              onClick={jumpToBottom}
+              className={cn(
+                "pointer-events-auto flex items-center gap-1 rounded-full",
+                "border border-content-subtle/40 bg-surface-hover px-2.5 py-1.5 shadow-md transition-all",
+                "hover:brightness-95 dark:hover:brightness-110",
+              )}
+              title={t("chat.jumpToBottom")}
+            >
+              <IconArrowDown size={14} className="text-content" />
+              {newWhileAway > 0 && (
+                <span className="animate-[live-badge-in_220ms_ease-out] text-xs tabular-nums text-content-muted">
+                  {t("chat.live.newActivity", { n: newWhileAway })}
+                </span>
+              )}
+            </button>
+          )}
         </div>
       )}
       {/* 悬浮活动卡片组（Desktop 右侧边缘；Mobile 顶部右侧悬浮） */}
@@ -8013,6 +8149,8 @@ const MessageRow = memo(function MessageRow({
   turnFooterMeta,
   turnFooterUsage,
   projectPath,
+  originTask,
+  onJumpToTaskLatest,
 }: {
   msg: ChatMessage;
   isStreamingTail?: boolean;
@@ -8069,6 +8207,9 @@ const MessageRow = memo(function MessageRow({
    *  shown on tool cards. Session-scoped so backgrounded tabs resolve to
    *  their own project. */
   projectPath?: string | null;
+  /** Bot task thread originated by this user message (Scheme A reverse link). */
+  originTask?: BotTaskThread | null;
+  onJumpToTaskLatest?: (task: BotTaskThread, fromUserMsgId: string) => void;
 }) {
   const { t } = useI18n();
   const isUser = msg.role === "user";
@@ -8498,61 +8639,80 @@ const MessageRow = memo(function MessageRow({
             labeled actions on the left, monochrome model · duration · tokens on the right. */}
         {(() => {
           if (isUser) {
-            if (!showCopy && !showEdit && !showRetract) return null;
+            const canJumpLatest = Boolean(
+              originTask && originTask.latestReportMessageId && onJumpToTaskLatest,
+            );
+            if (!showCopy && !showEdit && !showRetract && !canJumpLatest) return null;
             return (
-              <div className="mt-1.5 flex items-center justify-end gap-1.5">
-                <div
-                  className={cn(
-                    "flex items-center transition-opacity",
-                    isElectron
-                      ? "gap-0.5 opacity-0 group-hover:opacity-100"
-                      : "gap-1.5 opacity-75",
-                  )}
-                >
-                  {showCopy && <CopyButton text={copyText} />}
-                  {showCopy && onFork && (
-                    <button
-                      type="button"
-                      onClick={() => onFork(msg)}
-                      title={t("chatStream.fork.buttonTooltip")}
-                      aria-label={t("chatStream.fork.buttonTooltip")}
-                      className={cn(
-                        "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted",
-                        isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-surface-hover",
-                      )}
-                    >
-                      <IconGitFork size={isElectron ? 12 : 14} />
-                    </button>
-                  )}
-                  {showEdit && (
-                    <button
-                      type="button"
-                      onClick={() => onStartEdit?.(msg)}
-                      title={t("common.edit")}
-                      aria-label={t("common.edit")}
-                      className={cn(
-                        "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted",
-                        isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-surface-hover",
-                      )}
-                    >
-                      <IconPencil size={isElectron ? 12 : 14} />
-                    </button>
-                  )}
-                  {showRetract && (
-                    <button
-                      type="button"
-                      onClick={() => onRetract?.(msg)}
-                      title={t("chatStream.retract.button")}
-                      aria-label={t("chatStream.retract.button")}
-                      className={cn(
-                        "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-danger/10 hover:text-danger",
-                        isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-danger/10",
-                      )}
-                    >
-                      <IconArrowBackUp size={isElectron ? 12 : 14} />
-                    </button>
-                  )}
-                </div>
+              <div className="mt-1.5 flex items-center justify-end gap-2">
+                {canJumpLatest && originTask && onJumpToTaskLatest && (
+                  <button
+                    type="button"
+                    onClick={() => onJumpToTaskLatest(originTask, msg.id)}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-content-subtle transition-colors hover:bg-surface-hover/70 hover:text-content"
+                  >
+                    <IconArrowDown size={10.5} className="shrink-0 opacity-75" />
+                    <span>
+                      {originTask.reportCount > 1
+                        ? t("bots.replyQuote.jumpToLatestReportCount", { n: originTask.reportCount })
+                        : t("bots.replyQuote.jumpToLatestReport")}
+                    </span>
+                  </button>
+                )}
+                {(showCopy || showEdit || showRetract) && (
+                  <div
+                    className={cn(
+                      "flex items-center transition-opacity",
+                      isElectron
+                        ? "gap-0.5 opacity-0 group-hover:opacity-100"
+                        : "gap-1.5 opacity-75",
+                    )}
+                  >
+                    {showCopy && <CopyButton text={copyText} />}
+                    {showCopy && onFork && (
+                      <button
+                        type="button"
+                        onClick={() => onFork(msg)}
+                        title={t("chatStream.fork.buttonTooltip")}
+                        aria-label={t("chatStream.fork.buttonTooltip")}
+                        className={cn(
+                          "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted",
+                          isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-surface-hover",
+                        )}
+                      >
+                        <IconGitFork size={isElectron ? 12 : 14} />
+                      </button>
+                    )}
+                    {showEdit && (
+                      <button
+                        type="button"
+                        onClick={() => onStartEdit?.(msg)}
+                        title={t("common.edit")}
+                        aria-label={t("common.edit")}
+                        className={cn(
+                          "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-surface-hover hover:text-content-muted",
+                          isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-surface-hover",
+                        )}
+                      >
+                        <IconPencil size={isElectron ? 12 : 14} />
+                      </button>
+                    )}
+                    {showRetract && (
+                      <button
+                        type="button"
+                        onClick={() => onRetract?.(msg)}
+                        title={t("chatStream.retract.button")}
+                        aria-label={t("chatStream.retract.button")}
+                        className={cn(
+                          "inline-flex items-center justify-center rounded text-[10px] text-content-subtle transition-colors hover:bg-danger/10 hover:text-danger",
+                          isElectron ? "px-1 py-0.5" : "h-7 w-7 active:bg-danger/10",
+                        )}
+                      >
+                        <IconArrowBackUp size={isElectron ? 12 : 14} />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             );
           }

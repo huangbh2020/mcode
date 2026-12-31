@@ -15,6 +15,7 @@ import {
   RewindTurnSchema,
   UpdateSessionSettingsSchema,
 } from "@contracts/ipc";
+import type { BotWorkerCapability } from "@contracts/bot";
 import type { Session } from "@contracts/session";
 import type { TurnReplyQuote } from "@contracts/runtime";
 import type { PluginMentionRef } from "@contracts/pluginApp";
@@ -22,6 +23,7 @@ import type { UserInputAnswers } from "@contracts/provider";
 import { SessionRepo, ProjectRepo, MessageRepo } from "@main/store/repositories.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { broadcastSessionChanged } from "@main/lib/sessionSync.js";
+import { invalidateUsageStats } from "@main/lib/usageStats.js";
 import { resolveSessionCwd } from "@main/lib/sessionCwd.js";
 import { generateSessionTitle } from "@main/ipc/titleGen.js";
 import { log } from "@main/lib/logger.js";
@@ -43,6 +45,7 @@ export async function executeSendTurn(
     activePluginToolKeys?: string[];
     pluginMentions?: PluginMentionRef[];
     preserveLastTurnPluginMentions?: boolean;
+    workerCapabilities?: readonly BotWorkerCapability[];
   },
 ): Promise<{ session: Session }> {
   const input = SendTurnSchema.parse(raw);
@@ -103,6 +106,9 @@ export async function executeSendTurn(
       ? { activePluginToolKeys: extras.activePluginToolKeys }
       : {}),
     ...(preserveLastTurnPluginMentions ? { preserveLastTurnPluginMentions } : {}),
+    ...(extras?.workerCapabilities && extras.workerCapabilities.length > 0
+      ? { workerCapabilities: extras.workerCapabilities }
+      : {}),
     userMessage: input.userMessage,
     ...(extras?.replyTo && extras.replyTo.length > 0 ? { replyTo: extras.replyTo } : {}),
   });
@@ -235,6 +241,13 @@ export function executeUpdateSessionSettings(raw: unknown): void {
     envMode: input.envMode,
     wtStyle: input.wtStyle,
   });
+  if (
+    input.antigravityAccountId !== undefined ||
+    input.customModelId !== undefined ||
+    input.providerId !== undefined
+  ) {
+    invalidateUsageStats();
+  }
   if (input.permissionMode) {
     runtimeManager.setPermissionMode(input.sessionId, input.permissionMode);
   }

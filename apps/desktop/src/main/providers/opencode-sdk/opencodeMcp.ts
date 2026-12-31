@@ -39,6 +39,8 @@ import { getNotifyMcpUrl } from "@main/notifications/notifyMcpHost.js";
 import { BROWSER_MCP_SERVER } from "@main/providers/browserMcpNames.js";
 import { collectOpenCodeBrowserMcp } from "@main/providers/opencode-sdk/opencodeBrowserMcp.js";
 import { BOT_MCP_SERVER } from "@main/bots/botMcpNames.js";
+import { resolveExecutionMcpFlags } from "@main/bots/botTokenOpts.js";
+import type { BotWorkerCapability } from "@contracts/bot";
 
 /**
  * Collect Mcode's MCP servers as an opencode `mcp` config block. Never
@@ -52,6 +54,7 @@ export async function collectOpenCodeMcpConfig(
   cwd: string,
   botMcpUrl?: string,
   isBotInit?: boolean,
+  workerOpts?: { isBotWorker?: boolean; workerCapabilities?: readonly BotWorkerCapability[] },
 ): Promise<Record<string, OpenCodeMcpEntry>> {
   if (botMcpUrl) {
     return {
@@ -105,19 +108,31 @@ export async function collectOpenCodeMcpConfig(
     log.warn(`opencode mcp: 读取项目级配置失败:${(err as Error).message}`);
   }
 
-  try {
-    const desktopMcp = await prepareDesktopMcpForProvider("opencode-sdk");
-    if (desktopMcp) {
-      out.set(DESKTOP_MCP_SERVER, { type: "remote", url: desktopMcp.url });
+  const execMcp = resolveExecutionMcpFlags(
+    {
+      botMcpUrl,
+      isBotInit,
+      isBotWorker: workerOpts?.isBotWorker,
+      workerCapabilities: workerOpts?.workerCapabilities,
+    },
+    management,
+  );
+
+  if (execMcp.desktop) {
+    try {
+      const desktopMcp = await prepareDesktopMcpForProvider("opencode-sdk");
+      if (desktopMcp) {
+        out.set(DESKTOP_MCP_SERVER, { type: "remote", url: desktopMcp.url });
+      }
+    } catch (err) {
+      log.warn(`opencode mcp: mcode-desktop 初始化失败:${(err as Error).message}`);
     }
-  } catch (err) {
-    log.warn(`opencode mcp: mcode-desktop 初始化失败:${(err as Error).message}`);
   }
 
   // Unified plugin-tools MCP proxy (mcp__mcode-plugins__plugin_<id>_<tool>).
   // The URL carries a hash of registered tool names so enabling/disabling a
   // `chat:tools` plugin updates the server fingerprint and refreshes tools/list.
-  if (!management.pluginsDisabled) {
+  if (execMcp.plugins) {
     try {
       const pluginToolsMcp = await preparePluginToolsMcpForProvider("opencode-sdk");
       if (pluginToolsMcp) {
@@ -128,7 +143,7 @@ export async function collectOpenCodeMcpConfig(
     }
   }
 
-  if (!management.automationDisabled) {
+  if (execMcp.automation) {
     try {
       const automationMcpUrl = await getAutomationMcpUrl();
       out.set(AUTOMATION_MCP_SERVER, { type: "remote", url: automationMcpUrl });
@@ -137,7 +152,7 @@ export async function collectOpenCodeMcpConfig(
     }
   }
 
-  if (!management.notifyDisabled) {
+  if (execMcp.notify) {
     try {
       const notifyMcpUrl = await getNotifyMcpUrl();
       out.set(NOTIFY_MCP_SERVER, { type: "remote", url: notifyMcpUrl });
@@ -150,13 +165,15 @@ export async function collectOpenCodeMcpConfig(
   // Pi / Codex expose. Provider-scoped loopback MCP; disabled by the MCP
   // settings' browser switch. Its handlers are re-bound to the running turn
   // in OpencodeProvider.startTurn.
-  try {
-    const browserMcp = await collectOpenCodeBrowserMcp(cwd);
-    if (browserMcp) {
-      out.set(BROWSER_MCP_SERVER, browserMcp);
+  if (execMcp.browser) {
+    try {
+      const browserMcp = await collectOpenCodeBrowserMcp(cwd);
+      if (browserMcp) {
+        out.set(BROWSER_MCP_SERVER, browserMcp);
+      }
+    } catch (err) {
+      log.warn(`opencode mcp: 内置浏览器 MCP 初始化失败:${(err as Error).message}`);
     }
-  } catch (err) {
-    log.warn(`opencode mcp: 内置浏览器 MCP 初始化失败:${(err as Error).message}`);
   }
 
   return Object.fromEntries(out);

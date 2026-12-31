@@ -3,15 +3,16 @@
  * chat reply stream (`kind === "bot-worker"`).
  *
  * Scheme B (轻时间轴阅读流):
- *  - Completed / Interrupted / Failed: ~28px single-line borderless row that
+ *  - Completed / Interrupted / Failed: ~28px borderless title-first row that
  *    blends directly into the Bot turn flow (aligned along the 1.5px left
  *    guide line when rendered inside `.bot-worker-rail`). Clicking anywhere on
  *    the row jumps directly to the Worker's full session. On hover/focus-within,
  *    a subtle 1px border, light surface fill, and trailing `↗` affordance fade in.
- *  - Running: compact row with subtle spinner, live activity text, elapsed
- *    timer, and reachable Stop / Open actions.
- *  - Awaiting attention: keeps a soft amber tint + border and always-visible
- *    "Go approve" button so urgent blockers are never missed.
+ *  - Running: compact title-first row with subtle spinner, elapsed timer, and
+ *    reachable Stop / Open actions. Secondary metadata (project/model, follow-up,
+ *    live activity, errors) lives in tooltips so the Worker title stays legible.
+ *  - Awaiting attention: keeps a soft amber tint + border, waiting label, and
+ *    always-visible "Go approve" button so urgent blockers are never missed.
  */
 import { memo, useEffect, useState } from "react";
 import type { BotWorkerCardPayload } from "@contracts/runtime";
@@ -22,7 +23,6 @@ import {
   IconChevronDown,
   IconClock,
   IconExternalLink,
-  IconFileCode,
   IconLoader2,
   IconPlayerStop,
   IconShieldLock,
@@ -35,6 +35,7 @@ import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { useWorkerEngineLabel } from "./workerModelLabel.js";
 import { resolveWorkerProviderId } from "./WorkerProviderBadge.js";
+import { BotWorktreeControls } from "./BotWorktreeStatus.js";
 
 const MINI_PROVIDER_BG: Record<string, string> = {
   "claude-sdk": "bg-[#D97757]/[0.14]",
@@ -118,7 +119,6 @@ export const BotWorkerCard = memo(function BotWorkerCard({
   }, [isRunning]);
 
   const elapsedMs = (card.finishedAt ?? now) - card.startedAt;
-  const modifiedCount = card.modifiedFiles?.length ?? 0;
 
   const handleOpenSession = () => {
     const activeSid = useSessionStore.getState().activeSessionId;
@@ -158,6 +158,23 @@ export const BotWorkerCard = memo(function BotWorkerCard({
     ? t("bots.approval.cardGoApprove")
     : t("bots.workerCard.openSession");
 
+  const rowTooltip = [
+    card.title,
+    engineTooltip,
+    !card.isInit && card.executionMode === "local" ? t("bots.detail.workerModeLocal") : null,
+    card.isFollowUp ? t("bots.workerCard.followUp") : null,
+    awaitingApproval && waitingLabel
+      ? waitingLabel
+      : isRunning
+        ? card.liveActivity || t("bots.workerCard.statusRunning")
+        : isFailed && card.errorMessage
+          ? card.errorMessage
+          : null,
+    openActionLabel,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   const timerTone = awaitingApproval
     ? "font-medium text-warning"
     : isRunning
@@ -192,10 +209,10 @@ export const BotWorkerCard = memo(function BotWorkerCard({
             handleOpenSession();
           }
         }}
-        title={openActionLabel}
+        title={rowTooltip}
         aria-label={`${card.title} — ${openActionLabel}`}
         className={cn(
-          "group/worker relative -mx-1.5 flex min-h-[28px] cursor-pointer select-none items-center justify-between gap-2 rounded-[7px] border px-[7px] py-[2px] text-xs transition-colors duration-150",
+          "group/worker relative -mx-1.5 flex min-h-[28px] cursor-pointer select-none items-center justify-between gap-2 rounded-[7px] border px-[7px] py-[3px] text-xs transition-colors duration-150",
           awaitingApproval
             ? "border-warning/45 bg-warning/[0.08] hover:border-warning/65 hover:bg-warning/[0.11]"
             : isRunning
@@ -258,74 +275,35 @@ export const BotWorkerCard = memo(function BotWorkerCard({
 
           <span
             className={cn(
-              "truncate text-[12px] font-medium transition-colors",
+              "min-w-0 flex-1 line-clamp-2 break-words text-[12px] font-medium leading-[1.35] transition-colors",
               awaitingApproval
                 ? "text-content"
                 : "text-content-muted group-hover/worker:text-content",
             )}
-            title={card.title}
           >
             {card.title}
           </span>
 
-          <span
-            className="inline-flex shrink-0 items-center gap-1 text-[11px] text-content-subtle opacity-75 transition-opacity group-hover/worker:opacity-100"
-            title={engineTooltip}
-          >
-            <span>{card.projectName}</span>
-            {engine.modelLabel && (
-              <>
-                <span aria-hidden className="bot-card-hide-sm opacity-45">·</span>
-                <span className="bot-card-hide-sm max-w-[150px] truncate font-mono text-[10.5px]">
-                  {engine.modelLabel}
-                </span>
-              </>
-            )}
-          </span>
-
-          {!card.isInit && card.executionMode === "local" && (
-            <span
-              className="bot-card-hide-sm shrink-0 rounded bg-warning/15 px-1 py-0.2 text-[10px] font-medium text-warning"
-              title={t("bots.detail.workerModeLocalTip")}
-            >
-              {t("bots.detail.workerModeLocal")}
-            </span>
-          )}
-
-          {card.isFollowUp && (
-            <span className="bot-card-hide-sm shrink-0 text-[10px] text-accent-strong/85">
-              {t("bots.workerCard.followUp")}
-            </span>
-          )}
-
-          {awaitingApproval && waitingLabel ? (
-            <span className="bot-card-hide-sm min-w-0 truncate text-[11px] font-medium text-warning">
+          {awaitingApproval && waitingLabel && (
+            <span className="bot-card-hide-sm max-w-[160px] shrink-0 truncate text-[11px] font-medium text-warning">
               {waitingLabel}
-            </span>
-          ) : isRunning ? (
-            <span className="bot-card-hide-sm min-w-0 truncate text-[11px] text-accent-strong/90">
-              {card.liveActivity ? card.liveActivity : t("bots.workerCard.statusRunning")}
-            </span>
-          ) : null}
-
-          {!isRunning && isFailed && card.errorMessage && (
-            <span
-              className="bot-card-hide-sm min-w-0 truncate text-[11px] text-danger/90"
-              title={card.errorMessage}
-            >
-              {card.errorMessage}
-            </span>
-          )}
-
-          {!isRunning && modifiedCount > 0 && (
-            <span className="bot-card-hide-sm inline-flex shrink-0 items-center gap-0.5 text-[10.5px] text-content-subtle opacity-75 transition-opacity group-hover/worker:opacity-100">
-              <IconFileCode size={11} />
-              {modifiedCount}
             </span>
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 text-content-subtle">
+          {!isRunning && !card.isInit && card.executionMode !== "local" && card.worktreePath && (
+            <BotWorktreeControls
+              workerSessionId={card.workerSessionId}
+              projectId={card.projectId}
+              worktreePath={card.worktreePath}
+              fallbackState={card.worktreeState}
+              fallbackBranch={card.worktreeBranch}
+              running={isRunning}
+              compact
+            />
+          )}
+
           <span
             className={cn(
               "inline-flex items-center gap-1 font-mono text-[10.5px] tabular-nums transition-opacity group-hover/worker:opacity-100",

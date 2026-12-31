@@ -32,6 +32,7 @@ import { uid } from "@main/utils.js";
 import { log } from "@main/lib/logger.js";
 import { botManager } from "./BotManager.js";
 import { botItemService, registerNeedsYouResolvedListener } from "./botItemService.js";
+import { resolveBotTaskOriginPrompt } from "./botOriginPrompt.js";
 import { getDb } from "@main/store/db.js";
 import {
   clearPendingWakeupsForSession,
@@ -65,6 +66,8 @@ interface ActiveDelegationTrack {
   lastActivityPushAt: number;
   liveActivity?: string;
   itemNumber?: number;
+  originUserMessageId?: string;
+  originPromptSnippet?: string;
   messages: Map<string, string>;
   settled: boolean;
 }
@@ -214,6 +217,8 @@ function pushLiveActivity(delegationSessionId: string, activity: string): void {
       ...(track.isFollowUp ? { isFollowUp: true } : {}),
       startedAt: track.startedAt,
       liveActivity: activity,
+      ...(track.originUserMessageId ? { originUserMessageId: track.originUserMessageId } : {}),
+      ...(track.originPromptSnippet ? { originPromptSnippet: track.originPromptSnippet } : {}),
     },
     false,
   );
@@ -333,6 +338,8 @@ function settleDelegation(
       startedAt: track.startedAt,
       finishedAt,
       report: finalText || undefined,
+      ...(track.originUserMessageId ? { originUserMessageId: track.originUserMessageId } : {}),
+      ...(track.originPromptSnippet ? { originPromptSnippet: track.originPromptSnippet } : {}),
       ...(errorMessage ? { errorMessage } : {}),
     },
     true,
@@ -392,6 +399,8 @@ function settleDelegation(
     ...(buildQuoteExcerpt(outcome === "failed" ? errorMessage || finalText : finalText)
       ? { excerpt: buildQuoteExcerpt(outcome === "failed" ? errorMessage || finalText : finalText) }
       : {}),
+    ...(track.originUserMessageId ? { originUserMessageId: track.originUserMessageId } : {}),
+    ...(track.originPromptSnippet ? { originPromptSnippet: track.originPromptSnippet } : {}),
   };
 
   void wakeBotSession(track.parentSessionId, reportLines.join("\n"), [replyQuote]);
@@ -697,6 +706,7 @@ export async function dispatchBotDelegation(
   const runId = uid();
   const messageId = `bd_${runId}`;
   const startedAt = Date.now();
+  const originRef = resolveBotTaskOriginPrompt(input.parentSessionId);
   const track: ActiveDelegationTrack = {
     runId,
     messageId,
@@ -711,6 +721,7 @@ export async function dispatchBotDelegation(
     startedAt,
     lastActivityPushAt: startedAt,
     itemNumber: input.itemNumber,
+    ...(originRef ? { originUserMessageId: originRef.originUserMessageId, originPromptSnippet: originRef.originPromptSnippet } : {}),
     messages: new Map(),
     settled: false,
   };
@@ -729,6 +740,7 @@ export async function dispatchBotDelegation(
       title: cleanTitle,
       status: "running",
       startedAt,
+      ...(originRef ? { originUserMessageId: originRef.originUserMessageId, originPromptSnippet: originRef.originPromptSnippet } : {}),
     },
     true,
   );
@@ -845,6 +857,7 @@ export async function sendMessageToBotDelegation(input: {
   const runId = uid();
   const messageId = `bd_${runId}`;
   const startedAt = Date.now();
+  const originRef = resolveBotTaskOriginPrompt(effectiveParentSessionId, delegation.id);
   activeDelegations.set(delegation.id, {
     runId,
     messageId,
@@ -859,6 +872,7 @@ export async function sendMessageToBotDelegation(input: {
     startedAt,
     lastActivityPushAt: startedAt,
     itemNumber,
+    ...(originRef ? { originUserMessageId: originRef.originUserMessageId, originPromptSnippet: originRef.originPromptSnippet } : {}),
     messages: new Map(),
     settled: false,
   });
@@ -877,6 +891,7 @@ export async function sendMessageToBotDelegation(input: {
       status: "running",
       isFollowUp: true,
       startedAt,
+      ...(originRef ? { originUserMessageId: originRef.originUserMessageId, originPromptSnippet: originRef.originPromptSnippet } : {}),
     },
     true,
   );

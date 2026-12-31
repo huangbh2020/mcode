@@ -46,10 +46,31 @@ export const BotChannelBindingSchema = z.object({
 });
 export type BotChannelBinding = z.infer<typeof BotChannelBindingSchema>;
 
+export const BotWorkerCapabilitySchema = z.enum([
+  "browser",
+  "desktop",
+  "automation",
+  "notify",
+]);
+export type BotWorkerCapability = z.infer<typeof BotWorkerCapabilitySchema>;
+
 export const BotPrefsSchema = z.object({
   lookAroundEnabled: z.boolean().optional(),
   tidyUpEnabled: z.boolean().optional(),
   itemsStaleDays: z.number().int().min(1).max(60).optional(),
+  /** Optional lightweight model override for Coordinator (`kind="bot"`) turns
+   *  while Workers keep the Bot's primary `model`. */
+  coordinatorModel: z.string().trim().min(1).max(200).optional(),
+  /** Optional effort override for Coordinator turns (defaults to `"low"` when
+   *  unspecified so intent routing avoids heavy thinking overhead). */
+  coordinatorEffort: z.string().trim().min(1).max(32).optional(),
+  /** When true (default), a single completed Worker with no linked Item /
+   *  delegation / channel requirement relays its final answer directly into the
+   *  chat stream without waking a second Coordinator LLM turn. */
+  zeroWakeupRelay: z.boolean().optional(),
+  /** Auto context-divider threshold (in `usedTokens`) for `bot:home` once idle.
+   *  Defaults to 70,000 tokens; set to `0` to disable automatic rollover. */
+  autoRolloverTokens: z.number().int().min(0).max(500_000).optional(),
 });
 export type BotPrefs = z.infer<typeof BotPrefsSchema>;
 

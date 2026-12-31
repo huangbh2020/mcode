@@ -32,22 +32,20 @@ const DEFAULT_TIDY_SCHEDULE: AutomationSchedule = { type: "daily", time: "03:00"
 function buildLookAroundPrompt(bot: Bot): string {
   return [
     `[Proactive Look Around · ${bot.name}]`,
-    "Perform a brief proactive check-in:",
-    "1. Call `bot_item_list` to inspect open, waiting, needs-you, and stale items.",
-    "2. Review your `MEMORY.md` for active follow-ups or pending reminders.",
-    "3. If anything is overdue, blocked, or needs the owner's decision, write a concise prioritized summary (3–6 bullet points max).",
-    "4. If everything is healthy and quiet with nothing actionable, reply in one short line confirming all clear.",
-    "Do NOT dispatch workers unless an item explicitly instructs recurring execution.",
+    "Brief check-in (keep output concise):",
+    "1. Call `bot_item_list` for open/waiting/needs-you/stale items and scan `MEMORY.md` for due follow-ups.",
+    "2. If anything is actionable, output 3–5 short bullet points max; otherwise reply in one line confirming all clear.",
+    "Do NOT dispatch workers unless an item explicitly requires recurring execution.",
   ].join("\n");
 }
 
 function buildTidyPrompt(bot: Bot): string {
   return [
     `[Proactive Tidy Up · ${bot.name}]`,
-    "Perform routine memory upkeep and tracker housekeeping on your own home files:",
-    "1. Call `bot_item_list` and note any completed, cancelled, or stale items that deserve a clean close-out note or owner ping.",
-    "2. Review recent conversations (injected automatically at run time when new messages exist) and `MEMORY.md`: extract only durable facts/preferences/conventions, keep `MEMORY.md` concise (under ~200 lines), remove duplicated/transient task status noise, and never delete `## Never` rules.",
-    "3. Summarize in 2–5 short bullet points what you extracted, cleaned up, or flagged.",
+    "Brief memory & tracker upkeep on your home files:",
+    "1. Check `bot_item_list` for completed/stale items needing a brief note.",
+    "2. From injected recent messages (if any), extract only durable facts/preferences into `MEMORY.md` (stay under ~200 lines, drop transient task status, preserve `## Never` rules).",
+    "3. Summarize changes in 2–4 short bullets (or 1 line if unchanged).",
   ].join("\n");
 }
 
@@ -142,7 +140,7 @@ export function upsertBotRoutine(
       model: bot.model,
       customModelId: bot.customModelId,
       antigravityAccountId: bot.antigravityAccountId,
-      effort: bot.effort,
+      effort: bot.effort === "default" ? "low" : bot.effort,
       permissionMode: bot.permissionMode,
       nextRunAt,
     });

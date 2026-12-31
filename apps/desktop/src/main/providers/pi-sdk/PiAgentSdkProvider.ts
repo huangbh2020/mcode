@@ -69,6 +69,7 @@ import { ensurePiMcodeExtensionFile } from "./piMcodeExtension.js";
 import { startPiHostBridge, type PiBridgeProviderEntry, type PiHostBridge } from "./piHostBridge.js";
 import { PiRpcTransport } from "./piRpcTransport.js";
 import { SubagentCoordinator, type SpawnChild } from "./piSubagentRunner.js";
+import { resolveExecutionMcpFlags } from "@main/bots/botTokenOpts.js";
 import { computePiTransportFingerprint } from "./piTransportFingerprint.js";
 import type {
   PiImageContent,
@@ -414,13 +415,12 @@ export class PiAgentSdkProvider implements AgentProvider {
     ]);
 
     const isBotCoordinator = Boolean(req.botMcpUrl) || Boolean(req.isBotInit);
-    // Bot Coordinators strictly dispatch to Workers via `mcode-bot` and never
-    // mount execution MCP servers (browser, desktop, plugins, automation, notify).
-    const browserEnabled = !isBotCoordinator && !mcpManagement.browserDisabled;
-    const desktopEnabled = !isBotCoordinator && Boolean(mcpManagement.desktopEnabled);
-    const pluginsMcpEnabled = !isBotCoordinator && !mcpManagement.pluginsDisabled;
-    const automationMcpEnabled = !isBotCoordinator && !mcpManagement.automationDisabled;
-    const notifyMcpEnabled = !isBotCoordinator && !mcpManagement.notifyDisabled;
+    const execMcp = resolveExecutionMcpFlags(req, mcpManagement);
+    const browserEnabled = execMcp.browser;
+    const desktopEnabled = execMcp.desktop;
+    const pluginsMcpEnabled = execMcp.plugins;
+    const automationMcpEnabled = execMcp.automation;
+    const notifyMcpEnabled = execMcp.notify;
     const providerEntries = buildProviderEntries(publicProviders, ctx.log);
     const skillPlan = buildPiCliSkillsPlan(req.cwd, skillAllowNames, []);
     const mergedCustomPrompt = [req.botSystemAppend?.trim(), customPrompt?.trim()]
@@ -454,7 +454,7 @@ export class PiAgentSdkProvider implements AgentProvider {
       automationMcpEnabled,
       notifyMcpEnabled,
       botMcpUrl: req.botMcpUrl ?? null,
-      botSystemAppend: req.botSystemAppend ?? null,
+      botSystemAppend: req.botStableFingerprint ?? req.botSystemAppend ?? null,
       providers: providerEntries.map((p) => [p.name, p.config]),
       mcpDisabled: mcpManagement.userDisabled,
       mcpProjectEnabled: mcpManagement.projectEnabled,

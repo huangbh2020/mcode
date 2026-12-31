@@ -99,6 +99,7 @@ import { DESKTOP_MCP_SERVER, isDesktopMcpTool } from "@main/desktop/desktopMcpNa
 import { prepareDesktopMcpForSession } from "@main/desktop/desktopService.js";
 import { AUTOMATION_MCP_SERVER, isAutomationMcpTool } from "@main/automation/automationMcpNames.js";
 import { isBotAutoApprovedMcpTool } from "@main/bots/botMcpNames.js";
+import { resolveExecutionMcpFlags } from "@main/bots/botTokenOpts.js";
 import { botManager } from "@main/bots/BotManager.js";
 import { getAutomationMcpUrl } from "@main/automation/automationMcpHost.js";
 import { NOTIFY_MCP_SERVER, shouldAutoApproveNotifyMcpTool } from "@main/notifications/notifyMcpNames.js";
@@ -300,7 +301,9 @@ function transportFingerprint(
     ].sort(),
     pluginTools: pluginToolNames,
     settings: options.settings ?? null,
-    systemAppend: options.systemPrompt?.type === "preset" ? options.systemPrompt.append ?? "" : "",
+    systemAppend:
+      req.botStableFingerprint ??
+      (options.systemPrompt?.type === "preset" ? options.systemPrompt.append ?? "" : ""),
   });
 }
 
@@ -1219,6 +1222,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       ]);
 
     const isBotCoordinator = Boolean(req.botMcpUrl) || Boolean(req.isBotInit);
+    const execMcp = resolveExecutionMcpFlags(req, mcpState);
     if (isBotCoordinator) {
       // Bot Coordinators strictly dispatch via `mcode-bot` and maintain only
       // their own SOUL.md / MEMORY.md files — strip Bash/Glob/Grep/Web/Agent
@@ -1232,12 +1236,12 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       }
     }
 
-    if (!isBotCoordinator && !mcpState.browserDisabled) {
+    if (execMcp.browser) {
       options.hostMcpServers = {
         [BROWSER_MCP_SERVER]: buildBrowserMcpTools(req.cwd, req.sessionId, () => turnNumberBox.n),
       };
     }
-    const desktopMcp = !isBotCoordinator
+    const desktopMcp = execMcp.desktop
       ? await prepareDesktopMcpForSession({
           sessionId: req.sessionId,
           providerId: this.id,
@@ -1254,7 +1258,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       };
     }
     const pluginToolsMcp =
-      !isBotCoordinator && !mcpState.pluginsDisabled
+      execMcp.plugins
         ? await preparePluginToolsMcpForSession(
             {
               sessionId: req.sessionId,
@@ -1273,7 +1277,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
         [PLUGIN_TOOLS_MCP_SERVER]: { type: "http", url: pluginToolsMcp.url },
       };
     }
-    if (!isBotCoordinator && !mcpState.automationDisabled) {
+    if (execMcp.automation) {
       try {
         const automationMcpUrl = await getAutomationMcpUrl();
         options.mcpServers = {
@@ -1284,7 +1288,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
         ctx.log.warn(`claude: mcode-automation MCP init failed: ${(err as Error).message}`);
       }
     }
-    if (!isBotCoordinator && !mcpState.notifyDisabled) {
+    if (execMcp.notify) {
       try {
         const notifyMcpUrl = await getNotifyMcpUrl();
         options.mcpServers = {

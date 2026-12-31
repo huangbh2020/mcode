@@ -13,8 +13,13 @@
  *     any `kind="bot"` session finishes a turn.
  */
 import { IPC } from "@contracts/ipc";
-import { BOT_HOME_PROJECT_ID, type Bot } from "@contracts/bot";
-import type { BotWorkerCardPayload, RuntimeEvent, TurnReplyQuote } from "@contracts/runtime";
+import { BOT_HOME_PROJECT_ID, type Bot, type BotWorkerCapability } from "@contracts/bot";
+import type {
+  BotWorkerCardPayload,
+  BotWorkerWorktreeState,
+  RuntimeEvent,
+  TurnReplyQuote,
+} from "@contracts/runtime";
 import type { MessageRecord, Session } from "@contracts/session";
 import { BotRepo } from "@main/store/botRepositories.js";
 import { MessageRepo, ProjectRepo, SessionRepo } from "@main/store/repositories.js";
@@ -26,18 +31,26 @@ import { sendToRenderer } from "@main/window.js";
 import { uid } from "@main/utils.js";
 import { log } from "@main/lib/logger.js";
 import { getEnabledPluginApps } from "@main/pluginApp/store.js";
-import { removeWorktree } from "@main/lib/worktreeOps.js";
+import { listWorktrees, removeWorktree, worktreeStatus } from "@main/lib/worktreeOps.js";
 import { botManager } from "./BotManager.js";
 import { botItemService } from "./botItemService.js";
 import { reconcileBotHomeAfterTurn } from "./botMemoryService.js";
+import { resolveBotTaskOriginPrompt } from "./botOriginPrompt.js";
 import { resolveWorkerForwardedPlugins } from "./botPluginForwarding.js";
 import { patchTidyState } from "./botTidyService.js";
 import { getDb } from "@main/store/db.js";
 import {
+  BOT_HOME_DEFAULT_AUTO_ROLLOVER_TOKENS,
   buildSoulBootstrapFallbackGreeting,
   buildSoulBootstrapPrompt,
   buildSoulBootstrapVisibleText,
 } from "./botPreamble.js";
+import {
+  buildCompactWorkerExcerpt,
+  formatWorktreeReportLine,
+  mergeWorkerCapabilities,
+  recordPendingRelayedReport,
+} from "./botTokenOpts.js";
 import {
   formatCompactModelName,
   probeWorkerProviders,
@@ -47,7 +60,13 @@ import {
 
 export const MAX_CONCURRENT_WORKERS_PER_BOT = 5;
 const WORKER_TEXT_CAPTURE_CAP = 24_000;
-const WORKER_WAKEUP_EXCERPT_CAP = 12_000;
+/** Cap the excerpt injected into Coordinator wakeup prompts so `bot:home` does
+ *  not balloon to 250K–350K context from verbose Worker reports (full output
+ *  remains persisted on the Worker card and inside the Worker session). */
+const WORKER_WAKEUP_EXCERPT_CAP = 2_000;
+/** Debounce window to coalesce back-to-back completions from parallel Workers
+ *  into a single Coordinator wakeup turn. */
+const WORKER_WAKEUP_COALESCE_MS = 2_500;
 const WORKER_LIVE_ACTIVITY_THROTTLE_MS = 600;
 
 interface ActiveWorkerTrack {
@@ -68,6 +87,8 @@ interface ActiveWorkerTrack {
   lastActivityPushAt: number;
   liveActivity?: string;
   itemNumber?: number;
+  originUserMessageId?: string;
+  originPromptSnippet?: string;
   messages: Map<string, string>;
   settled: boolean;
 }
@@ -87,6 +108,7 @@ export interface DispatchWorkerInput {
   model?: string;
   effort?: string;
   pluginKeys?: string[];
+  capabilities?: BotWorkerCapability[];
 }
 
 export interface DispatchWorkerResult {
@@ -97,6 +119,8 @@ export interface DispatchWorkerResult {
   providerName: string;
   model: string;
   worktreePath: string | null;
+  worktreeBranch?: string | null;
+  worktreeState?: BotWorkerWorktreeState | null;
   executionMode: "worktree" | "local";
   status: "running";
   itemNumber?: number;
@@ -114,9 +138,14 @@ export interface BotWorkerSummary {
   status: Session["status"];
   running: boolean;
   worktreePath: string | null;
+  worktreeBranch?: string | null;
+  worktreeState?: BotWorkerWorktreeState | null;
   executionMode: "worktree" | "local";
   botItemId: string | null;
   modifiedFiles: string[];
+  /** Latest reported context-window occupancy (helps Coordinator decide whether
+   *  to reuse via `bot_worker_send` or start a fresh Worker). */
+  usedTokens?: number;
   updatedAt: number;
 }
 
@@ -142,6 +171,12 @@ const inFlightWakeups = new Map<string, number>();
  *  `WORKER_IDLE_DISPOSE_MS` tears down `RuntimeManager` state. (Zero SQLite
  *  migration — cleared on bot cleanup or app restart.) */
 const workerActivatedPluginKeys = new Map<string, Set<string>>();
+/** In-memory record of scoped execution MCP capabilities activated on each
+ *  Worker session so follow-up `bot_worker_send` turns keep them even after
+ *  `WORKER_IDLE_DISPOSE_MS` tears down `RuntimeManager` state. */
+const workerActivatedCapabilities = new Map<string, Set<BotWorkerCapability>>();
+/** Debounced auto-rollover timers for `bot:home` sessions after a turn finishes. */
+const autoRolloverTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let observerAttached = false;
 let detachObserver: (() => void) | null = null;
 
@@ -166,6 +201,17 @@ function recordWorkerPluginKeys(workerSessionId: string, pluginKeys: readonly st
 
 export function clearWorkerPluginState(workerSessionId: string): void {
   workerActivatedPluginKeys.delete(workerSessionId);
+  workerActivatedCapabilities.delete(workerSessionId);
+}
+
+function recordWorkerCapabilities(
+  workerSessionId: string,
+  capabilities: readonly BotWorkerCapability[],
+): void {
+  if (capabilities.length === 0) return;
+  const set = workerActivatedCapabilities.get(workerSessionId) ?? new Set<BotWorkerCapability>();
+  for (const cap of capabilities) set.add(cap);
+  if (set.size > 0) workerActivatedCapabilities.set(workerSessionId, set);
 }
 
 interface WorkerObserverBridge {
@@ -479,7 +525,7 @@ export async function wakeBotSession(
   }
 }
 
-function flushPendingWakeups(sessionId: string): void {
+function flushPendingWakeups(sessionId: string, delayMs = 50): void {
   const q = pendingParentWakeups.get(sessionId);
   if (!q || q.length === 0) return;
   pendingParentWakeups.delete(sessionId);
@@ -495,7 +541,7 @@ function flushPendingWakeups(sessionId: string): void {
           blocks: queuedUserBlocks,
         }
       : undefined;
-  // Hold the session in `scheduledWakeups` across the 50ms macrotask handoff
+  // Hold the session in `scheduledWakeups` across the macrotask handoff
   // so `hasPendingOrInFlightWakeupsForSession` never observes a false empty gap.
   incrementCount(scheduledWakeups, sessionId);
   const timerSet =
@@ -512,9 +558,142 @@ function flushPendingWakeups(sessionId: string): void {
       mergedReplyTo.length > 0 ? mergedReplyTo : undefined,
       mergedUserMessage,
     );
-  }, 50);
+  }, delayMs);
   timerSet.add(timer);
   scheduledWakeupTimers.set(sessionId, timerSet);
+}
+
+/** Queue a worker completion report and flush after `WORKER_WAKEUP_COALESCE_MS`
+ *  so parallel workers finishing close together coalesce into ONE Coordinator
+ *  wakeup turn instead of multiple full-context round-trips. */
+function enqueueCoalescedWakeup(
+  sessionId: string,
+  prompt: string,
+  replyTo?: TurnReplyQuote[],
+): void {
+  const q = pendingParentWakeups.get(sessionId) ?? [];
+  q.push({
+    prompt,
+    ...(replyTo && replyTo.length > 0 ? { replyTo } : {}),
+  });
+  pendingParentWakeups.set(sessionId, q);
+  if (runtimeManager.isSessionBusy(sessionId)) {
+    log.info(`bot-worker: queued coalesced wakeup for busy bot session ${sessionId} (queue=${q.length})`);
+    return;
+  }
+  // Reset any existing debounce timer for this session so newly arriving sibling
+  // completions join the same coalesced batch.
+  clearScheduledWakeupsForSession(sessionId);
+  incrementCount(scheduledWakeups, sessionId);
+  const timerSet = new Set<ReturnType<typeof setTimeout>>();
+  const timer = setTimeout(() => {
+    timerSet.delete(timer);
+    if (timerSet.size === 0) scheduledWakeupTimers.delete(sessionId);
+    decrementCount(scheduledWakeups, sessionId);
+    flushPendingWakeups(sessionId, 0);
+  }, WORKER_WAKEUP_COALESCE_MS);
+  timerSet.add(timer);
+  scheduledWakeupTimers.set(sessionId, timerSet);
+}
+
+function cancelAutoRollover(sessionId: string): void {
+  const existing = autoRolloverTimers.get(sessionId);
+  if (existing) {
+    clearTimeout(existing);
+    autoRolloverTimers.delete(sessionId);
+  }
+}
+
+/** Check after an idle `bot:home` turn settles whether its context window has
+ *  crossed `autoRolloverTokens` (default 70K). If idle with no active workers
+ *  or pending wakeups, inserts a `context-divider` and disposes the bloated
+ *  provider host so subsequent turns start fresh at ~15K–25K instead of
+ *  snowballing to 250K–350K. */
+function scheduleAutoRolloverIfNeeded(sessionId: string, botId: string): void {
+  cancelAutoRollover(sessionId);
+  const timer = setTimeout(() => {
+    autoRolloverTimers.delete(sessionId);
+    const bot = BotRepo.get(botId);
+    if (!bot || bot.paused) return;
+    const threshold = bot.prefs.autoRolloverTokens ?? BOT_HOME_DEFAULT_AUTO_ROLLOVER_TOKENS;
+    if (threshold <= 0) return;
+
+    const sess = SessionRepo.get(sessionId);
+    if (!sess || sess.archived || sess.kind !== "bot" || sess.botRole !== "home") return;
+    const usedTokens = sess.contextSnapshot?.usedTokens ?? 0;
+    if (usedTokens < threshold) return;
+    if (
+      runtimeManager.isSessionBusy(sessionId) ||
+      hasActiveWorkersForParent(sessionId) ||
+      hasPendingOrInFlightWakeupsForSession(sessionId)
+    ) {
+      return;
+    }
+
+    log.info(
+      `bot-home: auto-rolling over context for ${bot.slug} (session=${sessionId}, usedTokens=${usedTokens} >= ${threshold})`,
+    );
+    void botManager
+      .resetContext(
+        { id: bot.id, sessionId, reason: "auto" },
+        {
+          isRunning: (id) => runtimeManager.isSessionBusy(id),
+          disposeSession: (id) => runtimeManager.dispose(id),
+        },
+      )
+      .catch((err) => {
+        log.warn(`bot-home: auto-rollover skipped for ${sessionId}: ${(err as Error).message}`);
+      });
+  }, 4_500);
+  timer.unref?.();
+  autoRolloverTimers.set(sessionId, timer);
+}
+
+interface WorkerWorktreeSnapshot {
+  worktreePath: string | null;
+  worktreeBranch: string | null;
+  worktreeState: BotWorkerWorktreeState | null;
+}
+
+function deriveWorktreeSnapshotState(
+  wtInfo: { missing: boolean; dirty: boolean; merged: boolean; branch: string } | null,
+): { state: BotWorkerWorktreeState; branch: string | null } {
+  if (!wtInfo) return { state: "missing", branch: null };
+  if (wtInfo.missing) return { state: "missing", branch: wtInfo.branch || null };
+  if (wtInfo.dirty) return { state: "dirty", branch: wtInfo.branch || null };
+  if (wtInfo.merged) return { state: "merged", branch: wtInfo.branch || null };
+  return { state: "unmerged", branch: wtInfo.branch || null };
+}
+
+async function probeWorkerWorktreeInfo(
+  workerSession: Session | undefined,
+): Promise<WorkerWorktreeSnapshot> {
+  if (
+    !workerSession ||
+    workerSession.envMode !== "worktree" ||
+    !workerSession.worktreePath
+  ) {
+    return { worktreePath: null, worktreeBranch: null, worktreeState: null };
+  }
+  const worktreePath = workerSession.worktreePath;
+  const project = ProjectRepo.get(workerSession.projectId);
+  if (!project?.path) {
+    return { worktreePath, worktreeBranch: null, worktreeState: null };
+  }
+  try {
+    const wtInfo = await worktreeStatus(project.path, worktreePath);
+    const derived = deriveWorktreeSnapshotState(wtInfo);
+    return {
+      worktreePath,
+      worktreeBranch: derived.branch,
+      worktreeState: derived.state,
+    };
+  } catch (err) {
+    log.warn(
+      `bot-worker: failed to probe worktree status for ${workerSession.id} (${worktreePath}): ${(err as Error).message}`,
+    );
+    return { worktreePath, worktreeBranch: null, worktreeState: null };
+  }
 }
 
 function settleWorker(
@@ -529,12 +708,38 @@ function settleWorker(
 
   const workerSession = SessionRepo.get(workerSessionId);
   const worktreePath = workerSession?.worktreePath ?? null;
+  if (
+    !track.isInit &&
+    workerSession?.envMode === "worktree" &&
+    worktreePath
+  ) {
+    void probeWorkerWorktreeInfo(workerSession).then((wt) => {
+      finalizeWorkerSettlement(workerSessionId, workerSession, track, outcome, wt, errorMessage);
+    });
+    return;
+  }
+  finalizeWorkerSettlement(
+    workerSessionId,
+    workerSession,
+    track,
+    outcome,
+    { worktreePath, worktreeBranch: null, worktreeState: null },
+    errorMessage,
+  );
+}
+
+function finalizeWorkerSettlement(
+  workerSessionId: string,
+  workerSession: Session | undefined,
+  track: ActiveWorkerTrack,
+  outcome: "completed" | "failed" | "interrupted",
+  wt: WorkerWorktreeSnapshot,
+  errorMessage?: string,
+): void {
+  const worktreePath = wt.worktreePath;
   const modifiedFiles = (workerSession?.turnFiles ?? []).map((f) => f.filePath);
   const finalText = extractFinalOutput(track.messages);
-  const excerpt =
-    finalText.length > WORKER_WAKEUP_EXCERPT_CAP
-      ? `${finalText.slice(0, WORKER_WAKEUP_EXCERPT_CAP)}\n...[truncated]`
-      : finalText;
+  const excerpt = buildCompactWorkerExcerpt(finalText, WORKER_WAKEUP_EXCERPT_CAP);
 
   const finalModel =
     (track.model && track.model !== "default" ? track.model : null) ??
@@ -566,12 +771,16 @@ function settleWorker(
       startedAt: track.startedAt,
       finishedAt,
       report: finalText || undefined,
+      ...(track.originUserMessageId ? { originUserMessageId: track.originUserMessageId } : {}),
+      ...(track.originPromptSnippet ? { originPromptSnippet: track.originPromptSnippet } : {}),
       ...(errorMessage ? { errorMessage } : {}),
       ...(track.isInit
         ? {}
         : {
             ...(modifiedFiles.length > 0 ? { modifiedFiles } : {}),
             worktreePath,
+            ...(wt.worktreeBranch ? { worktreeBranch: wt.worktreeBranch } : {}),
+            ...(wt.worktreeState ? { worktreeState: wt.worktreeState } : {}),
             executionMode:
               workerSession?.envMode === "worktree" && worktreePath ? "worktree" : "local",
           }),
@@ -657,6 +866,8 @@ function settleWorker(
     model: finalModel,
     ...(finalModelLabel ? { modelLabel: finalModelLabel } : {}),
     worktreePath,
+    ...(wt.worktreeBranch ? { worktreeBranch: wt.worktreeBranch } : {}),
+    ...(wt.worktreeState ? { worktreeState: wt.worktreeState } : {}),
     outcome,
     modifiedFileCount: modifiedFiles.length,
   };
@@ -683,33 +894,11 @@ function settleWorker(
 
   emitBotUpdated(track.botId);
 
-  const engineDesc =
-    finalModelLabel || (finalModel && finalModel !== "default")
-      ? `${track.providerName} (\`${track.providerId}\`, model: \`${finalModelLabel ?? finalModel}\`)`
-      : `${track.providerName} (\`${track.providerId}\`)`;
-  const reportLines = [
-    `<mcode-worker-report workerSessionId="${workerSessionId}" project="${track.projectName}" provider="${track.providerId}" outcome="${outcome}">`,
-    `Worker: **${track.title}**`,
-    `Project: ${track.projectName} (\`${track.projectId}\`)`,
-    `Engine: ${engineDesc}`,
-    ...(worktreePath ? [`Worktree: \`${worktreePath}\``] : []),
-    ...(track.itemNumber !== undefined ? [`Linked Item: #${track.itemNumber}`] : []),
-    ...(modifiedFiles.length > 0
-      ? [`Modified files (${modifiedFiles.length}): ${modifiedFiles.slice(0, 20).join(", ")}`]
-      : []),
-    ...(errorMessage ? [`Error: ${errorMessage}`] : []),
-    "",
-    "### Worker Summary",
-    excerpt || "(No text output returned)",
-    "</mcode-worker-report>",
-    "",
-    `The Worker's compact status card is collapsed by default in the chat stream (the owner can expand it or open the Worker session to inspect raw logs). Now reply cleanly and naturally to your owner with a well-structured summary of the Worker's results and any decisions/confirmations needed next; update any linked Bot Item (\`bot_item_upsert\`) if applicable. Remember your strict Coordinator role: NEVER take over browser, desktop, shell, or file execution yourself — keep \`workerSessionId="${workerSessionId}"\` in mind and forward any owner confirmation, login notice, choice, or follow-up instruction to this SAME worker via \`bot_worker_send({ workerSessionId: "${workerSessionId}", message: "..." })\`.`,
-  ];
-
   const replyQuote: TurnReplyQuote = {
     kind: "bot-worker",
     cardMessageId: track.messageId,
     workerSessionId,
+    projectId: track.projectId,
     title: track.title,
     projectName: track.projectName,
     providerId: track.providerId,
@@ -720,20 +909,147 @@ function settleWorker(
     ...(buildQuoteExcerpt(outcome === "failed" ? errorMessage || finalText : finalText)
       ? { excerpt: buildQuoteExcerpt(outcome === "failed" ? errorMessage || finalText : finalText) }
       : {}),
+    ...(worktreePath ? { worktreePath } : {}),
+    ...(wt.worktreeBranch ? { worktreeBranch: wt.worktreeBranch } : {}),
+    ...(wt.worktreeState ? { worktreeState: wt.worktreeState } : {}),
+    ...(track.originUserMessageId ? { originUserMessageId: track.originUserMessageId } : {}),
+    ...(track.originPromptSnippet ? { originPromptSnippet: track.originPromptSnippet } : {}),
   };
 
-  void wakeBotSession(track.parentSessionId, reportLines.join("\n"), [replyQuote]);
+  // Zero-Wakeup Direct Relay (P1-5): when a single Worker completes cleanly for
+  // an idle interactive Coordinator (`home`/`chat`) with no linked BotItem, no
+  // sibling Workers, and no pending wakeups, surface the Worker's final answer
+  // directly into the chat stream instead of paying a second Coordinator LLM
+  // turn just to paraphrase it. A compact summary is buffered so the Coordinator
+  // seamlessly sees it on the owner's next message (if any).
+  const parentSession = SessionRepo.getSlim(track.parentSessionId);
+  const ownerBot = BotRepo.get(track.botId);
+  const canDirectRelay =
+    outcome === "completed" &&
+    finalText.trim().length > 0 &&
+    track.itemNumber === undefined &&
+    !hasActiveWorkersForParent(track.parentSessionId) &&
+    !hasPendingOrInFlightWakeupsForSession(track.parentSessionId) &&
+    !runtimeManager.isSessionBusy(track.parentSessionId) &&
+    Boolean(
+      parentSession &&
+        !parentSession.archived &&
+        parentSession.kind === "bot" &&
+        (parentSession.botRole === "home" || parentSession.botRole === "chat"),
+    ) &&
+    Boolean(ownerBot && !ownerBot.paused && ownerBot.prefs.zeroWakeupRelay !== false);
+
+  if (canDirectRelay) {
+    const relayMsgId = `msg_relay_${track.runId}`;
+    const relayAt = finishedAt + 1;
+    try {
+      MessageRepo.upsertMany([
+        {
+          id: relayMsgId,
+          sessionId: track.parentSessionId,
+          role: "assistant",
+          content: {
+            blocks: [{ kind: "text", text: finalText }],
+            turnMeta: {
+              startedAt: track.startedAt,
+              endedAt: finishedAt,
+              replyTo: [replyQuote],
+            },
+          },
+          createdAt: relayAt,
+        },
+      ]);
+    } catch (err) {
+      log.warn(`bot-worker: failed to persist zero-wakeup relay message: ${(err as Error).message}`);
+    }
+    recordPendingRelayedReport(track.parentSessionId, {
+      workerSessionId,
+      title: track.title,
+      projectName: track.projectName,
+      providerId: track.providerId,
+      modifiedFiles,
+      ...(worktreePath ? { worktreePath } : {}),
+      ...(wt.worktreeBranch ? { worktreeBranch: wt.worktreeBranch } : {}),
+      ...(wt.worktreeState ? { worktreeState: wt.worktreeState } : {}),
+      excerpt: buildCompactWorkerExcerpt(finalText, 1_200),
+      finishedAt,
+    });
+    broadcastRuntimeEvent({
+      type: "turn.started",
+      sessionId: track.parentSessionId,
+      startedAt: track.startedAt,
+      replyTo: [replyQuote],
+    });
+    broadcastRuntimeEvent({
+      type: "text.delta",
+      sessionId: track.parentSessionId,
+      messageId: relayMsgId,
+      text: finalText,
+    });
+    broadcastRuntimeEvent({
+      type: "message.complete",
+      sessionId: track.parentSessionId,
+      messageId: relayMsgId,
+    });
+    broadcastRuntimeEvent({
+      type: "turn.done",
+      sessionId: track.parentSessionId,
+      reason: "end_turn",
+      endedAt: relayAt,
+    });
+    log.info(
+      `bot-worker: zero-wakeup relay ${workerSessionId} -> ${track.parentSessionId} (saved 1 Coordinator turn)`,
+    );
+    workerObserverBridge?.onWorkerSettled?.(track.parentSessionId);
+    scheduleWorkerDispose(workerSessionId, track.botId);
+    return;
+  }
+
+  const engineDesc =
+    finalModelLabel || (finalModel && finalModel !== "default")
+      ? `${track.providerName} (\`${track.providerId}\`, model: \`${finalModelLabel ?? finalModel}\`)`
+      : `${track.providerName} (\`${track.providerId}\`)`;
+  const worktreeLine = formatWorktreeReportLine(wt);
+  const needsMergeReminder = wt.worktreeState === "dirty" || wt.worktreeState === "unmerged";
+  const reportLines = [
+    `<mcode-worker-report workerSessionId="${workerSessionId}" project="${track.projectName}" provider="${track.providerId}" outcome="${outcome}"${wt.worktreeState ? ` worktreeState="${wt.worktreeState}"` : ""}>`,
+    `Worker: **${track.title}**`,
+    `Project: ${track.projectName} (\`${track.projectId}\`)`,
+    `Engine: ${engineDesc}`,
+    ...(worktreeLine ? [worktreeLine] : []),
+    ...(track.itemNumber !== undefined ? [`Linked Item: #${track.itemNumber}`] : []),
+    ...(modifiedFiles.length > 0
+      ? [`Modified files (${modifiedFiles.length}): ${modifiedFiles.slice(0, 20).join(", ")}`]
+      : []),
+    ...(errorMessage ? [`Error: ${errorMessage}`] : []),
+    "",
+    "### Worker Summary",
+    excerpt || "(No text output returned)",
+    "</mcode-worker-report>",
+    "",
+    `Summarize the result for the owner concisely (3–5 lines; do NOT copy large code blocks or full tables into coordinator history — the full report is on the Worker card).${needsMergeReminder ? " Clearly state that this worktree has NOT been merged back yet (and remind the owner they can click the Merge button on the card/quote bar to merge it in one click; NEVER auto-merge without explicit confirmation)." : wt.worktreeState === "merged" ? " Note briefly that the worktree has already been merged back (or has no pending changes)." : ""} Update any linked Bot Item (\`bot_item_upsert\`) if needed. Forward any follow-up on this task via \`bot_worker_send({ workerSessionId: "${workerSessionId}", message: "..." })\`.`,
+  ];
+
+  // Coalesce parallel worker completions into a single Coordinator wakeup when
+  // sibling workers are still active or a coalesced batch is already pending.
+  if (
+    hasActiveWorkersForParent(track.parentSessionId) ||
+    hasPendingWakeupsForSession(track.parentSessionId)
+  ) {
+    enqueueCoalescedWakeup(track.parentSessionId, reportLines.join("\n"), [replyQuote]);
+  } else {
+    void wakeBotSession(track.parentSessionId, reportLines.join("\n"), [replyQuote]);
+  }
   workerObserverBridge?.onWorkerSettled?.(track.parentSessionId);
   scheduleWorkerDispose(workerSessionId, track.botId);
 }
 
 /** Grace period before tearing down a finished Bot Worker's live provider
  *  process, MCP servers, hidden browser views, and RuntimeManager buffers.
- *  Long enough that a normal read-report → follow-up reply reuses the warm
- *  CLI process instead of cold-starting again; bounded by
- *  `MAX_WARM_WORKERS_PER_BOT` so finished workers don't pile up in RAM. */
-const WORKER_IDLE_DISPOSE_MS = 5 * 60_000;
-const MAX_WARM_WORKERS_PER_BOT = 2;
+ *  15 minutes lets normal read-report → follow-up replies reuse the warm
+ *  Worker process & prompt cache instead of cold-starting a new Worker. */
+const WORKER_IDLE_DISPOSE_MS = 15 * 60_000;
+const MAX_WARM_WORKERS_PER_BOT = 3;
 
 interface IdleWorkerTimerEntry {
   timer: ReturnType<typeof setTimeout>;
@@ -893,6 +1209,8 @@ function handleRuntimeEvent(e: RuntimeEvent): void {
                 ...(workerTrack.isInit ? { isInit: true } : {}),
                 startedAt: workerTrack.startedAt,
                 ...(workerTrack.liveActivity ? { liveActivity: workerTrack.liveActivity } : {}),
+                ...(workerTrack.originUserMessageId ? { originUserMessageId: workerTrack.originUserMessageId } : {}),
+                ...(workerTrack.originPromptSnippet ? { originPromptSnippet: workerTrack.originPromptSnippet } : {}),
               },
               false,
             );
@@ -929,6 +1247,8 @@ function handleRuntimeEvent(e: RuntimeEvent): void {
             ...(workerTrack.isInit ? { isInit: true } : {}),
             startedAt: workerTrack.startedAt,
             liveActivity: activity,
+            ...(workerTrack.originUserMessageId ? { originUserMessageId: workerTrack.originUserMessageId } : {}),
+            ...(workerTrack.originPromptSnippet ? { originPromptSnippet: workerTrack.originPromptSnippet } : {}),
           },
           false,
         );
@@ -1002,6 +1322,9 @@ function handleRuntimeEvent(e: RuntimeEvent): void {
           });
       }
       flushPendingWakeups(e.sessionId);
+      if (e.type === "turn.done" && sess.botRole === "home" && sess.botId) {
+        scheduleAutoRolloverIfNeeded(e.sessionId, sess.botId);
+      }
     }
   }
 }
@@ -1138,8 +1461,11 @@ export function disposeBotRuntimeObservers(): void {
   scheduledWakeupTimers.clear();
   scheduledWakeups.clear();
   inFlightWakeups.clear();
+  for (const t of autoRolloverTimers.values()) clearTimeout(t);
+  autoRolloverTimers.clear();
   wakeupFailureListeners.clear();
   workerActivatedPluginKeys.clear();
+  workerActivatedCapabilities.clear();
 }
 
 export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<DispatchWorkerResult> {
@@ -1280,6 +1606,7 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
   const runId = uid();
   const messageId = `bw_${runId}`;
   const startedAt = Date.now();
+  const originRef = resolveBotTaskOriginPrompt(input.parentSessionId);
   const track: ActiveWorkerTrack = {
     runId,
     messageId,
@@ -1296,6 +1623,7 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
     startedAt,
     lastActivityPushAt: startedAt,
     itemNumber: input.itemNumber,
+    ...(originRef ? { originUserMessageId: originRef.originUserMessageId, originPromptSnippet: originRef.originPromptSnippet } : {}),
     messages: new Map(),
     settled: false,
   };
@@ -1318,6 +1646,7 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
       status: "running",
       startedAt,
       ...(requestedMode === "local" ? { executionMode: "local" as const } : {}),
+      ...(originRef ? { originUserMessageId: originRef.originUserMessageId, originPromptSnippet: originRef.originPromptSnippet } : {}),
     },
     true,
   );
@@ -1330,6 +1659,11 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
     parentLastMentionsByPluginKey: parentPluginState.lastMentionsByPluginKey,
     enabledPluginKeys: listEnabledApprovedPluginKeys(),
   });
+
+  const resolvedCapabilities = mergeWorkerCapabilities(input.capabilities, input.spec);
+  if (resolvedCapabilities.length > 0) {
+    recordWorkerCapabilities(workerSession.id, resolvedCapabilities);
+  }
 
   try {
     // Persist the Bot's task specification as a standard user message inside
@@ -1347,6 +1681,22 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
         createdAt: workerPromptAt,
       },
     ]);
+    const sendExtras =
+      forwardedPlugins.pluginKeys.length > 0 ||
+      forwardedPlugins.pluginMentions.length > 0 ||
+      resolvedCapabilities.length > 0
+        ? {
+            ...(forwardedPlugins.pluginKeys.length > 0
+              ? { activePluginToolKeys: forwardedPlugins.pluginKeys }
+              : {}),
+            ...(forwardedPlugins.pluginMentions.length > 0
+              ? { pluginMentions: forwardedPlugins.pluginMentions }
+              : {}),
+            ...(resolvedCapabilities.length > 0
+              ? { workerCapabilities: resolvedCapabilities }
+              : {}),
+          }
+        : undefined;
     const { session: started } = await executeSendTurn(
       {
         sessionId: workerSession.id,
@@ -1358,12 +1708,7 @@ export async function dispatchBotWorker(input: DispatchWorkerInput): Promise<Dis
         },
       },
       "bot-worker",
-      forwardedPlugins.pluginKeys.length > 0 || forwardedPlugins.pluginMentions.length > 0
-        ? {
-            activePluginToolKeys: forwardedPlugins.pluginKeys,
-            pluginMentions: forwardedPlugins.pluginMentions,
-          }
-        : undefined,
+      sendExtras,
     );
     if (forwardedPlugins.pluginKeys.length > 0) {
       recordWorkerPluginKeys(workerSession.id, forwardedPlugins.pluginKeys);
@@ -1445,6 +1790,7 @@ export async function sendMessageToBotWorker(input: {
   workerSessionId: string;
   message: string;
   pluginKeys?: string[];
+  capabilities?: BotWorkerCapability[];
 }): Promise<{ workerSessionId: string; status: "running"; pluginKeys?: string[] }> {
   const bot = BotRepo.get(input.botId);
   if (!bot) throw new Error(`Bot not found: ${input.botId}`);
@@ -1489,6 +1835,7 @@ export async function sendMessageToBotWorker(input: {
     customModelId: worker.customModelId,
     antigravityAccountId: worker.antigravityAccountId,
   });
+  const originRef = resolveBotTaskOriginPrompt(input.parentSessionId, worker.id);
   activeWorkers.set(worker.id, {
     runId,
     messageId,
@@ -1505,6 +1852,7 @@ export async function sendMessageToBotWorker(input: {
     startedAt,
     lastActivityPushAt: startedAt,
     itemNumber,
+    ...(originRef ? { originUserMessageId: originRef.originUserMessageId, originPromptSnippet: originRef.originPromptSnippet } : {}),
     messages: new Map(),
     settled: false,
   });
@@ -1526,6 +1874,7 @@ export async function sendMessageToBotWorker(input: {
       status: "running",
       isFollowUp: true,
       startedAt,
+      ...(originRef ? { originUserMessageId: originRef.originUserMessageId, originPromptSnippet: originRef.originPromptSnippet } : {}),
     },
     true,
   );
@@ -1541,6 +1890,15 @@ export async function sendMessageToBotWorker(input: {
     enabledPluginKeys: listEnabledApprovedPluginKeys(),
   });
 
+  const existingCaps = Array.from(workerActivatedCapabilities.get(worker.id) ?? []);
+  const resolvedCapabilities = mergeWorkerCapabilities(
+    [...existingCaps, ...(input.capabilities ?? [])],
+    input.message,
+  );
+  if (resolvedCapabilities.length > 0) {
+    recordWorkerCapabilities(worker.id, resolvedCapabilities);
+  }
+
   try {
     const followUpId = `u_${uid()}`;
     const followUpAt = Date.now();
@@ -1554,6 +1912,22 @@ export async function sendMessageToBotWorker(input: {
         createdAt: followUpAt,
       },
     ]);
+    const followUpExtras =
+      forwardedPlugins.pluginKeys.length > 0 ||
+      forwardedPlugins.pluginMentions.length > 0 ||
+      resolvedCapabilities.length > 0
+        ? {
+            ...(forwardedPlugins.pluginKeys.length > 0
+              ? { activePluginToolKeys: forwardedPlugins.pluginKeys }
+              : {}),
+            ...(forwardedPlugins.pluginMentions.length > 0
+              ? { pluginMentions: forwardedPlugins.pluginMentions }
+              : {}),
+            ...(resolvedCapabilities.length > 0
+              ? { workerCapabilities: resolvedCapabilities }
+              : {}),
+          }
+        : undefined;
     await executeSendTurn(
       {
         sessionId: worker.id,
@@ -1565,12 +1939,7 @@ export async function sendMessageToBotWorker(input: {
         },
       },
       "bot-worker-followup",
-      forwardedPlugins.pluginKeys.length > 0 || forwardedPlugins.pluginMentions.length > 0
-        ? {
-            activePluginToolKeys: forwardedPlugins.pluginKeys,
-            pluginMentions: forwardedPlugins.pluginMentions,
-          }
-        : undefined,
+      followUpExtras,
     );
     if (forwardedPlugins.addedPluginKeys.length > 0) {
       recordWorkerPluginKeys(worker.id, forwardedPlugins.addedPluginKeys);
@@ -1633,8 +2002,64 @@ export function listBotWorkers(botId: string): BotWorkerSummary[] {
       executionMode: s.envMode === "worktree" && s.worktreePath ? "worktree" : "local",
       botItemId: s.botItemId ?? null,
       modifiedFiles: (s.turnFiles ?? []).map((f) => f.filePath),
+      ...(s.contextSnapshot?.usedTokens !== undefined
+        ? { usedTokens: s.contextSnapshot.usedTokens }
+        : {}),
       updatedAt: s.updatedAt,
     }));
+}
+
+/** Enrich `listBotWorkers` with live worktree merge state (one `listWorktrees`
+ *  call per unique project repo) for the `bot_worker_list` Coordinator tool. */
+export async function listBotWorkersWithStatus(botId: string): Promise<BotWorkerSummary[]> {
+  const workers = listBotWorkers(botId);
+  const projectPaths = new Map(ProjectRepo.list().map((p) => [p.id, p.path]));
+  const repoPathsToProbe = new Set<string>();
+  for (const w of workers) {
+    if (w.executionMode === "worktree" && w.worktreePath) {
+      const repoPath = projectPaths.get(w.projectId);
+      if (repoPath) repoPathsToProbe.add(repoPath);
+    }
+  }
+  if (repoPathsToProbe.size === 0) return workers;
+
+  const { normPathKey } = await import("@main/lib/pathNorm.js");
+  const wtByRepoAndKey = new Map<
+    string,
+    Map<string, { missing: boolean; dirty: boolean; merged: boolean; branch: string }>
+  >();
+  await Promise.all(
+    Array.from(repoPathsToProbe).map(async (repoPath) => {
+      try {
+        const list = await listWorktrees(repoPath);
+        const byPath = new Map<
+          string,
+          { missing: boolean; dirty: boolean; merged: boolean; branch: string }
+        >();
+        for (const info of list) {
+          byPath.set(normPathKey(info.path), info);
+        }
+        wtByRepoAndKey.set(repoPath, byPath);
+      } catch {
+        // Leave unset so workers gracefully omit worktreeState on probe failure.
+      }
+    }),
+  );
+
+  return workers.map((w) => {
+    if (w.executionMode !== "worktree" || !w.worktreePath) return w;
+    const repoPath = projectPaths.get(w.projectId);
+    if (!repoPath) return w;
+    const repoMap = wtByRepoAndKey.get(repoPath);
+    if (!repoMap) return w;
+    const match = repoMap.get(normPathKey(w.worktreePath)) ?? null;
+    const derived = deriveWorktreeSnapshotState(match);
+    return {
+      ...w,
+      ...(derived.branch ? { worktreeBranch: derived.branch } : {}),
+      worktreeState: derived.state,
+    };
+  });
 }
 
 export function stopBotWorker(botId: string, workerSessionId: string): void {

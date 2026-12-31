@@ -995,6 +995,7 @@ export type TurnReplyQuote =
       /** System message id (`bw_<runId>`) of the quoted inline Worker card. */
       cardMessageId: string;
       workerSessionId: string;
+      projectId?: string;
       title: string;
       projectName: string;
       providerId?: string;
@@ -1005,6 +1006,14 @@ export type TurnReplyQuote =
       durationMs?: number;
       /** Short 1-line preview excerpt from the worker's output or error. */
       excerpt?: string;
+      /** Worktree metadata captured when the worker settled (when isolated in a worktree). */
+      worktreePath?: string | null;
+      worktreeBranch?: string | null;
+      worktreeState?: BotWorkerWorktreeState | null;
+      /** Originating user message id in the parent Bot session that requested this task. */
+      originUserMessageId?: string;
+      /** Short 1-line preview of the user's original prompt (<= 160 chars). */
+      originPromptSnippet?: string;
     }
   | {
       kind: "bot-delegation";
@@ -1020,6 +1029,10 @@ export type TurnReplyQuote =
       durationMs?: number;
       /** Short 1-line preview excerpt from the peer bot's report or error. */
       excerpt?: string;
+      /** Originating user message id in the caller Bot session that requested this task. */
+      originUserMessageId?: string;
+      /** Short 1-line preview of the user's original prompt (<= 160 chars). */
+      originPromptSnippet?: string;
     };
 
 export interface TurnStartedEvent {
@@ -1030,6 +1043,9 @@ export interface TurnStartedEvent {
    *  Bot worker-completion report turns). */
   replyTo?: TurnReplyQuote[];
 }
+
+/** Git lifecycle state of a Bot Worker's isolated worktree. */
+export type BotWorkerWorktreeState = "dirty" | "unmerged" | "merged" | "missing";
 
 /** Inline Worker execution card rendered inside a Bot contact's chat reply
  *  stream. Persisted on start & completion (`bw_<runId>`) and updated live with
@@ -1068,6 +1084,14 @@ export interface BotWorkerCardPayload {
   errorMessage?: string;
   modifiedFiles?: string[];
   worktreePath?: string | null;
+  /** Checked-out branch name for the worker's worktree (e.g. `mcode/master-3`). */
+  worktreeBranch?: string | null;
+  /** Snapshot git status of the worker's worktree when it settled. */
+  worktreeState?: BotWorkerWorktreeState | null;
+  /** Originating user message id in the parent Bot session that requested this task. */
+  originUserMessageId?: string;
+  /** Short 1-line preview of the user's original prompt (<= 160 chars). */
+  originPromptSnippet?: string;
 }
 
 export interface BotWorkerUpdateEvent {
@@ -1104,6 +1128,10 @@ export interface BotDelegationCardPayload {
   /** Final markdown report produced by the target Bot once settled. */
   report?: string;
   errorMessage?: string;
+  /** Originating user message id in the caller Bot session that requested this task. */
+  originUserMessageId?: string;
+  /** Short 1-line preview of the user's original prompt (<= 160 chars). */
+  originPromptSnippet?: string;
 }
 
 export interface BotDelegationUpdateEvent {
