@@ -491,4 +491,13 @@ export const zh = {
   "bots.routines.pausedNotice": "当前 Bot 已暂停，定时触发将被自动跳过，直到恢复运行。",
   "bots.contact.switchBot": "切换 Bot",
   "bots.contact.botCount": "{n} 个 Bot",
+  "bots.overview.tabTitle": "Bot 总览",
+  "bots.overview.shortLabel": "总览",
+  "bots.overview.viewAll": "全部",
+  "bots.overview.noPendingItems": "暂无待处理事项",
+  "bots.overview.noWorkers": "暂无 Worker 记录",
+  "bots.overview.quickLinks": "配置与档案",
+  "bots.overview.openSettings": "设置",
+  "bots.overview.routinesShort": "例行",
+  "bots.overview.openWorkbench": "打开工作台",
 } as const;

@@ -536,7 +536,7 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
       <Dialog.Root open={!!botId} onOpenChange={(next) => { if (!next) closeBotDetail(); }}>
         <Dialog.Portal>
           <Dialog.Backdrop />
-          <Dialog.Popup className="flex h-[700px] max-h-[88vh] w-[780px] max-w-[94vw] flex-col p-5">
+          <Dialog.Popup className="flex h-[700px] max-h-[88vh] w-[920px] max-w-[94vw] flex-col p-5">
             {/* Header */}
             <div className="flex items-center justify-between gap-3 border-b border-edge pb-3">
               <div className="flex min-w-0 items-center gap-2.5">
@@ -563,46 +563,57 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
               <Dialog.Close />
             </div>
 
-            {/* Tabs */}
-            <div className="mt-3 flex flex-wrap gap-1 border-b border-edge pb-2">
+            {/* Tabs — single-line grouped navigation (never wraps onto two rows) */}
+            <div className="no-scrollbar mt-3 flex flex-nowrap items-center gap-0.5 overflow-x-auto border-b border-edge">
               {(
                 [
-                  ["items", "bots.detail.tabItems", IconListCheck, needsYouCount],
-                  ["workers", "bots.detail.tabWorkers", IconGitFork, workerSessions.length],
-                  ["channels", "bots.detail.tabChannels", IconPlugConnected, bot.channels.length],
-                  ["routines", "bots.detail.tabRoutines", IconClock, 0],
-                  ["soul", "bots.detail.tabSoul", IconFileText, 0],
-                  ["memory", "bots.detail.tabMemory", IconBrain, 0],
-                  ["inspect", "bots.detail.tabInspect", IconEye, 0],
-                  ["settings", "bots.detail.tabSettings", IconSettings, 0],
+                  { id: "items", labelKey: "bots.detail.tabItems", titleKey: "bots.detail.tabItems", Icon: IconListCheck, badge: needsYouCount, sepBefore: false },
+                  { id: "workers", labelKey: "bots.detail.tabWorkers", titleKey: "bots.detail.tabWorkers", Icon: IconGitFork, badge: workerSessions.length, sepBefore: false },
+                  { id: "channels", labelKey: "bots.detail.tabChannels", titleKey: "bots.detail.tabChannels", Icon: IconPlugConnected, badge: bot.channels.length, sepBefore: true },
+                  { id: "routines", labelKey: "bots.overview.routinesShort", titleKey: "bots.detail.tabRoutines", Icon: IconClock, badge: 0, sepBefore: false },
+                  { id: "soul", labelKey: "bots.contact.soulShort", titleKey: "bots.detail.tabSoul", Icon: IconFileText, badge: 0, sepBefore: true },
+                  { id: "memory", labelKey: "bots.contact.memoryShort", titleKey: "bots.detail.tabMemory", Icon: IconBrain, badge: 0, sepBefore: false },
+                  { id: "inspect", labelKey: "bots.detail.tabInspect", titleKey: "bots.detail.tabInspect", Icon: IconEye, badge: 0, sepBefore: false },
+                  { id: "settings", labelKey: "bots.overview.openSettings", titleKey: "bots.detail.tabSettings", Icon: IconSettings, badge: 0, sepBefore: true },
                 ] as const
-              ).map(([id, labelKey, Icon, badge]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setDetailTab(id)}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
-                    tab === id
-                      ? "bg-accent/15 text-accent"
-                      : "text-content-muted hover:bg-surface-hover hover:text-content",
+              ).map(({ id, labelKey, titleKey, Icon, badge, sepBefore }) => (
+                <div key={id} className="flex shrink-0 items-center">
+                  {sepBefore && (
+                    <span aria-hidden className="mx-1.5 h-3.5 w-px shrink-0 bg-edge/80" />
                   )}
-                >
-                  <Icon size={13} />
-                  <span>{t(labelKey)}</span>
-                  {badge > 0 && (
-                    <span
-                      className={cn(
-                        "rounded-full px-1.5 py-0.2 text-[10px] font-semibold",
-                        id === "items" || (id === "workers" && workerPendingCount > 0)
-                          ? "bg-amber-500/20 text-amber-500"
-                          : "bg-surface-muted text-content-subtle",
-                      )}
-                    >
-                      {id === "workers" && workerPendingCount > 0 ? workerPendingCount : badge}
-                    </span>
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    title={t(titleKey)}
+                    onClick={() => setDetailTab(id)}
+                    className={cn(
+                      "relative inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-t-md px-2.5 text-xs font-medium transition-colors",
+                      tab === id
+                        ? "font-semibold text-accent-strong dark:text-accent"
+                        : "text-content-muted hover:bg-surface-hover/70 hover:text-content",
+                    )}
+                  >
+                    <Icon size={13.5} className="shrink-0" />
+                    <span>{t(labelKey)}</span>
+                    {badge > 0 && (
+                      <span
+                        className={cn(
+                          "rounded-full px-1.5 text-[10px] font-semibold leading-4 tabular-nums",
+                          id === "items" || (id === "workers" && workerPendingCount > 0)
+                            ? "bg-amber-500/20 text-amber-500"
+                            : "bg-surface-muted text-content-subtle",
+                        )}
+                      >
+                        {id === "workers" && workerPendingCount > 0 ? workerPendingCount : badge}
+                      </span>
+                    )}
+                    {tab === id && (
+                      <span
+                        aria-hidden
+                        className="pointer-events-none absolute inset-x-2 -bottom-px h-[2px] rounded-full bg-accent"
+                      />
+                    )}
+                  </button>
+                </div>
               ))}
             </div>
 

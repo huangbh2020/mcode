@@ -843,8 +843,7 @@ body {
  * prototypes/chat-stream-redesign.html 方案 A。核心语义:
  *  - 完成回合 = 左对齐过程摘要行（时钟 · 用时 · N 步 · 改 N 个文件 +a −d），
  *    过程细节在摘要行后折叠展开（grid-rows 0fr↔1fr，见 .chat-fold）。
- *  - 运行中 = 摘要行挂均衡器走时 + 实时操作 ticker，流式尾部一枚闪烁光标
- *    （.chat-caret）替代转圈图标。
+ *  - 运行中 = 摘要行挂转圈加载图标 + 实时操作 ticker，流式尾部保留转圈图标。
  *  按产品反馈陆续移除的装饰：左脊生命线（spine / 节点刻度）与过程-回复之间
  *  的分界横线 —— 过程进度改由摘要行的实时操作 ticker 与各工具卡的状态图标
  *  承载，层级本身已说明哪段是回复。运动令牌见下方 :root。 */
@@ -939,64 +938,11 @@ button.chat-ledger-head:hover {
   color: rgb(var(--content-subtle));
 }
 
-/* 运行中的呼吸圆点。 */
-.chat-ledger-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-  background: rgb(var(--accent));
-  animation: chat-ledger-dot 1.9s ease-in-out infinite;
-}
-
-@keyframes chat-ledger-dot {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.5; transform: scale(0.8); }
-}
-
 .chat-ledger-live {
   font-weight: 600;
   color: rgb(var(--accent-strong));
   white-space: nowrap;
   flex: none;
-}
-
-/* 底部扫描光带：运行中表示"还在继续"，结清后收掉。
- * 使用独立伪元素 + transform: translateX 跑纯 GPU 合成层，避免多会话并发输出时
- * background-position 动画每帧触发 CPU 重绘。 */
-.chat-ledger-scan {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1.5px;
-  overflow: hidden;
-  pointer-events: none;
-  transition: opacity 0.35s ease;
-}
-
-.chat-ledger-scan::after {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 45%;
-  background: linear-gradient(90deg, transparent, rgb(var(--accent) / 0.75), transparent);
-  will-change: transform, opacity;
-  animation: chat-ledger-scan 1.9s ease-in-out infinite;
-}
-
-.chat-ledger[data-phase="done"] .chat-ledger-scan {
-  opacity: 0;
-}
-
-.chat-ledger[data-phase="done"] .chat-ledger-scan::after {
-  animation: none;
-}
-
-@keyframes chat-ledger-scan {
-  0% { transform: translateX(-100%); opacity: 0; }
-  40% { opacity: 1; }
-  100% { transform: translateX(225%); opacity: 0; }
 }
 
 .chat-ledger-clock {
@@ -1222,29 +1168,6 @@ button.chat-ledger-head:hover {
   transform: translateY(-5px);
 }
 
-/* 流式光标：正文末尾的闪烁块，替代转圈 loader。 */
-.chat-caret {
-  display: inline-block;
-  width: 7px;
-  height: 1.05em;
-  vertical-align: -0.16em;
-  margin-left: 2px;
-  border-radius: 1.5px;
-  background: rgb(var(--accent));
-  box-shadow: 0 0 8px rgb(var(--accent) / 0.7);
-  animation: chat-caret-blink 1.06s ease-in-out infinite;
-}
-
-@keyframes chat-caret-blink {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.12;
-  }
-}
-
 /* 入场动效。chat-bubble-in 只在「刚发出」的用户气泡上由组件层打上（新鲜度
  * 窗口判定，历史水合/滚动重挂载不重放）；chat-enter 只打在运行中回合的流式
  * 行上 —— 新块随流到达时上浮入场，历史行保持静态。 */
@@ -1326,14 +1249,9 @@ button.chat-ledger-head:hover {
   }
 }
 
-/* Reduced motion：光标常亮、入场/生长动画关停、状态圆弧定格为实线扇形、
+/* Reduced motion：入场/生长动画关停、状态圆弧定格为实线扇形、
  * 全部色彩 transition 即时。信息不丢，只是安静。 */
 @media (prefers-reduced-motion: reduce) {
-  .chat-caret {
-    animation: none;
-    opacity: 1;
-  }
-
   .chat-bubble-in,
   .chat-enter {
     animation: none;
@@ -1342,14 +1260,8 @@ button.chat-ledger-head:hover {
   .chat-fold,
   .chat-fold-inner,
   .chat-ledger,
-  .chat-ledger-head,
-  .chat-ledger-scan {
+  .chat-ledger-head {
     transition: none;
-  }
-
-  .chat-ledger-dot,
-  .chat-ledger-scan::after {
-    animation: none;
   }
 }
 
@@ -4342,7 +4254,31 @@ html.sketch.dark body::after {
   background-color: rgb(251 146 60 / 0.46);
 }
 
-/* ───────────── Bot Contact Header (Scheme C · floating pill bar) ─────────────
+/* ───────────── Bot Editor Bar (center pane h-10 header) ─────────────
+ * Left-aligned flex strip matching Mcode's flat rounded-lg tab language.
+ * Uses container queries so responsiveness tracks the center pane's actual
+ * width (including center-split left column) instead of window viewport. */
+.bot-editor-bar {
+  container-type: inline-size;
+  container-name: bot-edbar;
+}
+@container bot-edbar (max-width: 820px) {
+  .bot-edbar-hide-md {
+    display: none;
+  }
+}
+@container bot-edbar (max-width: 660px) {
+  .bot-edbar-hide-sm {
+    display: none;
+  }
+}
+@container bot-edbar (max-width: 500px) {
+  .bot-edbar-hide-xs {
+    display: none;
+  }
+}
+
+/* ───────────── Bot Contact Header (mobile floating pill bar) ─────────────
  * Uses container queries so responsiveness tracks the center pane's actual
  * width (resizable three-pane IDE) instead of the whole window viewport. */
 .bot-contact-hdr {

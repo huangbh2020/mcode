@@ -47,6 +47,7 @@ import {
   IconArrowDown,
   IconMaximize,
   IconMinimize,
+  IconLoader2,
 } from "@renderer/lib/icons.js";
 import { useNow } from "@renderer/hooks/useNow.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
@@ -2048,7 +2049,7 @@ export const TurnPanel = memo(function TurnPanel({
           {leadingAvatar}
           {running ? (
             <span className="flex min-w-0 items-center gap-1.5">
-              <span className="chat-ledger-dot" aria-hidden />
+              <IconLoader2 size={12} className="shrink-0 animate-spin text-accent" />
               <span className="chat-ledger-live shimmer-text">
                 {liveStepCount > 0
                   ? t("chatStream.liveStepProgress", { n: liveStepCount })
@@ -2185,8 +2186,6 @@ export const TurnPanel = memo(function TurnPanel({
         </div>
       </div>
       )}
-        {/* 底部扫描光带：运行中表示台账"仍在写入"，结清后由 data-phase 收掉。 */}
-        <span className="chat-ledger-scan" aria-hidden="true" />
       </div>
     </div>
   );

@@ -560,7 +560,7 @@ function LiveLedgerHead({
       aria-expanded={open}
     >
       {leadingAvatar}
-      <span className="chat-ledger-dot" aria-hidden />
+      <IconLoader2 size={12} className="shrink-0 animate-spin text-accent" />
       <span className="chat-ledger-live shimmer-text">
         {stepCount > 0
           ? t("chatStream.liveStepProgress", { n: stepCount })
@@ -6154,7 +6154,7 @@ function ChatPaneForSession({
     const liveFollowKey = `${visibleProcessRows.length}:${lastProcessRow?.key ?? ""}:${lastProcessRow?.followSig ?? ""}`;
     const caretNode = tailInsideSegment ? (
       <div className="mt-1.5 flex items-center gap-1.5">
-        <span className="chat-caret" aria-hidden />
+        <IconLoader2 size={12} className="animate-spin text-accent" />
         {upstreamIssue && <UpstreamRetryHint issue={upstreamIssue} />}
       </div>
     ) : null;
@@ -6195,10 +6195,10 @@ function ChatPaneForSession({
     const spineReplyTo = turnMeta?.replyTo;
     return (
       <div key={`${keyPrefix}:live-spine`} className="px-[var(--chat-gutter)]">
-        {/* 运行中的过程面与完成态共用同一张台账卡：台头在数步子、底部扫描光带
-            表示仍在写入；回合结束后由 TurnPanel 接手同一形态，只把台头翻成回执。
-            台头整行是过程明细的展开开关（2026-09-30）——收拢态 data-open=false，
-            台头下不发分隔发丝线，与完成态折叠面板同形。 */}
+        {/* 运行中的过程面与完成态共用同一张台账卡：台头在数步子、回合结束后由
+            TurnPanel 接手同一形态，只把台头翻成回执。台头整行是过程明细的展开
+            开关（2026-09-30）——收拢态 data-open=false，台头下不发分隔发丝线，
+            与完成态折叠面板同形。 */}
         <div
           className={cn(
             "chat-turn mx-auto max-w-5xl",
@@ -6243,7 +6243,6 @@ function ChatPaneForSession({
               )}
             </div>
             <div className="chat-ledger-body">{inner}</div>
-            <span className="chat-ledger-scan" aria-hidden="true" />
           </div>
           {trailingDisplayRows.length > 0 && (
             <div className="mt-2">
@@ -6398,7 +6397,7 @@ function ChatPaneForSession({
               </div>
               {item.isStreamingTail && (
                 <div className="mt-1.5 flex items-center gap-1.5">
-                  <span className="chat-caret" aria-hidden />
+                  <IconLoader2 size={12} className="animate-spin text-accent" />
                 </div>
               )}
             </div>
@@ -6460,8 +6459,8 @@ function ChatPaneForSession({
                 />
               )}
               <TurnStatRow meta={item.turnMeta} leadingAvatar={botReplyAvatar} />
-              <div className="mt-0.5 flex items-center gap-1.5">
-                <span className="chat-caret" aria-hidden />
+              <div className="mt-1.5 flex items-center gap-1.5">
+                <IconLoader2 size={12} className="animate-spin text-accent" />
                 {upstreamIssue && <UpstreamRetryHint issue={upstreamIssue} />}
               </div>
             </div>
@@ -6618,7 +6617,7 @@ function ChatPaneForSession({
           )}
           {turnActive && (
             <div className="mt-1.5 flex items-center gap-1.5">
-              <span className="chat-caret" aria-hidden />
+              <IconLoader2 size={12} className="animate-spin text-accent" />
               {upstreamIssue && <UpstreamRetryHint issue={upstreamIssue} />}
             </div>
           )}
@@ -6917,7 +6916,11 @@ function ChatPaneForSession({
       {activeBotContact && (
         <>
           {chipsMode === "mobile" && (
-            <BotContactHeader botId={activeBotContact.id} sessionId={sessionId} />
+            <BotContactHeader
+              botId={activeBotContact.id}
+              sessionId={sessionId}
+              variant="mobile"
+            />
           )}
           <BotNeedsYouBanner botId={activeBotContact.id} />
         </>
@@ -8592,17 +8595,16 @@ const MessageRow = memo(function MessageRow({
               <TurnFileOwnerContext.Provider value={turnFileOwner}>
                 <MessageBlocks blocks={renderBlocks} beforeMap={beforeMap} isStreamingTail={isStreamingTail} liveTurn={liveTurn} onOpenPlan={onOpenPlan} projectPath={projectPath} />
               </TurnFileOwnerContext.Provider>
-              {/* Streaming caret fallback — only shown when the tail block does
+              {/* Streaming loader fallback — only shown when the tail block does
                   not already render Markdown's inline `.chat-streaming-tail`
-                  caret (e.g. empty message or trailing tool/thinking card), so
-                  two carets never stack. */}
+                  caret (e.g. empty message or trailing tool/thinking card). */}
               {isStreamingTail &&
                 !(
                   renderBlocks[renderBlocks.length - 1]?.kind === "text" &&
                   (renderBlocks[renderBlocks.length - 1] as Extract<Block, { kind: "text" }>).text.trim().length > 0
                 ) && (
-                <div className="mt-1 flex items-center gap-1.5">
-                  <span className="chat-caret" aria-hidden />
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <IconLoader2 size={12} className="animate-spin text-accent" />
                 </div>
               )}
             </div>

@@ -337,6 +337,73 @@ export function OpenTabsBar({
               : "overflow-x-auto",
           )}
         >
+          {/* Plugin panel main-editor synthetic tabs (`allowMainTab`, §5.6) — pinned on the left; files open to their right */}
+          {openPluginPanelTabs.map((tabKey) => {
+            const parsed = parsePluginPanelTabKey(tabKey);
+            if (!parsed) return null;
+            const plugin = pluginApps.find((p) => p.key === parsed.pluginKey && p.enabled);
+            const panel = plugin?.panels.find((p) => p.id === parsed.panelId);
+            if (!plugin || !panel) return null;
+            const label =
+              typeof panel.title === "string"
+                ? panel.title
+                : locale === "en"
+                  ? panel.title.en
+                  : panel.title.zh;
+            const isActive = activePluginPanelTab === tabKey;
+            return (
+              <div
+                key={tabKey}
+                ref={(node) => {
+                  if (node) tabNodes.current.set(tabKey, node);
+                  else tabNodes.current.delete(tabKey);
+                }}
+                role="tab"
+                aria-selected={isActive}
+                title={label}
+                onClick={() => setActivePluginPanelTab(tabKey)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    closePluginPanelTab(tabKey);
+                  }
+                }}
+                className={cn(
+                  "group relative flex h-[34px] cursor-pointer select-none items-center gap-1.5 rounded-t-xl rounded-b-none px-2.5 text-[11px]",
+                  "min-w-0 max-w-[180px] shrink-0",
+                  isActive
+                    ? "z-10 pb-px bg-surface text-content font-medium border-t border-x border-edge"
+                    : "text-content-muted hover:text-content hover:bg-surface-hover/50 border-t border-x border-transparent",
+                )}
+              >
+                {isActive && <TabInverseCorners />}
+                <PluginIcon
+                  icon={plugin.resolvedPanelIcons?.[panel.id] ?? plugin.resolvedIcon}
+                  size={12}
+                  className="text-accent"
+                />
+                <span className="min-w-0 flex-1 truncate">{label}</span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closePluginPanelTab(tabKey);
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={cn(
+                    "ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-all hover:bg-black/10 dark:hover:bg-white/15 hover:text-content",
+                    isActive
+                      ? "opacity-100"
+                      : "opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100",
+                  )}
+                  title={t("common.close")}
+                >
+                  <IconX size={10} />
+                </button>
+              </div>
+            );
+          })}
+
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
@@ -425,73 +492,6 @@ export function OpenTabsBar({
               </button>
             </div>
           )}
-
-          {/* Plugin panel main-editor synthetic tabs (`allowMainTab`, §5.6) */}
-          {openPluginPanelTabs.map((tabKey) => {
-            const parsed = parsePluginPanelTabKey(tabKey);
-            if (!parsed) return null;
-            const plugin = pluginApps.find((p) => p.key === parsed.pluginKey && p.enabled);
-            const panel = plugin?.panels.find((p) => p.id === parsed.panelId);
-            if (!plugin || !panel) return null;
-            const label =
-              typeof panel.title === "string"
-                ? panel.title
-                : locale === "en"
-                  ? panel.title.en
-                  : panel.title.zh;
-            const isActive = activePluginPanelTab === tabKey;
-            return (
-              <div
-                key={tabKey}
-                ref={(node) => {
-                  if (node) tabNodes.current.set(tabKey, node);
-                  else tabNodes.current.delete(tabKey);
-                }}
-                role="tab"
-                aria-selected={isActive}
-                title={label}
-                onClick={() => setActivePluginPanelTab(tabKey)}
-                onMouseDown={(e) => {
-                  if (e.button === 1) {
-                    e.preventDefault();
-                    closePluginPanelTab(tabKey);
-                  }
-                }}
-                className={cn(
-                  "group relative flex h-[34px] cursor-pointer select-none items-center gap-1.5 rounded-t-xl rounded-b-none px-2.5 text-[11px]",
-                  "min-w-0 max-w-[180px] shrink-0",
-                  isActive
-                    ? "z-10 pb-px bg-surface text-content font-medium border-t border-x border-edge"
-                    : "text-content-muted hover:text-content hover:bg-surface-hover/50 border-t border-x border-transparent",
-                )}
-              >
-                {isActive && <TabInverseCorners />}
-                <PluginIcon
-                  icon={plugin.resolvedPanelIcons?.[panel.id] ?? plugin.resolvedIcon}
-                  size={12}
-                  className="text-accent"
-                />
-                <span className="min-w-0 flex-1 truncate">{label}</span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closePluginPanelTab(tabKey);
-                  }}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  className={cn(
-                    "ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-all hover:bg-black/10 dark:hover:bg-white/15 hover:text-content",
-                    isActive
-                      ? "opacity-100"
-                      : "opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100",
-                  )}
-                  title={t("common.close")}
-                >
-                  <IconX size={10} />
-                </button>
-              </div>
-            );
-          })}
         </div>
 
         {/* Edge fades — overlay only, pointer-events disabled so they never

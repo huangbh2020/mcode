@@ -23,15 +23,9 @@ import {
   backgroundActivityKey,
   isCenterEditorFocused,
 } from "@renderer/stores/sessionStore.js";
-import { useBotStore } from "@renderer/stores/botStore.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import { findSession } from "@renderer/components/layout/SessionTabs.js";
 import { UnifiedTabsBar } from "@renderer/components/layout/UnifiedTabsBar.js";
-import {
-  BotTitlebarCenter,
-  BotTitlebarIdentityChip,
-} from "@renderer/components/bots/BotContactHeader.js";
-import { resolveBotIdForSession } from "@renderer/components/bots/botWorkerTabsLayout.js";
 import { worktreeDisplayName } from "@renderer/lib/worktree.js";
 import { ToolbarGitCommit } from "@renderer/components/layout/ToolbarGitCommit.js";
 import { WorktreeMergeToolbarButton } from "@renderer/components/chat/WorktreeMergeBack.js";
@@ -84,29 +78,6 @@ export function Titlebar({
   const setBottomTerminalOpen = useSessionStore((s) => s.setBottomTerminalOpen);
   const setCommandPaletteOpen = useSessionStore((s) => s.setCommandPaletteOpen);
   const leftBarMode = useSessionStore((s) => s.leftBarMode);
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
-  const activeSession = useActiveSession();
-  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
-  const activeBotId = useBotStore((s) => {
-    if (isOverlayPage || isBrowserOverlay || !activeSessionId) return null;
-    const lookup = (id: string) => {
-      const direct = orchWorkersById[id];
-      if (direct) return direct;
-      for (const list of Object.values(s.sessionsByBot)) {
-        const hit = list.find((x) => x.id === id);
-        if (hit) return hit;
-      }
-      return null;
-    };
-    const resolved = activeSession ?? lookup(activeSessionId);
-    if (resolved) {
-      return resolveBotIdForSession(resolved, s.bots, lookup);
-    }
-    for (const [bid, ids] of Object.entries(s.openWorkerTabsByBot)) {
-      if (ids.includes(activeSessionId) && s.bots.some((b) => b.id === bid)) return bid;
-    }
-    return s.bots.find((b) => b.homeSessionId === activeSessionId)?.id ?? null;
-  });
 
   const overrides = useSessionStore((s) => s.shortcutOverrides);
   const hintFor = (commandId: string): string => {
@@ -181,18 +152,13 @@ export function Titlebar({
           </>
         ) : (
           <>
-            {/* 左侧：仅 Logo + 当前所处项目切换器（Bot 模式下替换为 Bot 身份切换器）+ 宽屏/浏览器覆盖层返回按钮（左栏展开时等宽对齐中栏左边界） */}
+            {/* 左侧：仅 Logo + 当前所处项目切换器 + 宽屏/浏览器覆盖层返回按钮（左栏展开时等宽对齐中栏左边界） */}
             <div
               className="flex shrink-0 items-center gap-1"
               style={leftWingWidth != null ? { width: leftWingWidth } : undefined}
             >
               {brandElement}
-              {!isBrowserOverlay &&
-                (activeBotId ? (
-                  <BotTitlebarIdentityChip botId={activeBotId} aligned={leftWingWidth != null} />
-                ) : (
-                  <ActiveProjectChip aligned={leftWingWidth != null} />
-                ))}
+              {!isBrowserOverlay && <ActiveProjectChip aligned={leftWingWidth != null} />}
               {isBrowserMode && (
                 <>
                   <span className="mx-0.5 h-3.5 w-px shrink-0 bg-edge" aria-hidden />
@@ -217,8 +183,7 @@ export function Titlebar({
               )}
             </div>
 
-            {/* 中部：Bot 模式下仅显示当前 Bot 会话 Tab（同款 floating 样式）与右侧操作栏，隐藏所有普通会话 Tab；
-                动态模式下仅显示当前打开的会话名称；项目模式下显示顶部通栏会话 Tab 栏 */}
+            {/* 中部：动态模式下仅显示当前打开的会话名称；项目模式下显示顶部通栏会话 Tab 栏（Bot 会话与普通会话一致以 Tab 呈现） */}
             {!isBrowserOverlay ? (
               <>
                 <span
@@ -228,13 +193,7 @@ export function Titlebar({
                   )}
                   aria-hidden
                 />
-                {activeBotId && activeSessionId ? (
-                  <BotTitlebarCenter botId={activeBotId} sessionId={activeSessionId} />
-                ) : leftBarMode === "stream" ? (
-                  <StreamActiveSessionBar />
-                ) : (
-                  <UnifiedTabsBar />
-                )}
+                {leftBarMode === "stream" ? <StreamActiveSessionBar /> : <UnifiedTabsBar />}
               </>
             ) : (
               <div className="flex-1" />
@@ -242,9 +201,6 @@ export function Titlebar({
 
             {/* 右侧：搜索图标 + Worktree + Git + 合并回流 + 终端/右栏开关 */}
             <div className="flex shrink-0 items-center gap-1.5">
-              {activeBotId && !isBrowserOverlay && (
-                <span className="h-3.5 w-px shrink-0 bg-edge/65" aria-hidden />
-              )}
               {!isBrowserOverlay && (
                 <button
                   type="button"
@@ -496,13 +452,15 @@ function ActiveProjectChip({ aligned = false }: { aligned?: boolean }) {
     () => projects.filter((p) => !p.archived),
     [projects],
   );
-  const targetProjectId = activeSession?.projectId ?? activeProjectId;
   const currentProject = useMemo(
     () =>
-      (targetProjectId ? projects.find((p) => p.id === targetProjectId) : null) ??
+      (activeSession?.projectId
+        ? projects.find((p) => p.id === activeSession.projectId)
+        : null) ??
+      (activeProjectId ? projects.find((p) => p.id === activeProjectId) : null) ??
       activeProjects[0] ??
       null,
-    [targetProjectId, projects, activeProjects],
+    [activeSession?.projectId, activeProjectId, projects, activeProjects],
   );
 
   // 统计每个项目当前在顶部 Tab 栏已打开的会话数量

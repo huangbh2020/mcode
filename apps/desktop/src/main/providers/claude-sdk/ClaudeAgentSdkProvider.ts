@@ -37,7 +37,7 @@ import {
 import { buildShadowingSettingsEnv } from "@main/lib/claudeSettingsSync.js";
 import { buildOfficialShadowingSettingsEnv } from "@main/lib/claudeCliModels.js";
 import type { ClaudeContextWindowTag } from "./claudeTokenUsage.js";
-import type { ClaudeUserInputMessage } from "./claudeStreamTypes.js";
+import type { ClaudeMessage, ClaudeUserInputMessage } from "./claudeStreamTypes.js";
 import type { CanUseTool, OnUserDialog } from "./claudeProtocol.js";
 import {
   assertClaudeCliUsable,
@@ -49,7 +49,7 @@ import {
 import type { HostMcpServerSpec } from "./hostMcpHttp.js";
 import { SCHEDULED_TASK_PROPOSAL_NUDGE, joinPromptSections } from "@main/lib/systemPrompt.js";
 import { resolveAgentSkillInjections } from "@main/lib/agentSkills.js";
-import { getFileSnapshot } from "@main/lib/fileSnapshotRegistry.js";
+import { getFileSnapshot, replaceFileSnapshot } from "@main/lib/fileSnapshotRegistry.js";
 import {
   FILE_MUTATING_TOOLS,
   FILE_READING_TOOLS,
@@ -243,6 +243,12 @@ function makeTurnTracker(): TurnTracker {
  *  it). Follow-up turns push into the live feed instead of spawning a second
  *  CLI on the same session file — two writers on one session is the torn
  *  state every permission-ask failure here has ever traced back to. */
+/** Grace period before closing stdin after a post-turn background task ends.
+ *  The Claude CLI frequently emits `system/init` ~20-200ms after the task's
+ *  completion notification to run a continuation turn; closing stdin too early
+ *  strands `transport.feedClosed = true` while that resumed turn executes. */
+const FEED_CLOSE_AFTER_BG_TASK_MS = 4_000;
+
 interface LiveTransport {
   sessionId: string;
   /** Kills the CLI process (user stop / reap / dispose). Shared by every
@@ -250,6 +256,12 @@ interface LiveTransport {
   ac: AbortController;
   feed: PromptFeed;
   feedClosed: boolean;
+  /** Pending delayed stdin-close timer armed when a post-turn background task
+   *  finishes; cancelled if the CLI auto-resumes or a follow-up turn starts. */
+  feedCloseTimer?: ReturnType<typeof setTimeout>;
+  /** Currently active logical turn tracker. Updated on follow-up turns and on
+   *  CLI auto-resumes so `TurnHandle.isRunning()` reflects live execution. */
+  activeTurn: TurnTracker;
   /** The live query; replaced by the transport-retry loop. stopTask routes
    *  here so per-task stop works across (and after) logical turns. */
   query: CliQuery;
@@ -1434,6 +1446,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       ac,
       feed,
       feedClosed: false,
+      activeTurn: turn,
       query: q,
       fingerprint,
       adapter: null!,
@@ -1454,7 +1467,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     return {
       done: turn.promise,
       interrupt: () => ac.abort(),
-      isRunning: () => !turn.isEnded() && !ac.signal.aborted,
+      isRunning: () => !transport.done && !transport.activeTurn.isEnded() && !ac.signal.aborted,
       // Per-task stop (the CLI's `stop_task` control request): kills ONE
       // running CLI task — a long-running bash command (a dev server) —
       // without aborting the turn. Valid while the CLI PROCESS is alive,
@@ -1518,7 +1531,9 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
         carryover,
         hooks: {
           onLogicalEnd: () => turn.resolve(),
-          requestFeedClose: () => this.closeTransportFeed(transport, ctx.log),
+          requestFeedClose: (opts) => this.closeTransportFeed(transport, ctx.log, opts),
+          onAutoResume: (firstMsg) =>
+            this.handleAutoResume(req, ctx, transport, configured, firstMsg),
           // The turn handed over its session-scoped roster (running bash
           // commands, backgrounded subagents). The next turn's adapter picks
           // it up from the transport — see `pendingCarryover`.
@@ -1609,12 +1624,12 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
             transport.feed = retryFeed;
             transport.feedClosed = false;
             transport.query = activeQuery;
-            transport.adapter?.stopLivePollers();
+            transport.adapter?.detach();
             transport.adapter = this.createTurnAdapter(
         req,
         ctx,
         transport,
-        turn,
+        transport.activeTurn,
         configured,
         snapshot,
         // The roster the finished turn handed over (preferred — the
@@ -1647,9 +1662,11 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       }
     } finally {
       transport.done = true;
-      transport.adapter?.stopLivePollers();
+      this.clearFeedCloseTimer(transport);
+      transport.adapter?.detach();
       // Backstop: never leave a handle pending (the adapter's logical end
       // normally resolved it already; crash paths land here instead).
+      transport.activeTurn.resolve();
       turn.resolve();
       if (this.transports.get(req.sessionId) === transport) {
         this.transports.delete(req.sessionId);
@@ -1658,6 +1675,49 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       transport.cleanup = undefined;
       ctx.log.info(`claude transport closed: session=${req.sessionId}`);
     }
+  }
+
+  /** Reopen a logical turn on the live transport when the CLI automatically
+   *  starts a continuation loop after a background task finished. Swaps in a
+   *  fresh adapter + FileSnapshot + TurnTracker, cancels any delayed stdin
+   *  close, emits `turn.started` so the renderer flips back to running state,
+   *  and forwards the triggering frame into the new adapter. */
+  private async handleAutoResume(
+    req: StartTurnRequest,
+    ctx: ProviderContext,
+    transport: LiveTransport,
+    configured: ClaudeContextWindowTag | undefined,
+    firstMsg: ClaudeMessage,
+  ): Promise<boolean> {
+    if (transport.done || transport.ac.signal.aborted) return false;
+    this.clearFeedCloseTimer(transport);
+    const nextTurn = makeTurnTracker();
+    const nextSnapshot = replaceFileSnapshot(req.sessionId);
+    const carryover = transport.pendingCarryover ?? transport.adapter.exportCarryover();
+    transport.pendingCarryover = undefined;
+    transport.adapter.detach();
+    const nextAdapter = this.createTurnAdapter(
+      req,
+      ctx,
+      transport,
+      nextTurn,
+      configured,
+      nextSnapshot,
+      carryover,
+    );
+    transport.adapter = nextAdapter;
+    transport.activeTurn = nextTurn;
+    const startedAt = Date.now();
+    ctx.emit({
+      type: "turn.started",
+      sessionId: req.sessionId,
+      startedAt,
+    });
+    ctx.log.info(
+      `claude turn auto-resumed: session=${req.sessionId} trigger=${firstMsg.type} feedClosed=${transport.feedClosed}`,
+    );
+    await nextAdapter.dispatch(firstMsg);
+    return true;
   }
 
   /** Follow-up turn on a LIVE transport: push the user message into the
@@ -1670,9 +1730,10 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     transport: LiveTransport,
     configured: ClaudeContextWindowTag | undefined,
   ): TurnHandle {
+    this.clearFeedCloseTimer(transport);
     const turn = makeTurnTracker();
     const snapshot = getFileSnapshot(req.sessionId);
-    transport.adapter?.stopLivePollers();
+    transport.adapter?.detach();
     transport.adapter = this.createTurnAdapter(
       req,
       ctx,
@@ -1685,6 +1746,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       transport.pendingCarryover ?? transport.adapter.exportCarryover(),
     );
     transport.pendingCarryover = undefined;
+    transport.activeTurn = turn;
     transport.turnNumberBox.n = req.turnNumber;
     transport.feed.push(buildTurnUserMessage(req));
     ctx.log.info(
@@ -1693,7 +1755,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     return {
       done: turn.promise,
       interrupt: () => transport.ac.abort(),
-      isRunning: () => !turn.isEnded() && !transport.ac.signal.aborted,
+      isRunning: () => !transport.done && !transport.activeTurn.isEnded() && !transport.ac.signal.aborted,
       stopTask: async (taskId: string) => {
         if (transport.done || transport.ac.signal.aborted) {
           throw new Error("回合已结束,无法停止任务(turn already finished)");
@@ -1704,11 +1766,19 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     };
   }
 
+  private clearFeedCloseTimer(t: LiveTransport): void {
+    if (t.feedCloseTimer) {
+      clearTimeout(t.feedCloseTimer);
+      t.feedCloseTimer = undefined;
+    }
+  }
+
   /** Tear a live transport down: abort the CLI (graceful — it kills its
    *  background tasks on the way out, same as a user stop), wait briefly
    *  for the drain to finish, and unregister. Used when the fingerprint
    *  changed, the conversation was revised, or the entry is stale. */
   private async reapTransport(t: LiveTransport, reason: string, log: ProviderContext["log"]): Promise<void> {
+    this.clearFeedCloseTimer(t);
     log.info(`claude transport: reaping live CLI (${reason}) — background tasks stop with the process`);
     t.ac.abort();
     await Promise.race([t.drain.catch(() => {}), new Promise((r) => setTimeout(r, 3_000))]);
@@ -1720,8 +1790,22 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
   /** Close the prompt feed (adapter's idle signal: turn over, nothing left
    *  to babysit). Ending stdin lets the CLI process exit and the drain's
    *  flushFinal runs the exit-path safety nets. Idempotent. */
-  private closeTransportFeed(t: LiveTransport, log: ProviderContext["log"]): void {
+  private closeTransportFeed(
+    t: LiveTransport,
+    log: ProviderContext["log"],
+    opts?: { afterBackgroundTask?: boolean },
+  ): void {
     if (t.feedClosed || t.done || t.ac.signal.aborted) return;
+    if (opts?.afterBackgroundTask) {
+      if (t.feedCloseTimer) return;
+      t.feedCloseTimer = setTimeout(() => {
+        t.feedCloseTimer = undefined;
+        this.closeTransportFeed(t, log);
+      }, FEED_CLOSE_AFTER_BG_TASK_MS);
+      t.feedCloseTimer.unref?.();
+      return;
+    }
+    this.clearFeedCloseTimer(t);
     t.feedClosed = true;
     log.info("claude transport: feed closed (turn over, process idle) — CLI can exit");
     t.feed.close();
@@ -1732,7 +1816,8 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     const existing = this.transports.get(sessionId);
     if (!existing) return;
     this.transports.delete(sessionId);
-    existing.adapter?.stopLivePollers();
+    this.clearFeedCloseTimer(existing);
+    existing.adapter?.detach();
     existing.ac.abort();
     existing.feed.close();
     existing.cleanup?.();

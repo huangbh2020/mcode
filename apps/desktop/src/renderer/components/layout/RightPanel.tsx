@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconFolder,
@@ -13,6 +13,10 @@ import {
 import { makePluginPanelTabKey, type PluginAppPanel, type ResolvedPluginIcon } from "@contracts/ipc";
 import { PluginIcon } from "@renderer/components/plugins/PluginIcon.js";
 import { useSessionStore, type SessionRightPanelTabId } from "@renderer/stores/sessionStore.js";
+import { useBotStore } from "@renderer/stores/botStore.js";
+import { BotAvatarView } from "@renderer/components/bots/BotAvatarView.js";
+import { resolveBotIdForSession } from "@renderer/components/bots/botWorkerTabsLayout.js";
+import { getBotAttentionSummary } from "@renderer/components/bots/botPendingAttention.js";
 import { resolveShortcut, acceleratorToDisplayString } from "@renderer/lib/shortcuts.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { isElectron } from "@renderer/lib/platform.js";
@@ -49,6 +53,9 @@ const SideChatPanel = lazy(() =>
 );
 const PluginPanelHost = lazy(() =>
   import("@renderer/components/plugins/PluginPanelHost.js").then((m) => ({ default: m.PluginPanelHost })),
+);
+const BotOverviewPanel = lazy(() =>
+  import("@renderer/components/bots/BotOverviewPanel.js").then((m) => ({ default: m.BotOverviewPanel })),
 );
 
 /** Module-level stable empty arrays — per-session selector fallbacks must not
@@ -102,9 +109,88 @@ export function RightPanel() {
   const browserPanelOpen = useSessionStore((s) => s.browserPanelOpen);
   const terminalPosition = useSessionStore((s) => s.terminalPosition);
   const overrides = useSessionStore((s) => s.shortcutOverrides);
+  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
+  const runningBySession = useSessionStore((s) => s.runningBySession);
+  const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
+  const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
+  const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
+  const activeSession = useSessionStore((s) => (sessionId ? s.getSessionById(sessionId) : null));
+  const bots = useBotStore((s) => s.bots);
+  const sessionsByBot = useBotStore((s) => s.sessionsByBot);
+  const needsYouCounts = useBotStore((s) => s.needsYouCounts);
+
+  const activeBotId = useMemo(() => {
+    if (!sessionId) return null;
+    const lookup = (id: string) => {
+      const direct = orchWorkersById[id];
+      if (direct) return direct;
+      for (const list of Object.values(sessionsByBot)) {
+        const hit = list.find((x) => x.id === id);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const resolved = activeSession ?? lookup(sessionId);
+    if (resolved) {
+      return resolveBotIdForSession(resolved, bots, lookup);
+    }
+    return bots.find((b) => b.homeSessionId === sessionId)?.id ?? null;
+  }, [sessionId, activeSession, bots, orchWorkersById, sessionsByBot]);
+
+  const activeBot = useMemo(
+    () => (activeBotId ? (bots.find((b) => b.id === activeBotId) ?? null) : null),
+    [activeBotId, bots],
+  );
+
+  const activeBotBadge = useMemo(() => {
+    if (!activeBot) return { count: 0, attention: false };
+    const attn = getBotAttentionSummary(
+      activeBot.id,
+      activeBot.homeSessionId,
+      sessionsByBot,
+      orchWorkersById,
+      runningBySession,
+      pendingApprovals,
+      pendingPlanApprovalBySession,
+      pendingQuestionBySession,
+    );
+    const needsYou = needsYouCounts[activeBot.id] ?? 0;
+    const count = attn.totalPending + needsYou;
+    return { count, attention: count > 0 };
+  }, [
+    activeBot,
+    sessionsByBot,
+    orchWorkersById,
+    runningBySession,
+    pendingApprovals,
+    pendingPlanApprovalBySession,
+    pendingQuestionBySession,
+    needsYouCounts,
+  ]);
+
+  // Auto-open and switch to the Bot Overview tab whenever the user enters a
+  // different Bot (without fighting subsequent manual switches to Files/Git/etc.
+  // while staying inside the same Bot).
+  const prevAutoBotIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeBotId || !sessionId) {
+      prevAutoBotIdRef.current = null;
+      return;
+    }
+    if (prevAutoBotIdRef.current === activeBotId) return;
+    prevAutoBotIdRef.current = activeBotId;
+    openSessionTab("bot", sessionId);
+    const st = useSessionStore.getState();
+    if (!st.rightOpen && !st.rightPeekOpen && !st.widePanelOpen && !st.browserPanelOpen) {
+      st.setRightOpen(true);
+    }
+  }, [activeBotId, sessionId, openSessionTab]);
 
   // Effective tab: an active session-scoped tab shadows the global one.
-  const tab = sessionTabs?.active ?? globalTab;
+  // If `bot` was selected on a previous Bot session and the current session is
+  // not a Bot, fall back gracefully to the global tab.
+  const rawTab = sessionTabs?.active ?? globalTab;
+  const tab = rawTab === "bot" && !activeBot ? globalTab : rawTab;
 
   // Lazy-mount PluginPanelHost on first visit, then keep it alive via CSS `hidden`
   // so switching away from a plugin panel never destroys/reloads its guest <webview>.
@@ -316,6 +402,24 @@ export function RightPanel() {
     }
 
     // 3. Session-scoped tabs
+    if (activeBot) {
+      list.push({
+        id: "bot",
+        group: "session",
+        title: `${activeBot.name} · ${t("bots.overview.tabTitle")}`,
+        shortLabel: t("bots.overview.shortLabel"),
+        subtitle: activeBot.name,
+        searchText: `bot overview ${activeBot.name} zonglan`,
+        defaultColor: activeBot.avatar.color,
+        badgeCount: activeBotBadge.count,
+        attention: activeBotBadge.attention,
+        isOpenSessionTab: true,
+        leading: true,
+        icon: <BotAvatarView avatar={activeBot.avatar} name={activeBot.name} size={16} radius={5} />,
+        onSelect: () => openSessionTab("bot"),
+      });
+    }
+
     for (const meta of SESSION_TAB_META) {
       const label = t(meta.labelKey);
       const isOpen = effectiveOpenTabs.includes(meta.id);
@@ -346,6 +450,9 @@ export function RightPanel() {
     browserTabCount,
     sidebarPluginPanels,
     pluginPanelPlacementOverrides,
+    activeBot,
+    activeBotBadge.count,
+    activeBotBadge.attention,
     effectiveOpenTabs,
     globalTab,
     shortcutFor,
@@ -407,6 +514,9 @@ export function RightPanel() {
           )}
           {panelVisible && tab === "turns" && <TurnFlowPanel />}
           {panelVisible && tab === "sidechat" && <SideChatPanel />}
+          {panelVisible && tab === "bot" && activeBot && (
+            <BotOverviewPanel botId={activeBot.id} sessionId={sessionId} />
+          )}
           {pluginsMounted && isElectron && (
             <div className={cn("h-full w-full", tab === "plugins" ? "" : "hidden")}>
               <PluginPanelHost />

@@ -192,8 +192,21 @@ export interface AdapterTurnHooks {
   /** Called when the turn is over AND nothing is running anymore (no
    *  subagents, no live bash tasks) — the provider may close the prompt feed
    *  so the CLI process can exit. Idempotent at the provider side; repeated
-   *  calls after task edges are expected and no-op there. */
-  requestFeedClose?: () => void;
+   *  calls after task edges are expected and no-op there.
+   *
+   *  When `afterBackgroundTask` is true, the idle transition came from a
+   *  post-turn background task finishing (rather than a clean end-of-turn):
+   *  the CLI often auto-resumes a new loop within tens of milliseconds to
+   *  react to that completion, so the provider should wait briefly before
+   *  closing stdin. */
+  requestFeedClose?: (opts?: { afterBackgroundTask?: boolean }) => void;
+  /** Called when a CLI frame that starts a fresh main-agent loop (`system/init`,
+   *  main-agent `stream_event`, or main-agent `assistant`) arrives AFTER this
+   *  adapter already emitted `turn.done` — e.g. when a background bash task
+   *  finishes and wakes the persistent CLI process. Returning true means the
+   *  provider swapped in a fresh adapter, emitted `turn.started`, and handled
+   *  `firstMessage`. */
+  onAutoResume?: (firstMessage: ClaudeMessage) => Promise<boolean> | boolean;
   /** Called when the turn's logical end fired and the adapter handed over
    *  its session-scoped roster (running bash commands, backgrounded
    *  subagents) to the transport. The provider stores it and passes it to
@@ -219,6 +232,32 @@ export interface AdapterCarryover {
    *  (`[taskId, filePath]`), carried across turns so live tail polling
    *  continues seamlessly on the follow-up adapter. */
   bashOutputFiles?: Array<[string, string]>;
+}
+
+/** True when a CLI frame begins a fresh main-agent loop (used both to cancel
+ *  a pending settle grace timer and to reopen a logical turn after a
+ *  background task notification wakes the persistent CLI process). */
+function isAutoResumeMessage(m: ClaudeMessage): boolean {
+  if (m.type === "system") {
+    return (m as { subtype?: string }).subtype === "init";
+  }
+  if (m.type === "stream_event") {
+    const partial = m as ClaudePartialAssistantMessage;
+    if (partial.parent_tool_use_id) return false;
+    const evType = partial.event?.type;
+    return (
+      evType === "message_start" ||
+      evType === "content_block_start" ||
+      evType === "content_block_delta"
+    );
+  }
+  if (m.type === "assistant") {
+    const asst = m as ClaudeAssistantMessage;
+    if (asst.parent_tool_use_id) return false;
+    const content = (asst.message as { content?: unknown[] } | undefined)?.content;
+    return Array.isArray(content) && content.length > 0;
+  }
+  return false;
 }
 
 /** Trailing punctuation that never legitimately ends a COMPLETE final reply:
@@ -638,14 +677,36 @@ export class SdkMessageAdapter {
   private hooks: AdapterTurnHooks | null;
   private bashOutputPollTimer: ReturnType<typeof setInterval> | null = null;
   private bashOutputPolling = false;
+  private settleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set once the provider has swapped a newer adapter onto the transport;
+   *  prevents late async callbacks (e.g. attachTaskOutput) on this stale
+   *  adapter from emitting outdated rosters or closing the feed. */
+  private detached = false;
 
-  /** Stop background live-output polling (called on generator close or when a
-   *  follow-up turn replaces this adapter on the same persistent transport). */
+  /** Cancel any pending logical-end settle timer (used on auto-resume during
+   *  the grace window, detach, and flushFinal). */
+  private cancelPendingSettle(): void {
+    if (this.settleTimer) {
+      clearTimeout(this.settleTimer);
+      this.settleTimer = null;
+    }
+  }
+
+  /** Stop background live-output polling (called on generator close or when
+   *  there are no more pollable running bash outputs). */
   stopLivePollers(): void {
     if (this.bashOutputPollTimer) {
       clearInterval(this.bashOutputPollTimer);
       this.bashOutputPollTimer = null;
     }
+  }
+
+  /** Mark this adapter superseded on its transport: stop pollers, cancel any
+   *  pending settle timer, and suppress late async roster/feed-close emits. */
+  detach(): void {
+    this.detached = true;
+    this.cancelPendingSettle();
+    this.stopLivePollers();
   }
 
   private hasPollableRunningBashOutput(): boolean {
@@ -794,7 +855,10 @@ export class SdkMessageAdapter {
     this.ctx.log.info(
       `claude turn settled: subtype=${this.state.lastResultSubtype} agents=${roster.length} bgBashCommands=${bgBash} resultAt=+${this.state.lastResultAt} agentEdge=+${this.state.lastAgentActivityAt} — finalizing turn in ${SETTLE_GRACE_MS}ms`,
     );
-    setTimeout(() => {
+    this.cancelPendingSettle();
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = null;
+      if (this.detached || this.state.turnDoneEmitted) return;
       void this.finalizeLogical(this.state.lastResultReason ?? this.noResultFallbackReason());
     }, SETTLE_GRACE_MS);
   }
@@ -856,17 +920,39 @@ export class SdkMessageAdapter {
    *  the CLI ignores EOF and lingers, which is exactly what we want while a
    *  service runs (follow-up turns ride the same process). Idempotent —
    *  called from every roster edge after the turn ended. */
-  private maybeCloseFeed(): void {
+  private maybeCloseFeed(afterBackgroundTask = false): void {
+    if (this.detached) return;
     if (!this.state.turnDoneEmitted) return;
     for (const s of this.state.subagents.values()) {
       if (s.status === "running") return;
     }
     if (this.hasRunningBashTask()) return;
-    this.hooks?.requestFeedClose?.();
+    if (afterBackgroundTask) {
+      this.hooks?.requestFeedClose?.({ afterBackgroundTask: true });
+    } else {
+      this.hooks?.requestFeedClose?.();
+    }
   }
 
   /** Feed one ClaudeMessage through the normalization pipeline. */
   async dispatch(m: ClaudeMessage): Promise<void> {
+    if (!this.detached && !this.abortSignal?.aborted && isAutoResumeMessage(m)) {
+      if (this.state.turnDoneEmitted) {
+        if (await this.hooks?.onAutoResume?.(m)) return;
+      } else if (this.state.settled) {
+        // The CLI started a continuation loop before the settle grace expired
+        // (e.g. a post-result reactive wakeup 120ms after `result`). Cancel the
+        // pending turn.done and keep this turn alive until the new loop settles.
+        this.cancelPendingSettle();
+        this.state.settled = false;
+        this.state.lastResultSubtype = null;
+        this.state.lastResultAt = 0;
+        this.state.lastResultReason = undefined;
+        this.ctx.log.info(
+          `claude turn settle cancelled: CLI started continuation (${m.type}) before grace elapsed`,
+        );
+      }
+    }
     const type = m.type;
     if (type === "system") {
       // Task lifecycle events share the `system` envelope - dispatch on
@@ -927,6 +1013,7 @@ export class SdkMessageAdapter {
    * Async because freeze() now reads each file's post-turn on-disk content
    * to compute the +N -M tallies and carry the pre-turn `before` payload. */
   async flushFinal(finalReason?: TurnDoneEvent["reason"]): Promise<void> {
+    this.cancelPendingSettle();
     this.stopLivePollers();
     // Clear any Bash tracking ids that never saw their tool_result (the
     // stream died mid-command). ServiceScanner observes `tool.use` /
@@ -1377,8 +1464,9 @@ export class SdkMessageAdapter {
     this.state.backgroundTaskIds = new Set((m.tasks ?? []).map((t) => t.task_id));
     this.reconcileBashTasksFromLevel(m.tasks ?? []);
     // If no bash tasks were reconciled (e.g. an empty level payload after
-    // the turn already ended), still give the feed a chance to close.
-    this.maybeCloseFeed();
+    // the turn already ended), still give the feed a chance to close (with
+    // grace so a reactive CLI wakeup can keep it open).
+    this.maybeCloseFeed(true);
   }
 
   /** Terminal bookend for background tasks — including the stop the HOST
@@ -1423,7 +1511,7 @@ export class SdkMessageAdapter {
   private async attachTaskOutput(taskId: string, outputFile: string): Promise<void> {
     try {
       const { output, truncated } = await readTaskOutputTail(outputFile);
-      if (!output) return;
+      if (!output || this.detached) return;
       const cur = this.state.bashTasks.get(taskId);
       if (!cur || cur.status === "running") return;
       this.state.bashTasks.set(taskId, {
@@ -1558,21 +1646,24 @@ export class SdkMessageAdapter {
     // edge before the settle condition flips — recheck on every roster flush.
     this.maybeSettle();
     // A subagent completing after the turn already ended can be the last
-    // thing keeping the CLI process alive — give the feed a chance to close.
-    this.maybeCloseFeed();
+    // thing keeping the CLI process alive — give the feed a chance to close
+    // (delayed so a reactive CLI wakeup can keep it open).
+    this.maybeCloseFeed(true);
   }
 
   /** Emit the current bash-task roster as a single `bash-tasks.update` event.
    *  REPLACE semantics, mirroring flushSubagents — the renderer swaps its
-   *  list, no client-side merge. Rechecks `maybeCloseFeed()` so when the last
-   *  background command finishes after `turn.done`, the CLI feed can close. */
+   *  list, no client-side merge. Rechecks `maybeCloseFeed(true)` so when the
+   *  last background command finishes after `turn.done`, the CLI feed closes
+   *  after a short grace (letting a reactive wakeup stay live). */
   private flushBashTasks(): void {
+    if (this.detached) return;
     this.ctx.emit({
       type: "bash-tasks.update",
       sessionId: this.sessionId,
       tasks: Array.from(this.state.bashTasks.values()),
     } satisfies BashTasksEvent);
-    this.maybeCloseFeed();
+    this.maybeCloseFeed(true);
   }
 
   /** Look up a subagent snapshot by its originating Task tool_use id.

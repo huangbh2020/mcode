@@ -31,6 +31,7 @@ import {
   IconChevronUp,
   IconCopy,
   IconGitFork,
+  IconLoader2,
   IconMessages,
   IconPlus,
   IconTrash,
@@ -936,7 +937,7 @@ function SubagentView({
                       (replyBlocks[replyBlocks.length - 1] as Extract<Block, { kind: "text" }>).text.trim().length > 0
                     ) && (
                     <div className="mt-1.5 flex items-center gap-1.5">
-                      <span className="chat-caret" aria-hidden />
+                      <IconLoader2 size={12} className="animate-spin text-accent" />
                     </div>
                   )}
 

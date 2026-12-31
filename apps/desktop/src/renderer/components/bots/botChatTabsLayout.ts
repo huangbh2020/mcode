@@ -79,6 +79,21 @@ export function computeBotTitlebarTabBudget(
   return Math.max(104, Math.floor(free));
 }
 
+/** Width budget for Bot conversation tabs mounted inside the center pane's
+ *  `BotContactHeader` editor bar (no 44px window-drag spacer needed). */
+export function computeBotEditorBarTabBudget(
+  barWidth: number,
+  leftWidth: number,
+  rightActionsWidth: number,
+  workersWidth = 0,
+): number {
+  if (barWidth <= 0) return 420;
+  const workersReserve = workersWidth > 0 ? workersWidth + 8 : 0;
+  // Reserve horizontal padding (px-2.5 = 20px), divider/gaps (~20px), and breathing room (8px).
+  const free = barWidth - leftWidth - rightActionsWidth - workersReserve - 48;
+  return Math.max(96, Math.floor(free));
+}
+
 export function computeVisibleBotTabs(input: BotTabLayoutInput): BotTabLayoutResult {
   const { items, activeId, maxTrackWidth, showOverflowTrigger, totalCount } = input;
   if (items.length === 0) {

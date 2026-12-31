@@ -130,11 +130,6 @@ export function UnifiedTabsBar() {
     [activeId, activeSplitRootId, tabs, splitGroupsBySession],
   );
 
-  const isTabActive = useCallback(
-    (id: string) => id === activeRootId,
-    [activeRootId],
-  );
-
   const editorFocused = useSessionStore(isCenterEditorFocused);
 
   const displayedIdFor = useCallback(
@@ -414,11 +409,6 @@ export function UnifiedTabsBar() {
     return { sameProjectCount, hasOtherProjects };
   }, [sessionCtx, resolvedTabs]);
 
-  const activeIndex = useMemo(
-    () => tabs.findIndex((id) => isTabActive(id)),
-    [tabs, isTabActive],
-  );
-
   // When every open tab belongs to the same project, ActiveProjectChip on the
   // left already identifies that project — omit the redundant per-tab badge to
   // reclaim ~20px for the session title. Multi-project strips restore it.
@@ -451,6 +441,8 @@ export function UnifiedTabsBar() {
   const bots = useBotStore((s) => s.bots);
   const botSessionsByBot = useBotStore((s) => s.sessionsByBot);
   const needsYouCounts = useBotStore((s) => s.needsYouCounts);
+  const workerOriginsById = useBotStore((s) => s.workerOriginsById);
+  const lastActiveChatByBot = useBotStore((s) => s.lastActiveChatByBot);
   const activeBotId = useMemo(() => {
     if (!activeSession) return null;
     return resolveBotIdForSession(activeSession, bots, (id) => {
@@ -463,6 +455,33 @@ export function UnifiedTabsBar() {
       return null;
     });
   }, [activeSession, bots, orchWorkersById, botSessionsByBot]);
+
+  // Keep the owning Bot's tab highlighted in the top Titlebar while inspecting
+  // one of its `bot-worker` sessions (which intentionally stay outside `openTabs`).
+  const effectiveActiveRootId = useMemo(() => {
+    if (activeRootId && tabs.includes(activeRootId)) return activeRootId;
+    if (activeBotId && activeId) {
+      const origin = workerOriginsById[activeId];
+      if (origin && tabs.includes(origin)) return origin;
+      const lastChat = lastActiveChatByBot[activeBotId];
+      if (lastChat && tabs.includes(lastChat)) return lastChat;
+      const matchingTab = resolvedTabs.find(
+        (r) => r.sess?.kind === "bot" && r.sess.botId === activeBotId,
+      );
+      if (matchingTab) return matchingTab.id;
+    }
+    return activeRootId;
+  }, [activeRootId, tabs, activeBotId, activeId, workerOriginsById, lastActiveChatByBot, resolvedTabs]);
+
+  const isTabActive = useCallback(
+    (id: string) => id === effectiveActiveRootId,
+    [effectiveActiveRootId],
+  );
+
+  const activeIndex = useMemo(
+    () => tabs.findIndex((id) => isTabActive(id)),
+    [tabs, isTabActive],
+  );
   const botHasAnyPending = useSessionStore((s) =>
     hasAnyPendingAttention(
       s.pendingApprovals,
@@ -617,7 +636,7 @@ export function UnifiedTabsBar() {
       {(tabs.length >= 2 || otherAttentionCount > 0) && (
         <AllSessionTabsPopover
           tabs={tabs}
-          activeRootId={activeRootId}
+          activeRootId={effectiveActiveRootId}
           otherAttentionCount={otherAttentionCount}
           displayedIdFor={displayedIdFor}
           runningBySession={runningBySession}
@@ -1606,6 +1625,74 @@ export function CenterFileSubbar() {
                       : "h-8 overflow-x-auto",
                   )}
                 >
+                  {/* Plugin panel synthetic tabs (`allowMainTab`, §5.6) — pinned on the left; files open to their right */}
+                  {displayOpenPluginPanelTabs.map((tabKey) => {
+                    const parsed = parsePluginPanelTabKey(tabKey);
+                    if (!parsed) return null;
+                    const plugin = pluginApps.find((p) => p.key === parsed.pluginKey && p.enabled);
+                    const panel = plugin?.panels.find((p) => p.id === parsed.panelId);
+                    if (!plugin || !panel) return null;
+                    const label =
+                      typeof panel.title === "string"
+                        ? panel.title
+                        : locale === "en"
+                          ? panel.title.en
+                          : panel.title.zh;
+                    const isActive =
+                      displayActivePluginPanelTab === tabKey && displayEditorFocused;
+                    return (
+                      <div
+                        key={tabKey}
+                        ref={(node) => {
+                          if (node) tabNodes.current.set(tabKey, node);
+                          else tabNodes.current.delete(tabKey);
+                        }}
+                        role="tab"
+                        aria-selected={isActive}
+                        title={label}
+                        onClick={() => setActivePluginPanelTab(tabKey)}
+                        onMouseDown={(e) => {
+                          if (e.button === 1) {
+                            e.preventDefault();
+                            closePluginPanelTab(tabKey);
+                          }
+                        }}
+                        className={cn(
+                          "group relative flex h-8 cursor-pointer select-none items-center gap-1.5 border-r border-edge/60 px-2.5 text-[12px] transition-colors",
+                          "min-w-0 max-w-[170px] shrink-0",
+                          multiRow && "border-b border-edge/60",
+                          isActive
+                            ? "bg-surface font-medium text-content"
+                            : "bg-transparent text-content-muted hover:bg-surface/60 hover:text-content",
+                        )}
+                      >
+                        {isActive && (
+                          <span
+                            aria-hidden
+                            className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-accent"
+                          />
+                        )}
+                        <PluginIcon
+                          icon={plugin.resolvedPanelIcons?.[panel.id] ?? plugin.resolvedIcon}
+                          size={12}
+                          className="text-accent"
+                        />
+                        <span className="min-w-0 flex-1 truncate">{label}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            closePluginPanelTab(tabKey);
+                          }}
+                          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle hover:bg-black/10 hover:text-content dark:hover:bg-white/15"
+                          title={t("common.close")}
+                        >
+                          <IconX size={10} />
+                        </button>
+                      </div>
+                    );
+                  })}
+
                   <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
                     <SortableContext items={displayOpenFiles} strategy={sortStrategy}>
                       {displayOpenFiles.map((path) => (
@@ -1687,74 +1774,6 @@ export function CenterFileSubbar() {
                       </button>
                     </div>
                   )}
-
-                  {/* Plugin panel synthetic tabs (`allowMainTab`, §5.6) */}
-                  {displayOpenPluginPanelTabs.map((tabKey) => {
-                    const parsed = parsePluginPanelTabKey(tabKey);
-                    if (!parsed) return null;
-                    const plugin = pluginApps.find((p) => p.key === parsed.pluginKey && p.enabled);
-                    const panel = plugin?.panels.find((p) => p.id === parsed.panelId);
-                    if (!plugin || !panel) return null;
-                    const label =
-                      typeof panel.title === "string"
-                        ? panel.title
-                        : locale === "en"
-                          ? panel.title.en
-                          : panel.title.zh;
-                    const isActive =
-                      displayActivePluginPanelTab === tabKey && displayEditorFocused;
-                    return (
-                      <div
-                        key={tabKey}
-                        ref={(node) => {
-                          if (node) tabNodes.current.set(tabKey, node);
-                          else tabNodes.current.delete(tabKey);
-                        }}
-                        role="tab"
-                        aria-selected={isActive}
-                        title={label}
-                        onClick={() => setActivePluginPanelTab(tabKey)}
-                        onMouseDown={(e) => {
-                          if (e.button === 1) {
-                            e.preventDefault();
-                            closePluginPanelTab(tabKey);
-                          }
-                        }}
-                        className={cn(
-                          "group relative flex h-8 cursor-pointer select-none items-center gap-1.5 border-r border-edge/60 px-2.5 text-[12px] transition-colors",
-                          "min-w-0 max-w-[170px] shrink-0",
-                          multiRow && "border-b border-edge/60",
-                          isActive
-                            ? "bg-surface font-medium text-content"
-                            : "bg-transparent text-content-muted hover:bg-surface/60 hover:text-content",
-                        )}
-                      >
-                        {isActive && (
-                          <span
-                            aria-hidden
-                            className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-accent"
-                          />
-                        )}
-                        <PluginIcon
-                          icon={plugin.resolvedPanelIcons?.[panel.id] ?? plugin.resolvedIcon}
-                          size={12}
-                          className="text-accent"
-                        />
-                        <span className="min-w-0 flex-1 truncate">{label}</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            closePluginPanelTab(tabKey);
-                          }}
-                          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle hover:bg-black/10 hover:text-content dark:hover:bg-white/15"
-                          title={t("common.close")}
-                        >
-                          <IconX size={10} />
-                        </button>
-                      </div>
-                    );
-                  })}
                 </div>
 
                 {!multiRow && canScrollLeft && (

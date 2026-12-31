@@ -450,7 +450,27 @@ class RuntimeManager {
       // Persist capsule state so the top-right status pill reloads on
       // session reopen. Each event type → one Repo call, fire-and-forget.
       // contextSnapshot / todos / subagents / planDraft are all JSON blobs.
-      if (e.type === "token-usage.updated") {
+      if (e.type === "turn.started") {
+        // Provider-initiated turn resume (e.g. Claude CLI auto-resuming after
+        // a background bash task finished). Flush any pending usage record from
+        // the prior turn first, mark the session running, and reset the
+        // mobile reconnect replay buffer for the resumed turn.
+        const rt = this.sessions.get(session.id);
+        if (rt) {
+          this.settlePendingTurnEnd(session.id, rt);
+          rt.turnStartedAt = e.startedAt;
+          rt.handleSettled = false;
+          rt.activeUserMessageId = undefined;
+          rt.activeTurnEvents = [];
+          rt.activeTurnEventChars = 0;
+          rt.turnCount++;
+        }
+        try {
+          SessionRepo.updateStatus(session.id, "running");
+        } catch (err) {
+          log.error(`failed to persist running status: ${(err as Error).message}`);
+        }
+      } else if (e.type === "token-usage.updated") {
         try {
           SessionRepo.updateSnapshot(session.id, e.snapshot);
         } catch (err) {

@@ -336,6 +336,8 @@ function StreamSidebarBase() {
   const openSession = useSessionStore((s) => s.openSessionFromSidebar);
   const dismissStreamSessions = useSessionStore((s) => s.dismissStreamSessions);
   const startSession = useSessionStore((s) => s.startSession);
+  const startTerminalSession = useSessionStore((s) => s.startTerminalSession);
+  const [sessionsOpen, setSessionsOpen] = useState(true);
   const archiveSession = useSessionStore((s) => s.archiveSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const setSessionPinned = useSessionStore((s) => s.setSessionPinned);
@@ -372,6 +374,8 @@ function StreamSidebarBase() {
   }, [projects]);
 
   const streamScope = useSessionStore((s) => s.streamScope);
+  const streamRecentProjectIds = useSessionStore((s) => s.streamRecentProjectIds);
+  const recordStreamRecentProject = useSessionStore((s) => s.recordStreamRecentProject);
   // Store action, aliased to the old local-setter name — every scope menu
   // row writes through it (persisting the choice for the next visit).
   const setScope = useSessionStore((s) => s.setStreamScope);
@@ -998,8 +1002,10 @@ function StreamSidebarBase() {
   const scopedProject = scopedProjectId ? projectById.get(scopedProjectId) ?? null : null;
 
   // Candidate non-archived projects for the "+ 新建" trigger under the current
-  // scope (all projects, a group, a single project, or a worktree). Current
-  // active project floats to the top of the picker for fast 1-click access.
+  // scope (all projects, a group, a single project, or a worktree). Ordered by
+  // most-recently-selected project first (`streamRecentProjectIds`, persisted
+  // under `ui.streamRecentProjects`), falling back to floating the active
+  // project when no selection has been recorded yet.
   const newSessionProjects = useMemo(() => {
     let list: Project[];
     if (scopedProject) {
@@ -1010,98 +1016,156 @@ function StreamSidebarBase() {
     } else {
       list = projects.filter((p) => !p.archived);
     }
-    if (!activeProjectId || list.length <= 1) return list;
+    if (list.length <= 1) return list;
+    if (streamRecentProjectIds.length > 0) {
+      const rank = new Map<string, number>();
+      streamRecentProjectIds.forEach((id, idx) => rank.set(id, idx));
+      return list.slice().sort((a, b) => {
+        const ra = rank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const rb = rank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        return ra - rb;
+      });
+    }
+    if (!activeProjectId) return list;
     const active = list.find((p) => p.id === activeProjectId);
     if (!active) return list;
     return [active, ...list.filter((p) => p.id !== activeProjectId)];
-  }, [projects, scope, scopedProject, activeProjectId]);
+  }, [projects, scope, scopedProject, activeProjectId, streamRecentProjectIds]);
+
+  const handleNewSessionDefault = () => {
+    if (scopedWorktree) {
+      recordStreamRecentProject(scopedWorktree.projectId);
+      void startSession(scopedWorktree.projectId, { worktreePath: scopedWorktree.path });
+      return;
+    }
+    const target = newSessionProjects[0];
+    if (target) {
+      recordStreamRecentProject(target.id);
+      void startSession(target.id);
+    }
+  };
+
+  const handleNewTerminalDefault = () => {
+    const targetProjectId = scopedWorktree?.projectId ?? newSessionProjects[0]?.id;
+    void startTerminalSession(targetProjectId);
+  };
 
   const renderNewSessionTrigger = (variant: "compact" | "empty") => {
-    if (scopedWorktree) {
+    if (newSessionProjects.length === 0 && !scopedWorktree) return null;
+
+    if (variant === "empty") {
       return (
-        <button
-          type="button"
-          onClick={() => void startSession(scopedWorktree.projectId, { worktreePath: scopedWorktree.path })}
-          className={
-            variant === "compact"
-              ? "inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1.5 [font-size:var(--rp-fs-xs)] font-medium text-content-muted transition-colors hover:bg-accent/12 hover:text-accent-strong"
-              : "inline-flex items-center gap-1 rounded-md bg-accent/10 px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-accent/15"
-          }
-          title={t("layout.newSessionInWorktree")}
-          aria-label={t("layout.newSessionInWorktree")}
-        >
-          <IconPlus size={12} className="shrink-0" />
-          <span>{variant === "compact" ? t("layout.stream.newSessionShort") : t("layout.newSession")}</span>
-        </button>
+        <div className="mt-1 flex items-center justify-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleNewSessionDefault}
+            className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-accent/35 bg-accent/12 px-2.5 [font-size:var(--rp-fs-xs)] font-semibold text-accent-strong transition-colors hover:bg-accent/20 dark:text-accent"
+            title={scopedWorktree ? t("layout.newSessionInWorktree") : t("layout.newSession")}
+          >
+            <IconPlus size={12} className="shrink-0" />
+            <span>{t("layout.stream.newChatShort")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleNewTerminalDefault}
+            className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-edge bg-surface-card px-2.5 [font-size:var(--rp-fs-xs)] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+            title={t("layout.stream.newTerminalShort")}
+          >
+            <IconTerminal size={12} className="shrink-0" />
+            <span>{t("layout.stream.newTerminalShort")}</span>
+          </button>
+        </div>
       );
     }
 
-    if (newSessionProjects.length === 0) return null;
-
-    if (newSessionProjects.length === 1) {
-      const target = newSessionProjects[0];
+    if (scopedWorktree) {
       return (
-        <button
-          type="button"
-          onClick={() => void startSession(target.id)}
-          className={
-            variant === "compact"
-              ? "inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1.5 [font-size:var(--rp-fs-xs)] font-medium text-content-muted transition-colors hover:bg-accent/12 hover:text-accent-strong"
-              : "inline-flex items-center gap-1 rounded-md bg-accent/10 px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-accent/15"
-          }
-          title={t("layout.newSessionHere")}
-          aria-label={t("layout.newSessionHere")}
-        >
-          <IconPlus size={12} className="shrink-0" />
-          <span>{variant === "compact" ? t("layout.stream.newSessionShort") : t("layout.newSessionHere")}</span>
-        </button>
+        <div className="inline-flex h-[22px] shrink-0 items-stretch overflow-hidden rounded-[6px] border border-edge bg-surface-card">
+          <button
+            type="button"
+            onClick={handleNewSessionDefault}
+            className="inline-flex items-center gap-1 px-1.5 [font-size:var(--rp-fs-xs)] font-medium text-content transition-colors hover:bg-surface-hover"
+            title={t("layout.newSessionInWorktree")}
+            aria-label={t("layout.newSessionInWorktree")}
+          >
+            <IconPlus size={11.5} className="shrink-0" />
+            <span>{t("layout.stream.newSessionShort")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleNewTerminalDefault}
+            className="inline-flex items-center border-l border-edge/70 px-1 text-content-subtle transition-colors hover:bg-surface-hover hover:text-content"
+            title={t("layout.stream.newTerminalShort")}
+            aria-label={t("layout.stream.newTerminalShort")}
+          >
+            <IconTerminal size={11} className="shrink-0" />
+          </button>
+        </div>
       );
     }
 
     return (
-      <Menu.Root>
-        <Menu.Trigger
-          className={
-            variant === "compact"
-              ? "inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1.5 [font-size:var(--rp-fs-xs)] font-medium text-content-muted transition-colors hover:bg-accent/12 hover:text-accent-strong"
-              : "inline-flex items-center gap-1 rounded-md bg-accent/10 px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-accent/15"
-          }
-          title={t("layout.stream.pickProjectForNewSession")}
+      <div className="inline-flex h-[22px] shrink-0 items-stretch overflow-hidden rounded-[6px] border border-edge bg-surface-card">
+        <button
+          type="button"
+          onClick={handleNewSessionDefault}
+          className="inline-flex items-center gap-1 px-1.5 [font-size:var(--rp-fs-xs)] font-medium text-content transition-colors hover:bg-surface-hover"
+          title={t("layout.newSession")}
           aria-label={t("layout.newSession")}
         >
-          <IconPlus size={12} className="shrink-0" />
-          <span>{variant === "compact" ? t("layout.stream.newSessionShort") : t("layout.newSession")}</span>
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner side="bottom" align={variant === "compact" ? "end" : "center"} sideOffset={4}>
-            <Menu.Popup
-              className={cn(
-                "z-50 max-h-80 min-w-[200px] max-w-[260px] overflow-y-auto origin-top-right rounded-xl border border-edge bg-surface p-1 shadow-xl",
-                "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
-                "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
-                "transition-[transform,opacity] duration-100",
-              )}
-            >
-              <div className="px-2.5 py-1 [font-size:var(--rp-fs-xxs)] font-medium text-content-subtle">
-                {t("layout.stream.pickProjectForNewSession")}
-              </div>
-              {newSessionProjects.map((p) => (
+          <IconPlus size={11.5} className="shrink-0" />
+          <span>{t("layout.stream.newSessionShort")}</span>
+        </button>
+        <Menu.Root>
+          <Menu.Trigger
+            className="inline-flex items-center border-l border-edge/70 px-1 text-content-subtle outline-none transition-colors hover:bg-surface-hover hover:text-content data-[popup-open]:bg-surface-hover data-[popup-open]:text-content"
+            title={t("layout.stream.pickProjectForNewSession")}
+            aria-label={t("layout.stream.pickProjectForNewSession")}
+          >
+            <IconChevronDown size={11} className="shrink-0" />
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Positioner side="bottom" align="end" sideOffset={4} className="z-50">
+              <Menu.Popup
+                className={cn(
+                  "max-h-80 min-w-[200px] max-w-[260px] origin-top-right overflow-y-auto rounded-xl border border-edge bg-surface p-1 shadow-xl",
+                  "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
+                  "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
+                  "transition-[transform,opacity] duration-100",
+                )}
+              >
+                <div className="px-2.5 py-1 [font-size:var(--rp-fs-xxs)] font-medium text-content-subtle">
+                  {t("layout.stream.pickProjectForNewSession")}
+                </div>
+                {newSessionProjects.map((p) => (
+                  <Menu.Item
+                    key={p.id}
+                    className={menuItemClass}
+                    onClick={() => {
+                      recordStreamRecentProject(p.id);
+                      void startSession(p.id);
+                    }}
+                  >
+                    <ProjectAvatar name={p.name} color={projectDisplayColor(p, projectColors)} />
+                    <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                    {p.id === activeProjectId && (
+                      <span className="h-[5px] w-[5px] shrink-0 rounded-full bg-accent" aria-hidden />
+                    )}
+                  </Menu.Item>
+                ))}
+                <Menu.Separator className="my-1 h-px bg-edge/70" />
                 <Menu.Item
-                  key={p.id}
                   className={menuItemClass}
-                  onClick={() => void startSession(p.id)}
+                  onClick={handleNewTerminalDefault}
                 >
-                  <ProjectAvatar name={p.name} color={projectDisplayColor(p, projectColors)} />
-                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                  {p.id === activeProjectId && (
-                    <span className="h-[5px] w-[5px] shrink-0 rounded-full bg-accent" aria-hidden />
-                  )}
+                  <IconTerminal size={13} className="shrink-0 text-content-subtle" />
+                  <span className="min-w-0 flex-1 truncate">{t("layout.stream.newTerminalShort")}</span>
                 </Menu.Item>
-              ))}
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      </div>
     );
   };
 
@@ -1234,197 +1298,244 @@ function StreamSidebarBase() {
           </Menu.Root>
         </div>
 
-        {renderNewSessionTrigger("compact")}
+        {inProgressSessions.length > 0 && (
+          <span className="shrink-0 pr-1 font-mono [font-size:var(--rp-fs-xxs)] tabular-nums text-content-subtle">
+            {t("layout.stream.activeCount", { n: inProgressSessions.length })}
+          </span>
+        )}
       </div>
 
-      {/* Route 1 status radar filter pills — orthogonal to the Project Tree tab. */}
-      {inProgressSessions.length > 0 && (
-        <div className="no-scrollbar mb-1.5 flex shrink-0 items-center gap-1 overflow-x-auto border-b border-edge/60 pb-1.5">
-          <button
-            type="button"
-            onClick={() => setStatusFilter("all")}
-            className={cn(
-              "inline-flex h-[21px] shrink-0 items-center gap-1 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
-              statusFilter === "all"
-                ? "border-edge bg-surface-muted text-content"
-                : "border-transparent text-content-subtle hover:bg-surface-hover/70 hover:text-content",
-            )}
-          >
-            <span>{t("layout.stream.filterAll")}</span>
-            <span className="font-mono tabular-nums opacity-85">{statusCounts.all}</span>
-          </button>
-
-          {statusCounts.input > 0 && (
-            <button
-              type="button"
-              onClick={() => setStatusFilter((cur) => (cur === "input" ? "all" : "input"))}
-              className={cn(
-                "inline-flex h-[21px] shrink-0 items-center gap-0.5 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
-                statusFilter === "input"
-                  ? "border-transparent bg-[#d97706] text-white dark:bg-[#f59e0b] dark:text-[#111318]"
-                  : "border-[#d97706]/25 bg-[#d97706]/12 text-[#b45309] hover:bg-[#d97706]/18 dark:border-[#f59e0b]/25 dark:bg-[#f59e0b]/15 dark:text-[#fbbf24]",
-              )}
-            >
-              <IconBolt size={9} className="shrink-0" />
-              <span>{t("layout.stream.statusApprovalShort")}</span>
-              <span className="font-mono tabular-nums">{statusCounts.input}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setStatusFilter((cur) => (cur === "working" ? "all" : "working"))}
-            className={cn(
-              "inline-flex h-[21px] shrink-0 items-center gap-1 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
-              statusFilter === "working"
-                ? "border-accent/35 bg-accent/12 text-accent-strong"
-                : "border-transparent text-content-subtle hover:bg-surface-hover/70 hover:text-content",
-            )}
-          >
-            <span className="h-[5px] w-[5px] rounded-full bg-accent" aria-hidden />
-            <span>{t("layout.stream.filterWorking")}</span>
-            <span className="font-mono tabular-nums opacity-85">{statusCounts.working}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setStatusFilter((cur) => (cur === "done" ? "all" : "done"))}
-            className={cn(
-              "inline-flex h-[21px] shrink-0 items-center gap-0.5 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
-              statusFilter === "done"
-                ? "border-success/35 bg-success/12 text-success"
-                : "border-transparent text-content-subtle hover:bg-surface-hover/70 hover:text-content",
-            )}
-          >
-            <IconCheck size={9} className="shrink-0 text-success" />
-            <span>{t("layout.stream.statusDone")}</span>
-            <span className="font-mono tabular-nums opacity-85">{statusCounts.done}</span>
-          </button>
-
-          {statusCounts.failed > 0 && (
-            <button
-              type="button"
-              onClick={() => setStatusFilter((cur) => (cur === "failed" ? "all" : "failed"))}
-              className={cn(
-                "inline-flex h-[21px] shrink-0 items-center gap-1 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
-                statusFilter === "failed"
-                  ? "border-danger/35 bg-danger/12 text-danger"
-                  : "border-transparent text-danger/90 hover:bg-danger/10",
-              )}
-            >
-              <span>{t("layout.stream.statusFailed")}</span>
-              <span className="font-mono tabular-nums">{statusCounts.failed}</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Route 1 Refined A: cross-project status dispatch sections
-          (urgent → running → done → collapsible idle), compact ~39px 2-line cards. */}
+      {/* Scrollable body: symmetric BOTS section + Sessions section. */}
       <div className="min-h-0 flex-1 overflow-y-auto pb-1.5">
         <BotsSidebarSection />
-        {inProgressSessions.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-content-subtle [font-size:var(--rp-fs-sm)]">
-            <span>
-              {scope != null && allStreamPool.length > 0
-                ? t("layout.stream.emptyInScope")
-                : t("layout.stream.empty")}
-            </span>
-            {renderNewSessionTrigger("empty")}
-            {scope != null && allStreamPool.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setScope(null)}
-                className="rounded-md bg-surface-muted px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-surface-hover"
-              >
-                {t("layout.stream.showAllOpen", { n: allStreamPool.length })}
-              </button>
-            )}
-          </div>
-        ) : totalFilteredCount === 0 ? (
-          <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-content-subtle [font-size:var(--rp-fs-sm)]">
-            <span>{t("layout.stream.emptyInFilter")}</span>
+
+        {/* Symmetric Sessions section header matching BotsSidebarSection */}
+        <section className="min-w-0">
+          <div className="flex items-center justify-between gap-1 px-1 py-0.5">
             <button
               type="button"
-              onClick={() => setStatusFilter("all")}
-              className="rounded-md bg-surface-muted px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-surface-hover"
+              onClick={() => setSessionsOpen((v) => !v)}
+              aria-expanded={sessionsOpen}
+              className={cn(
+                "flex min-w-0 flex-1 items-center gap-1 rounded px-0.5 py-0.5 font-medium uppercase tracking-wide [font-size:var(--rp-fs-md)]",
+                "text-content-subtle transition-colors hover:bg-surface-hover/60 hover:text-content",
+              )}
             >
-              {t("layout.stream.showAllStatus")}
+              <IconChevronRight
+                size={12}
+                className={cn("shrink-0 transition-transform", sessionsOpen && "rotate-90")}
+              />
+              <IconClock size={12} className="shrink-0 text-content-subtle" />
+              <span className="truncate">
+                {inProgressSessions.length > 0
+                  ? t("layout.stream.sessionsSectionCount", { n: inProgressSessions.length })
+                  : t("layout.stream.sessionsSection")}
+              </span>
+              {statusCounts.input > 0 && (
+                <span className="ml-1 inline-flex items-center gap-0.5 rounded-full bg-[#d97706]/15 px-1.5 text-[10px] font-semibold tabular-nums text-[#b45309] ring-1 ring-[#d97706]/35 dark:bg-[#f59e0b]/15 dark:text-[#fbbf24] dark:ring-[#f59e0b]/40">
+                  <IconBolt size={9} className="shrink-0" />
+                  {statusCounts.input}
+                </span>
+              )}
             </button>
+            <div className="shrink-0">{renderNewSessionTrigger("compact")}</div>
           </div>
-        ) : (
-          <div className="space-y-2.5">
-            {statusBuckets.urgent.length > 0 && (
-              <section className="min-w-0">
-                <div className="flex items-center justify-between px-1 pb-1.5 [font-size:var(--rp-fs-xxs)] font-bold tracking-wide text-[#b45309] dark:text-[#fbbf24]">
-                  <span className="inline-flex items-center gap-1">
-                    <IconBolt size={10} className="shrink-0" />
-                    <span>{t("layout.stream.sectionUrgent")}</span>
-                  </span>
-                  <span className="font-mono tabular-nums">{statusBuckets.urgent.length}</span>
-                </div>
-                <ul className="space-y-[5px]">
-                  {statusBuckets.urgent.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
-                </ul>
-              </section>
-            )}
 
-            {statusBuckets.running.length > 0 && (
-              <section className="min-w-0">
-                <div className="flex items-center justify-between px-1 pb-1.5 [font-size:var(--rp-fs-xxs)] font-bold tracking-wide text-content-subtle">
-                  <span className="inline-flex items-center gap-1.5">
+          {sessionsOpen && (
+            <div className="mt-1">
+              {/* Route 1 status radar filter pills — scoped right under Sessions header. */}
+              {inProgressSessions.length > 0 && (
+                <div className="no-scrollbar mb-2 flex shrink-0 items-center gap-1 overflow-x-auto px-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter("all")}
+                    className={cn(
+                      "inline-flex h-[21px] shrink-0 items-center gap-1 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
+                      statusFilter === "all"
+                        ? "border-edge bg-surface-muted text-content"
+                        : "border-transparent text-content-subtle hover:bg-surface-hover/70 hover:text-content",
+                    )}
+                  >
+                    <span>{t("layout.stream.filterAll")}</span>
+                    <span className="font-mono tabular-nums opacity-85">{statusCounts.all}</span>
+                  </button>
+
+                  {statusCounts.input > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setStatusFilter((cur) => (cur === "input" ? "all" : "input"))}
+                      className={cn(
+                        "inline-flex h-[21px] shrink-0 items-center gap-0.5 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
+                        statusFilter === "input"
+                          ? "border-transparent bg-[#d97706] text-white dark:bg-[#f59e0b] dark:text-[#111318]"
+                          : "border-[#d97706]/25 bg-[#d97706]/12 text-[#b45309] hover:bg-[#d97706]/18 dark:border-[#f59e0b]/25 dark:bg-[#f59e0b]/15 dark:text-[#fbbf24]",
+                      )}
+                    >
+                      <IconBolt size={9} className="shrink-0" />
+                      <span>{t("layout.stream.statusApprovalShort")}</span>
+                      <span className="font-mono tabular-nums">{statusCounts.input}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter((cur) => (cur === "working" ? "all" : "working"))}
+                    className={cn(
+                      "inline-flex h-[21px] shrink-0 items-center gap-1 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
+                      statusFilter === "working"
+                        ? "border-accent/35 bg-accent/12 text-accent-strong"
+                        : "border-transparent text-content-subtle hover:bg-surface-hover/70 hover:text-content",
+                    )}
+                  >
                     <span className="h-[5px] w-[5px] rounded-full bg-accent" aria-hidden />
-                    <span>{t("layout.stream.sectionRunning")}</span>
-                  </span>
-                  <span className="font-mono tabular-nums">{statusBuckets.running.length}</span>
-                </div>
-                <ul className="space-y-[5px]">
-                  {statusBuckets.running.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
-                </ul>
-              </section>
-            )}
+                    <span>{t("layout.stream.filterWorking")}</span>
+                    <span className="font-mono tabular-nums opacity-85">{statusCounts.working}</span>
+                  </button>
 
-            {statusBuckets.done.length > 0 && (
-              <section className="min-w-0">
-                <div className="flex items-center justify-between px-1 pb-1.5 [font-size:var(--rp-fs-xxs)] font-bold tracking-wide text-success">
-                  <span className="inline-flex items-center gap-1">
-                    <IconCheck size={10} className="shrink-0" />
-                    <span>{t("layout.stream.sectionDone")}</span>
-                  </span>
-                  <span className="font-mono tabular-nums">{statusBuckets.done.length}</span>
-                </div>
-                <ul className="space-y-[5px]">
-                  {statusBuckets.done.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
-                </ul>
-              </section>
-            )}
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter((cur) => (cur === "done" ? "all" : "done"))}
+                    className={cn(
+                      "inline-flex h-[21px] shrink-0 items-center gap-0.5 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
+                      statusFilter === "done"
+                        ? "border-success/35 bg-success/12 text-success"
+                        : "border-transparent text-content-subtle hover:bg-surface-hover/70 hover:text-content",
+                    )}
+                  >
+                    <IconCheck size={9} className="shrink-0 text-success" />
+                    <span>{t("layout.stream.statusDone")}</span>
+                    <span className="font-mono tabular-nums opacity-85">{statusCounts.done}</span>
+                  </button>
 
-            {statusBuckets.idle.length > 0 && (
-              <section className="min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setIdleOpen((prev) => !prev)}
-                  aria-expanded={idleOpen}
-                  className="mb-1.5 flex w-full items-center justify-between rounded-[5px] px-1 py-0.5 text-left [font-size:var(--rp-fs-xxs)] font-bold tracking-wide text-content-subtle transition-colors hover:bg-surface-muted hover:text-content"
-                >
-                  <span className="inline-flex items-center gap-1">
-                    <IconChevronRight
-                      size={10}
-                      className={cn("shrink-0 opacity-75 transition-transform", idleOpen && "rotate-90")}
-                    />
-                    <span>{t("layout.stream.sectionIdle")}</span>
-                  </span>
-                  <span className="font-mono tabular-nums">{statusBuckets.idle.length}</span>
-                </button>
-                {idleOpen && (
-                  <ul className="space-y-[5px]">
-                    {statusBuckets.idle.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
-                  </ul>
-                )}
-              </section>
-            )}
-          </div>
-        )}
+                  {statusCounts.failed > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setStatusFilter((cur) => (cur === "failed" ? "all" : "failed"))}
+                      className={cn(
+                        "inline-flex h-[21px] shrink-0 items-center gap-1 rounded-full border px-2 [font-size:var(--rp-fs-xxs)] font-semibold transition-colors",
+                        statusFilter === "failed"
+                          ? "border-danger/35 bg-danger/12 text-danger"
+                          : "border-transparent text-danger/90 hover:bg-danger/10",
+                      )}
+                    >
+                      <span>{t("layout.stream.statusFailed")}</span>
+                      <span className="font-mono tabular-nums">{statusCounts.failed}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {inProgressSessions.length === 0 ? (
+                <div className="mx-0.5 mt-1 flex flex-col items-center gap-1.5 rounded-[10px] border border-dashed border-edge/80 bg-surface-muted/35 px-3 py-4 text-center">
+                  <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-surface-hover/80 text-content-subtle">
+                    <IconClock size={14} />
+                  </div>
+                  <div className="[font-size:var(--rp-fs-sm)] font-semibold text-content-muted">
+                    {scope != null && allStreamPool.length > 0
+                      ? t("layout.stream.emptyInScope")
+                      : t("layout.stream.empty")}
+                  </div>
+                  <p className="max-w-[200px] [font-size:var(--rp-fs-xs)] leading-relaxed text-content-subtle">
+                    {t("layout.stream.emptyHint")}
+                  </p>
+                  {renderNewSessionTrigger("empty")}
+                  {scope != null && allStreamPool.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setScope(null)}
+                      className="mt-0.5 rounded-md bg-surface-muted px-2.5 py-1 [font-size:var(--rp-fs-xs)] font-medium text-accent transition-colors hover:bg-surface-hover"
+                    >
+                      {t("layout.stream.showAllOpen", { n: allStreamPool.length })}
+                    </button>
+                  )}
+                </div>
+              ) : totalFilteredCount === 0 ? (
+                <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-content-subtle [font-size:var(--rp-fs-sm)]">
+                  <span>{t("layout.stream.emptyInFilter")}</span>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter("all")}
+                    className="rounded-md bg-surface-muted px-2.5 py-1 [font-size:var(--rp-fs-sm)] font-medium text-accent transition-colors hover:bg-surface-hover"
+                  >
+                    {t("layout.stream.showAllStatus")}
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {statusBuckets.urgent.length > 0 && (
+                    <section className="min-w-0">
+                      <div className="flex items-center justify-between px-1 pb-1.5 [font-size:var(--rp-fs-xxs)] font-bold tracking-wide text-[#b45309] dark:text-[#fbbf24]">
+                        <span className="inline-flex items-center gap-1">
+                          <IconBolt size={10} className="shrink-0" />
+                          <span>{t("layout.stream.sectionUrgent")}</span>
+                        </span>
+                        <span className="font-mono tabular-nums">{statusBuckets.urgent.length}</span>
+                      </div>
+                      <ul className="space-y-[5px]">
+                        {statusBuckets.urgent.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
+                      </ul>
+                    </section>
+                  )}
+
+                  {statusBuckets.running.length > 0 && (
+                    <section className="min-w-0">
+                      <div className="flex items-center justify-between px-1 pb-1.5 [font-size:var(--rp-fs-xxs)] font-bold tracking-wide text-content-subtle">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-[5px] w-[5px] rounded-full bg-accent" aria-hidden />
+                          <span>{t("layout.stream.sectionRunning")}</span>
+                        </span>
+                        <span className="font-mono tabular-nums">{statusBuckets.running.length}</span>
+                      </div>
+                      <ul className="space-y-[5px]">
+                        {statusBuckets.running.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
+                      </ul>
+                    </section>
+                  )}
+
+                  {statusBuckets.done.length > 0 && (
+                    <section className="min-w-0">
+                      <div className="flex items-center justify-between px-1 pb-1.5 [font-size:var(--rp-fs-xxs)] font-bold tracking-wide text-success">
+                        <span className="inline-flex items-center gap-1">
+                          <IconCheck size={10} className="shrink-0" />
+                          <span>{t("layout.stream.sectionDone")}</span>
+                        </span>
+                        <span className="font-mono tabular-nums">{statusBuckets.done.length}</span>
+                      </div>
+                      <ul className="space-y-[5px]">
+                        {statusBuckets.done.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
+                      </ul>
+                    </section>
+                  )}
+
+                  {statusBuckets.idle.length > 0 && (
+                    <section className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setIdleOpen((prev) => !prev)}
+                        aria-expanded={idleOpen}
+                        className="mb-1.5 flex w-full items-center justify-between rounded-[5px] px-1 py-0.5 text-left [font-size:var(--rp-fs-xxs)] font-bold tracking-wide text-content-subtle transition-colors hover:bg-surface-muted hover:text-content"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          <IconChevronRight
+                            size={10}
+                            className={cn("shrink-0 opacity-75 transition-transform", idleOpen && "rotate-90")}
+                          />
+                          <span>{t("layout.stream.sectionIdle")}</span>
+                        </span>
+                        <span className="font-mono tabular-nums">{statusBuckets.idle.length}</span>
+                      </button>
+                      {idleOpen && (
+                        <ul className="space-y-[5px]">
+                          {statusBuckets.idle.map((s) => renderCard(s, { pinned: s.pinnedAt != null }))}
+                        </ul>
+                      )}
+                    </section>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
       </div>
 
       {/* Footer — same dock as the tree view. */}

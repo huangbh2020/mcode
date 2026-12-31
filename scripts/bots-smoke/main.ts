@@ -14,6 +14,7 @@ import { join } from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import { BotListSessionsSchema, type Bot } from "../../packages/contracts/src/bot.js";
 import {
+  computeBotEditorBarTabBudget,
   computeBotTabTrackBudget,
   computeBotTitlebarTabBudget,
   computeVisibleBotTabs,
@@ -1890,12 +1891,18 @@ async function main() {
       assert.equal(layout720.hiddenHasApproval, true);
       assert.equal(layout720.hiddenHasRunning, true);
 
-      // 4. Titlebar budget shrinks when Worker strip is present
+      // 4. Editor-bar & titlebar budgets shrink when Worker strip is present
       const budgetNoWorkers = computeBotTitlebarTabBudget(800, 150, 0, 0);
       const budgetWithWorkers = computeBotTitlebarTabBudget(800, 150, 0, 260);
       assert.ok(budgetWithWorkers < budgetNoWorkers);
       assert.equal(budgetNoWorkers - budgetWithWorkers, 270);
       assert.equal(computeBotTitlebarTabBudget(300, 150, 0, 260), 104);
+
+      const edNoWorkers = computeBotEditorBarTabBudget(900, 180, 120, 0);
+      const edWithWorkers = computeBotEditorBarTabBudget(900, 180, 120, 220);
+      assert.equal(edNoWorkers, 552);
+      assert.equal(edWithWorkers, 324);
+      assert.equal(computeBotEditorBarTabBudget(320, 160, 120, 140), 96);
 
       // 5. Owning Bot resolution: direct botId, parentSessionId chain, cycle guard, init excluded
       const botList = [{ id: "bot-1", homeSessionId: "home-1" }];

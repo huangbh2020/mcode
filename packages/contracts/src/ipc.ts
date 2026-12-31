@@ -622,6 +622,14 @@ export const UI_STREAM_SCOPE_SETTING_KEY = "ui.streamScope";
  */
 export const UI_STREAM_COLLAPSED_PROJECTS_SETTING_KEY = "ui.streamCollapsedProjects";
 
+/**
+ * Setting key persisting the MRU order of project ids chosen in the stream
+ * sidebar's "new session" project picker ("ui.leftBarMode" = "stream") as a
+ * JSON string array (most recently selected project first). Stale ids
+ * (deleted or archived projects) are ignored when ranking the picker list.
+ */
+export const UI_STREAM_RECENT_PROJECTS_SETTING_KEY = "ui.streamRecentProjects";
+
 /** Metadata for a single project group. */
 export const ProjectGroupMetaSchema = z.object({
   color: z.string().nullable().optional(),

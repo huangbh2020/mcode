@@ -493,4 +493,13 @@ export const en: Record<keyof typeof zh, string> = {
   "bots.routines.pausedNotice": "This Bot is paused. Scheduled runs are skipped until resumed.",
   "bots.contact.switchBot": "Switch Bot",
   "bots.contact.botCount": "{n} Bots",
+  "bots.overview.tabTitle": "Bot Overview",
+  "bots.overview.shortLabel": "Bot",
+  "bots.overview.viewAll": "View all",
+  "bots.overview.noPendingItems": "Nothing waiting on you",
+  "bots.overview.noWorkers": "No Workers yet",
+  "bots.overview.quickLinks": "Profile & Config",
+  "bots.overview.openSettings": "Settings",
+  "bots.overview.routinesShort": "Routines",
+  "bots.overview.openWorkbench": "Open workbench",
 };

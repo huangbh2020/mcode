@@ -35,6 +35,7 @@ export const EMPTY_BOT_GROUPS: string[] = [];
 
 const BOT_GROUPS_KEY = "mcode.bots.customGroups.v1";
 const BOT_COLLAPSED_GROUPS_KEY = "mcode.bots.collapsedGroups.v1";
+const BOT_EXPANDED_BOTS_KEY = "mcode.bots.expandedBots.v1";
 const BOT_EVENT_DEBOUNCE_MS = 120;
 
 let inFlightLoadBots: Promise<void> | null = null;
@@ -243,6 +244,7 @@ interface BotState {
   loadBotItems: (botId: string) => Promise<BotItem[]>;
   toggleSectionOpen: () => void;
   toggleBotExpanded: (botId: string) => void;
+  setBotExpanded: (botId: string, expanded: boolean) => void;
   addGroup: (name: string) => string | null;
   renameGroup: (oldName: string, newName: string) => Promise<void>;
   deleteGroup: (name: string) => Promise<void>;
@@ -320,7 +322,7 @@ export const useBotStore = create<BotState>((set, get) => ({
   lastActiveChatByBot: {},
   openWorkerTabsByBot: {},
   workerOriginsById: {},
-  expandedBots: {},
+  expandedBots: typeof window !== "undefined" ? readRecordBool(BOT_EXPANDED_BOTS_KEY) : {},
   sectionOpen: true,
   customGroups: typeof window !== "undefined" ? readStringArray(BOT_GROUPS_KEY) : EMPTY_BOT_GROUPS,
   collapsedGroups: typeof window !== "undefined" ? readRecordBool(BOT_COLLAPSED_GROUPS_KEY) : {},
@@ -441,9 +443,21 @@ export const useBotStore = create<BotState>((set, get) => ({
   toggleSectionOpen: () => set((s) => ({ sectionOpen: !s.sectionOpen })),
 
   toggleBotExpanded: (botId) => {
-    const next = !get().expandedBots[botId];
-    set((s) => ({ expandedBots: { ...s.expandedBots, [botId]: next } }));
-    if (next) {
+    get().setBotExpanded(botId, !get().expandedBots[botId]);
+  },
+
+  setBotExpanded: (botId, expanded) => {
+    if (Boolean(get().expandedBots[botId]) === expanded) {
+      if (expanded && get().sessionsByBot[botId] === undefined) {
+        void get().loadBotSessions(botId);
+      }
+      return;
+    }
+    const next = { ...get().expandedBots, [botId]: expanded };
+    if (!expanded) delete next[botId];
+    set({ expandedBots: next });
+    writeJson(BOT_EXPANDED_BOTS_KEY, next);
+    if (expanded) {
       void get().loadBotSessions(botId);
     }
   },
@@ -597,14 +611,18 @@ export const useBotStore = create<BotState>((set, get) => ({
     const res = await api.bot.create(input);
     useSessionStore.getState().cacheExternalSessions([res.homeSession]);
     const needFullLoad = !get().botsRoot || !get().loaded;
-    set((s) => ({
-      bots: s.bots.some((b) => b.id === res.bot.id)
-        ? s.bots.map((b) => (b.id === res.bot.id ? res.bot : b))
-        : [...s.bots, res.bot],
-      expandedBots: { ...s.expandedBots, [res.bot.id]: true },
-      sessionsByBot: { ...s.sessionsByBot, [res.bot.id]: [res.homeSession] },
-      createDialogOpen: false,
-    }));
+    set((s) => {
+      const nextExpanded = { ...s.expandedBots, [res.bot.id]: true };
+      writeJson(BOT_EXPANDED_BOTS_KEY, nextExpanded);
+      return {
+        bots: s.bots.some((b) => b.id === res.bot.id)
+          ? s.bots.map((b) => (b.id === res.bot.id ? res.bot : b))
+          : [...s.bots, res.bot],
+        expandedBots: nextExpanded,
+        sessionsByBot: { ...s.sessionsByBot, [res.bot.id]: [res.homeSession] },
+        createDialogOpen: false,
+      };
+    });
     // `BotManager.create()` emits a consolidated `BOT_EVENT("updated")` that
     // reconciles sorting/needsYouCounts via the debounced handler; only fetch
     // immediately if `botsRoot` isn't hydrated yet.
@@ -651,8 +669,14 @@ export const useBotStore = create<BotState>((set, get) => ({
       delete nextWorkerTabs[id];
       const nextWorkerOrigins = removedWorkers.length > 0 ? { ...s.workerOriginsById } : s.workerOriginsById;
       for (const wid of removedWorkers) delete nextWorkerOrigins[wid];
+      const nextExpanded = { ...s.expandedBots };
+      if (id in nextExpanded) {
+        delete nextExpanded[id];
+        writeJson(BOT_EXPANDED_BOTS_KEY, nextExpanded);
+      }
       return {
         bots: s.bots.filter((b) => b.id !== id),
+        expandedBots: nextExpanded,
         sessionsByBot: nextSessions,
         homeFilesByBot: nextFiles,
         itemsByBot: nextItems,

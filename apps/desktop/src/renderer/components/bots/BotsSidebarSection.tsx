@@ -42,6 +42,7 @@ import { useToastStore } from "@renderer/stores/toastStore.js";
 import { BotAvatarView, type BotAvatarStatus } from "./BotAvatarView.js";
 import { BotCreateDialog } from "./BotCreateDialog.js";
 import { BotDetailDialog } from "./BotDetailDialog.js";
+import { BotSidebarChats } from "./BotSidebarChats.js";
 import {
   buildBotSessionIndex,
   getBotAttentionSummaryFromIndex,
@@ -58,11 +59,14 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
   const sectionOpen = useBotStore((s) => s.sectionOpen);
   const customGroups = useBotStore((s) => s.customGroups);
   const collapsedGroups = useBotStore((s) => s.collapsedGroups);
+  const expandedBots = useBotStore((s) => s.expandedBots);
   const sessionsByBot = useBotStore((s) => s.sessionsByBot);
   const needsYouCounts = useBotStore((s) => s.needsYouCounts);
   const needsYouSummariesByBot = useBotStore((s) => s.needsYouSummariesByBot);
   const loadBots = useBotStore((s) => s.loadBots);
   const toggleSectionOpen = useBotStore((s) => s.toggleSectionOpen);
+  const toggleBotExpanded = useBotStore((s) => s.toggleBotExpanded);
+  const setBotExpanded = useBotStore((s) => s.setBotExpanded);
   const addGroup = useBotStore((s) => s.addGroup);
   const renameGroup = useBotStore((s) => s.renameGroup);
   const deleteGroup = useBotStore((s) => s.deleteGroup);
@@ -70,6 +74,7 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
   const moveBotToGroup = useBotStore((s) => s.moveBotToGroup);
   const openCreateDialog = useBotStore((s) => s.openCreateDialog);
   const openBotLastChat = useBotStore((s) => s.openBotLastChat);
+  const startBotChat = useBotStore((s) => s.startBotChat);
   const openBotDetail = useBotStore((s) => s.openBotDetail);
   const openBotNeedsYou = useBotStore((s) => s.openBotNeedsYou);
   const setPinned = useBotStore((s) => s.setPinned);
@@ -306,205 +311,252 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
 
   const renderBotRow = (bot: Bot) => {
     const m = getBotMeta(bot);
+    const isExpanded = Boolean(expandedBots[bot.id]);
+    // When expanded, the active child conversation row carries the highlight
+    // so parent + child don't read as a double selection (mirrors LeftBar).
+    const showParentHighlight = m.isContactActive && !isExpanded;
     const firstNeedsYou = m.needsYouSummaries[0] ?? null;
     const needsYouTooltip =
       m.botNeedsYou > 0 ? formatNeedsYouTooltip(m.needsYouSummaries, m.botNeedsYou) : "";
     return (
-      <div
-        key={bot.id}
-        draggable
-        onDragStart={(e) => {
-          setDragBotId(bot.id);
-          e.dataTransfer.effectAllowed = "move";
-        }}
-        onDragEnd={() => {
-          setDragBotId(null);
-          setDragOverKey(null);
-        }}
-        className={cn(
-          "group relative flex items-center gap-2 rounded-[9px] px-2 py-1.5 transition-colors",
-          m.pendingApprovalCount > 0 && !m.isContactActive
-            ? "bg-amber-500/[0.08] text-content hover:bg-amber-500/[0.13]"
-            : m.botNeedsYou > 0 && !m.isContactActive
-              ? "bg-amber-500/[0.05] text-content hover:bg-amber-500/[0.1]"
-              : m.isContactActive
-                ? "bg-accent/[0.13] text-content"
-                : "text-content-muted hover:bg-surface-hover/55 hover:text-content",
-        )}
-      >
-        {(m.isContactActive || m.pendingApprovalCount > 0 || m.botNeedsYou > 0) && (
-          <span
-            aria-hidden
-            className={cn(
-              "pointer-events-none absolute bottom-2 left-0.5 top-2 w-[2px] rounded-full",
-              m.pendingApprovalCount > 0 && !m.isContactActive
-                ? "bg-amber-500"
-                : m.botNeedsYou > 0 && !m.isContactActive
-                  ? "bg-amber-500/75"
-                  : "bg-accent",
-            )}
-          />
-        )}
-
-        <button
-          type="button"
-          onClick={() => void openBotLastChat(bot.id)}
-          title={needsYouTooltip || undefined}
-          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+      <div key={bot.id} className="space-y-0.5">
+        <div
+          draggable
+          onDragStart={(e) => {
+            setDragBotId(bot.id);
+            e.dataTransfer.effectAllowed = "move";
+          }}
+          onDragEnd={() => {
+            setDragBotId(null);
+            setDragOverKey(null);
+          }}
+          className={cn(
+            "group relative flex items-center gap-1 rounded-[9px] py-1.5 pl-1 pr-1.5 transition-colors",
+            m.pendingApprovalCount > 0 && !showParentHighlight
+              ? "bg-amber-500/[0.08] text-content hover:bg-amber-500/[0.13]"
+              : m.botNeedsYou > 0 && !showParentHighlight
+                ? "bg-amber-500/[0.05] text-content hover:bg-amber-500/[0.1]"
+                : showParentHighlight
+                  ? "bg-accent/[0.13] text-content"
+                  : "text-content-muted hover:bg-surface-hover/55 hover:text-content",
+          )}
         >
-          <BotAvatarView
-            avatar={bot.avatar}
-            name={bot.name}
-            size={30}
-            radius={9}
-            paused={bot.paused}
-            status={m.avatarStatus}
-          />
-
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1">
-              <span
-                className={cn(
-                  "truncate text-xs text-content",
-                  m.isContactActive ? "font-semibold" : "font-medium",
-                )}
-              >
-                {bot.name}
-              </span>
-              {bot.paused && (
-                <span className="shrink-0 rounded bg-surface-muted px-1 text-[9px] text-content-subtle">
-                  {t("bots.paused")}
-                </span>
-              )}
-            </div>
-            <div
+          {(showParentHighlight || m.pendingApprovalCount > 0 || m.botNeedsYou > 0) && (
+            <span
+              aria-hidden
               className={cn(
-                "truncate text-[10.5px]",
-                m.pendingApprovalCount > 0 || m.botNeedsYou > 0
-                  ? "font-medium text-amber-500"
-                  : m.runningWorkerCount > 0
-                    ? "text-accent-strong"
-                    : "text-content-subtle",
+                "pointer-events-none absolute bottom-2 left-0.5 top-2 w-[2px] rounded-full",
+                m.pendingApprovalCount > 0 && !showParentHighlight
+                  ? "bg-amber-500"
+                  : m.botNeedsYou > 0 && !showParentHighlight
+                    ? "bg-amber-500/75"
+                    : "bg-accent",
               )}
-            >
-              {m.pendingApprovalCount > 0
-                ? t("bots.approval.sidebarWaiting", { n: m.pendingApprovalCount })
-                : m.botNeedsYou > 0
-                  ? firstNeedsYou
-                    ? t("bots.needsYou.sidebarLine", { title: firstNeedsYou.title })
-                    : t("bots.needsYou.sidebarCount", { n: m.botNeedsYou })
-                  : m.runningWorkerCount > 0
-                    ? t("bots.contact.workersActive", { n: m.runningWorkerCount })
-                    : describeSubtitle(bot)}
-            </div>
-          </div>
-        </button>
-
-        {/* Priority badges — approval and needs-you coexist without swallowing each other */}
-        {(m.pendingApprovalCount > 0 || m.botNeedsYou > 0) && (
-          <div className="flex shrink-0 items-center gap-1 group-hover:hidden group-has-[[data-popup-open]]:hidden">
-            {m.pendingApprovalCount > 0 && (
-              <button
-                type="button"
-                onClick={() => void openBotLastChat(bot.id)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500 hover:bg-amber-500/30"
-                title={
-                  m.botNeedsYou > 0
-                    ? `${t("bots.approval.sidebarTooltip", { n: m.pendingApprovalCount })}\n${needsYouTooltip}`
-                    : t("bots.approval.sidebarTooltip", { n: m.pendingApprovalCount })
-                }
-              >
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" aria-hidden />
-                {m.pendingApprovalCount}
-              </button>
-            )}
-            {m.botNeedsYou > 0 && (
-              <button
-                type="button"
-                onClick={() => void openBotNeedsYou(bot.id, firstNeedsYou?.id)}
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-500/15 py-0.5 text-[10px] font-semibold text-amber-500 hover:bg-amber-500/25",
-                  m.pendingApprovalCount > 0 ? "px-1" : "px-1.5",
-                )}
-                title={needsYouTooltip}
-                aria-label={needsYouTooltip}
-              >
-                <IconAlertCircle size={10.5} className="shrink-0" />
-                {m.pendingApprovalCount === 0 && <span>{m.botNeedsYou}</span>}
-              </button>
-            )}
-          </div>
-        )}
-
-        {m.unreadCount > 0 &&
-          !m.isContactActive &&
-          m.botNeedsYou === 0 &&
-          m.pendingApprovalCount === 0 && (
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent group-hover:hidden group-has-[[data-popup-open]]:hidden" />
+            />
           )}
 
-        {/* Hover actions: pin + move/more + profile/settings.
-            Keep visible while the menu is open (`has-[[data-popup-open]]:flex`);
-            otherwise opening the modal Menu drops :hover, collapsing this container
-            to `display: none` so Menu.Positioner measures a (0,0) anchor and jumps
-            to the top-left corner. */}
-        <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex has-[[data-popup-open]]:flex">
           <button
             type="button"
-            onClick={() => void setPinned(bot.id, bot.pinnedAt == null)}
-            className="flex h-5 w-5 items-center justify-center rounded text-content-subtle hover:bg-surface-hover hover:text-content"
-            title={bot.pinnedAt != null ? t("bots.unpin") : t("bots.pin")}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleBotExpanded(bot.id);
+            }}
+            aria-label={isExpanded ? t("layout.collapse") : t("layout.expand")}
+            aria-expanded={isExpanded}
+            className="flex h-5 w-4 shrink-0 items-center justify-center rounded text-content-subtle/75 transition-colors hover:bg-surface-hover hover:text-content"
           >
-            {bot.pinnedAt != null ? <IconPinnedFilled size={11} /> : <IconPin size={11} />}
+            <IconChevronRight
+              size={11}
+              className={cn("transition-transform", isExpanded && "rotate-90")}
+            />
           </button>
-          <Menu.Root>
-            <Menu.Trigger
+
+          <button
+            type="button"
+            onClick={() => {
+              setBotExpanded(bot.id, true);
+              void openBotLastChat(bot.id);
+            }}
+            title={needsYouTooltip || undefined}
+            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          >
+            <BotAvatarView
+              avatar={bot.avatar}
+              name={bot.name}
+              size={28}
+              radius={8}
+              paused={bot.paused}
+              status={m.avatarStatus}
+            />
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1">
+                <span
+                  className={cn(
+                    "truncate text-xs text-content",
+                    m.isContactActive ? "font-semibold" : "font-medium",
+                  )}
+                >
+                  {bot.name}
+                </span>
+                {bot.paused && (
+                  <span className="shrink-0 rounded bg-surface-muted px-1 text-[9px] text-content-subtle">
+                    {t("bots.paused")}
+                  </span>
+                )}
+              </div>
+              <div
+                className={cn(
+                  "truncate text-[10.5px]",
+                  m.pendingApprovalCount > 0 || m.botNeedsYou > 0
+                    ? "font-medium text-amber-500"
+                    : m.runningWorkerCount > 0
+                      ? "text-accent-strong"
+                      : "text-content-subtle",
+                )}
+              >
+                {m.pendingApprovalCount > 0
+                  ? t("bots.approval.sidebarWaiting", { n: m.pendingApprovalCount })
+                  : m.botNeedsYou > 0
+                    ? firstNeedsYou
+                      ? t("bots.needsYou.sidebarLine", { title: firstNeedsYou.title })
+                      : t("bots.needsYou.sidebarCount", { n: m.botNeedsYou })
+                    : m.runningWorkerCount > 0
+                      ? t("bots.contact.workersActive", { n: m.runningWorkerCount })
+                      : describeSubtitle(bot)}
+              </div>
+            </div>
+          </button>
+
+          {/* Priority badges — approval and needs-you coexist without swallowing each other */}
+          {(m.pendingApprovalCount > 0 || m.botNeedsYou > 0) && (
+            <div className="flex shrink-0 items-center gap-1 group-hover:hidden group-has-[[data-popup-open]]:hidden">
+              {m.pendingApprovalCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBotExpanded(bot.id, true);
+                    void openBotLastChat(bot.id);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500 hover:bg-amber-500/30"
+                  title={
+                    m.botNeedsYou > 0
+                      ? `${t("bots.approval.sidebarTooltip", { n: m.pendingApprovalCount })}\n${needsYouTooltip}`
+                      : t("bots.approval.sidebarTooltip", { n: m.pendingApprovalCount })
+                  }
+                >
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" aria-hidden />
+                  {m.pendingApprovalCount}
+                </button>
+              )}
+              {m.botNeedsYou > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void openBotNeedsYou(bot.id, firstNeedsYou?.id)}
+                  className={cn(
+                    "inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-500/15 py-0.5 text-[10px] font-semibold text-amber-500 hover:bg-amber-500/25",
+                    m.pendingApprovalCount > 0 ? "px-1" : "px-1.5",
+                  )}
+                  title={needsYouTooltip}
+                  aria-label={needsYouTooltip}
+                >
+                  <IconAlertCircle size={10.5} className="shrink-0" />
+                  {m.pendingApprovalCount === 0 && <span>{m.botNeedsYou}</span>}
+                </button>
+              )}
+            </div>
+          )}
+
+          {m.unreadCount > 0 &&
+            !m.isContactActive &&
+            !isExpanded &&
+            m.botNeedsYou === 0 &&
+            m.pendingApprovalCount === 0 && (
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent group-hover:hidden group-has-[[data-popup-open]]:hidden" />
+            )}
+
+          {/* Hover actions: new chat + pin + move/more + profile/settings.
+              Keep visible while the menu is open (`has-[[data-popup-open]]:flex`);
+              otherwise opening the modal Menu drops :hover, collapsing this container
+              to `display: none` so Menu.Positioner measures a (0,0) anchor and jumps
+              to the top-left corner. */}
+          <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex has-[[data-popup-open]]:flex">
+            <button
               type="button"
-              className="flex h-5 w-5 items-center justify-center rounded text-content-subtle outline-none hover:bg-surface-hover hover:text-content data-[popup-open]:bg-surface-hover data-[popup-open]:text-content"
-              title={t("bots.groups.moveTo")}
+              onClick={() => {
+                setBotExpanded(bot.id, true);
+                void startBotChat(bot.id).catch((err) => {
+                  useToastStore.getState().push({
+                    kind: "error",
+                    title: t("bots.tabs.createFailed", { error: (err as Error).message }),
+                  });
+                });
+              }}
+              className="flex h-5 w-5 items-center justify-center rounded text-content-subtle hover:bg-surface-hover hover:text-content"
+              title={t("bots.tabs.newChat")}
+              aria-label={t("bots.tabs.newChat")}
             >
-              <IconDots size={12} />
-            </Menu.Trigger>
-            <Menu.Portal>
-              <Menu.Positioner side="bottom" align="end" sideOffset={4} className="z-50">
-                <Menu.Popup className="w-[172px] rounded-lg border border-edge/85 bg-surface-card p-1 shadow-xl outline-none">
-                  <div className="px-2 py-1 text-[10px] font-semibold text-content-subtle select-none">
-                    {t("bots.groups.moveTo")}
-                  </div>
-                  <Menu.Item
-                    onClick={() => void moveBotToGroup(bot.id, null)}
-                    className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1 text-xs text-content outline-none hover:bg-surface-hover/70 data-[highlighted]:bg-surface-hover/70"
-                  >
-                    <span className="truncate">{t("bots.groups.ungrouped")}</span>
-                    {!bot.folderGroup && bot.pinnedAt == null && (
-                      <IconCheck size={12} className="text-accent" />
-                    )}
-                  </Menu.Item>
-                  {allGroups.map((g) => (
+              <IconPlus size={12} />
+            </button>
+            <button
+              type="button"
+              onClick={() => void setPinned(bot.id, bot.pinnedAt == null)}
+              className="flex h-5 w-5 items-center justify-center rounded text-content-subtle hover:bg-surface-hover hover:text-content"
+              title={bot.pinnedAt != null ? t("bots.unpin") : t("bots.pin")}
+            >
+              {bot.pinnedAt != null ? <IconPinnedFilled size={11} /> : <IconPin size={11} />}
+            </button>
+            <Menu.Root>
+              <Menu.Trigger
+                type="button"
+                className="flex h-5 w-5 items-center justify-center rounded text-content-subtle outline-none hover:bg-surface-hover hover:text-content data-[popup-open]:bg-surface-hover data-[popup-open]:text-content"
+                title={t("bots.groups.moveTo")}
+              >
+                <IconDots size={12} />
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner side="bottom" align="end" sideOffset={4} className="z-50">
+                  <Menu.Popup className="w-[172px] rounded-lg border border-edge/85 bg-surface-card p-1 shadow-xl outline-none">
+                    <div className="px-2 py-1 text-[10px] font-semibold text-content-subtle select-none">
+                      {t("bots.groups.moveTo")}
+                    </div>
                     <Menu.Item
-                      key={g}
-                      onClick={() => void moveBotToGroup(bot.id, g)}
+                      onClick={() => void moveBotToGroup(bot.id, null)}
                       className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1 text-xs text-content outline-none hover:bg-surface-hover/70 data-[highlighted]:bg-surface-hover/70"
                     >
-                      <span className="truncate">{g}</span>
-                      {bot.folderGroup === g && bot.pinnedAt == null && (
+                      <span className="truncate">{t("bots.groups.ungrouped")}</span>
+                      {!bot.folderGroup && bot.pinnedAt == null && (
                         <IconCheck size={12} className="text-accent" />
                       )}
                     </Menu.Item>
-                  ))}
-                  <div className="my-1 h-px bg-edge/50" />
-                  <Menu.Item
-                    onClick={() => openBotDetail(bot.id, "settings")}
-                    className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs text-content outline-none hover:bg-surface-hover/70 data-[highlighted]:bg-surface-hover/70"
-                  >
-                    <IconSettings size={12} className="text-content-muted" />
-                    <span>{t("bots.openDetail")}</span>
-                  </Menu.Item>
-                </Menu.Popup>
-              </Menu.Positioner>
-            </Menu.Portal>
-          </Menu.Root>
+                    {allGroups.map((g) => (
+                      <Menu.Item
+                        key={g}
+                        onClick={() => void moveBotToGroup(bot.id, g)}
+                        className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1 text-xs text-content outline-none hover:bg-surface-hover/70 data-[highlighted]:bg-surface-hover/70"
+                      >
+                        <span className="truncate">{g}</span>
+                        {bot.folderGroup === g && bot.pinnedAt == null && (
+                          <IconCheck size={12} className="text-accent" />
+                        )}
+                      </Menu.Item>
+                    ))}
+                    <div className="my-1 h-px bg-edge/50" />
+                    <Menu.Item
+                      onClick={() => openBotDetail(bot.id, "settings")}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs text-content outline-none hover:bg-surface-hover/70 data-[highlighted]:bg-surface-hover/70"
+                    >
+                      <IconSettings size={12} className="text-content-muted" />
+                      <span>{t("bots.openDetail")}</span>
+                    </Menu.Item>
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
+          </div>
         </div>
+
+        {isExpanded && <BotSidebarChats bot={bot} activeSessionId={activeSessionId} />}
       </div>
     );
   };

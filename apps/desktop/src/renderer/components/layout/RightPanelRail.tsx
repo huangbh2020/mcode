@@ -48,6 +48,9 @@ export interface RailItem {
   attention?: boolean;
   /** True when this session-scoped tab is currently open in the active session. */
   isOpenSessionTab?: boolean;
+  /** True when an open session-scoped tab should render in the very first slot
+   *  of the rail (before pinned core tabs), e.g. the active Bot's Overview tab. */
+  leading?: boolean;
   allowMainTab?: boolean;
   icon: ReactNode;
   onSelect: () => void;
@@ -768,8 +771,17 @@ export function RightPanelRail({
       ref={railRef}
       className="relative flex h-10 shrink-0 flex-row items-center gap-1 border-b border-edge bg-surface px-1.5"
     >
-      {/* Left track: visible pinned items + optional group dividers + ephemeral visitor pills */}
+      {/* Left track: leading contextual tabs + visible pinned items + optional group dividers + trailing ephemeral visitor pills */}
       <div className="flex min-w-0 flex-1 items-center gap-[3px] overflow-hidden">
+        {ephemeralItems.some((i) => i.leading) && (
+          <>
+            {ephemeralItems.filter((i) => i.leading).map((item) => renderRailButton(item, true))}
+            {(visiblePinned.length > 0 || ephemeralItems.some((i) => !i.leading)) && (
+              <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-edge/80" />
+            )}
+          </>
+        )}
+
         {visiblePinned.map((item, idx) => {
           const prev = idx > 0 ? visiblePinned[idx - 1] : null;
           const showSep = config.groupDivider && prev !== null && prev.group !== item.group;
@@ -781,12 +793,12 @@ export function RightPanelRail({
           );
         })}
 
-        {ephemeralItems.length > 0 && (
+        {ephemeralItems.some((i) => !i.leading) && (
           <>
             {visiblePinned.length > 0 && (
               <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-edge/80" />
             )}
-            {ephemeralItems.map((item) => renderRailButton(item, true))}
+            {ephemeralItems.filter((i) => !i.leading).map((item) => renderRailButton(item, true))}
           </>
         )}
       </div>

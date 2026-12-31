@@ -62,6 +62,8 @@ interface Harness {
   adapter: SdkMessageAdapter;
   events: RuntimeEvent[];
   logicalEnds: string[];
+  autoResumes: unknown[];
+  feedCloseOpts: Array<{ afterBackgroundTask?: boolean } | undefined>;
   feedCloseCount(): number;
   internals: {
     maybeSettle(): void;
@@ -79,9 +81,16 @@ interface Harness {
   abort?: AbortController;
 }
 
-function makeHarness(project: string, carryover?: AdapterCarryover, abort?: AbortController): Harness {
+function makeHarness(
+  project: string,
+  carryover?: AdapterCarryover,
+  abort?: AbortController,
+  onAutoResumeResult = true,
+): Harness {
   const events: RuntimeEvent[] = [];
   const logicalEnds: string[] = [];
+  const autoResumes: unknown[] = [];
+  const feedCloseOpts: Array<{ afterBackgroundTask?: boolean } | undefined> = [];
   let feedCloses = 0;
   const ctx = {
     emit: (e: RuntimeEvent) => {
@@ -104,8 +113,13 @@ function makeHarness(project: string, carryover?: AdapterCarryover, abort?: Abor
       carryover,
       hooks: {
         onLogicalEnd: (reason) => logicalEnds.push(reason),
-        requestFeedClose: () => {
+        requestFeedClose: (opts) => {
           feedCloses++;
+          feedCloseOpts.push(opts);
+        },
+        onAutoResume: (firstMsg) => {
+          autoResumes.push(firstMsg);
+          return onAutoResumeResult;
         },
       },
     },
@@ -115,6 +129,8 @@ function makeHarness(project: string, carryover?: AdapterCarryover, abort?: Abor
     adapter,
     events,
     logicalEnds,
+    autoResumes,
+    feedCloseOpts,
     feedCloseCount: () => feedCloses,
     internals,
     abort,
@@ -369,6 +385,95 @@ async function main(): Promise<void> {
       const snap2 = h2.internals.state.bashTasks.get("bg-live-1");
       check("bg live output: follow-up adapter tails updated file content", snap2?.output?.includes("20/54 done") === true, snap2);
       h2.adapter.stopLivePollers();
+    }
+
+    // ── 9. Post-turn background task completion: delayed feed-close hint +
+    //       auto-resume reopening on system/init, stream_event, assistant ──
+    {
+      const h = makeHarness(project);
+      await h.adapter.dispatch(taskStarted("bg-resume-1", { backgrounded: true }));
+      await h.adapter.dispatch(resultSuccess());
+      await sleep(2_200);
+      check("auto-resume: turn 1 done with service running", h.events.filter((e) => e.type === "turn.done").length === 1);
+      check("auto-resume: feed close not yet requested", h.feedCloseCount() === 0);
+
+      // Background task finishes → delayed feed-close hint.
+      await h.adapter.dispatch({
+        type: "system",
+        subtype: "task_notification",
+        task_id: "bg-resume-1",
+        status: "completed",
+      } as never);
+      check(
+        "auto-resume: task_notification requests delayed feed close",
+        h.feedCloseOpts.length === 1 && h.feedCloseOpts[0]?.afterBackgroundTask === true,
+        h.feedCloseOpts,
+      );
+      check("auto-resume: task_notification alone does not reopen turn", h.autoResumes.length === 0);
+
+      // Non-resume frames must not reopen the turn.
+      await h.adapter.dispatch({ type: "system", subtype: "background_tasks_changed", tasks: [] } as never);
+      await h.adapter.dispatch({ type: "stream_event", parent_tool_use_id: "sub1", event: { type: "content_block_start", index: 0 } } as never);
+      await h.adapter.dispatch({ type: "assistant", parent_tool_use_id: "sub1", message: { content: [{ type: "text", text: "hi" }] } } as never);
+      await h.adapter.dispatch({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu1", content: "ok" }] } } as never);
+      await h.adapter.dispatch(resultSuccess());
+      check("auto-resume: non-main/non-init frames ignored", h.autoResumes.length === 0, h.autoResumes.length);
+
+      // Main-agent system/init, stream_event, assistant DO trigger auto-resume.
+      await h.adapter.dispatch({ type: "system", subtype: "init", session_id: "cli-1", model: "m", permissionMode: "default" } as never);
+      await h.adapter.dispatch({ type: "stream_event", event: { type: "message_start" } } as never);
+      await h.adapter.dispatch({ type: "assistant", message: { content: [{ type: "text", text: "done" }] } } as never);
+      check("auto-resume: init/stream_event/assistant trigger onAutoResume", h.autoResumes.length === 3, h.autoResumes.length);
+
+      // Clean turn end requests IMMEDIATE close (no afterBackgroundTask flag).
+      const hFast = makeHarness(project);
+      await hFast.adapter.dispatch(resultSuccess());
+      await sleep(2_200);
+      check(
+        "auto-resume: clean idle turn end requests immediate feed close",
+        hFast.feedCloseOpts.length === 1 && !hFast.feedCloseOpts[0]?.afterBackgroundTask,
+        hFast.feedCloseOpts,
+      );
+
+      // Aborted adapter must never trigger auto-resume.
+      const ac = new AbortController();
+      const hAbort = makeHarness(project, undefined, ac);
+      await hAbort.adapter.dispatch(resultSuccess());
+      await sleep(2_200);
+      ac.abort();
+      await hAbort.adapter.dispatch({ type: "system", subtype: "init", session_id: "cli-2", model: "m", permissionMode: "default" } as never);
+      check("auto-resume: aborted adapter does not reopen turn", hAbort.autoResumes.length === 0);
+    }
+
+    // ── 10. Continuation arriving during SETTLE_GRACE_MS cancels pending turn.done ──
+    {
+      const h = makeHarness(project);
+      await h.adapter.dispatch(resultSuccess());
+      await sleep(200); // inside 1.5s settle grace (like 02:09:34.097Z -> 02:09:34.220Z)
+      await h.adapter.dispatch({ type: "system", subtype: "init", session_id: "cli-3", model: "m", permissionMode: "default" } as never);
+      await sleep(1_800); // past original grace deadline
+      check(
+        "settle-cancel: continuation init inside grace cancels premature turn.done",
+        h.events.filter((e) => e.type === "turn.done").length === 0,
+      );
+      await h.adapter.dispatch(resultSuccess());
+      await sleep(2_200);
+      check(
+        "settle-cancel: subsequent result settles the turn once",
+        h.events.filter((e) => e.type === "turn.done").length === 1,
+      );
+    }
+
+    // ── 11. detach() cancels pending settle and suppresses stale feed close ──
+    {
+      const h = makeHarness(project);
+      await h.adapter.dispatch(resultSuccess());
+      h.adapter.detach();
+      await sleep(2_000);
+      check(
+        "detach: pending settle timer cancelled",
+        h.events.filter((e) => e.type === "turn.done").length === 0 && h.feedCloseCount() === 0,
+      );
     }
   } finally {
     await rm(project, { recursive: true, force: true });

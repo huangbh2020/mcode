@@ -57,6 +57,18 @@ export function getOrSetFileSnapshot(
   return snap;
 }
 
+/** Replace the session's snapshot with a fresh instance while keeping any
+ *  registered pre-modification listener attached (used when a persistent
+ *  transport auto-resumes a new logical turn after a background task ends —
+ *  the prior turn's snapshot is already frozen). */
+export function replaceFileSnapshot(sessionId: string): FileSnapshot {
+  const snap = new FileSnapshot();
+  const listener = preListeners.get(sessionId);
+  if (listener) snap.setPreListener(listener);
+  snapshots.set(sessionId, snap);
+  return snap;
+}
+
 /** Drop the snapshot for a session entirely (e.g. session deleted). */
 export function dropFileSnapshot(sessionId: string): void {
   snapshots.delete(sessionId);

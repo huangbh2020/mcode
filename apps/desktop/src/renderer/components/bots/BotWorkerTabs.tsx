@@ -1,9 +1,9 @@
 /**
- * Scheme A right-side Bot Worker inspection tab strip mounted inside the
- * merged 40px `BotTitlebarCenter`, immediately to the right of `BotChatTabs`.
+ * Right-side Bot Worker inspection tab strip mounted inside the center pane's
+ * 40px `BotContactHeader` editor bar, immediately to the right of `BotChatTabs`.
  *
  * Visually subordinate and unmistakably distinct from permanent Bot chat tabs:
- *  - Height `26px`, pill shape (`rounded-full`) vs `30px` `rounded-lg` chat tabs
+ *  - Height `24px`, pill shape (`rounded-full`) vs `28px` `rounded-[7px]` chat tabs
  *  - Recessed dashed frame (`border-dashed`) when inactive; solid state-tinted
  *    border when active — deliberately NO bottom `2px` accent bar
  *  - Mono `W` micro-badge + semantic status icon (approval / running / done /
@@ -218,12 +218,11 @@ export const BotWorkerTabs = memo(function BotWorkerTabs({
 
   if (resolvedEntries.length === 0) return null;
 
-  const showProjectTag = windowWidth >= 1440;
-  const noDragStyle = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
+  const showProjectTag = windowWidth >= 1560;
 
   return (
     <div
-      className="bot-titlebar-workers flex shrink-0 items-center gap-1"
+      className="bot-editor-bar-workers bot-titlebar-workers flex shrink-0 items-center gap-1"
       role="tablist"
       aria-label={t("bots.workerTabs.ariaLabel", { name: bot.name })}
     >
@@ -279,7 +278,6 @@ export const BotWorkerTabs = memo(function BotWorkerTabs({
             role="tab"
             aria-selected={isActive}
             tabIndex={isActive ? 0 : -1}
-            style={noDragStyle}
             title={tooltip}
             onClick={() => void openBotWorkerTab(bot.id, entry.id)}
             onMouseDown={(e) => {
@@ -295,7 +293,7 @@ export const BotWorkerTabs = memo(function BotWorkerTabs({
               }
             }}
             className={cn(
-              "group relative flex h-[26px] max-w-[164px] shrink-0 cursor-pointer select-none items-center gap-1 rounded-full border pl-[7px] pr-[5px] text-[11px] transition-all duration-150",
+              "group relative flex h-[24px] max-w-[156px] shrink-0 cursor-pointer select-none items-center gap-1 rounded-full border pl-[6px] pr-[4px] text-[10.5px] transition-all duration-150",
               isActive ? "font-semibold" : "font-medium",
               stateClass,
             )}
@@ -318,14 +316,13 @@ export const BotWorkerTabs = memo(function BotWorkerTabs({
             )}
             <button
               type="button"
-              style={noDragStyle}
               onClick={(e) => handleDismiss(entry, e)}
               onMouseDown={(e) => e.stopPropagation()}
               title={t("bots.workerTabs.closeView")}
               aria-label={t("bots.workerTabs.closeView")}
-              className="ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-content-subtle opacity-70 transition-colors hover:bg-content/15 hover:text-content hover:opacity-100"
+              className="ml-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full text-content-subtle opacity-70 transition-colors hover:bg-content/15 hover:text-content hover:opacity-100"
             >
-              <IconX size={10} />
+              <IconX size={9.5} />
             </button>
           </div>
         );
@@ -335,7 +332,6 @@ export const BotWorkerTabs = memo(function BotWorkerTabs({
         <Popover.Root open={popoverOpen} onOpenChange={setPopoverOpen}>
           <Popover.Trigger
             type="button"
-            style={noDragStyle}
             title={t("bots.workerTabs.popoverTitle", { n: resolvedEntries.length })}
             aria-label={t("bots.workerTabs.popoverTitle", { n: resolvedEntries.length })}
             className={cn(

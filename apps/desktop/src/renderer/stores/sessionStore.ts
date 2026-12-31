@@ -243,6 +243,7 @@ import {
   UI_LAST_SESSION_SETTING_KEY,
   UI_STREAM_SCOPE_SETTING_KEY,
   UI_STREAM_COLLAPSED_PROJECTS_SETTING_KEY,
+  UI_STREAM_RECENT_PROJECTS_SETTING_KEY,
   UI_SHORTCUTS_SETTING_KEY,
   UI_GESTURES_SETTING_KEY,
   UI_CHAT_DENSITY_SETTING_KEY,
@@ -321,7 +322,7 @@ import { isEphemeralWorkspaceBucketKey } from "@renderer/lib/botFileWorkspaces.j
  *  switches. The browser panel joins this layer too — only its VISIBILITY is
  *  per-session; the tab list / WebContentsViews behind it stay global. NOT
  *  persisted — resets on restart. */
-export type SessionRightPanelTabId = "turns" | "sidechat" | "browser" | "sched" | "github";
+export type SessionRightPanelTabId = "turns" | "sidechat" | "browser" | "sched" | "github" | "bot";
 
 /** One browser tab, shared across the sidebar and overlay containers. `id` is
  *  renderer-local; `browserId` is the main-process view id. All
@@ -1377,6 +1378,10 @@ export interface SessionState {
    *  (projectId → collapsed). Absent key = expanded. Persisted under
    *  `ui.streamCollapsedProjects`. */
   streamCollapsedProjects: Record<string, boolean>;
+  /** MRU order of project ids selected in the stream sidebar's "new session"
+   *  project picker (most recently selected first). Persisted under
+   *  `ui.streamRecentProjects`. */
+  streamRecentProjectIds: string[];
 
   /** Sessions whose LAST turn ended in an error — the stream sidebar's red
    *  「失败」status label. Cleared when a new turn starts. */
@@ -2952,6 +2957,9 @@ export interface SessionState {
   /** Set the stream sidebar's project scope filter. Persists under
    *  `ui.streamScope` so the selection survives remounts and relaunches. */
   setStreamScope: (scope: string | null) => void;
+  /** Promote a project id to the front of the stream sidebar's new-session
+   *  picker MRU list and persist under `ui.streamRecentProjects`. */
+  recordStreamRecentProject: (projectId: string) => void;
   /** Toggle a project section's collapsed state in the stream sidebar. */
   toggleStreamProjectCollapsed: (projectId: string) => void;
   /** Explicitly set a project section's collapsed state in the stream sidebar. */
@@ -4088,6 +4096,40 @@ export function parseExpandedFlagMap(value: string | null | undefined): Record<s
   } catch {
     return null;
   }
+}
+
+/** Parse a persisted MRU project-id list (`ui.streamRecentProjects`).
+ *  Deduplicates while keeping the earliest (most recent) occurrence and drops
+ *  malformed / empty entries. Exported for smoke checks. */
+export function parseRecentProjectIds(value: string | null | undefined): string[] | null {
+  if (!value) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return null;
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item === "string" && item && !seen.has(item)) {
+        seen.add(item);
+        out.push(item);
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+const STREAM_RECENT_PROJECTS_LIMIT = 50;
+
+/** Promote `projectId` to the front of an MRU project-id list. Returns the
+ *  same array reference when it is already first (or empty id). */
+export function promoteRecentProjectId(list: string[], projectId: string): string[] {
+  if (!projectId || list[0] === projectId) return list;
+  return [projectId, ...list.filter((id) => id !== projectId)].slice(
+    0,
+    STREAM_RECENT_PROJECTS_LIMIT,
+  );
 }
 
 /**
@@ -8291,6 +8333,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   // ui.streamScope choice.
   streamScope: null,
   streamCollapsedProjects: {},
+  streamRecentProjectIds: [],
   worktreeInfoByRepo: {},
   interruptedBySession: {},
   turnIncompleteBySession: {},
@@ -8553,6 +8596,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           UI_LAST_SESSION_SETTING_KEY,
           UI_STREAM_SCOPE_SETTING_KEY,
   UI_STREAM_COLLAPSED_PROJECTS_SETTING_KEY,
+          UI_STREAM_RECENT_PROJECTS_SETTING_KEY,
           UI_COMPOSER_MODEL_SETTING_KEY,
           SESSION_WORKTREE_DEFAULT_SETTING_KEY,
           WORKTREE_NAMES_SETTING_KEY,
@@ -8757,6 +8801,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (map) set({ streamCollapsedProjects: map });
     } catch (err) {
       console.error("apply(ui.streamCollapsedProjects) failed:", err);
+    }
+    try {
+      const ids = parseRecentProjectIds(fp[UI_STREAM_RECENT_PROJECTS_SETTING_KEY]);
+      if (ids) set({ streamRecentProjectIds: ids });
+    } catch (err) {
+      console.error("apply(ui.streamRecentProjects) failed:", err);
     }
 
     // locale drives every translated string — must land before first paint so
@@ -10574,7 +10624,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             if (
               activeRow?.kind === "bot" &&
               activeRow.botId === botId &&
-              (activeRow.botRole === "home" || activeRow.botRole === "chat")
+              activeRow.botRole !== "init"
             ) {
               replaceIdx = activeIdx;
             }
@@ -10593,7 +10643,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             return (
               row?.kind === "bot" &&
               row.botId === botId &&
-              (row.botRole === "home" || row.botRole === "chat")
+              row.botRole !== "init"
             );
           });
         }
@@ -15686,6 +15736,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     api.setting
       .set({ key: UI_STREAM_SCOPE_SETTING_KEY, value: scope ?? "" })
       .catch((err) => console.error("setting.set(streamScope) failed:", err));
+  },
+
+  recordStreamRecentProject: (projectId) => {
+    const prev = get().streamRecentProjectIds;
+    const next = promoteRecentProjectId(prev, projectId);
+    if (next === prev) return;
+    set({ streamRecentProjectIds: next });
+    api.setting
+      .set({
+        key: UI_STREAM_RECENT_PROJECTS_SETTING_KEY,
+        value: JSON.stringify(next),
+      })
+      .catch((err) => console.error("setting.set(ui.streamRecentProjects) failed:", err));
   },
 
   toggleStreamProjectCollapsed: (projectId) => {
