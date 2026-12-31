@@ -395,9 +395,7 @@ export function OpenTabsBar({
               }}
               className={cn(
                 "group relative flex h-[34px] cursor-pointer select-none items-center gap-1.5 rounded-t-xl rounded-b-none px-2.5 text-[11px]",
-                multiRow
-                  ? "min-w-[120px] flex-1"
-                  : "min-w-0 max-w-[180px] shrink-0",
+                "min-w-0 max-w-[180px] shrink-0",
                 isPlanTabActive
                   ? "z-10 pb-px bg-surface text-content font-medium border-t border-x border-edge"
                   : "text-content-muted hover:text-content hover:bg-surface-hover/50 border-t border-x border-transparent",
@@ -461,7 +459,7 @@ export function OpenTabsBar({
                 }}
                 className={cn(
                   "group relative flex h-[34px] cursor-pointer select-none items-center gap-1.5 rounded-t-xl rounded-b-none px-2.5 text-[11px]",
-                  multiRow ? "min-w-[120px] flex-1" : "min-w-0 max-w-[180px] shrink-0",
+                  "min-w-0 max-w-[180px] shrink-0",
                   isActive
                     ? "z-10 pb-px bg-surface text-content font-medium border-t border-x border-edge"
                     : "text-content-muted hover:text-content hover:bg-surface-hover/50 border-t border-x border-transparent",
@@ -587,10 +585,10 @@ interface SortableFileTabProps {
   path: string;
   isActive: boolean;
   dirty: boolean;
-  /** Multi-row wrapping layout: tabs flex to fill their row between a min
-   *  floor and their max cap, so flexbox breaks lines at the FLOOR width —
-   *  a line only wraps when it genuinely can't hold another tab. Omit for
-   *  the single-row strip (natural-width chips, horizontal scroll). */
+  /** Multi-row wrapping layout: tabs keep their natural content width
+   *  (capped at max-w, never stretched with flex-1) and wrap onto additional
+   *  rows with a bottom divider in vscode variant. Omit for the single-row
+   *  horizontally-scrolling strip. */
   multiRow?: boolean;
   /** Visual style: "vscode" (default, flat edge-to-edge editor tabs with top
    *  accent bar) or "attached" (titlebar browser-style tab merging into the
@@ -689,16 +687,15 @@ export function SortableFileTab({
         variant === "attached"
           ? cn(
               "h-[34px] px-2.5 text-[11px] rounded-t-xl rounded-b-none",
-              multiRow ? "min-w-[120px] flex-1" : "min-w-0 max-w-[180px] shrink-0",
+              "min-w-0 max-w-[180px] shrink-0",
               isActive
                 ? "z-10 pb-px bg-surface text-content font-medium border-t border-x border-edge"
                 : "text-content-muted hover:text-content hover:bg-surface-hover/50 border-t border-x border-transparent",
             )
           : cn(
               "h-8 pl-2.5 pr-1.5 text-[12px] border-r border-edge/60",
-              multiRow
-                ? "min-w-[120px] flex-1 border-b border-edge/60"
-                : "min-w-0 max-w-[180px] shrink-0",
+              "min-w-0 max-w-[180px] shrink-0",
+              multiRow && "border-b border-edge/60",
               isActive
                 ? "bg-surface text-content font-medium"
                 : "bg-transparent text-content-muted hover:bg-surface/60 hover:text-content",

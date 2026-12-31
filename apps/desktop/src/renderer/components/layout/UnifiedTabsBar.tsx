@@ -1658,9 +1658,8 @@ export function CenterFileSubbar() {
                       }}
                       className={cn(
                         "group relative flex h-8 cursor-pointer select-none items-center gap-1.5 border-r border-edge/60 px-2.5 text-[12px] transition-colors",
-                        multiRow
-                          ? "min-w-[120px] flex-1 border-b border-edge/60"
-                          : "max-w-[150px] shrink-0",
+                        "min-w-0 max-w-[150px] shrink-0",
+                        multiRow && "border-b border-edge/60",
                         isPlanTabActive
                           ? "bg-surface font-medium text-content"
                           : "bg-transparent text-content-muted hover:bg-surface/60 hover:text-content",
@@ -1723,9 +1722,8 @@ export function CenterFileSubbar() {
                         }}
                         className={cn(
                           "group relative flex h-8 cursor-pointer select-none items-center gap-1.5 border-r border-edge/60 px-2.5 text-[12px] transition-colors",
-                          multiRow
-                            ? "min-w-[120px] flex-1 border-b border-edge/60"
-                            : "max-w-[170px] shrink-0",
+                          "min-w-0 max-w-[170px] shrink-0",
+                          multiRow && "border-b border-edge/60",
                           isActive
                             ? "bg-surface font-medium text-content"
                             : "bg-transparent text-content-muted hover:bg-surface/60 hover:text-content",
