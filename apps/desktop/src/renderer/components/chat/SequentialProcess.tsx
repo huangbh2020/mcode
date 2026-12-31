@@ -24,6 +24,7 @@ import {
   IconMessage,
 } from "@renderer/lib/icons.js";
 import type { Block, TurnMeta } from "@renderer/stores/sessionStore.js";
+import { isAutomationProposeTool } from "@contracts/automation";
 import { ModelBadge } from "./ModelAvatar.js";
 import { RenderErrorBoundary } from "./RenderErrorBoundary.js";
 
@@ -108,7 +109,10 @@ export function isExemptInteractiveBlock(block: Block): boolean {
   ) {
     return true;
   }
-  if (block.kind === "tool_use" && SEQ_EXEMPT_TOOLS.has(block.toolName)) {
+  if (
+    block.kind === "tool_use" &&
+    (SEQ_EXEMPT_TOOLS.has(block.toolName) || isAutomationProposeTool(block.toolName))
+  ) {
     return true;
   }
   return false;
@@ -723,10 +727,15 @@ export const SequentialHistoryRow = memo(function SequentialHistoryRow({
 
 export const ActiveStepView = memo(function ActiveStepView({
   block,
+  stepIndex,
   renderBlock,
   getToolSummary,
 }: {
   block: Block;
+  /** Original 0-based index in the turn's sequential block list, keeping the
+   *  inner card key distinct across consecutive non-tool steps while staying
+   *  stable during streaming updates of the same step. */
+  stepIndex?: number;
   renderBlock: (
     block: Block,
     opts: { liveTurn?: boolean; thinkingActive?: boolean; defaultOpen?: boolean },
@@ -735,12 +744,13 @@ export const ActiveStepView = memo(function ActiveStepView({
   getToolSummary: (name: string, input: unknown) => string;
 }) {
   const { t } = useI18n();
+  const blockKey = seqBlockKey(block, stepIndex ?? 0);
 
   // 中途给用户看的文字：纯净正文，零边框、零标签、零强调条。
   if (block.kind === "text") {
     return (
       <div className="seq-active-prose">
-        <RenderErrorBoundary>
+        <RenderErrorBoundary key={blockKey}>
           {renderBlock(block, {
             liveTurn: true,
             thinkingActive: false,
@@ -751,17 +761,19 @@ export const ActiveStepView = memo(function ActiveStepView({
     );
   }
 
-  // 直接复用 BlockView（保留完整 diff / FileLink / 命令实时输出 / 思考折叠），
-  // 外层仅加极细左侧类型导轨与去边框样式，避免重复渲染两行动作标题。
+  // 直接复用 BlockView（保留完整 diff / FileLink / 命令输出 / 思考折叠），
+  // 默认收起详情（defaultOpen: false）仅保留单行标题与状态，避免流式执行期间
+  // 因内容行数高低不一造成页面跳动；以 blockKey 隔离不同步骤，保证同一操作
+  // 流式更新时保留用户手动展开/收起状态，且不把上一操作的状态泄漏到新操作。
   const meta = classifySeqItem(block, t, getToolSummary);
 
   return (
     <div className={cn("seq-active-stage", `is-${meta.tone}`)}>
-      <RenderErrorBoundary>
+      <RenderErrorBoundary key={blockKey}>
         {renderBlock(block, {
           liveTurn: true,
           thinkingActive: block.kind === "thinking",
-          defaultOpen: true,
+          defaultOpen: false,
         })}
       </RenderErrorBoundary>
     </div>

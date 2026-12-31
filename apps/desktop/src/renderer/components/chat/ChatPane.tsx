@@ -6143,6 +6143,7 @@ function ChatPaneForSession({
           {activeBlock && (
             <ActiveStepView
               block={activeBlock}
+              stepIndex={seqBlocks.length - 1}
               renderBlock={renderSeqBlock}
               renderToolIcon={renderSeqToolIcon}
               getToolSummary={toolSummary}

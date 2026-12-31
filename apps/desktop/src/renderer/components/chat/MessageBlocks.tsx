@@ -688,6 +688,7 @@ export function genericToolRowInfo(
 ): { block: ToolUseBlock; toolKey: string } | null {
   if (block.kind !== "tool_use") return null;
   if (STANDALONE_INTERACTIVE_TOOL_NAMES.has(block.toolName)) return null;
+  if (isAutomationProposeTool(block.toolName)) return null;
   if (fileEditRowInfo(block) !== null) return null;
   if (fileReadRowInfo(block) !== null) return null;
   if (fileCommandRowInfo(block) !== null) return null;
@@ -1903,6 +1904,7 @@ export const TurnPanel = memo(function TurnPanel({
       {activeBlock && (
         <ActiveStepView
           block={activeBlock}
+          stepIndex={seqBlocks.length - 1}
           renderBlock={renderBlock}
           renderToolIcon={renderToolIcon}
           getToolSummary={toolSummary}
