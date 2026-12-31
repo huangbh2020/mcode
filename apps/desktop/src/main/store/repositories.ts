@@ -2148,6 +2148,22 @@ export const AutomationRepo = {
     persist();
   },
 
+  /** Clear `antigravity_account_id` back to NULL on every automation
+   *  referencing a deleted Antigravity account profile, returning affected ids. */
+  clearAntigravityAccountId(accountId: string): string[] {
+    const rows = getDb()
+      .prepare("SELECT id FROM automations WHERE antigravity_account_id = ?")
+      .all(v(accountId)) as unknown as Array<{ id: string }>;
+    if (rows.length === 0) return [];
+    run(
+      "UPDATE automations SET antigravity_account_id = NULL, updated_at = ? WHERE antigravity_account_id = ?",
+      v(Date.now()),
+      v(accountId),
+    );
+    persist();
+    return rows.map((r) => r.id);
+  },
+
   /** Enabled tasks whose precomputed next_run_at has passed — the
    *  scheduler's tick query, driven by idx_automations_next_run. */
   listDue(now: number): Automation[] {

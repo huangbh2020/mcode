@@ -24,6 +24,7 @@ if [[ -z "$ESBUILD" ]]; then ESBUILD="npx esbuild"; fi
   --alias:@main/lib/logger.js=./scripts/antigravity-acp-smoke/stub-logger.ts \
   --alias:@main/lib/sessionSync.js=./scripts/antigravity-acp-smoke/stub-sessionSync.ts \
   --alias:@main/store/repositories.js=./scripts/antigravity-acp-smoke/stub-repositories.ts \
+  --alias:@main/store/botRepositories.js=./scripts/antigravity-acp-smoke/stub-botRepositories.ts \
   --alias:@main/store/db.js=./scripts/antigravity-acp-smoke/stub-db.ts \
   --alias:@main/bots/BotManager.js=./scripts/antigravity-acp-smoke/stub-botManager.ts \
   --outfile="$OUT/smoke.mjs" --log-level=error

@@ -274,7 +274,7 @@ export class AntigravityAcpProvider implements AgentProvider {
     const [customPromptRaw, mcpState, launchCtx] = await Promise.all([
       getCustomPromptSetting(),
       getMcpManagement(),
-      resolveAntigravityLaunchContext(req.antigravityAccountId),
+      resolveAntigravityLaunchContext(req.antigravityAccountId, req.projectId),
     ]);
     const isBotCoordinator = Boolean(req.botMcpUrl) || Boolean(req.isBotInit);
     const customPrompt = customPromptRaw?.trim() || "";

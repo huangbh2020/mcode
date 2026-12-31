@@ -1352,6 +1352,7 @@ class RuntimeManager {
       apiConfig,
       ...(cliExtraEnv ? { cliExtraEnv } : {}),
       ...(shadowMcodeManagedEnv ? { shadowMcodeManagedEnv } : {}),
+      projectId: session.projectId,
       antigravityAccountId: session.antigravityAccountId ?? null,
       skills: input.skills,
       // User-attached images (base64 content blocks) — forwarded verbatim to

@@ -27,7 +27,16 @@ import {
   createAntigravityUsageCoordinator,
   parseAntigravityUsageStdout,
 } from "@main/providers/antigravity-acp/antigravityUsage.js";
-import { withAntigravityCredentialLock } from "@main/providers/antigravity-acp/antigravityAccounts.js";
+import { BOT_HOME_PROJECT_ID } from "@contracts/bot";
+import { ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY } from "@contracts/ipc";
+import {
+  deleteAntigravityAccount,
+  resolveAntigravityAccountId,
+  withAntigravityCredentialLock,
+} from "@main/providers/antigravity-acp/antigravityAccounts.js";
+import { smokeRepoState } from "@main/store/repositories.js";
+import { smokeBotRepoState } from "@main/store/botRepositories.js";
+import { smokeBroadcasts } from "@main/lib/sessionSync.js";
 import {
   credentialsMatchSameAccount,
   extractEmailHintFromCredentialBase64,
@@ -1780,6 +1789,90 @@ async function run(): Promise<void> {
     }).length > 0,
     true,
   );
+
+  // 12. Unified account resolution order (skipping BOT_HOME_PROJECT_ID) and
+  //     cascade cleanup on deleteAntigravityAccount (sessions + bots +
+  //     automations + antigravity.projectAccounts).
+  smokeRepoState.reset();
+  smokeBotRepoState.reset();
+  smokeBroadcasts.reset();
+  smokeRepoState.settings.set(
+    "antigravity.accounts",
+    JSON.stringify([
+      { id: "acc-a", name: "Account A", method: "gemini-api-key", createdAt: 1 },
+      { id: "acc-b", name: "Account B", method: "gemini-api-key", createdAt: 2 },
+    ]),
+  );
+  smokeRepoState.settings.set("antigravity.activeAccountId", "acc-b");
+  smokeRepoState.settings.set(
+    ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY,
+    JSON.stringify({
+      [BOT_HOME_PROJECT_ID]: "acc-a",
+      "proj-1": "acc-a",
+      "proj-orphan": "deleted-ghost",
+    }),
+  );
+
+  // Explicit live session binding wins.
+  assert.equal(resolveAntigravityAccountId("acc-a", "proj-1"), "acc-a");
+  assert.equal(resolveAntigravityAccountId("acc-a", BOT_HOME_PROJECT_ID), "acc-a");
+  // Real project preference applies when session binding is absent or orphaned.
+  assert.equal(resolveAntigravityAccountId(null, "proj-1"), "acc-a");
+  assert.equal(resolveAntigravityAccountId("deleted-ghost", "proj-1"), "acc-a");
+  // BOT_HOME_PROJECT_ID must be ignored so Bot turns follow activeAccountId.
+  assert.equal(resolveAntigravityAccountId(null, BOT_HOME_PROJECT_ID), "acc-b");
+  assert.equal(resolveAntigravityAccountId("deleted-ghost", BOT_HOME_PROJECT_ID), "acc-b");
+  // Orphan project preference falls through to activeAccountId.
+  assert.equal(resolveAntigravityAccountId(null, "proj-orphan"), "acc-b");
+  // Orphan activeAccountId falls through to default.
+  smokeRepoState.settings.set("antigravity.activeAccountId", "deleted-ghost");
+  assert.equal(resolveAntigravityAccountId(null, BOT_HOME_PROJECT_ID), "default");
+
+  // Seed sessions, bots, automations referencing both acc-a (deleted) and acc-b (kept).
+  // Explicitly pin WinCred owners to "default" so this headless test NEVER touches
+  // the host machine's real Windows Credential Manager.
+  smokeRepoState.settings.set("antigravity.winCredOwnerId", "default");
+  smokeRepoState.settings.set("antigravity.winCredUnifiedOwnerId", "default");
+  smokeRepoState.settings.set("antigravity.activeAccountId", "acc-a");
+  smokeRepoState.sessions.set("s1", { id: "s1", antigravityAccountId: "acc-a" });
+  smokeRepoState.sessions.set("s2", { id: "s2", antigravityAccountId: "acc-b" });
+  smokeBotRepoState.bots.set("b1", { id: "b1", antigravityAccountId: "acc-a" });
+  smokeBotRepoState.bots.set("b2", { id: "b2", antigravityAccountId: "acc-b" });
+  smokeRepoState.automations.set("a1", { id: "a1", antigravityAccountId: "acc-a" });
+  smokeRepoState.automations.set("a2", { id: "a2", antigravityAccountId: "acc-b" });
+  smokeRepoState.settings.set(
+    ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY,
+    JSON.stringify({
+      [BOT_HOME_PROJECT_ID]: "acc-a",
+      "proj-1": "acc-a",
+      "proj-2": "acc-b",
+    }),
+  );
+
+  const delRes = await deleteAntigravityAccount("acc-a");
+  assert.equal(delRes.ok, true, "deleteAntigravityAccount must succeed");
+  assert.equal(delRes.activeAccountId, "default", "deleting active account resets to default");
+  assert.equal(smokeRepoState.sessions.get("s1")?.antigravityAccountId, null);
+  assert.equal(smokeRepoState.sessions.get("s2")?.antigravityAccountId, "acc-b");
+  assert.equal(smokeBotRepoState.bots.get("b1")?.antigravityAccountId, null);
+  assert.equal(smokeBotRepoState.bots.get("b2")?.antigravityAccountId, "acc-b");
+  assert.equal(smokeRepoState.automations.get("a1")?.antigravityAccountId, null);
+  assert.equal(smokeRepoState.automations.get("a2")?.antigravityAccountId, "acc-b");
+  const nextProjMap = JSON.parse(
+    smokeRepoState.settings.get(ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY) ?? "{}",
+  ) as Record<string, string>;
+  assert.deepEqual(nextProjMap, { "proj-2": "acc-b" });
+  assert.equal(smokeBroadcasts.sessions.length, 1);
+  assert.deepEqual(smokeBroadcasts.bots, ["b1"]);
+  assert.deepEqual(smokeBroadcasts.automations, ["a1"]);
+
+  // After acc-a is gone, deleting again fails cleanly.
+  const delAgain = await deleteAntigravityAccount("acc-a");
+  assert.equal(delAgain.ok, false);
+
+  smokeRepoState.reset();
+  smokeBotRepoState.reset();
+  smokeBroadcasts.reset();
 
   console.log("antigravity-acp-smoke: ALL ASSERTIONS PASSED");
 }

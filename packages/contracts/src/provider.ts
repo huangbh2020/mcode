@@ -111,8 +111,13 @@ export interface StartTurnRequest {
    *  clear any stale managed env keys from `~/.mcode/settings.json` via
    *  `--settings.env` so prior custom-endpoint syncs never leak. */
   shadowMcodeManagedEnv?: boolean;
-  /** Session-bound Antigravity account id (null/undefined = fall back to global
-   *  active Antigravity account). */
+  /** Session's owning project id (used by Antigravity account resolution to
+   *  honor per-project preferences consistently with the renderer while
+   *  skipping the shared hidden Bot home project). */
+  projectId?: string | null;
+  /** Session-bound Antigravity account id (null/undefined = fall back to
+   *  per-project preference for non-Bot-home projects, then global active
+   *  Antigravity account). */
   antigravityAccountId?: string | null;
   /** Skill names the user picked in the composer (without the leading "/").
    *  When non-empty the provider passes them as the SDK `Options.skills`

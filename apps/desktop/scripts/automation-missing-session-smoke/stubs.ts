@@ -280,6 +280,8 @@ export async function dispatchAutomationWebhook(
 }
 
 export function broadcastSessionChanged(): void {}
+export function broadcastBotUpdated(): void {}
+export function broadcastAutomationChanged(): void {}
 export function broadcastSessionDeleted(): void {}
 export function broadcastPluginHostEvent(): void {}
 export function logSlowIpcSync(): void {}

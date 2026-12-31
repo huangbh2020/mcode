@@ -256,6 +256,22 @@ export const BotRepo = {
     run("DELETE FROM bots WHERE id = ?", v(id));
     persist();
   },
+
+  /** Clear `antigravity_account_id` back to NULL on every bot referencing a
+   *  deleted Antigravity account profile, returning affected bot ids. */
+  clearAntigravityAccountId(accountId: string): string[] {
+    const rows = getDb()
+      .prepare("SELECT id FROM bots WHERE antigravity_account_id = ?")
+      .all(v(accountId)) as unknown as Array<{ id: string }>;
+    if (rows.length === 0) return [];
+    run(
+      "UPDATE bots SET antigravity_account_id = NULL, updated_at = ? WHERE antigravity_account_id = ?",
+      v(Date.now()),
+      v(accountId),
+    );
+    persist();
+    return rows.map((r) => r.id);
+  },
 };
 
 /* ─────────────────────────────── Bot Items ─────────────────────────────── */

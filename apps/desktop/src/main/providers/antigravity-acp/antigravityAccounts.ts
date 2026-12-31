@@ -16,16 +16,19 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { app, safeStorage } from "electron";
-import type {
-  AntigravityAccountListResult,
-  AntigravityAccountPublic,
-  AntigravityAuthMethod,
-  AntigravityGoogleLoginProbeResult,
-  AntigravityLoginState,
-  AntigravitySaveAccountInput,
-  AntigravityStartGoogleLoginInput,
+import { BOT_HOME_PROJECT_ID } from "@contracts/bot";
+import {
+  ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY,
+  type AntigravityAccountListResult,
+  type AntigravityAccountPublic,
+  type AntigravityAuthMethod,
+  type AntigravityGoogleLoginProbeResult,
+  type AntigravityLoginState,
+  type AntigravitySaveAccountInput,
+  type AntigravityStartGoogleLoginInput,
 } from "@contracts/ipc";
-import { SessionRepo, SettingRepo } from "@main/store/repositories.js";
+import { BotRepo } from "@main/store/botRepositories.js";
+import { AutomationRepo, SessionRepo, SettingRepo } from "@main/store/repositories.js";
 import {
   assertAntigravityCliUsable,
   probeAgyLoginStatus,
@@ -34,7 +37,11 @@ import {
 } from "@main/lib/antigravityExecutable.js";
 import { killProcessTree } from "@main/lib/procTree.js";
 import { log } from "@main/lib/logger.js";
-import { broadcastSessionChanged } from "@main/lib/sessionSync.js";
+import {
+  broadcastAutomationChanged,
+  broadcastBotUpdated,
+  broadcastSessionChanged,
+} from "@main/lib/sessionSync.js";
 import {
   AGY_APP_DATA_DIR_NAME,
   buildAgyHomeSettingsJson,
@@ -231,6 +238,51 @@ function defaultAccountEntry(): AntigravityAccountPublic {
   };
 }
 
+function loadProjectAccountsMap(): Record<string, string> {
+  const raw = SettingRepo.get(ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [projectId, accountId] of Object.entries(parsed)) {
+      if (typeof accountId === "string" && accountId.trim()) {
+        out[projectId] = accountId.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function removeAccountFromProjectAccounts(accountId: string): boolean {
+  const current = loadProjectAccountsMap();
+  let changed = false;
+  const next: Record<string, string> = {};
+  for (const [projectId, accId] of Object.entries(current)) {
+    if (accId === accountId) {
+      changed = true;
+    } else {
+      next[projectId] = accId;
+    }
+  }
+  if (changed) {
+    SettingRepo.set(ANTIGRAVITY_PROJECT_ACCOUNTS_SETTING_KEY, JSON.stringify(next));
+  }
+  return changed;
+}
+
+function isLiveAccountId(
+  accountId: string | null | undefined,
+  storedAccounts: readonly StoredAccountMeta[],
+): accountId is string {
+  const trimmed = accountId?.trim();
+  if (!trimmed) return false;
+  if (trimmed === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) return true;
+  return storedAccounts.some((a) => a.id === trimmed);
+}
+
 export function getActiveAntigravityAccountId(): string {
   const saved = SettingRepo.get(ACTIVE_ACCOUNT_KEY);
   if (!saved || saved === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {
@@ -240,14 +292,26 @@ export function getActiveAntigravityAccountId(): string {
   return exists ? saved : DEFAULT_ANTIGRAVITY_ACCOUNT_ID;
 }
 
-/** Resolve an optional session-bound account id to a live existing profile id,
- *  falling back to the global active account (or `"default"`). */
-export function resolveAntigravityAccountId(accountId?: string | null): string {
-  const trimmed = accountId?.trim();
-  if (!trimmed) return getActiveAntigravityAccountId();
-  if (trimmed === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) return DEFAULT_ANTIGRAVITY_ACCOUNT_ID;
-  const exists = loadStoredAccounts().some((a) => a.id === trimmed);
-  return exists ? trimmed : getActiveAntigravityAccountId();
+/** Resolve an optional session-bound account id (and optional project id) to a
+ *  live existing profile id, matching the renderer's exact precedence order:
+ *  session binding -> real project preference (never `BOT_HOME_PROJECT_ID`)
+ *  -> global active account -> `"default"`. */
+export function resolveAntigravityAccountId(
+  accountId?: string | null,
+  projectId?: string | null,
+): string {
+  const storedAccounts = loadStoredAccounts();
+  if (isLiveAccountId(accountId, storedAccounts)) {
+    return accountId.trim();
+  }
+  const pid = projectId?.trim();
+  if (pid && pid !== BOT_HOME_PROJECT_ID) {
+    const projectPreferred = loadProjectAccountsMap()[pid];
+    if (isLiveAccountId(projectPreferred, storedAccounts)) {
+      return projectPreferred.trim();
+    }
+  }
+  return getActiveAntigravityAccountId();
 }
 
 export function listAntigravityAccounts(): AntigravityAccountListResult {
@@ -1425,6 +1489,18 @@ export async function deleteAntigravityAccount(
       if (updated) broadcastSessionChanged(updated);
     }
 
+    const affectedBotIds = BotRepo.clearAntigravityAccountId(accountId);
+    for (const bid of affectedBotIds) {
+      broadcastBotUpdated(bid);
+    }
+
+    const affectedAutomationIds = AutomationRepo.clearAntigravityAccountId(accountId);
+    for (const aid of affectedAutomationIds) {
+      broadcastAutomationChanged(aid);
+    }
+
+    removeAccountFromProjectAccounts(accountId);
+
     await rm(getIsolatedGeminiDir(accountId), { recursive: true, force: true }).catch(() => {});
 
     for (const slot of ownedSlots) {
@@ -1465,8 +1541,9 @@ export interface AntigravityLaunchContext {
  *  are materialized on disk and return the launch flags + sanitized env. */
 export async function resolveAntigravityLaunchContext(
   requestedAccountId?: string | null,
+  projectId?: string | null,
 ): Promise<AntigravityLaunchContext> {
-  const targetId = resolveAntigravityAccountId(requestedAccountId);
+  const targetId = resolveAntigravityAccountId(requestedAccountId, projectId);
   const revision = accountRevision;
 
   if (targetId === DEFAULT_ANTIGRAVITY_ACCOUNT_ID) {

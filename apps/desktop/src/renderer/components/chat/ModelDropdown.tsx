@@ -17,6 +17,7 @@ import {
   IconUser,
 } from "@renderer/lib/icons.js";
 import {
+  resolveEffectiveAntigravityAccountId,
   resolveSessionAntigravityAccountId,
   useSessionStore,
 } from "@renderer/stores/sessionStore.js";
@@ -525,7 +526,14 @@ export function ModelDropdown({
   );
   const isControlledAgy = controller?.onAccountChange !== undefined;
   const antigravityActiveAccountId = isControlledAgy
-    ? (controller.antigravityAccountId || storeAntigravityActiveAccountId)
+    ? resolveEffectiveAntigravityAccountId({
+        sessionAccountId: controller.antigravityAccountId,
+        projectId: null,
+        projectAccounts: {},
+        activeAccountId: storeAntigravityActiveAccountId,
+        accounts: antigravityAccounts,
+        accountsLoaded: antigravityAccountsLoaded,
+      })
     : storeAntigravityActiveAccountId;
   const antigravityModelsAccountId = useSessionStore((s) => s.antigravityModelsAccountId);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
