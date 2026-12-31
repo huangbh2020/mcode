@@ -28,18 +28,13 @@
  * refetches when streamDirty is set (see sessionStore) — it feeds row
  * resolution, not the visible list.
  */
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import {
   IconBolt,
-  IconInbox,
-  IconListTree,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
-  IconDots,
-  IconFolder,
-  IconFolderPlus,
   IconGitFork,
   IconMoon,
   IconPinnedFilled,
@@ -54,15 +49,13 @@ import { cn } from "@renderer/lib/cn.js";
 import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { formatRelativeTime, formatFullTime } from "@renderer/lib/time.js";
-import { normWorktreeKey, worktreeDisplayName } from "@renderer/lib/worktree.js";
+import { normWorktreeKey } from "@renderer/lib/worktree.js";
 import { useTheme, applyThemeClass } from "@renderer/lib/theme.js";
 import { ConfirmDialog } from "@renderer/components/ui/index.js";
 import { api } from "@renderer/lib/api.js";
 import { BotsSidebarSection } from "@renderer/components/bots/BotsSidebarSection.js";
-import { useCursorAnchor } from "@renderer/hooks/useCursorAnchor.js";
 import { useSessionStore, orchRunningAnchors, selectBackgroundActiveSig } from "@renderer/stores/sessionStore.js";
 import { WorktreeMergeBackDialog, WorktreeRemoveDialog } from "@renderer/components/chat/WorktreeMergeBack.js";
-import { ProjectManageMenuPopup, type ManageMenuState } from "./ProjectManageMenu.js";
 import { MobileConnectButton } from "./MobileConnectDialog.js";
 import { ArchivedDialogButton } from "./ArchivedDialogButton.js";
 import { SchedCenterButton } from "@renderer/components/automation/SchedCenterButton.js";
@@ -84,102 +77,6 @@ function formatRunningDuration(ms: number): string {
   const mm = String(m).padStart(2, "0");
   const ss = String(s).padStart(2, "0");
   return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
-}
-
-/* ── Shared 40px top header for BOTH left-bar views (Tree & Stream) ──
- * Plan B: 40px segmented view switcher (项目 / 动态) + compact "+" add-project
- * button. Locked to h-10 so its bottom border stays flush with the center tab
- * strip and right-panel header. */
-
-export function LeftBarTopHeader({ onAddProject }: { onAddProject: () => void }) {
-  const { t } = useI18n();
-  const mode = useSessionStore((s) => s.leftBarMode);
-  const setLeftBarMode = useSessionStore((s) => s.setLeftBarMode);
-  const openTabCount = useSessionStore((s) => s.openTabs.length);
-  // Primitive count selector (Zustand stability rule): surfaces pending
-  // approvals right on the 动态 tab even while the user is in the 项目 tree.
-  const pendingApprovalCount = useSessionStore((s) => {
-    const ids = new Set<string>();
-    for (const ap of s.pendingApprovals) ids.add(ap.sessionId);
-    for (const sid of Object.keys(s.pendingPlanApprovalBySession)) ids.add(sid);
-    for (const sid of Object.keys(s.pendingQuestionBySession)) ids.add(sid);
-    return ids.size;
-  });
-  return (
-    <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-edge bg-surface px-2">
-      <div
-        role="tablist"
-        aria-label={t("layout.projectViewMode")}
-        className="flex min-w-0 flex-1 items-center rounded-lg bg-surface-muted p-[2px] [font-size:var(--rp-fs-sm)]"
-        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === "stream"}
-          onClick={() => void setLeftBarMode("stream")}
-          title={t("layout.stream.switchToStream")}
-          className={cn(
-            "flex flex-1 items-center justify-center gap-1.5 rounded-[6px] py-1 font-medium transition-all",
-            mode === "stream"
-              ? "bg-surface text-content shadow-sm"
-              : "text-content-subtle hover:text-content",
-          )}
-        >
-          <IconInbox size={13} className="shrink-0" />
-          <span className="truncate">{t("layout.sidebar.tabStream")}</span>
-          {pendingApprovalCount > 0 ? (
-            <span
-              className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[#d97706] px-1.5 [font-size:var(--rp-fs-xxs)] font-bold leading-[1.5] tabular-nums text-white dark:bg-[#f59e0b] dark:text-[#111318]"
-              title={t("layout.stream.summaryApproval", { n: pendingApprovalCount })}
-            >
-              <IconBolt size={9} className="shrink-0" />
-              {pendingApprovalCount}
-            </span>
-          ) : (
-            openTabCount > 0 && (
-              <span
-                className={cn(
-                  "shrink-0 rounded-full px-1.5 [font-size:var(--rp-fs-xxs)] leading-[1.5] tabular-nums",
-                  mode === "stream"
-                    ? "bg-accent/12 text-accent"
-                    : "bg-surface-hover text-content-subtle",
-                )}
-              >
-                {openTabCount}
-              </span>
-            )
-          )}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === "tree"}
-          onClick={() => void setLeftBarMode("tree")}
-          title={t("layout.stream.switchToTree")}
-          className={cn(
-            "flex flex-1 items-center justify-center gap-1.5 rounded-[6px] py-1 font-medium transition-all",
-            mode === "tree"
-              ? "bg-surface text-content shadow-sm"
-              : "text-content-subtle hover:text-content",
-          )}
-        >
-          <IconListTree size={13} className="shrink-0" />
-          <span className="truncate">{t("layout.projects")}</span>
-        </button>
-      </div>
-      <button
-        type="button"
-        onClick={onAddProject}
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
-        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-        title={t("layout.addProject")}
-        aria-label={t("layout.addProject")}
-      >
-        <IconPlus size={14} className="shrink-0" />
-      </button>
-    </div>
-  );
 }
 
 /* ── Card status model ── */
@@ -324,7 +221,6 @@ function StreamSidebarBase() {
   const streamDismissedBySession = useSessionStore((s) => s.streamDismissedBySession);
   const unreadBySession = useSessionStore((s) => s.unreadBySession);
   const worktreeInfoByRepo = useSessionStore((s) => s.worktreeInfoByRepo);
-  const worktreeNames = useSessionStore((s) => s.worktreeNames);
   const projectColors = useSessionStore((s) => s.projectColors);
   const gitChangeVersionByRepo = useSessionStore((s) => s.gitChangeVersionByRepo);
 
@@ -345,10 +241,8 @@ function StreamSidebarBase() {
   const renameWorktree = useSessionStore((s) => s.renameWorktree);
   const setArchivedViewOpen = useSessionStore((s) => s.setArchivedViewOpen);
   const deleteProject = useSessionStore((s) => s.deleteProject);
-  const addProject = useSessionStore((s) => s.addProjectFromFolder);
   const setProjectGroup = useSessionStore((s) => s.setProjectGroup);
   const renameProject = useSessionStore((s) => s.renameProject);
-  const setProjectColor = useSessionStore((s) => s.setProjectColor);
   const setSettingsOpen = useSessionStore((s) => s.setSettingsOpen);
 
   // ── Data lifecycle. The aggregate refetches whenever the dirty flag is
@@ -363,10 +257,9 @@ function StreamSidebarBase() {
     for (const p of projects) void ensureWorktreeInfo(p.path);
   }, [projects, gitChangeVersionByRepo, ensureWorktreeInfo]);
 
-  // ── Project lookup + scope filter. Scope lives in the store (persisted
-  // under `ui.streamScope`): null = 全部项目, "g:<name>" = a project group,
-  // otherwise a projectId — so the last selected project is still selected
-  // the next time the user enters the view.
+  // ── Project lookup. Scope selector UI has been removed; clear any stale
+  // persisted `ui.streamScope` so both IPC fetching and rendering always cover
+  // all non-archived projects.
   const projectById = useMemo(() => {
     const map = new Map<string, Project>();
     for (const p of projects) map.set(p.id, p);
@@ -376,109 +269,10 @@ function StreamSidebarBase() {
   const streamScope = useSessionStore((s) => s.streamScope);
   const streamRecentProjectIds = useSessionStore((s) => s.streamRecentProjectIds);
   const recordStreamRecentProject = useSessionStore((s) => s.recordStreamRecentProject);
-  // Store action, aliased to the old local-setter name — every scope menu
-  // row writes through it (persisting the choice for the next visit).
-  const setScope = useSessionStore((s) => s.setStreamScope);
-  const [scopeOpen, setScopeOpen] = useState(false);
-  // A persisted scope can go stale (project deleted / archived, group
-  // dissolved) between write and read — degrade those to the unfiltered
-  // view instead of an empty list. Reactive (not dropped at hydration)
-  // because the project list lands AFTER the sidebar's first paint.
-  // Worktree scopes pass through: their matcher is safe and the inventory
-  // probe may simply not have landed yet.
-  const scope = useMemo(() => {
-    if (streamScope == null) return null;
-    if (streamScope.startsWith("g:")) {
-      const name = streamScope.slice(2);
-      return projects.some((p) => !p.archived && p.group === name) ? streamScope : null;
-    }
-    if (streamScope.startsWith("wt:")) return streamScope;
-    const project = projectById.get(streamScope);
-    return project && !project.archived ? streamScope : null;
-  }, [streamScope, projectById]);
-  const scopeMatches = useCallback(
-    (s: Session) => {
-      if (scope == null) return true;
-      if (scope.startsWith("g:")) return projectById.get(s.projectId)?.group === scope.slice(2);
-      // "wt:<normWorktreeKey>" — sessions bound to that isolated checkout.
-      if (scope.startsWith("wt:")) {
-        return s.worktreePath != null && normWorktreeKey(s.worktreePath) === scope.slice(3);
-      }
-      return s.projectId === scope;
-    },
-    [scope, projectById],
-  );
-
-  // Project → its selectable worktrees (non-main, non-missing entries from
-  // the per-repo inventory; empty while the probe hasn't landed). Shared by
-  // the scope menu rows, the trigger label, and the quick-action override.
-  const worktreesByProject = useMemo(() => {
-    const map = new Map<
-      string,
-      { key: string; name: string; path: string; referencedBy: number }[]
-    >();
-    for (const p of projects) {
-      const info = worktreeInfoByRepo[p.path];
-      if (!info) continue;
-      const wts = info.worktrees
-        .filter((w) => !w.main && !w.missing)
-        .map((w) => ({
-          key: normWorktreeKey(w.path),
-          name: worktreeDisplayName(w.path, worktreeNames),
-          path: w.path,
-          referencedBy: w.referencedBy,
-        }));
-      if (wts.length > 0) map.set(p.id, wts);
-    }
-    return map;
-  }, [projects, worktreeInfoByRepo, worktreeNames]);
-
-  // The worktree the scope currently points at, if it can host a new
-  // session: the main-side bind validation only accepts MANAGED checkout
-  // paths (referenced by at least one existing session), so a foreign /
-  // orphaned worktree scope falls back to the default new-session behavior.
-  const scopedWorktree = useMemo(() => {
-    if (!scope?.startsWith("wt:")) return null;
-    const key = scope.slice(3);
-    for (const [projectId, wts] of worktreesByProject) {
-      const hit = wts.find((w) => w.key === key);
-      if (hit) return hit.referencedBy > 0 ? { projectId, path: hit.path } : null;
-    }
-    return null;
-  }, [scope, worktreesByProject]);
-
-  // The plain project the scope points at, if any (group / worktree / null
-  // scopes don't single one out). The 新建会话 quick action spawns the new
-  // thread HERE instead of the active project — the user filtered to this
-  // project, so that's where "new session" should land.
-  const scopedProjectId =
-    scope != null && !scope.startsWith("g:") && !scope.startsWith("wt:") ? scope : null;
-
-  const scopeLabel = useMemo(() => {
-    if (scope == null) return t("layout.stream.scopeAll");
-    if (scope.startsWith("g:")) return scope.slice(2);
-    if (scope.startsWith("wt:")) {
-      const key = scope.slice(3);
-      for (const wts of worktreesByProject.values()) {
-        const hit = wts.find((w) => w.key === key);
-        if (hit) return hit.name;
-      }
-      // Inventory probe not landed (or raced): fall back to any cached
-      // session row bound to that checkout before giving up.
-      const bound = useSessionStore
-        .getState()
-        .streamSessions.find((x) => x.worktreePath && normWorktreeKey(x.worktreePath) === key);
-      if (bound?.worktreePath) return worktreeDisplayName(bound.worktreePath, worktreeNames);
-      return t("layout.stream.scopeWorktree");
-    }
-    return projectById.get(scope)?.name ?? t("layout.stream.scopeAll");
-  }, [scope, worktreesByProject, worktreeNames, t]);
-
-  const knownGroups = useMemo(() => {
-    const set = new Set<string>();
-    for (const p of projects) if (!p.archived && p.group) set.add(p.group);
-    return Array.from(set);
-  }, [projects]);
+  const setStreamScope = useSessionStore((s) => s.setStreamScope);
+  useEffect(() => {
+    if (streamScope != null) setStreamScope(null);
+  }, [streamScope, setStreamScope]);
 
   // Worktree row info (branch / dirty / merged), resolved from the per-repo
   // inventory; null while the probe hasn't landed yet (chip/dot simply hide).
@@ -620,23 +414,7 @@ function StreamSidebarBase() {
     return Array.from(map.values());
   }, [openSessionIds, sessionById, pinnedSessions, sessionsByProject, streamSessions, sessions, projectById]);
 
-  const scopedSessions = useMemo(
-    () => allStreamPool.filter((s) => scopeMatches(s)),
-    [allStreamPool, scopeMatches],
-  );
-
-  // Auto-heal stale persisted scope on entering the stream view: if an old
-  // persisted project/worktree filter hides every session, reset to "all
-  // projects" once so switching to 动态 immediately shows content.
-  const didAutoHealScopeRef = useRef(false);
-  useEffect(() => {
-    if (didAutoHealScopeRef.current) return;
-    if (allStreamPool.length === 0) return;
-    didAutoHealScopeRef.current = true;
-    if (scope != null && scopedSessions.length === 0 && scopedProjectId == null) {
-      setScope(null);
-    }
-  }, [scope, allStreamPool.length, scopedSessions.length, scopedProjectId, setScope]);
+  const scopedSessions = allStreamPool;
 
   // Keep open session positions stable (never jump when `updatedAt` bumps on
   // each turn), while ordering newest-created sessions first so newly created
@@ -788,33 +566,6 @@ function StreamSidebarBase() {
   >(null);
   const [wtMerge, setWtMerge] = useState<{ repoPath: string; worktreePath: string } | null>(null);
   const [wtRemove, setWtRemove] = useState<{ repoPath: string; worktreePath: string } | null>(null);
-
-  // ── Project manage menu (⋯ icon on a scope-dropdown project row) — the
-  // same light manager the composer chip shows: rename / group / color.
-  const [manageMenu, setManageMenu] = useState<ManageMenuState | null>(null);
-  const manageAnchor = useCursorAnchor(manageMenu);
-  const openProjectManage = (p: Project, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setScopeOpen(false);
-    setManageMenu({ project: p, x: e.clientX, y: e.clientY });
-  };
-
-  // Row-end manage affordance on project rows: faintly visible always, full
-  // strength on row hover (matches the chip). stopPropagation keeps the
-  // click from switching scope; base-ui never sees it.
-  const manageButton = (p: Project) => (
-    <button
-      type="button"
-      onClick={(e) => openProjectManage(p, e)}
-      className={cn(
-        "-mr-1 flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle opacity-50 transition-opacity",
-        "hover:bg-surface-hover hover:text-content group-hover:opacity-100",
-      )}
-      title={t("layout.projectManageIcon")}
-    >
-      <IconDots size={12} />
-    </button>
-  );
 
   // ── Scroll-to-active (flat version of the tree's locate logic): rows
   // register nodes; when the active row isn't mounted, load pages until it
@@ -978,44 +729,12 @@ function StreamSidebarBase() {
     "text-content-muted data-[highlighted]:bg-surface-muted",
   );
 
-  // Worktree filter rows nested under their owning project's entry
-  // (`indentClass` deepens one level for grouped projects). Each row filters
-  // sessions bound to that checkout.
-  const renderWorktreeItems = (projectId: string, indentClass: string) => {
-    const wts = worktreesByProject.get(projectId);
-    if (!wts) return null;
-    return wts.map((w) => (
-      <Menu.Item
-        key={w.key}
-        className={cn(menuItemClass, indentClass)}
-        onClick={() => setScope(`wt:${w.key}`)}
-      >
-        <IconGitFork size={12} className="shrink-0 text-accent/80" />
-        <span className="min-w-0 flex-1 truncate" title={w.path}>
-          {w.name}
-        </span>
-        {scope === `wt:${w.key}` && <IconCheck size={13} className="shrink-0 text-accent" />}
-      </Menu.Item>
-    ));
-  };
-
-  const scopedProject = scopedProjectId ? projectById.get(scopedProjectId) ?? null : null;
-
-  // Candidate non-archived projects for the "+ 新建" trigger under the current
-  // scope (all projects, a group, a single project, or a worktree). Ordered by
+  // Candidate non-archived projects for the "+ 新建" trigger. Ordered by
   // most-recently-selected project first (`streamRecentProjectIds`, persisted
   // under `ui.streamRecentProjects`), falling back to floating the active
   // project when no selection has been recorded yet.
   const newSessionProjects = useMemo(() => {
-    let list: Project[];
-    if (scopedProject) {
-      list = [scopedProject];
-    } else if (scope?.startsWith("g:")) {
-      const groupName = scope.slice(2);
-      list = projects.filter((p) => !p.archived && p.group === groupName);
-    } else {
-      list = projects.filter((p) => !p.archived);
-    }
+    const list = projects.filter((p) => !p.archived);
     if (list.length <= 1) return list;
     if (streamRecentProjectIds.length > 0) {
       const rank = new Map<string, number>();
@@ -1030,14 +749,9 @@ function StreamSidebarBase() {
     const active = list.find((p) => p.id === activeProjectId);
     if (!active) return list;
     return [active, ...list.filter((p) => p.id !== activeProjectId)];
-  }, [projects, scope, scopedProject, activeProjectId, streamRecentProjectIds]);
+  }, [projects, activeProjectId, streamRecentProjectIds]);
 
   const handleNewSessionDefault = () => {
-    if (scopedWorktree) {
-      recordStreamRecentProject(scopedWorktree.projectId);
-      void startSession(scopedWorktree.projectId, { worktreePath: scopedWorktree.path });
-      return;
-    }
     const target = newSessionProjects[0];
     if (target) {
       recordStreamRecentProject(target.id);
@@ -1046,12 +760,12 @@ function StreamSidebarBase() {
   };
 
   const handleNewTerminalDefault = () => {
-    const targetProjectId = scopedWorktree?.projectId ?? newSessionProjects[0]?.id;
+    const targetProjectId = newSessionProjects[0]?.id;
     void startTerminalSession(targetProjectId);
   };
 
   const renderNewSessionTrigger = (variant: "compact" | "empty") => {
-    if (newSessionProjects.length === 0 && !scopedWorktree) return null;
+    if (newSessionProjects.length === 0) return null;
 
     if (variant === "empty") {
       return (
@@ -1060,7 +774,7 @@ function StreamSidebarBase() {
             type="button"
             onClick={handleNewSessionDefault}
             className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-accent/35 bg-accent/12 px-2.5 [font-size:var(--rp-fs-xs)] font-semibold text-accent-strong transition-colors hover:bg-accent/20 dark:text-accent"
-            title={scopedWorktree ? t("layout.newSessionInWorktree") : t("layout.newSession")}
+            title={t("layout.newSession")}
           >
             <IconPlus size={12} className="shrink-0" />
             <span>{t("layout.stream.newChatShort")}</span>
@@ -1073,32 +787,6 @@ function StreamSidebarBase() {
           >
             <IconTerminal size={12} className="shrink-0" />
             <span>{t("layout.stream.newTerminalShort")}</span>
-          </button>
-        </div>
-      );
-    }
-
-    if (scopedWorktree) {
-      return (
-        <div className="inline-flex h-[22px] shrink-0 items-stretch overflow-hidden rounded-[6px] border border-edge bg-surface-card">
-          <button
-            type="button"
-            onClick={handleNewSessionDefault}
-            className="inline-flex items-center gap-1 px-1.5 [font-size:var(--rp-fs-xs)] font-medium text-content transition-colors hover:bg-surface-hover"
-            title={t("layout.newSessionInWorktree")}
-            aria-label={t("layout.newSessionInWorktree")}
-          >
-            <IconPlus size={11.5} className="shrink-0" />
-            <span>{t("layout.stream.newSessionShort")}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleNewTerminalDefault}
-            className="inline-flex items-center border-l border-edge/70 px-1 text-content-subtle transition-colors hover:bg-surface-hover hover:text-content"
-            title={t("layout.stream.newTerminalShort")}
-            aria-label={t("layout.stream.newTerminalShort")}
-          >
-            <IconTerminal size={11} className="shrink-0" />
           </button>
         </div>
       );
@@ -1171,140 +859,7 @@ function StreamSidebarBase() {
 
   return (
     <div className="flex h-full flex-col [font-size:var(--right-panel-font-size)]">
-      {/* 顶部 40px 分段切换头：与项目树视图共享同一顶栏，与中间面板标签栏齐平。 */}
-      <LeftBarTopHeader onAddProject={() => void addProject()} />
-
-      <div className="flex min-h-0 flex-1 flex-col px-2 pb-2 pt-1.5">
-      {/* 次级轻筛选条：无边框 Ghost 下拉，与树视图范围条保持一致。 */}
-      <div className="mb-1 flex shrink-0 items-center justify-between gap-1 px-0.5">
-        <div className="min-w-0">
-          <Menu.Root open={scopeOpen} onOpenChange={setScopeOpen}>
-            <Menu.Trigger
-              className={cn(
-                "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left [font-size:var(--rp-fs-sm)] transition-colors",
-                "text-content-muted hover:bg-surface-hover/70 hover:text-content",
-              )}
-              title={t("layout.switchProject")}
-            >
-              {scopedProject ? (
-                <>
-                  <ProjectAvatar
-                    name={scopedProject.name}
-                    color={projectDisplayColor(scopedProject, projectColors)}
-                  />
-                  <span className="min-w-0 truncate font-medium text-content">{scopedProject.name}</span>
-                </>
-              ) : scope?.startsWith("wt:") ? (
-                <>
-                  <IconGitFork size={12} className="shrink-0 text-accent/80" />
-                  <span className="min-w-0 truncate font-medium text-content">{scopeLabel}</span>
-                </>
-              ) : scope?.startsWith("g:") ? (
-                <>
-                  <IconFolder size={13} className="shrink-0 text-content-subtle" />
-                  <span className="min-w-0 truncate font-medium text-content">{scopeLabel}</span>
-                </>
-              ) : (
-                <>
-                  <span className="shrink-0 [font-size:var(--rp-fs-xs)] text-content-subtle">
-                    {t("layout.sidebar.scopePrefix")}
-                  </span>
-                  <span className="min-w-0 truncate font-medium text-content-muted">
-                    {scopeLabel}
-                  </span>
-                </>
-              )}
-              <IconChevronDown size={12} className="shrink-0 text-content-subtle" />
-            </Menu.Trigger>
-          <Menu.Portal>
-            <Menu.Positioner side="bottom" align="start" sideOffset={4}>
-              <Menu.Popup
-                className={cn(
-                  "z-50 min-w-[200px] max-h-80 overflow-y-auto origin-top-left rounded-xl border border-edge bg-surface p-1 shadow-xl",
-                  "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
-                  "data-[starting-style]:scale-95 data-[starting-style]:opacity-0",
-                  "transition-[transform,opacity] duration-100",
-                )}
-              >
-                <Menu.Item className={menuItemClass} onClick={() => setScope(null)}>
-                  <IconFolder size={14} className="shrink-0" />
-                  <span className="flex-1 truncate">{t("layout.stream.scopeAll")}</span>
-                  {scope == null && <IconCheck size={13} className="shrink-0 text-accent" />}
-                </Menu.Item>
-                {projects
-                  .filter((p) => !p.archived && !p.group)
-                  .map((p) => (
-                    <Fragment key={p.id}>
-                      <Menu.Item
-                        className={cn(menuItemClass, "group")}
-                        onClick={() => setScope(p.id)}
-                      >
-                        <ProjectAvatar name={p.name} color={projectDisplayColor(p, projectColors)} />
-                        <span className="flex-1 truncate">{p.name}</span>
-                        {scope === p.id && <IconCheck size={13} className="shrink-0 text-accent" />}
-                        {manageButton(p)}
-                      </Menu.Item>
-                      {renderWorktreeItems(p.id, "pl-7")}
-                    </Fragment>
-                  ))}
-                {knownGroups.length > 0 && (
-                  <>
-                    <Menu.Separator className="my-1 h-px bg-edge" />
-                    <div className="px-3 py-1 [font-size:var(--rp-fs-xxs)] uppercase tracking-wide text-content-subtle">
-                      {t("layout.stream.scopeGroupCap")}
-                    </div>
-                    {/* Each group stays directly selectable (filters the
-                        whole group), with its member projects listed
-                        indented beneath it as their own filter entries. */}
-                    {knownGroups.map((g) => {
-                      const members = projects.filter((p) => !p.archived && p.group === g);
-                      return (
-                        <Fragment key={g}>
-                          <Menu.Item
-                            className={menuItemClass}
-                            onClick={() => setScope(`g:${g}`)}
-                          >
-                            <IconFolder size={14} className="shrink-0" />
-                            <span className="flex-1 truncate">{g}</span>
-                            {scope === `g:${g}` && <IconCheck size={13} className="shrink-0 text-accent" />}
-                          </Menu.Item>
-                          {members.map((p) => (
-                            <Fragment key={p.id}>
-                              <Menu.Item
-                                className={cn(menuItemClass, "group", "pl-7")}
-                                onClick={() => setScope(p.id)}
-                              >
-                                <ProjectAvatar name={p.name} color={projectDisplayColor(p, projectColors)} />
-                                <span className="flex-1 truncate">{p.name}</span>
-                                {scope === p.id && <IconCheck size={13} className="shrink-0 text-accent" />}
-                                {manageButton(p)}
-                              </Menu.Item>
-                              {renderWorktreeItems(p.id, "pl-11")}
-                            </Fragment>
-                          ))}
-                        </Fragment>
-                      );
-                    })}
-                  </>
-                )}
-                <Menu.Separator className="my-1 h-px bg-edge" />
-                <Menu.Item className={menuItemClass} onClick={() => void addProject()}>
-                  <IconFolderPlus size={14} className="shrink-0 text-accent" />
-                  {t("layout.addProject")}
-                </Menu.Item>
-              </Menu.Popup>
-            </Menu.Positioner>
-          </Menu.Portal>
-          </Menu.Root>
-        </div>
-
-        {inProgressSessions.length > 0 && (
-          <span className="shrink-0 pr-1 font-mono [font-size:var(--rp-fs-xxs)] tabular-nums text-content-subtle">
-            {t("layout.stream.activeCount", { n: inProgressSessions.length })}
-          </span>
-        )}
-      </div>
-
+      <div className="flex min-h-0 flex-1 flex-col px-2 pb-2 pt-2">
       {/* Scrollable body: symmetric BOTS section + Sessions section. */}
       <div className="min-h-0 flex-1 overflow-y-auto pb-1.5">
         <BotsSidebarSection />
@@ -1431,23 +986,12 @@ function StreamSidebarBase() {
                     <IconClock size={14} />
                   </div>
                   <div className="[font-size:var(--rp-fs-sm)] font-semibold text-content-muted">
-                    {scope != null && allStreamPool.length > 0
-                      ? t("layout.stream.emptyInScope")
-                      : t("layout.stream.empty")}
+                    {t("layout.stream.empty")}
                   </div>
                   <p className="max-w-[200px] [font-size:var(--rp-fs-xs)] leading-relaxed text-content-subtle">
                     {t("layout.stream.emptyHint")}
                   </p>
                   {renderNewSessionTrigger("empty")}
-                  {scope != null && allStreamPool.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setScope(null)}
-                      className="mt-0.5 rounded-md bg-surface-muted px-2.5 py-1 [font-size:var(--rp-fs-xs)] font-medium text-accent transition-colors hover:bg-surface-hover"
-                    >
-                      {t("layout.stream.showAllOpen", { n: allStreamPool.length })}
-                    </button>
-                  )}
                 </div>
               ) : totalFilteredCount === 0 ? (
                 <div className="flex flex-col items-center gap-2 px-2 py-8 text-center text-content-subtle [font-size:var(--rp-fs-sm)]">
@@ -1673,22 +1217,6 @@ function StreamSidebarBase() {
         sessionId={null}
         worktreePath={wtMerge?.worktreePath ?? ""}
         repoPath={wtMerge?.repoPath ?? null}
-      />
-
-      {/* Project manage menu — opened from the ⋯ on a scope-dropdown
-          project row; cursor-anchored, independent Menu.Root. */}
-      <ProjectManageMenuPopup
-        manageMenu={manageMenu}
-        anchor={manageAnchor}
-        knownGroups={knownGroups}
-        projectColors={projectColors}
-        onClose={() => setManageMenu(null)}
-        onRename={(p) => setRenaming({ id: p.id, title: p.name, kind: "project" })}
-        onLeaveGroup={(p) => void setProjectGroup(p.id, null)}
-        onJoinGroup={(p, g) => void setProjectGroup(p.id, g)}
-        onNewGroup={(p) => setRenaming({ id: p.id, title: "", kind: "group" })}
-        onSetColor={(p, hex) => void setProjectColor(p.id, hex)}
-        menuItemClass={menuItemClass}
       />
 
       <RenameDialog
