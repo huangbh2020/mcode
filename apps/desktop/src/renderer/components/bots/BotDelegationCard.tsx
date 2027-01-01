@@ -1,16 +1,20 @@
 /**
- * Lightweight inline peer-Bot delegation card rendered inside a caller Bot's
- * chat reply stream (`kind === "bot-delegation"`).
+ * Lightweight inline peer-Bot delegation timeline row rendered inside a caller
+ * Bot's chat reply stream (`kind === "bot-delegation"`).
  *
- * Mirrors `BotWorkerCard` so the contact conversation stays visually quiet:
- *  - Running: compact single-line bar with target Bot avatar, task title,
- *    live activity (including nested Worker progress), elapsed timer, and
- *    quick "Inspect" / "Stop" buttons.
- *  - Awaiting attention: highlights in amber when the delegated Bot or any of
- *    its nested Workers/sub-delegations is blocked on approval / plan / question,
- *    with a one-click jump directly to the blocked session.
- *  - Completed: collapsed by default — click to expand the peer Bot's final
- *    markdown report inline, or click "Inspect" to open its delegated session.
+ * Aligns visually with `BotWorkerCard` (Scheme B · 轻时间轴阅读流):
+ *  - ~28px borderless title-first row connected along `.bot-worker-rail` with
+ *    a matching left status dot. Uses the theme `--info` (violet) semantic tone
+ *    for the node dot, running spinner, and hover outline — plus a compact peer
+ *    Bot avatar/`@name` pill — so delegations stay gently distinguishable from
+ *    Worker rows without breaking the unified reading rhythm.
+ *  - Clicking anywhere on the row opens the delegated session (or the blocked
+ *    descendant session when awaiting approval). Hover/focus reveals subtle
+ *    border, surface tint, and trailing `↗` / report toggle actions.
+ *  - Awaiting attention: keeps a soft amber tint + border, waiting label, and
+ *    always-visible "Go approve" button so urgent blockers are never missed.
+ *  - Completed: collapsed by default — click the chevron to expand the peer
+ *    Bot's final markdown report inline.
  */
 import { memo, useEffect, useMemo, useState } from "react";
 import type { ApprovalRequestEvent, BotDelegationCardPayload } from "@contracts/runtime";
@@ -20,7 +24,7 @@ import {
   IconAlertTriangle,
   IconCheck,
   IconChevronDown,
-  IconChevronUp,
+  IconClock,
   IconExternalLink,
   IconLoader2,
   IconPlayerStop,
@@ -56,8 +60,11 @@ function formatElapsed(ms: number): string {
 
 export const BotDelegationCard = memo(function BotDelegationCard({
   card,
+  inRail = false,
 }: {
   card: BotDelegationCardPayload;
+  /** True when rendered inside `.bot-worker-rail` — draws the aligned status dot on the left guide line. */
+  inRail?: boolean;
 }) {
   const { t } = useI18n();
   const openTab = useSessionStore((s) => s.openTab);
@@ -150,6 +157,10 @@ export const BotDelegationCard = memo(function BotDelegationCard({
   const reportText = card.report?.trim() ?? "";
   const hasExpandableBody = !isRunning && (reportText.length > 0 || Boolean(card.errorMessage));
 
+  const handleOpenSession = () => {
+    void openTab(awaitingApproval ? attentionTargetSessionId : card.delegationSessionId);
+  };
+
   const handleStop = async (e: React.MouseEvent) => {
     e.stopPropagation();
     try {
@@ -160,56 +171,118 @@ export const BotDelegationCard = memo(function BotDelegationCard({
     }
   };
 
+  const openActionLabel = awaitingApproval
+    ? t("bots.approval.cardGoApprove")
+    : t("bots.workerCard.openSession");
+
+  const rowTooltip = [
+    card.title,
+    `@${targetBotName}`,
+    card.isFollowUp ? t("bots.workerCard.followUp") : null,
+    awaitingApproval && waitingLabel
+      ? waitingLabel
+      : isRunning
+        ? card.liveActivity || t("bots.delegationCard.statusRunning")
+        : isFailed && card.errorMessage
+          ? card.errorMessage
+          : null,
+    openActionLabel,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const timerTone = awaitingApproval
+    ? "font-medium text-warning"
+    : isRunning
+      ? "font-medium text-info"
+      : isFailed
+        ? "text-danger"
+        : "text-content-subtle opacity-80";
+
+  const railDotTone = awaitingApproval
+    ? "bg-warning animate-pulse"
+    : isRunning
+      ? "bg-info"
+      : isCompleted
+        ? "bg-info/85"
+        : isFailed
+          ? "bg-danger"
+          : "bg-content-subtle";
+
+  // Keep actions immediately visible for actionable or expanded states; reveal on hover otherwise.
+  const keepActionsVisible = awaitingApproval || isRunning || expanded;
+
   return (
-    <div
-      className={cn(
-        "bot-inline-card my-1.5 overflow-hidden rounded-[10px] border transition-colors",
-        awaitingApproval
-          ? "border-amber-500/55 bg-amber-500/[0.075]"
-          : isRunning
-            ? "border-indigo-500/35 bg-indigo-500/[0.045]"
-            : isFailed
-              ? "border-rose-500/35 bg-rose-500/[0.045]"
-              : "border-edge/50 bg-surface-card/55 hover:border-edge/85 hover:bg-surface-card/85",
-      )}
-    >
-      {/* Refined single-line pill bar */}
+    <div className={cn("bot-inline-card", !inRail && "my-0.5")}>
       <div
-        role={hasExpandableBody ? "button" : undefined}
-        tabIndex={hasExpandableBody ? 0 : undefined}
-        onClick={hasExpandableBody ? () => setExpanded((v) => !v) : undefined}
-        onKeyDown={
-          hasExpandableBody
-            ? (e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  setExpanded((v) => !v);
-                }
-              }
-            : undefined
-        }
+        role="button"
+        tabIndex={0}
+        onClick={handleOpenSession}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            handleOpenSession();
+          }
+        }}
+        title={rowTooltip}
+        aria-label={`${card.title} — ${openActionLabel}`}
         className={cn(
-          "flex h-[38px] items-center justify-between gap-2.5 pl-2.5 pr-2 text-xs",
-          hasExpandableBody && "cursor-pointer select-none",
+          "group/delegation relative -mx-1.5 flex min-h-[28px] cursor-pointer select-none items-center justify-between gap-2 rounded-[7px] border px-[7px] py-[3px] text-xs transition-colors duration-150",
+          awaitingApproval
+            ? "border-warning/45 bg-warning/[0.08] hover:border-warning/65 hover:bg-warning/[0.11]"
+            : isRunning
+              ? "border-transparent bg-transparent hover:border-info/45 hover:bg-info/[0.06]"
+              : isFailed
+                ? "border-transparent bg-transparent hover:border-danger/40 hover:bg-danger/[0.06]"
+                : "border-transparent bg-transparent hover:border-info/35 hover:bg-info/[0.05]",
         )}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          {awaitingApproval ? (
-            <IconShieldLock size={13} className="shrink-0 animate-pulse text-amber-500" />
-          ) : isRunning ? (
-            <IconLoader2 size={13} className="shrink-0 animate-spin text-indigo-400" />
-          ) : isCompleted ? (
-            <IconCheck size={13} className="shrink-0 text-emerald-500" />
-          ) : isFailed ? (
-            <IconAlertTriangle size={13} className="shrink-0 text-rose-500" />
-          ) : (
-            <IconPlayerStop size={12} className="shrink-0 text-amber-500" />
-          )}
+        {inRail && (
+          <span
+            aria-hidden
+            className={cn(
+              "pointer-events-none absolute -left-[13px] top-1/2 h-[5px] w-[5px] -translate-y-1/2 rounded-full ring-[2.5px] ring-surface",
+              railDotTone,
+            )}
+          />
+        )}
 
-          <span className="truncate text-xs font-medium text-content">{card.title}</span>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {/* Compact status glyph */}
+          <span
+            aria-hidden
+            className={cn(
+              "inline-flex h-[15px] w-[15px] shrink-0 items-center justify-center",
+              awaitingApproval
+                ? "text-warning animate-pulse"
+                : isRunning
+                  ? "text-info"
+                  : isCompleted
+                    ? "text-info"
+                    : isFailed
+                      ? "text-danger"
+                      : "text-content-subtle",
+            )}
+          >
+            {awaitingApproval ? (
+              <IconShieldLock size={12.5} stroke={2.3} />
+            ) : isRunning ? (
+              <IconLoader2 size={12} stroke={2.5} className="animate-spin" />
+            ) : isCompleted ? (
+              <IconCheck size={12.5} stroke={2.8} />
+            ) : isFailed ? (
+              <IconAlertTriangle size={12} stroke={2.4} />
+            ) : (
+              <IconPlayerStop size={11} />
+            )}
+          </span>
 
-          {/* Target peer Bot neutral metadata pill */}
-          <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-content/[0.055] pl-1 pr-2 text-[10.5px] font-medium text-content-muted">
+          {/* Compact target peer Bot avatar + @name tag */}
+          <span
+            className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-info/[0.08] pl-[2px] pr-1.5 text-[10.5px] font-medium text-info"
+            title={`@${targetBotName}`}
+          >
             <BotAvatarView
               avatar={{
                 icon: avatarIcon,
@@ -218,106 +291,139 @@ export const BotDelegationCard = memo(function BotDelegationCard({
               }}
               name={targetBotName}
               size={14}
-              radius={5}
+              radius={4}
             />
-            <span className="max-w-[110px] truncate">@{targetBotName}</span>
+            <span className="max-w-[96px] truncate">@{targetBotName}</span>
           </span>
 
-          {card.isFollowUp && (
-            <span className="bot-card-hide-sm shrink-0 text-[10.5px] text-accent-strong/80">
-              {t("bots.workerCard.followUp")}
-            </span>
-          )}
+          <span
+            className={cn(
+              "min-w-0 flex-1 line-clamp-2 break-words text-[12px] font-medium leading-[1.35] transition-colors",
+              awaitingApproval
+                ? "text-content"
+                : "text-content-muted group-hover/delegation:text-content",
+            )}
+          >
+            {card.title}
+          </span>
 
-          {awaitingApproval && waitingLabel ? (
-            <span className="min-w-0 truncate text-[11px] font-medium text-amber-500">
+          {awaitingApproval && waitingLabel && (
+            <span className="bot-card-hide-sm max-w-[160px] shrink-0 truncate text-[11px] font-medium text-warning">
               {waitingLabel}
-            </span>
-          ) : isRunning ? (
-            <span className="bot-card-hide-sm min-w-0 truncate text-[11px] text-indigo-400/90">
-              {card.liveActivity ? card.liveActivity : t("bots.delegationCard.statusRunning")}
-            </span>
-          ) : null}
-
-          {!isRunning && isFailed && card.errorMessage && (
-            <span className="bot-card-hide-sm min-w-0 truncate text-[11px] text-rose-400/90">
-              {card.errorMessage}
             </span>
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 text-content-subtle">
-          <span className="pr-1 font-mono text-[10.5px] tabular-nums">{formatElapsed(elapsedMs)}</span>
+          <span
+            className={cn(
+              "inline-flex items-center gap-1 font-mono text-[10.5px] tabular-nums transition-opacity group-hover/delegation:opacity-100",
+              timerTone,
+            )}
+          >
+            <IconClock size={10.5} className="shrink-0 opacity-75" />
+            {formatElapsed(elapsedMs)}
+          </span>
 
-          <span aria-hidden className="h-3.5 w-px shrink-0 bg-edge/55" />
-
-          {hasExpandableBody && (
+          <div
+            className={cn(
+              "flex items-center gap-0.5 transition-[opacity,transform] duration-150",
+              keepActionsVisible
+                ? "translate-x-0 opacity-100"
+                : "pointer-events-none translate-x-0.5 opacity-0 group-hover/delegation:pointer-events-auto group-hover/delegation:translate-x-0 group-hover/delegation:opacity-100 group-focus-within/delegation:pointer-events-auto group-focus-within/delegation:translate-x-0 group-focus-within/delegation:opacity-100",
+            )}
+          >
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setExpanded((v) => !v);
+                handleOpenSession();
               }}
-              className="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-medium text-content-muted transition-colors hover:bg-surface-hover/70 hover:text-content"
+              className={cn(
+                "inline-flex h-5 items-center justify-center rounded-[5px] text-[10.5px] transition-colors",
+                awaitingApproval
+                  ? "gap-1 border border-warning/40 bg-warning/15 px-1.5 font-semibold text-warning hover:bg-warning/25"
+                  : "w-5 text-content-muted hover:bg-surface-hover hover:text-content",
+              )}
+              title={openActionLabel}
+              aria-label={openActionLabel}
             >
-              <span>{expanded ? t("bots.workerCard.collapse") : t("bots.workerCard.expand")}</span>
-              {expanded ? <IconChevronUp size={11.5} /> : <IconChevronDown size={11.5} />}
+              {awaitingApproval ? (
+                <>
+                  <IconShieldLock size={11} />
+                  <span>{openActionLabel}</span>
+                </>
+              ) : (
+                <IconExternalLink size={12} />
+              )}
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              void openTab(awaitingApproval ? attentionTargetSessionId : card.delegationSessionId);
-            }}
-            className={cn(
-              "inline-flex h-6 items-center justify-center rounded-md text-[11px] transition-colors",
-              awaitingApproval
-                ? "gap-1 bg-amber-500/20 px-2 font-semibold text-amber-500 hover:bg-amber-500/30"
-                : "w-6 text-content-muted hover:bg-surface-hover/70 hover:text-content",
+            {hasExpandableBody && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setExpanded((v) => !v);
+                }}
+                className="inline-flex h-5 items-center gap-0.5 rounded-[5px] px-1 text-[10.5px] text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+                title={expanded ? t("bots.workerCard.collapse") : t("bots.workerCard.expand")}
+                aria-label={expanded ? t("bots.workerCard.collapse") : t("bots.workerCard.expand")}
+                aria-expanded={expanded}
+              >
+                <IconChevronDown
+                  size={12}
+                  className={cn("transition-transform duration-150", expanded && "rotate-180")}
+                />
+              </button>
             )}
-            title={awaitingApproval ? t("bots.approval.cardGoApprove") : t("bots.workerCard.openSession")}
-            aria-label={awaitingApproval ? t("bots.approval.cardGoApprove") : t("bots.workerCard.openSession")}
-          >
-            {awaitingApproval ? (
-              <>
-                <IconShieldLock size={11.5} />
-                <span>{t("bots.approval.cardGoApprove")}</span>
-              </>
-            ) : (
-              <IconExternalLink size={12.5} />
-            )}
-          </button>
 
-          {isRunning && (
-            <button
-              type="button"
-              onClick={(e) => void handleStop(e)}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-rose-400 transition-colors hover:bg-rose-500/15"
-              title={t("bots.workers.stop")}
-              aria-label={t("bots.workers.stop")}
-            >
-              <IconPlayerStop size={11.5} />
-            </button>
-          )}
+            {isRunning && (
+              <button
+                type="button"
+                onClick={(e) => void handleStop(e)}
+                className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-danger transition-colors hover:bg-danger/15"
+                title={t("bots.workers.stop")}
+                aria-label={t("bots.workers.stop")}
+              >
+                <IconPlayerStop size={10.5} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
       {/* On-demand expanded peer Bot report */}
       {expanded && hasExpandableBody && (
-        <div className="border-t border-edge/45 bg-surface-card-well/75">
+        <div
+          className={cn(
+            "mt-1 rounded-lg border border-edge/65 bg-surface-muted/45 px-2.5 py-2 text-[11.5px] leading-relaxed text-content-muted",
+            inRail && "ml-1",
+          )}
+        >
           {card.errorMessage && (
-            <div className="border-b border-rose-500/20 bg-rose-500/[0.06] px-3.5 py-2 text-xs text-rose-400">
+            <div className="mb-2 rounded-md border border-danger/25 bg-danger/[0.06] px-2.5 py-1.5 text-[11.5px] text-danger">
               {card.errorMessage}
             </div>
           )}
-          <div className="max-h-[420px] overflow-y-auto px-3.5 py-3 text-[12.5px]">
+          <div className="max-h-[420px] overflow-y-auto">
             {reportText ? (
               <Markdown>{reportText}</Markdown>
             ) : (
               <p className="text-xs text-content-subtle">{t("bots.delegationCard.noReport")}</p>
             )}
+          </div>
+          <div className="mt-1.5 flex items-center justify-end border-t border-edge/45 pt-1">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleOpenSession();
+              }}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+            >
+              <IconExternalLink size={11} />
+              <span>{t("bots.workerCard.openSession")}</span>
+            </button>
           </div>
         </div>
       )}

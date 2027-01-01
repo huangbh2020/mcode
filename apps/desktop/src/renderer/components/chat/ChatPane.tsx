@@ -700,9 +700,10 @@ type RenderItem =
        *  LIVE_SPINE_SENTINEL_MESSAGE) kept only to satisfy the single-item
        *  shape. */
       liveSpine?: React.ReactNode;
-      /** Scheme B Bot Worker timeline rail metadata (computed at the end of
-       *  `groupMessagesForRender`): connects `TurnPanel → bot-worker row(s) →
-       *  following reply` with one continuous 1.5px left guide line. */
+      /** Scheme B Bot Worker / Delegation timeline rail metadata (computed at
+       *  the end of `groupMessagesForRender`): connects `TurnPanel → bot-worker
+       *  / bot-delegation row(s) → following reply` with one continuous 1.5px
+       *  left guide line. */
       workerRail?: "worker" | "reply";
       workerRailStart?: boolean;
       workerRailEnd?: boolean;
@@ -1727,34 +1728,32 @@ function groupMessagesForRender(
     }
   }
 
-  // Scheme B visual rail pass: link each contiguous run of `bot-worker` system
-  // rows (plus any immediately following orphaned assistant reply rows without
-  // their own `turnMeta`) along one continuous 1.5px left guide line. Purely
-  // visual — does not change turn grouping, keys, or non-Bot sessions.
+  // Scheme B visual rail pass: link each contiguous run of `bot-worker` and
+  // `bot-delegation` system rows (plus any immediately following orphaned
+  // assistant reply rows without their own `turnMeta`) along one continuous
+  // 1.5px left guide line. Purely visual — does not change turn grouping,
+  // keys, or non-Bot sessions.
+  const isBotRailRow = (item: RenderItem): boolean =>
+    item.kind === "single" &&
+    item.msg.role === "system" &&
+    item.msg.blocks.length === 1 &&
+    (item.msg.blocks[0]?.kind === "bot-worker" ||
+      item.msg.blocks[0]?.kind === "bot-delegation");
+
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
-    if (
-      it.kind !== "single" ||
-      it.msg.role !== "system" ||
-      it.msg.blocks.length !== 1 ||
-      it.msg.blocks[0]?.kind !== "bot-worker"
-    ) {
+    if (!isBotRailRow(it) || it.kind !== "single") {
       continue;
     }
     let runEnd = i;
     it.workerRail = "worker";
     it.workerRailStart = true;
 
-    // Absorb consecutive bot-worker rows.
+    // Absorb consecutive bot-worker / bot-delegation rows in the same rail.
     let j = i + 1;
     while (j < items.length) {
       const next = items[j];
-      if (
-        next.kind === "single" &&
-        next.msg.role === "system" &&
-        next.msg.blocks.length === 1 &&
-        next.msg.blocks[0]?.kind === "bot-worker"
-      ) {
+      if (isBotRailRow(next) && next.kind === "single") {
         next.workerRail = "worker";
         runEnd = j;
         j++;
@@ -8368,7 +8367,7 @@ const MessageRow = memo(function MessageRow({
   ) {
     return (
       <div data-message-id={msg.id}>
-        <BotDelegationCard card={msg.blocks[0]} />
+        <BotDelegationCard card={msg.blocks[0]} inRail={inWorkerRail} />
       </div>
     );
   }
