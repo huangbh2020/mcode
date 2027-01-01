@@ -60,6 +60,10 @@ interface Props {
    *  side-by-side chat + editor cards separated by the 3px frame gap) instead
    *  of wrapping the whole center area in a single bordered card. */
   centerChromeless?: boolean;
+  /** When true, the right slot renders its own rounded card(s) (e.g. panel
+   *  content card + standalone vertical rail card separated by the 3px frame
+   *  gap) instead of wrapping the whole right aside in a single bordered card. */
+  rightChromeless?: boolean;
   bottomTerminalHeight?: number;
   /** Disable width CSS transition on the right panel (e.g. while the native
    *  browser WebContentsView is active so bounds never lag-jitter behind an
@@ -110,6 +114,7 @@ export function ThreePaneLayout({
   flushTopLeft = false,
   flushLeftEdge = false,
   centerChromeless = false,
+  rightChromeless = false,
   bottomTerminalHeight,
   disableRightTransition = false,
   onRightDragChange,
@@ -265,7 +270,8 @@ export function ThreePaneLayout({
             rightPeekDrawer && rightPeekOpen ? () => onRightPeekMouseLeave?.() : undefined
           }
           className={cn(
-            "flex h-full min-w-0 shrink flex-col overflow-hidden bg-surface",
+            "flex h-full min-w-0 shrink flex-col",
+            !rightChromeless && "overflow-hidden bg-surface",
             rightPeekDrawer
               ? cn(
                   // Drawer mode: fixed overlay parked off-canvas; the peek
@@ -278,15 +284,21 @@ export function ThreePaneLayout({
                   // h-full (base) → h-auto: top/bottom insets stretch it.
                   // Stops below the merged WorkspaceTopbar (3px outer pad + 40px bar + 3px gap = 46px)
                   // so the drawer never covers the toolbar toggle or native OS window buttons.
-                  "fixed right-[3px] top-[46px] bottom-[3px] z-[45] h-auto shrink-0 rounded-xl border border-edge-panel/70",
+                  "fixed right-[3px] top-[46px] bottom-[3px] z-[45] h-auto shrink-0 rounded-xl",
+                  !rightChromeless && "border border-edge-panel/70",
                   rightPeekArmed &&
-                    "transition-[transform,opacity,box-shadow] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]",
+                    "transition-[transform,opacity,box-shadow,filter] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]",
                   rightPeekOpen
-                    ? "pointer-events-auto translate-x-0 opacity-100 shadow-[-12px_0_48px_-12px_rgba(0,0,0,0.45)]"
+                    ? cn(
+                        "pointer-events-auto translate-x-0 opacity-100",
+                        rightChromeless
+                          ? "drop-shadow-[-12px_0_24px_rgba(0,0,0,0.38)]"
+                          : "shadow-[-12px_0_48px_-12px_rgba(0,0,0,0.45)]",
+                      )
                     : "pointer-events-none translate-x-full opacity-0",
                 )
               : cn(
-                  "rounded-xl border border-edge",
+                  !rightChromeless && "rounded-xl border border-edge",
                   attachToTitlebar && "-mt-px",
                   !rightOpen && "hidden",
                   rightMaximized && "w-full flex-1",

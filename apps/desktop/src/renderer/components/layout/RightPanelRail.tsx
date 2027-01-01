@@ -7,7 +7,11 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import type { RightPanelRailConfig, RightPanelRailLabelMode } from "@contracts/ipc";
+import type {
+  RightPanelRailConfig,
+  RightPanelRailLabelMode,
+  RightPanelRailVerticalWidth,
+} from "@contracts/ipc";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconAdjustmentsHorizontal,
@@ -17,6 +21,8 @@ import {
   IconEyeOff,
   IconGripVertical,
   IconLayoutGrid,
+  IconLayoutNavbar,
+  IconLayoutSidebarRight,
   IconMaximize,
   IconMinimize,
   IconPin,
@@ -143,12 +149,29 @@ export function RightPanelRail({
 }: RightPanelRailProps) {
   const { t } = useI18n();
   const isDark = useIsDarkTheme();
+  const isVertical = config.orientation === "vertical";
+  const isStandaloneVertical = isVertical && config.verticalPlacement === "standalone";
+  const vWidth = config.verticalWidth;
+  const vBtnSizeClass =
+    vWidth === 36
+      ? "h-[26px] w-[26px] min-w-[26px]"
+      : vWidth === 44
+        ? "h-[32px] w-[32px] min-w-[32px]"
+        : "h-[30px] w-[30px] min-w-[30px]";
+  const vActiveBarOffsetClass = isStandaloneVertical
+    ? vWidth === 44
+      ? "-right-[5px]"
+      : "-right-[4px]"
+    : vWidth === 44
+      ? "-left-[5px]"
+      : "-left-[4px]";
 
-  // Rail width measurement for responsive overflow
+  // Rail width measurement for responsive horizontal overflow
   const railRef = useRef<HTMLDivElement>(null);
   const [railWidth, setRailWidth] = useState<number>(420);
 
   useEffect(() => {
+    if (isVertical) return;
     const el = railRef.current;
     if (!el) return;
     const update = () => {
@@ -159,6 +182,22 @@ export function RightPanelRail({
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
+  }, [isVertical]);
+
+  // Vertical scroll fade masks
+  const vScrollRef = useRef<HTMLDivElement>(null);
+  const [vFadeTop, setVFadeTop] = useState(false);
+  const [vFadeBot, setVFadeBot] = useState(false);
+
+  const updateVScrollFades = useCallback(() => {
+    const el = vScrollRef.current;
+    if (!el) {
+      setVFadeTop(false);
+      setVFadeBot(false);
+      return;
+    }
+    setVFadeTop(el.scrollTop > 4);
+    setVFadeBot(el.scrollTop + el.clientHeight < el.scrollHeight - 4);
   }, []);
 
   // Panel Hub popover state
@@ -166,9 +205,24 @@ export function RightPanelRail({
   const [hubMode, setHubMode] = useState<"quick" | "manage">("quick");
   const [hubQuery, setHubQuery] = useState("");
   const [kbIndex, setKbIndex] = useState(0);
+  const [hubAnchorRect, setHubAnchorRect] = useState<DOMRect | null>(null);
   const hubRef = useRef<HTMLDivElement>(null);
   const hubTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const syncHubAnchorRect = useCallback(() => {
+    const el = hubTriggerRef.current;
+    if (!el) return;
+    setHubAnchorRect(el.getBoundingClientRect());
+  }, []);
+
+  useEffect(() => {
+    if (!hubOpen) return;
+    syncHubAnchorRect();
+    const onResize = () => syncHubAnchorRect();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [hubOpen, isVertical, config.verticalPlacement, vWidth, syncHubAnchorRect]);
 
   // Right-click context menu state
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
@@ -232,9 +286,12 @@ export function RightPanelRail({
     };
   }, []);
 
-  // Drag-and-drop state for top rail & manage view
+  // Drag-and-drop state for rail & manage view
   const [dragSrcId, setDragSrcId] = useState<string | null>(null);
-  const [dragOverInfo, setDragOverInfo] = useState<{ id: string; side: "left" | "right" } | null>(null);
+  const [dragOverInfo, setDragOverInfo] = useState<{
+    id: string;
+    side: "left" | "right" | "top" | "bottom";
+  } | null>(null);
   const [dragOverHub, setDragOverHub] = useState(false);
   const [manageDragSrcId, setManageDragSrcId] = useState<string | null>(null);
   const [manageDragOverId, setManageDragOverId] = useState<string | null>(null);
@@ -355,8 +412,12 @@ export function RightPanelRail({
 
   const pinnedIdSet = useMemo(() => new Set(pinnedItems.map((i) => i.id)), [pinnedItems]);
 
-  /** Compute which pinned items fit in the available width vs overflow into the Hub. */
+  /** Compute which pinned items fit in the available horizontal width vs overflow into the Hub.
+   *  In vertical mode all pinned items remain directly reachable via scrolling. */
   const { visiblePinned, overflowPinned } = useMemo(() => {
+    if (isVertical) {
+      return { visiblePinned: pinnedItems, overflowPinned: [] as RailItem[] };
+    }
     // Reserve space for right-end Hub trigger + maximize button + rail horizontal padding
     const availWidth = Math.max(120, railWidth - 96);
     let reserved = 0;
@@ -397,7 +458,24 @@ export function RightPanelRail({
     }
 
     return { visiblePinned: visible, overflowPinned: overflow };
-  }, [railWidth, pinnedItems, ephemeralItems, activeId, config.labelMode, config.groupDivider]);
+  }, [isVertical, railWidth, pinnedItems, ephemeralItems, activeId, config.labelMode, config.groupDivider]);
+
+  useEffect(() => {
+    if (!isVertical) return;
+    const el = vScrollRef.current;
+    if (!el) return;
+    updateVScrollFades();
+    const ro = new ResizeObserver(updateVScrollFades);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [
+    isVertical,
+    pinnedItems.length,
+    ephemeralItems.length,
+    config.groupDivider,
+    vWidth,
+    updateVScrollFades,
+  ]);
 
   const overflowIdSet = useMemo(() => new Set(overflowPinned.map((i) => i.id)), [overflowPinned]);
 
@@ -587,11 +665,19 @@ export function RightPanelRail({
         ? t("layout.rightRail.groupPlugin")
         : t("layout.rightRail.groupSession");
 
-  // Render a single rail button (pinned or ephemeral)
+  const microGroupLabel = (group: RailItemGroup) =>
+    group === "core"
+      ? t("layout.rightRail.microCore")
+      : group === "plugin"
+        ? t("layout.rightRail.microPlugin")
+        : t("layout.rightRail.microSession");
+
+  // Render a single rail button (pinned or ephemeral, horizontal or vertical)
   const renderRailButton = (item: RailItem, isEphemeral: boolean) => {
     const active = item.id === activeId;
     const showLabel =
-      config.labelMode === "all" || (config.labelMode === "active" && active);
+      !isVertical &&
+      (config.labelMode === "all" || (config.labelMode === "active" && active));
     const tint = resolveColor(item);
     const isDragging = dragSrcId === item.id;
     const dragSide = dragOverInfo?.id === item.id ? dragOverInfo.side : null;
@@ -599,6 +685,7 @@ export function RightPanelRail({
     // Subtle tinted style when colorTint is enabled (deepen slightly on light
     // surface so small active pill text stays crisp and accessible).
     const readableTint = isDark ? tint : `color-mix(in srgb, ${tint} 76%, #09090b)`;
+    const activeBarColor = config.colorTint ? readableTint : "rgb(var(--accent))";
     const activeStyle =
       active && config.colorTint
         ? {
@@ -655,7 +742,13 @@ export function RightPanelRail({
           if (!dragSrcId || dragSrcId === item.id || isEphemeral) return;
           e.preventDefault();
           const rect = e.currentTarget.getBoundingClientRect();
-          const side = e.clientX < rect.left + rect.width / 2 ? "left" : "right";
+          const side = isVertical
+            ? e.clientY < rect.top + rect.height / 2
+              ? "top"
+              : "bottom"
+            : e.clientX < rect.left + rect.width / 2
+              ? "left"
+              : "right";
           setDragOverInfo((prev) =>
             prev && prev.id === item.id && prev.side === side ? prev : { id: item.id, side },
           );
@@ -667,7 +760,9 @@ export function RightPanelRail({
           if (!dragSrcId || dragSrcId === item.id || isEphemeral) return;
           e.preventDefault();
           const rect = e.currentTarget.getBoundingClientRect();
-          const insertBefore = e.clientX < rect.left + rect.width / 2;
+          const insertBefore = isVertical
+            ? e.clientY < rect.top + rect.height / 2
+            : e.clientX < rect.left + rect.width / 2;
           reorderPinned(dragSrcId, item.id, insertBefore);
           setDragSrcId(null);
           setDragOverInfo(null);
@@ -676,8 +771,10 @@ export function RightPanelRail({
         aria-pressed={active}
         style={activeStyle}
         className={cn(
-          "group relative flex h-7 shrink-0 items-center justify-center rounded-md border border-transparent transition-[background-color,color,border-color,opacity,transform] duration-150 outline-none select-none",
-          showLabel ? "gap-1.5 px-2" : "w-7",
+          "group relative flex shrink-0 items-center justify-center border border-transparent transition-[background-color,color,border-color,opacity,transform] duration-150 outline-none select-none",
+          isVertical
+            ? cn("rounded-[7px]", vBtnSizeClass)
+            : cn("h-7 rounded-md", showLabel ? "gap-1.5 px-2" : "w-7"),
           isEphemeral && "border-dashed border-edge/80",
           active
             ? !config.colorTint && "bg-accent/15 text-accent"
@@ -685,6 +782,18 @@ export function RightPanelRail({
           isDragging && "scale-95 opacity-35",
         )}
       >
+        {/* Vertical active edge indicator (2.5px flush to rail edge) */}
+        {isVertical && active && (
+          <span
+            aria-hidden
+            style={{ backgroundColor: activeBarColor }}
+            className={cn(
+              "pointer-events-none absolute bottom-[6px] top-[6px] w-[2.5px] rounded-[2px]",
+              vActiveBarOffsetClass,
+            )}
+          />
+        )}
+
         {/* Drag insertion indicator */}
         {dragSide === "left" && (
           <span
@@ -696,6 +805,18 @@ export function RightPanelRail({
           <span
             aria-hidden
             className="pointer-events-none absolute -right-0.5 bottom-1 top-1 w-0.5 rounded-full bg-accent shadow-[0_0_6px_rgb(var(--accent))]"
+          />
+        )}
+        {dragSide === "top" && (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute -top-0.5 left-1 right-1 h-0.5 rounded-full bg-accent shadow-[0_0_6px_rgb(var(--accent))]"
+          />
+        )}
+        {dragSide === "bottom" && (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute -bottom-0.5 left-1 right-1 h-0.5 rounded-full bg-accent shadow-[0_0_6px_rgb(var(--accent))]"
           />
         )}
 
@@ -732,10 +853,22 @@ export function RightPanelRail({
         )}
 
         {item.attention && (
-          <span className="pointer-events-none absolute -bottom-0.5 -right-0.5 size-2 animate-pulse rounded-full bg-accent ring-2 ring-surface" />
+          <span
+            className={cn(
+              "pointer-events-none absolute animate-pulse rounded-full bg-accent ring-2 ring-surface",
+              isVertical ? "-bottom-px -right-px size-[7px]" : "-bottom-0.5 -right-0.5 size-2",
+            )}
+          />
         )}
         {item.badgeCount !== undefined && item.badgeCount > 0 && (
-          <span className="pointer-events-none absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-bold leading-none text-white ring-1 ring-surface">
+          <span
+            className={cn(
+              "pointer-events-none absolute flex items-center justify-center rounded-full bg-accent font-bold leading-none text-white",
+              isVertical
+                ? "-right-px -top-px h-[13px] min-w-[13px] px-[3px] text-[8.5px] ring-[1.5px] ring-surface"
+                : "-right-0.5 -top-0.5 h-3.5 min-w-3.5 px-1 text-[9px] ring-1 ring-surface",
+            )}
+          >
             {item.badgeCount}
           </span>
         )}
@@ -743,156 +876,300 @@ export function RightPanelRail({
     );
   };
 
-  // Compute clamped tooltip coordinates
+  // Compute clamped tooltip coordinates (below in horizontal, left-offset in vertical)
   const tooltipPos = useMemo(() => {
     if (!tooltip) return null;
+    if (isVertical) {
+      const left = Math.max(8, tooltip.rect.left - 8);
+      const top = Math.max(
+        20,
+        Math.min(window.innerHeight - 20, tooltip.rect.top + tooltip.rect.height / 2),
+      );
+      return {
+        left,
+        top,
+        transform: "translate(-100%, -50%)",
+      };
+    }
     const estWidth = 220;
     const left = Math.max(
       8,
       Math.min(window.innerWidth - estWidth - 8, tooltip.rect.left + tooltip.rect.width / 2),
     );
     const top = tooltip.rect.bottom + 7;
-    return { left, top };
-  }, [tooltip]);
+    return {
+      left,
+      top,
+      transform: "translateX(-50%)",
+    };
+  }, [tooltip, isVertical]);
+
+  // Compute clamped Hub popover coordinates (fixed portal to avoid overflow clipping)
+  const hubPos = useMemo(() => {
+    if (!hubOpen || !hubAnchorRect) return null;
+    const hw = 316;
+    if (isVertical) {
+      const left = Math.max(8, Math.min(window.innerWidth - hw - 8, hubAnchorRect.left - hw - 8));
+      const bottom = Math.max(
+        8,
+        Math.min(window.innerHeight - 160, window.innerHeight - hubAnchorRect.bottom),
+      );
+      return { left, bottom } as const;
+    }
+    const left = Math.max(8, Math.min(window.innerWidth - hw - 8, hubAnchorRect.right - hw));
+    const top = Math.max(8, Math.min(window.innerHeight - 220, hubAnchorRect.bottom + 8));
+    return { left, top } as const;
+  }, [hubOpen, hubAnchorRect, isVertical]);
 
   // Compute clamped context-menu coordinates
   const ctxPos = useMemo(() => {
     if (!ctxMenu) return null;
-    const menuW = 224;
-    const menuH = 260;
+    const menuW = 228;
+    const menuH = 300;
     return {
       left: Math.max(8, Math.min(window.innerWidth - menuW - 8, ctxMenu.x)),
       top: Math.max(8, Math.min(window.innerHeight - menuH - 8, ctxMenu.y)),
     };
   }, [ctxMenu]);
 
-  return (
-    <div
-      ref={railRef}
-      className="relative flex h-9 shrink-0 flex-row items-center gap-1 border-b border-edge bg-surface px-1.5"
+  const leadingEphemeral = ephemeralItems.filter((i) => i.leading);
+  const trailingEphemeral = ephemeralItems.filter((i) => !i.leading);
+
+  const hubTriggerButton = (
+    <button
+      ref={hubTriggerRef}
+      type="button"
+      onClick={() => {
+        clearTooltipNow();
+        setCtxMenu(null);
+        setHubOpen((prev) => {
+          const next = !prev;
+          if (next) {
+            syncHubAnchorRect();
+            setHubMode("quick");
+            setHubQuery("");
+            setKbIndex(0);
+          }
+          return next;
+        });
+      }}
+      onDragOver={(e) => {
+        if (!dragSrcId) return;
+        e.preventDefault();
+        setDragOverHub(true);
+      }}
+      onDragLeave={() => setDragOverHub(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOverHub(false);
+        if (!dragSrcId) return;
+        togglePin(dragSrcId, false);
+        setDragSrcId(null);
+        setDragOverInfo(null);
+      }}
+      title={dragSrcId ? t("layout.rightRail.dragToHideHint") : t("layout.rightRail.hubTitle")}
+      aria-label={t("layout.rightRail.hubTitle")}
+      aria-expanded={hubOpen}
+      className={cn(
+        "relative flex items-center justify-center border border-transparent text-[11px] font-semibold outline-none transition-colors shrink-0",
+        isVertical
+          ? cn("rounded-[7px] p-0", vBtnSizeClass)
+          : "h-7 gap-1 rounded-md px-1.5",
+        hubOpen
+          ? "bg-surface-hover text-content"
+          : "text-content-muted hover:bg-surface-hover hover:text-content",
+        dragOverHub && "border-accent bg-accent/15 text-accent",
+      )}
     >
-      {/* Left track: leading contextual tabs + visible pinned items + optional group dividers + trailing ephemeral visitor pills */}
-      <div className="flex min-w-0 flex-1 items-center gap-[3px] overflow-hidden">
-        {ephemeralItems.some((i) => i.leading) && (
-          <>
-            {ephemeralItems.filter((i) => i.leading).map((item) => renderRailButton(item, true))}
-            {(visiblePinned.length > 0 || ephemeralItems.some((i) => !i.leading)) && (
-              <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-edge/80" />
-            )}
-          </>
-        )}
-
-        {visiblePinned.map((item, idx) => {
-          const prev = idx > 0 ? visiblePinned[idx - 1] : null;
-          const showSep = config.groupDivider && prev !== null && prev.group !== item.group;
-          return (
-            <div key={item.id} className="flex shrink-0 items-center gap-[3px]">
-              {showSep && <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-edge/80" />}
-              {renderRailButton(item, false)}
-            </div>
-          );
-        })}
-
-        {ephemeralItems.some((i) => !i.leading) && (
-          <>
-            {visiblePinned.length > 0 && (
-              <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-edge/80" />
-            )}
-            {ephemeralItems.filter((i) => !i.leading).map((item) => renderRailButton(item, true))}
-          </>
-        )}
-      </div>
-
-      {/* Right end: Panel Hub trigger (also acts as drop-to-hide target) + maximize */}
-      <div
-        className={cn(
-          "flex shrink-0 items-center gap-0.5 pl-1",
-          overflowPinned.length > 0 && "border-l border-edge/80",
-        )}
-      >
-        <button
-          ref={hubTriggerRef}
-          type="button"
-          onClick={() => {
-            clearTooltipNow();
-            setCtxMenu(null);
-            setHubOpen((prev) => {
-              const next = !prev;
-              if (next) {
-                setHubMode("quick");
-                setHubQuery("");
-                setKbIndex(0);
-              }
-              return next;
-            });
-          }}
-          onDragOver={(e) => {
-            if (!dragSrcId) return;
-            e.preventDefault();
-            setDragOverHub(true);
-          }}
-          onDragLeave={() => setDragOverHub(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragOverHub(false);
-            if (!dragSrcId) return;
-            togglePin(dragSrcId, false);
-            setDragSrcId(null);
-            setDragOverInfo(null);
-          }}
-          title={dragSrcId ? t("layout.rightRail.dragToHideHint") : t("layout.rightRail.hubTitle")}
-          aria-label={t("layout.rightRail.hubTitle")}
-          aria-expanded={hubOpen}
+      <IconLayoutGrid size={15} className="shrink-0" />
+      {totalCollapsedCount > 0 && (
+        <span
           className={cn(
-            "flex h-7 items-center justify-center gap-1 rounded-md border border-transparent px-1.5 text-[11px] font-semibold outline-none transition-colors",
-            hubOpen
-              ? "bg-surface-hover text-content"
-              : "text-content-muted hover:bg-surface-hover hover:text-content",
-            dragOverHub && "border-accent bg-accent/15 text-accent",
+            "flex items-center justify-center rounded-full leading-none",
+            isVertical
+              ? "absolute -right-[3px] -top-0.5 h-[14px] min-w-[15px] bg-warning px-[3px] text-[8.5px] font-bold text-white ring-[1.5px] ring-surface"
+              : cn(
+                  "h-4 min-w-[18px] px-1 text-[10px]",
+                  hubOpen || dragOverHub
+                    ? "bg-accent/20 text-accent"
+                    : "bg-surface-hover text-content-muted",
+                ),
           )}
         >
-          <IconLayoutGrid size={15} className="shrink-0" />
-          {totalCollapsedCount > 0 && (
-            <span
-              className={cn(
-                "flex h-4 min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] leading-none",
-                hubOpen || dragOverHub
-                  ? "bg-accent/20 text-accent"
-                  : "bg-surface-hover text-content-muted",
+          +{totalCollapsedCount}
+        </span>
+      )}
+    </button>
+  );
+
+  const maximizeButton = (
+    <button
+      type="button"
+      onClick={onToggleMaximized}
+      className={cn(
+        "flex shrink-0 items-center justify-center outline-none transition-colors",
+        isVertical
+          ? cn("rounded-[7px]", vBtnSizeClass)
+          : "h-7 w-7 rounded-md",
+        "text-content-muted hover:bg-surface-hover hover:text-content",
+        maximized && "bg-surface-hover text-accent",
+      )}
+      title={maximized ? t("layout.rightPanelRestore") : t("layout.rightPanelMaximize")}
+      aria-label={maximized ? t("layout.rightPanelRestore") : t("layout.rightPanelMaximize")}
+    >
+      {maximized ? (
+        <IconMinimize size={16} className="shrink-0" />
+      ) : (
+        <IconMaximize size={16} className="shrink-0" />
+      )}
+    </button>
+  );
+
+  return (
+    <nav
+      ref={railRef}
+      aria-label={t("layout.rightRail.hubTitle")}
+      style={isVertical ? { width: vWidth } : undefined}
+      className={cn(
+        "relative flex shrink-0 bg-surface",
+        isVertical
+          ? cn(
+              "h-full min-h-0 flex-col items-center overflow-hidden py-1.5",
+              isStandaloneVertical
+                ? "rounded-xl border border-edge"
+                : "border-l border-edge",
+            )
+          : "h-10 flex-row items-center gap-1 border-b border-edge px-1.5",
+      )}
+    >
+      {isVertical ? (
+        <>
+          {/* Vertical fixed top: leading session tabs (e.g. Bot Overview) */}
+          {leadingEphemeral.length > 0 && (
+            <div className="flex w-full shrink-0 flex-col items-center gap-[3px]">
+              {leadingEphemeral.map((item) => renderRailButton(item, true))}
+              {(visiblePinned.length > 0 || trailingEphemeral.length > 0) && (
+                <span aria-hidden className="my-[3px] h-px w-[18px] shrink-0 bg-edge/85" />
               )}
+            </div>
+          )}
+
+          {/* Vertical scrollable middle with top/bottom fade masks */}
+          <div className="relative flex min-h-0 w-full flex-1 flex-col">
+            <div
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute inset-x-px top-0 z-[4] h-[22px] bg-gradient-to-b from-surface via-surface/70 to-transparent transition-opacity duration-150",
+                vFadeTop ? "opacity-100" : "opacity-0",
+              )}
+            />
+            <div
+              ref={vScrollRef}
+              onScroll={updateVScrollFades}
+              className="no-scrollbar flex min-h-0 w-full flex-1 flex-col items-center gap-[3px] overflow-x-hidden overflow-y-auto overscroll-contain py-0.5"
             >
-              +{totalCollapsedCount}
-            </span>
-          )}
-        </button>
+              {visiblePinned.map((item, idx) => {
+                const prev = idx > 0 ? visiblePinned[idx - 1] : null;
+                const showSep = config.groupDivider && prev !== null && prev.group !== item.group;
+                return (
+                  <div key={item.id} className="flex w-full shrink-0 flex-col items-center gap-[3px]">
+                    {showSep && (
+                      <>
+                        <span aria-hidden className="my-[3px] h-px w-[18px] shrink-0 bg-edge/85" />
+                        {vWidth >= 40 && (
+                          <span className="my-px max-w-full shrink-0 truncate px-0.5 text-[9px] leading-none tracking-[0.04em] text-content-subtle/75">
+                            {microGroupLabel(item.group)}
+                          </span>
+                        )}
+                      </>
+                    )}
+                    {renderRailButton(item, false)}
+                  </div>
+                );
+              })}
 
-        <button
-          type="button"
-          onClick={onToggleMaximized}
-          className={cn(
-            "flex h-7 w-7 items-center justify-center rounded-md outline-none transition-colors",
-            "text-content-muted hover:bg-surface-hover hover:text-content",
-            maximized && "bg-surface-hover text-accent",
-          )}
-          title={maximized ? t("layout.rightPanelRestore") : t("layout.rightPanelMaximize")}
-          aria-label={maximized ? t("layout.rightPanelRestore") : t("layout.rightPanelMaximize")}
-        >
-          {maximized ? (
-            <IconMinimize size={16} className="shrink-0" />
-          ) : (
-            <IconMaximize size={16} className="shrink-0" />
-          )}
-        </button>
-      </div>
+              {trailingEphemeral.length > 0 && (
+                <>
+                  {visiblePinned.length > 0 && (
+                    <span aria-hidden className="my-[3px] h-px w-[18px] shrink-0 bg-edge/85" />
+                  )}
+                  {trailingEphemeral.map((item) => renderRailButton(item, true))}
+                </>
+              )}
+            </div>
+            <div
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute inset-x-px bottom-0 z-[4] h-[22px] bg-gradient-to-t from-surface via-surface/70 to-transparent transition-opacity duration-150",
+                vFadeBot ? "opacity-100" : "opacity-0",
+              )}
+            />
+          </div>
 
-      {/* ── Unified Panel Hub Popover (Quick Search + Organize Mode) ── */}
-      {hubOpen && (
-        <div
-          ref={hubRef}
-          role="dialog"
-          aria-label={t("layout.rightRail.hubTitle")}
-          className="absolute right-1.5 top-[38px] z-[9999] flex max-h-[min(72vh,440px)] w-[316px] max-w-[calc(100%-12px)] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl"
-        >
+          {/* Vertical fixed bottom: Panel Hub + maximize */}
+          <div className="mt-0.5 flex w-full shrink-0 flex-col items-center gap-[3px] border-t border-edge/85 pt-1.5">
+            {hubTriggerButton}
+            {maximizeButton}
+          </div>
+        </>
+      ) : (
+        <>
+          {/* Horizontal track: leading contextual tabs + visible pinned items + optional group dividers + trailing ephemeral visitor pills */}
+          <div className="flex min-w-0 flex-1 items-center gap-[3px] overflow-hidden">
+            {leadingEphemeral.length > 0 && (
+              <>
+                {leadingEphemeral.map((item) => renderRailButton(item, true))}
+                {(visiblePinned.length > 0 || trailingEphemeral.length > 0) && (
+                  <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-edge/80" />
+                )}
+              </>
+            )}
+
+            {visiblePinned.map((item, idx) => {
+              const prev = idx > 0 ? visiblePinned[idx - 1] : null;
+              const showSep = config.groupDivider && prev !== null && prev.group !== item.group;
+              return (
+                <div key={item.id} className="flex shrink-0 items-center gap-[3px]">
+                  {showSep && <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-edge/80" />}
+                  {renderRailButton(item, false)}
+                </div>
+              );
+            })}
+
+            {trailingEphemeral.length > 0 && (
+              <>
+                {visiblePinned.length > 0 && (
+                  <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-edge/80" />
+                )}
+                {trailingEphemeral.map((item) => renderRailButton(item, true))}
+              </>
+            )}
+          </div>
+
+          {/* Right end: Panel Hub trigger (also acts as drop-to-hide target) + maximize */}
+          <div
+            className={cn(
+              "flex shrink-0 items-center gap-0.5 pl-1",
+              overflowPinned.length > 0 && "border-l border-edge/80",
+            )}
+          >
+            {hubTriggerButton}
+            {maximizeButton}
+          </div>
+        </>
+      )}
+
+      {/* ── Unified Panel Hub Popover (Portal to body so narrow vertical rails never clip it) ── */}
+      {hubOpen &&
+        hubPos &&
+        createPortal(
+          <div
+            ref={hubRef}
+            role="dialog"
+            aria-label={t("layout.rightRail.hubTitle")}
+            style={hubPos}
+            className="fixed z-[9999] flex max-h-[min(72vh,460px)] w-[316px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-edge bg-surface shadow-2xl"
+          >
           {/* Header: search bar + organize toggle */}
           <div className="flex shrink-0 items-center gap-1.5 border-b border-edge bg-surface-card px-2.5 py-2">
             <div
@@ -1096,23 +1373,22 @@ export function RightPanelRail({
               <div className="mb-2.5 flex flex-col gap-2 rounded-lg border border-edge/70 bg-surface-card p-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] text-content-subtle">
-                    {t("layout.rightRail.labelStyle")}
+                    {t("layout.rightRail.orientation")}
                   </span>
                   <div className="flex items-center rounded-md border border-edge bg-surface-muted p-0.5">
                     {(
                       [
-                        ["active", "layout.rightRail.styleActive"],
-                        ["all", "layout.rightRail.styleAll"],
-                        ["icon", "layout.rightRail.styleIcon"],
+                        ["horizontal", "layout.rightRail.orientationHorizontal"],
+                        ["vertical", "layout.rightRail.orientationVertical"],
                       ] as const
                     ).map(([mode, labelKey]) => (
                       <button
                         key={mode}
                         type="button"
-                        onClick={() => onUpdateConfig({ labelMode: mode })}
+                        onClick={() => onUpdateConfig({ orientation: mode })}
                         className={cn(
                           "rounded px-1.5 py-0.5 text-[10.5px] transition-colors",
-                          config.labelMode === mode
+                          config.orientation === mode
                             ? "bg-surface-hover font-semibold text-content"
                             : "text-content-subtle hover:text-content",
                         )}
@@ -1122,6 +1398,92 @@ export function RightPanelRail({
                     ))}
                   </div>
                 </div>
+
+                {isVertical ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-content-subtle">
+                        {t("layout.rightRail.verticalPlacement")}
+                      </span>
+                      <div className="flex items-center rounded-md border border-edge bg-surface-muted p-0.5">
+                        {(
+                          [
+                            ["standalone", "layout.rightRail.placementStandalone"],
+                            ["embedded", "layout.rightRail.placementEmbedded"],
+                          ] as const
+                        ).map(([placement, labelKey]) => (
+                          <button
+                            key={placement}
+                            type="button"
+                            onClick={() => onUpdateConfig({ verticalPlacement: placement })}
+                            className={cn(
+                              "rounded px-1.5 py-0.5 text-[10.5px] transition-colors",
+                              config.verticalPlacement === placement
+                                ? "bg-surface-hover font-semibold text-content"
+                                : "text-content-subtle hover:text-content",
+                            )}
+                          >
+                            {t(labelKey)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-content-subtle">
+                        {t("layout.rightRail.verticalWidth")}
+                      </span>
+                      <div className="flex items-center rounded-md border border-edge bg-surface-muted p-0.5">
+                        {([36, 40, 44] as const satisfies readonly RightPanelRailVerticalWidth[]).map(
+                          (w) => (
+                            <button
+                              key={w}
+                              type="button"
+                              onClick={() => onUpdateConfig({ verticalWidth: w })}
+                              className={cn(
+                                "rounded px-1.5 py-0.5 font-mono text-[10.5px] transition-colors",
+                                config.verticalWidth === w
+                                  ? "bg-surface-hover font-semibold text-content"
+                                  : "text-content-subtle hover:text-content",
+                              )}
+                            >
+                              {w}px
+                            </button>
+                          ),
+                        )}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-content-subtle">
+                      {t("layout.rightRail.labelStyle")}
+                    </span>
+                    <div className="flex items-center rounded-md border border-edge bg-surface-muted p-0.5">
+                      {(
+                        [
+                          ["active", "layout.rightRail.styleActive"],
+                          ["all", "layout.rightRail.styleAll"],
+                          ["icon", "layout.rightRail.styleIcon"],
+                        ] as const
+                      ).map(([mode, labelKey]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => onUpdateConfig({ labelMode: mode })}
+                          className={cn(
+                            "rounded px-1.5 py-0.5 text-[10.5px] transition-colors",
+                            config.labelMode === mode
+                              ? "bg-surface-hover font-semibold text-content"
+                              : "text-content-subtle hover:text-content",
+                          )}
+                        >
+                          {t(labelKey)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center gap-1.5">
                   <button
@@ -1305,8 +1667,9 @@ export function RightPanelRail({
               {t("layout.rightRail.reset")}
             </button>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
 
       {/* ── Instant Follow Tooltip (Portal to body) ── */}
       {tooltip &&
@@ -1319,7 +1682,7 @@ export function RightPanelRail({
             style={{
               left: tooltipPos.left,
               top: tooltipPos.top,
-              transform: "translateX(-50%)",
+              transform: tooltipPos.transform,
             }}
             className="pointer-events-none fixed z-[9999] flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-edge bg-surface-card px-2.5 py-1 text-[11.5px] text-content shadow-xl"
           >
@@ -1458,6 +1821,30 @@ export function RightPanelRail({
                   <button
                     type="button"
                     onClick={() => {
+                      onUpdateConfig({
+                        orientation: isVertical ? "horizontal" : "vertical",
+                      });
+                      setCtxMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+                  >
+                    {isVertical ? (
+                      <IconLayoutNavbar size={14} />
+                    ) : (
+                      <IconLayoutSidebarRight size={14} />
+                    )}
+                    <span>
+                      {t(
+                        isVertical
+                          ? "layout.rightRail.switchToHorizontal"
+                          : "layout.rightRail.switchToVertical",
+                      )}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
                       setCtxMenu(null);
                       setHubOpen(true);
                       setHubMode("manage");
@@ -1473,6 +1860,6 @@ export function RightPanelRail({
           </div>,
           document.body,
         )}
-    </div>
+    </nav>
   );
 }

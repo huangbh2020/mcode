@@ -4,13 +4,29 @@ import { useTheme } from "@renderer/lib/theme.js";
 import { api } from "@renderer/lib/api.js";
 import { hexToTriplet, tripletToHex } from "@renderer/lib/colorUtils.js";
 import { useSessionStore, CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_MAX, RIGHT_PANEL_FONT_SIZE_MIN, RIGHT_PANEL_FONT_SIZE_MAX } from "@renderer/stores/sessionStore.js";
-import { Button, Select } from "@renderer/components/ui/index.js";
-import { IconRefresh, IconSun, IconMoon, IconDeviceDesktop, IconSquare, IconBrush, IconChevronDown, IconTypography } from "@renderer/lib/icons.js";
+import { Button, Select, Switch } from "@renderer/components/ui/index.js";
+import {
+  IconRefresh,
+  IconSun,
+  IconMoon,
+  IconDeviceDesktop,
+  IconSquare,
+  IconBrush,
+  IconChevronDown,
+  IconTypography,
+  IconLayoutNavbar,
+  IconLayoutSidebarRight,
+} from "@renderer/lib/icons.js";
 import { useI18n, type MessageId } from "@renderer/lib/i18n/index.js";
 import { editorThemePresetsForMode } from "@renderer/lib/editorThemes.js";
 import { getTerminalThemeOptions, DEFAULT_TERMINAL_THEME_ID } from "@renderer/lib/terminalThemes.js";
 import type { LocalizedText } from "@contracts/pluginApp";
 import type { ThemeName, ThemeStyle, SketchPalette } from "@contracts/theme";
+import type {
+  RightPanelRailLabelMode,
+  RightPanelRailVerticalPlacement,
+  RightPanelRailVerticalWidth,
+} from "@contracts/ipc";
 import type { ReactNode } from "react";
 import { PanelHeader } from "./PanelHeader.js";
 import { SettingsSection } from "./SettingsSection.js";
@@ -294,6 +310,186 @@ function UiFontRow() {
         onPick={(family) => setUiFontFamily(family)}
       />
     </SettingRow>
+  );
+}
+
+function RightRailSection() {
+  const { t } = useI18n();
+  const config = useSessionStore((s) => s.rightPanelRailConfig);
+  const updateConfig = useSessionStore((s) => s.updateRightPanelRailConfig);
+  const isVertical = config.orientation === "vertical";
+
+  return (
+    <SettingsSection
+      title={t("settings.appearance.sectionRightRail")}
+      desc={t("settings.appearance.sectionRightRailDesc")}
+    >
+      <div className="px-4 py-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => updateConfig({ orientation: "horizontal" })}
+            className={cn(
+              "flex flex-col items-start gap-1.5 rounded-xl border p-3.5 text-left transition-all",
+              !isVertical
+                ? "border-accent bg-accent/5 ring-1 ring-accent"
+                : "border-edge bg-surface-muted/30 hover:border-edge-hover hover:bg-surface-muted/60",
+            )}
+          >
+            <div className="flex w-full items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-content">
+                <IconLayoutNavbar size={14} className={!isVertical ? "text-accent" : "text-content-muted"} />
+                {t("settings.appearance.rightRailHorizontal")}
+              </span>
+              <span
+                className={cn(
+                  "h-2 w-2 shrink-0 rounded-full",
+                  !isVertical ? "bg-accent" : "bg-transparent",
+                )}
+              />
+            </div>
+            <span className="text-[11px] leading-relaxed text-content-subtle">
+              {t("settings.appearance.rightRailHorizontalDesc")}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => updateConfig({ orientation: "vertical" })}
+            className={cn(
+              "flex flex-col items-start gap-1.5 rounded-xl border p-3.5 text-left transition-all",
+              isVertical
+                ? "border-accent bg-accent/5 ring-1 ring-accent"
+                : "border-edge bg-surface-muted/30 hover:border-edge-hover hover:bg-surface-muted/60",
+            )}
+          >
+            <div className="flex w-full items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-content">
+                <IconLayoutSidebarRight size={14} className={isVertical ? "text-accent" : "text-content-muted"} />
+                {t("settings.appearance.rightRailVertical")}
+              </span>
+              <span
+                className={cn(
+                  "h-2 w-2 shrink-0 rounded-full",
+                  isVertical ? "bg-accent" : "bg-transparent",
+                )}
+              />
+            </div>
+            <span className="text-[11px] leading-relaxed text-content-subtle">
+              {t("settings.appearance.rightRailVerticalDesc")}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {isVertical ? (
+        <>
+          <SettingRow
+            title={t("settings.appearance.rightRailPlacement")}
+            desc={t("settings.appearance.rightRailPlacementDesc")}
+          >
+            <div className="inline-flex items-center rounded-lg border border-edge bg-surface-muted p-0.5">
+              {(
+                [
+                  ["standalone", "settings.appearance.rightRailPlacementStandalone"],
+                  ["embedded", "settings.appearance.rightRailPlacementEmbedded"],
+                ] as const satisfies ReadonlyArray<[RightPanelRailVerticalPlacement, MessageId]>
+              ).map(([placement, labelKey]) => (
+                <button
+                  key={placement}
+                  type="button"
+                  onClick={() => updateConfig({ verticalPlacement: placement })}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 text-xs transition-colors",
+                    config.verticalPlacement === placement
+                      ? "bg-surface-hover font-medium text-content"
+                      : "text-content-subtle hover:text-content",
+                  )}
+                >
+                  {t(labelKey)}
+                </button>
+              ))}
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            title={t("settings.appearance.rightRailWidth")}
+            desc={t("settings.appearance.rightRailWidthDesc")}
+          >
+            <div className="inline-flex items-center rounded-lg border border-edge bg-surface-muted p-0.5">
+              {([36, 40, 44] as const satisfies readonly RightPanelRailVerticalWidth[]).map((w) => (
+                <button
+                  key={w}
+                  type="button"
+                  onClick={() => updateConfig({ verticalWidth: w })}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 font-mono text-xs transition-colors",
+                    config.verticalWidth === w
+                      ? "bg-surface-hover font-medium text-content"
+                      : "text-content-subtle hover:text-content",
+                  )}
+                >
+                  {w}px
+                </button>
+              ))}
+            </div>
+          </SettingRow>
+        </>
+      ) : (
+        <SettingRow
+          title={t("settings.appearance.rightRailLabelMode")}
+          desc={t("settings.appearance.rightRailLabelModeDesc")}
+        >
+          <div className="inline-flex items-center rounded-lg border border-edge bg-surface-muted p-0.5">
+            {(
+              [
+                ["active", "layout.rightRail.styleActive"],
+                ["all", "layout.rightRail.styleAll"],
+                ["icon", "layout.rightRail.styleIcon"],
+              ] as const satisfies ReadonlyArray<[RightPanelRailLabelMode, MessageId]>
+            ).map(([mode, labelKey]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => updateConfig({ labelMode: mode })}
+                className={cn(
+                  "rounded-md px-2 py-1 text-xs transition-colors",
+                  config.labelMode === mode
+                    ? "bg-surface-hover font-medium text-content"
+                    : "text-content-subtle hover:text-content",
+                )}
+              >
+                {t(labelKey)}
+              </button>
+            ))}
+          </div>
+        </SettingRow>
+      )}
+
+      <SettingRow
+        title={t("settings.appearance.rightRailColorTint")}
+        desc={t("settings.appearance.rightRailColorTintDesc")}
+      >
+        <Switch
+          id="setting-right-rail-tint"
+          checked={config.colorTint}
+          onCheckedChange={(v) => updateConfig({ colorTint: v })}
+          label={config.colorTint ? t("settings.on") : t("settings.off")}
+        />
+      </SettingRow>
+
+      <SettingRow
+        title={t("settings.appearance.rightRailGroupDivider")}
+        desc={t("settings.appearance.rightRailGroupDividerDesc")}
+      >
+        <Switch
+          id="setting-right-rail-divider"
+          checked={config.groupDivider}
+          onCheckedChange={(v) => updateConfig({ groupDivider: v })}
+          label={config.groupDivider ? t("settings.on") : t("settings.off")}
+        />
+      </SettingRow>
+    </SettingsSection>
   );
 }
 
@@ -616,6 +812,9 @@ export function AppearancePanel() {
           />
         </SettingRow>
       </SettingsSection>
+
+      {/* ── 右侧面板导航栏 ── */}
+      <RightRailSection />
 
       <p className="pt-1 text-[0.7143em] text-content-subtle">
         {t("settings.appearance.footer")}

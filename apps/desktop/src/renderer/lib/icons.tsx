@@ -202,6 +202,7 @@ export {
   IconWaveSine,
   IconCircleFilled,
   // Layout / window
+  IconLayoutNavbar,
   IconLayoutSidebarLeftExpand,
   IconLayoutSidebarRightExpand,
   IconLayoutSidebarRight,

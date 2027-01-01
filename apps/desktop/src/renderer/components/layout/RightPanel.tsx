@@ -478,12 +478,19 @@ export function RightPanel() {
   }, [tab, activeRightPluginPanelKey, sidebarPluginPanels]);
 
   const panelVisible = rightOpen || rightPeekOpen;
+  const isVerticalRail = rightPanelRailConfig.orientation === "vertical";
+  const isStandaloneVerticalRail =
+    isVerticalRail && rightPanelRailConfig.verticalPlacement === "standalone";
 
   return (
     <div
       data-right-panel="true"
       tabIndex={-1}
-      className="flex h-full flex-col outline-none"
+      className={cn(
+        "flex h-full outline-none",
+        isVerticalRail ? "flex-row-reverse" : "flex-col",
+        isStandaloneVerticalRail && "gap-[3px]",
+      )}
     >
       <RightPanelRail
         items={railItems}
@@ -500,8 +507,15 @@ export function RightPanel() {
           session-scoped tab shadows the global one). Stateless data panels
           (Files, Git, GitHub, Turns, Sched) unmount when the right panel is
           collapsed so switching projects/Bots never triggers background
-          `file:listDir` / `git:discoverRepos` IPCs while the panel is closed. */}
-      <div className="relative min-h-0 flex-1 overflow-hidden">
+          `file:listDir` / `git:discoverRepos` IPCs while the panel is closed.
+          Uses flex-row-reverse in vertical mode so toggling orientation never
+          changes sibling order or unmounts keep-alive PTY/webview children. */}
+      <div
+        className={cn(
+          "relative min-h-0 min-w-0 flex-1 overflow-hidden",
+          isStandaloneVerticalRail && "rounded-xl border border-edge bg-surface",
+        )}
+      >
         <Suspense fallback={null}>
           {panelVisible && tab === "files" && <FilesPanel />}
           {panelVisible && tab === "git" && <GitPanel />}

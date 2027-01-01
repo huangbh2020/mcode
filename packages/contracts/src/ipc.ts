@@ -895,7 +895,23 @@ export const UI_RIGHT_PANEL_RAIL_CONFIG_SETTING_KEY = "ui.rightPanelRailConfig";
 export const RightPanelRailLabelModeSchema = z.enum(["active", "all", "icon"]);
 export type RightPanelRailLabelMode = z.infer<typeof RightPanelRailLabelModeSchema>;
 
+export const RightPanelRailOrientationSchema = z.enum(["horizontal", "vertical"]);
+export type RightPanelRailOrientation = z.infer<typeof RightPanelRailOrientationSchema>;
+
+export const RightPanelRailVerticalPlacementSchema = z.enum(["standalone", "embedded"]);
+export type RightPanelRailVerticalPlacement = z.infer<typeof RightPanelRailVerticalPlacementSchema>;
+
+export const RightPanelRailVerticalWidthSchema = z.union([
+  z.literal(36),
+  z.literal(40),
+  z.literal(44),
+]);
+export type RightPanelRailVerticalWidth = z.infer<typeof RightPanelRailVerticalWidthSchema>;
+
 export const RightPanelRailConfigSchema = z.object({
+  orientation: RightPanelRailOrientationSchema.default("horizontal"),
+  verticalPlacement: RightPanelRailVerticalPlacementSchema.default("standalone"),
+  verticalWidth: RightPanelRailVerticalWidthSchema.default(40),
   labelMode: RightPanelRailLabelModeSchema.default("active"),
   colorTint: z.boolean().default(true),
   groupDivider: z.boolean().default(true),
@@ -906,6 +922,9 @@ export const RightPanelRailConfigSchema = z.object({
 export type RightPanelRailConfig = z.infer<typeof RightPanelRailConfigSchema>;
 
 export const DEFAULT_RIGHT_PANEL_RAIL_CONFIG: RightPanelRailConfig = {
+  orientation: "horizontal",
+  verticalPlacement: "standalone",
+  verticalWidth: 40,
   labelMode: "active",
   colorTint: true,
   groupDivider: true,

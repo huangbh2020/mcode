@@ -378,6 +378,10 @@ export function App() {
   const adjustWidePanelPct = useSessionStore((s) => s.adjustWidePanelPct);
   const resetWidePanelPct = useSessionStore((s) => s.resetWidePanelPct);
   const rightPanelMaximized = useSessionStore((s) => s.rightPanelMaximized);
+  const rightPanelRailConfig = useSessionStore((s) => s.rightPanelRailConfig);
+  const rightChromeless =
+    rightPanelRailConfig.orientation === "vertical" &&
+    rightPanelRailConfig.verticalPlacement === "standalone";
 
   /** Draggable pane sizes + resize actions (from the store; persisted). */
   const leftWidthPct = useSessionStore((s) => s.leftWidthPct);
@@ -570,6 +574,7 @@ export function App() {
             right={<RightPanel />}
             leftOpen={false}
             centerChromeless
+            rightChromeless={rightChromeless}
             attachToTitlebar={false}
             flushTopLeft={false}
             flushLeftEdge={false}
