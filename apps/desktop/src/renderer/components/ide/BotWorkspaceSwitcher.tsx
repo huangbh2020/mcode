@@ -149,7 +149,7 @@ export function BotWorkspaceSwitcher({
   };
 
   return (
-    <div className="flex shrink-0 items-center gap-1.5 border-b border-edge bg-surface-card/70 px-2 py-1.5">
+    <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-edge bg-surface-card/70 px-2">
       <Menu.Root open={open} onOpenChange={setOpen}>
         <Menu.Trigger
           type="button"

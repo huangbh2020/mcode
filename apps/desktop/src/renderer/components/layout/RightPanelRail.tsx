@@ -150,21 +150,23 @@ export function RightPanelRail({
   const { t } = useI18n();
   const isDark = useIsDarkTheme();
   const isVertical = config.orientation === "vertical";
-  const isStandaloneVertical = isVertical && config.verticalPlacement === "standalone";
   const vWidth = config.verticalWidth;
+  // Center the first icon slot on the 40px header centerline (y = 20px) and
+  // keep comfortable horizontal breathing room inside the inner width (vWidth - 1px border-l).
   const vBtnSizeClass =
     vWidth === 36
       ? "h-[26px] w-[26px] min-w-[26px]"
       : vWidth === 44
-        ? "h-[32px] w-[32px] min-w-[32px]"
-        : "h-[30px] w-[30px] min-w-[30px]";
-  const vActiveBarOffsetClass = isStandaloneVertical
-    ? vWidth === 44
-      ? "-right-[5px]"
-      : "-right-[4px]"
-    : vWidth === 44
-      ? "-left-[5px]"
-      : "-left-[4px]";
+        ? "h-[30px] w-[30px] min-w-[30px]"
+        : "h-[28px] w-[28px] min-w-[28px]";
+  const vActiveBarHeightClass = vWidth === 36 ? "h-4" : "h-[18px]";
+  const vTopPadClass =
+    vWidth === 36 ? "pt-[7px]" : vWidth === 44 ? "pt-[5px]" : "pt-[6px]";
+  const vBotPadClass =
+    vWidth === 36 ? "pb-[7px]" : vWidth === 44 ? "pb-[5px]" : "pb-[6px]";
+  // Align leading-section 1px divider bottom directly onto y = 40px.
+  const vLeadingDividerMtClass =
+    vWidth === 36 ? "mt-[6px]" : vWidth === 44 ? "mt-[4px]" : "mt-[5px]";
 
   // Rail width measurement for responsive horizontal overflow
   const railRef = useRef<HTMLDivElement>(null);
@@ -222,7 +224,7 @@ export function RightPanelRail({
     const onResize = () => syncHubAnchorRect();
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, [hubOpen, isVertical, config.verticalPlacement, vWidth, syncHubAnchorRect]);
+  }, [hubOpen, isVertical, vWidth, syncHubAnchorRect]);
 
   // Right-click context menu state
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
@@ -665,13 +667,6 @@ export function RightPanelRail({
         ? t("layout.rightRail.groupPlugin")
         : t("layout.rightRail.groupSession");
 
-  const microGroupLabel = (group: RailItemGroup) =>
-    group === "core"
-      ? t("layout.rightRail.microCore")
-      : group === "plugin"
-        ? t("layout.rightRail.microPlugin")
-        : t("layout.rightRail.microSession");
-
   // Render a single rail button (pinned or ephemeral, horizontal or vertical)
   const renderRailButton = (item: RailItem, isEphemeral: boolean) => {
     const active = item.id === activeId;
@@ -689,7 +684,7 @@ export function RightPanelRail({
     const activeStyle =
       active && config.colorTint
         ? {
-            backgroundColor: `color-mix(in srgb, ${tint} ${isDark ? "16%" : "13%"}, transparent)`,
+            backgroundColor: `color-mix(in srgb, ${tint} ${isDark ? "11%" : "9%"}, transparent)`,
             color: readableTint,
             borderColor: isEphemeral ? `color-mix(in srgb, ${tint} 45%, transparent)` : "transparent",
           }
@@ -700,9 +695,9 @@ export function RightPanelRail({
         ? { color: `color-mix(in srgb, ${readableTint} 74%, rgb(var(--content-muted)))` }
         : undefined;
 
-    return (
+    const buttonEl = (
       <button
-        key={item.id}
+        key={isVertical ? undefined : item.id}
         type="button"
         draggable={!isEphemeral}
         onClick={(e) => {
@@ -773,27 +768,15 @@ export function RightPanelRail({
         className={cn(
           "group relative flex shrink-0 items-center justify-center border border-transparent transition-[background-color,color,border-color,opacity,transform] duration-150 outline-none select-none",
           isVertical
-            ? cn("rounded-[7px]", vBtnSizeClass)
+            ? cn("rounded-md", vBtnSizeClass)
             : cn("h-7 rounded-md", showLabel ? "gap-1.5 px-2" : "w-7"),
           isEphemeral && "border-dashed border-edge/80",
           active
-            ? !config.colorTint && "bg-accent/15 text-accent"
-            : "text-content-muted hover:bg-surface-hover hover:text-content",
+            ? !config.colorTint && "bg-accent/10 text-accent"
+            : "text-content-muted hover:bg-surface-hover/85 hover:text-content",
           isDragging && "scale-95 opacity-35",
         )}
       >
-        {/* Vertical active edge indicator (2.5px flush to rail edge) */}
-        {isVertical && active && (
-          <span
-            aria-hidden
-            style={{ backgroundColor: activeBarColor }}
-            className={cn(
-              "pointer-events-none absolute bottom-[6px] top-[6px] w-[2.5px] rounded-[2px]",
-              vActiveBarOffsetClass,
-            )}
-          />
-        )}
-
         {/* Drag insertion indicator */}
         {dragSide === "left" && (
           <span
@@ -873,6 +856,29 @@ export function RightPanelRail({
           </span>
         )}
       </button>
+    );
+
+    if (!isVertical) return buttonEl;
+
+    // Anchor the 2px semantic indicator flush on the straight border-l seam
+    // so it never collides with the outer card's rounded-xl corners.
+    return (
+      <div
+        key={item.id}
+        className="relative flex w-full shrink-0 items-center justify-center"
+      >
+        {active && (
+          <span
+            aria-hidden
+            style={{ backgroundColor: activeBarColor }}
+            className={cn(
+              "pointer-events-none absolute left-0 top-1/2 w-[2px] -translate-y-1/2 rounded-r-[2px]",
+              vActiveBarHeightClass,
+            )}
+          />
+        )}
+        {buttonEl}
+      </div>
     );
   };
 
@@ -973,11 +979,11 @@ export function RightPanelRail({
       className={cn(
         "relative flex items-center justify-center border border-transparent text-[11px] font-semibold outline-none transition-colors shrink-0",
         isVertical
-          ? cn("rounded-[7px] p-0", vBtnSizeClass)
+          ? cn("rounded-md p-0", vBtnSizeClass)
           : "h-7 gap-1 rounded-md px-1.5",
         hubOpen
           ? "bg-surface-hover text-content"
-          : "text-content-muted hover:bg-surface-hover hover:text-content",
+          : "text-content-muted hover:bg-surface-hover/85 hover:text-content",
         dragOverHub && "border-accent bg-accent/15 text-accent",
       )}
     >
@@ -1009,9 +1015,9 @@ export function RightPanelRail({
       className={cn(
         "flex shrink-0 items-center justify-center outline-none transition-colors",
         isVertical
-          ? cn("rounded-[7px]", vBtnSizeClass)
+          ? cn("rounded-md", vBtnSizeClass)
           : "h-7 w-7 rounded-md",
-        "text-content-muted hover:bg-surface-hover hover:text-content",
+        "text-content-muted hover:bg-surface-hover/85 hover:text-content",
         maximized && "bg-surface-hover text-accent",
       )}
       title={maximized ? t("layout.rightPanelRestore") : t("layout.rightPanelMaximize")}
@@ -1033,12 +1039,7 @@ export function RightPanelRail({
       className={cn(
         "relative flex shrink-0 bg-surface",
         isVertical
-          ? cn(
-              "h-full min-h-0 flex-col items-center overflow-hidden py-1.5",
-              isStandaloneVertical
-                ? "rounded-xl border border-edge"
-                : "border-l border-edge",
-            )
+          ? "h-full min-h-0 flex-col items-center overflow-hidden border-l border-edge"
           : "h-10 flex-row items-center gap-1 border-b border-edge px-1.5",
       )}
     >
@@ -1046,10 +1047,18 @@ export function RightPanelRail({
         <>
           {/* Vertical fixed top: leading session tabs (e.g. Bot Overview) */}
           {leadingEphemeral.length > 0 && (
-            <div className="flex w-full shrink-0 flex-col items-center gap-[3px]">
-              {leadingEphemeral.map((item) => renderRailButton(item, true))}
+            <div className={cn("flex w-full shrink-0 flex-col items-center", vTopPadClass)}>
+              <div className="flex w-full flex-col items-center gap-1">
+                {leadingEphemeral.map((item) => renderRailButton(item, true))}
+              </div>
               {(visiblePinned.length > 0 || trailingEphemeral.length > 0) && (
-                <span aria-hidden className="my-[3px] h-px w-[18px] shrink-0 bg-edge/85" />
+                <span
+                  aria-hidden
+                  className={cn(
+                    "h-px w-4 shrink-0 bg-edge/80",
+                    vLeadingDividerMtClass,
+                  )}
+                />
               )}
             </div>
           )}
@@ -1059,29 +1068,25 @@ export function RightPanelRail({
             <div
               aria-hidden
               className={cn(
-                "pointer-events-none absolute inset-x-px top-0 z-[4] h-[22px] bg-gradient-to-b from-surface via-surface/70 to-transparent transition-opacity duration-150",
+                "pointer-events-none absolute inset-x-px top-0 z-[4] h-[20px] bg-gradient-to-b from-surface via-surface/70 to-transparent transition-opacity duration-150",
                 vFadeTop ? "opacity-100" : "opacity-0",
               )}
             />
             <div
               ref={vScrollRef}
               onScroll={updateVScrollFades}
-              className="no-scrollbar flex min-h-0 w-full flex-1 flex-col items-center gap-[3px] overflow-x-hidden overflow-y-auto overscroll-contain py-0.5"
+              className={cn(
+                "no-scrollbar flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto overscroll-contain pb-1.5",
+                leadingEphemeral.length > 0 ? "pt-1.5" : vTopPadClass,
+              )}
             >
               {visiblePinned.map((item, idx) => {
                 const prev = idx > 0 ? visiblePinned[idx - 1] : null;
                 const showSep = config.groupDivider && prev !== null && prev.group !== item.group;
                 return (
-                  <div key={item.id} className="flex w-full shrink-0 flex-col items-center gap-[3px]">
+                  <div key={item.id} className="flex w-full shrink-0 flex-col items-center gap-1">
                     {showSep && (
-                      <>
-                        <span aria-hidden className="my-[3px] h-px w-[18px] shrink-0 bg-edge/85" />
-                        {vWidth >= 40 && (
-                          <span className="my-px max-w-full shrink-0 truncate px-0.5 text-[9px] leading-none tracking-[0.04em] text-content-subtle/75">
-                            {microGroupLabel(item.group)}
-                          </span>
-                        )}
-                      </>
+                      <span aria-hidden className="my-1 h-px w-4 shrink-0 bg-edge/80" />
                     )}
                     {renderRailButton(item, false)}
                   </div>
@@ -1091,7 +1096,7 @@ export function RightPanelRail({
               {trailingEphemeral.length > 0 && (
                 <>
                   {visiblePinned.length > 0 && (
-                    <span aria-hidden className="my-[3px] h-px w-[18px] shrink-0 bg-edge/85" />
+                    <span aria-hidden className="my-1 h-px w-4 shrink-0 bg-edge/80" />
                   )}
                   {trailingEphemeral.map((item) => renderRailButton(item, true))}
                 </>
@@ -1100,16 +1105,19 @@ export function RightPanelRail({
             <div
               aria-hidden
               className={cn(
-                "pointer-events-none absolute inset-x-px bottom-0 z-[4] h-[22px] bg-gradient-to-t from-surface via-surface/70 to-transparent transition-opacity duration-150",
+                "pointer-events-none absolute inset-x-px bottom-0 z-[4] h-[20px] bg-gradient-to-t from-surface via-surface/70 to-transparent transition-opacity duration-150",
                 vFadeBot ? "opacity-100" : "opacity-0",
               )}
             />
           </div>
 
-          {/* Vertical fixed bottom: Panel Hub + maximize */}
-          <div className="mt-0.5 flex w-full shrink-0 flex-col items-center gap-[3px] border-t border-edge/85 pt-1.5">
-            {hubTriggerButton}
-            {maximizeButton}
+          {/* Vertical fixed bottom: utility entries anchored cleanly above the bottom arc */}
+          <div className={cn("flex w-full shrink-0 flex-col items-center", vBotPadClass)}>
+            <span aria-hidden className="mb-1.5 h-px w-4 shrink-0 bg-edge/80" />
+            <div className="flex w-full flex-col items-center gap-1">
+              {hubTriggerButton}
+              {maximizeButton}
+            </div>
           </div>
         </>
       ) : (
@@ -1400,60 +1408,30 @@ export function RightPanelRail({
                 </div>
 
                 {isVertical ? (
-                  <>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-content-subtle">
-                        {t("layout.rightRail.verticalPlacement")}
-                      </span>
-                      <div className="flex items-center rounded-md border border-edge bg-surface-muted p-0.5">
-                        {(
-                          [
-                            ["standalone", "layout.rightRail.placementStandalone"],
-                            ["embedded", "layout.rightRail.placementEmbedded"],
-                          ] as const
-                        ).map(([placement, labelKey]) => (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-content-subtle">
+                      {t("layout.rightRail.verticalWidth")}
+                    </span>
+                    <div className="flex items-center rounded-md border border-edge bg-surface-muted p-0.5">
+                      {([36, 40, 44] as const satisfies readonly RightPanelRailVerticalWidth[]).map(
+                        (w) => (
                           <button
-                            key={placement}
+                            key={w}
                             type="button"
-                            onClick={() => onUpdateConfig({ verticalPlacement: placement })}
+                            onClick={() => onUpdateConfig({ verticalWidth: w })}
                             className={cn(
-                              "rounded px-1.5 py-0.5 text-[10.5px] transition-colors",
-                              config.verticalPlacement === placement
+                              "rounded px-1.5 py-0.5 font-mono text-[10.5px] transition-colors",
+                              config.verticalWidth === w
                                 ? "bg-surface-hover font-semibold text-content"
                                 : "text-content-subtle hover:text-content",
                             )}
                           >
-                            {t(labelKey)}
+                            {w}px
                           </button>
-                        ))}
-                      </div>
+                        ),
+                      )}
                     </div>
-
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-content-subtle">
-                        {t("layout.rightRail.verticalWidth")}
-                      </span>
-                      <div className="flex items-center rounded-md border border-edge bg-surface-muted p-0.5">
-                        {([36, 40, 44] as const satisfies readonly RightPanelRailVerticalWidth[]).map(
-                          (w) => (
-                            <button
-                              key={w}
-                              type="button"
-                              onClick={() => onUpdateConfig({ verticalWidth: w })}
-                              className={cn(
-                                "rounded px-1.5 py-0.5 font-mono text-[10.5px] transition-colors",
-                                config.verticalWidth === w
-                                  ? "bg-surface-hover font-semibold text-content"
-                                  : "text-content-subtle hover:text-content",
-                              )}
-                            >
-                              {w}px
-                            </button>
-                          ),
-                        )}
-                      </div>
-                    </div>
-                  </>
+                  </div>
                 ) : (
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] text-content-subtle">

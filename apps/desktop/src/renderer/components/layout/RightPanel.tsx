@@ -479,8 +479,6 @@ export function RightPanel() {
 
   const panelVisible = rightOpen || rightPeekOpen;
   const isVerticalRail = rightPanelRailConfig.orientation === "vertical";
-  const isStandaloneVerticalRail =
-    isVerticalRail && rightPanelRailConfig.verticalPlacement === "standalone";
 
   return (
     <div
@@ -489,7 +487,6 @@ export function RightPanel() {
       className={cn(
         "flex h-full outline-none",
         isVerticalRail ? "flex-row-reverse" : "flex-col",
-        isStandaloneVerticalRail && "gap-[3px]",
       )}
     >
       <RightPanelRail
@@ -510,12 +507,7 @@ export function RightPanel() {
           `file:listDir` / `git:discoverRepos` IPCs while the panel is closed.
           Uses flex-row-reverse in vertical mode so toggling orientation never
           changes sibling order or unmounts keep-alive PTY/webview children. */}
-      <div
-        className={cn(
-          "relative min-h-0 min-w-0 flex-1 overflow-hidden",
-          isStandaloneVerticalRail && "rounded-xl border border-edge bg-surface",
-        )}
-      >
+      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
         <Suspense fallback={null}>
           {panelVisible && tab === "files" && <FilesPanel />}
           {panelVisible && tab === "git" && <GitPanel />}

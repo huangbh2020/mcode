@@ -189,7 +189,7 @@ function SideChatListView({
   return (
     <div className="flex h-full flex-col">
       {/* Header: owning main session + the create button. */}
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-edge bg-surface px-2.5">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-edge bg-surface px-2.5">
         <IconMessages size={14} className="shrink-0 text-accent" />
         <div className="min-w-0 flex-1 truncate text-xs text-content-muted">
           {hasMainSession ? (parentTitle ?? "") : t("sideChat.noMainSession")}
@@ -835,7 +835,7 @@ function SubagentView({
   return (
     <div className="flex h-full flex-col">
       {/* Header: back + subagent description + status/usage. */}
-      <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-edge bg-surface px-2">
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-edge bg-surface px-2">
         <button
           type="button"
           onClick={onBack}
@@ -1013,7 +1013,7 @@ function SideChatView({ session, parentRow }: { session: Session; parentRow?: Se
   return (
     <div className="flex h-full flex-col">
       {/* Header: back + side chat title + parent jump + delete. */}
-      <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-edge bg-surface px-2">
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-edge bg-surface px-2">
         <button
           type="button"
           onClick={closeSideChatView}

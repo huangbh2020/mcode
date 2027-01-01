@@ -232,7 +232,7 @@ export function TurnFlowPanel() {
       style={{ fontSize: "var(--right-panel-font-size)" }}
     >
       {/* Summary header: turn count + session-wide token totals. */}
-      <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-edge bg-surface px-3 py-2">
+      <div className="sticky top-0 z-10 flex h-10 items-center gap-2 border-b border-edge bg-surface px-3">
         <span className="flex items-center gap-1.5 text-[11px] font-semibold text-content">
           <IconListDetails size={12} className="opacity-80" />
           {t("ide.turns.title")}

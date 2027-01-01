@@ -24,7 +24,6 @@ import type { LocalizedText } from "@contracts/pluginApp";
 import type { ThemeName, ThemeStyle, SketchPalette } from "@contracts/theme";
 import type {
   RightPanelRailLabelMode,
-  RightPanelRailVerticalPlacement,
   RightPanelRailVerticalWidth,
 } from "@contracts/ipc";
 import type { ReactNode } from "react";
@@ -383,58 +382,28 @@ function RightRailSection() {
       </div>
 
       {isVertical ? (
-        <>
-          <SettingRow
-            title={t("settings.appearance.rightRailPlacement")}
-            desc={t("settings.appearance.rightRailPlacementDesc")}
-          >
-            <div className="inline-flex items-center rounded-lg border border-edge bg-surface-muted p-0.5">
-              {(
-                [
-                  ["standalone", "settings.appearance.rightRailPlacementStandalone"],
-                  ["embedded", "settings.appearance.rightRailPlacementEmbedded"],
-                ] as const satisfies ReadonlyArray<[RightPanelRailVerticalPlacement, MessageId]>
-              ).map(([placement, labelKey]) => (
-                <button
-                  key={placement}
-                  type="button"
-                  onClick={() => updateConfig({ verticalPlacement: placement })}
-                  className={cn(
-                    "rounded-md px-2.5 py-1 text-xs transition-colors",
-                    config.verticalPlacement === placement
-                      ? "bg-surface-hover font-medium text-content"
-                      : "text-content-subtle hover:text-content",
-                  )}
-                >
-                  {t(labelKey)}
-                </button>
-              ))}
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            title={t("settings.appearance.rightRailWidth")}
-            desc={t("settings.appearance.rightRailWidthDesc")}
-          >
-            <div className="inline-flex items-center rounded-lg border border-edge bg-surface-muted p-0.5">
-              {([36, 40, 44] as const satisfies readonly RightPanelRailVerticalWidth[]).map((w) => (
-                <button
-                  key={w}
-                  type="button"
-                  onClick={() => updateConfig({ verticalWidth: w })}
-                  className={cn(
-                    "rounded-md px-2.5 py-1 font-mono text-xs transition-colors",
-                    config.verticalWidth === w
-                      ? "bg-surface-hover font-medium text-content"
-                      : "text-content-subtle hover:text-content",
-                  )}
-                >
-                  {w}px
-                </button>
-              ))}
-            </div>
-          </SettingRow>
-        </>
+        <SettingRow
+          title={t("settings.appearance.rightRailWidth")}
+          desc={t("settings.appearance.rightRailWidthDesc")}
+        >
+          <div className="inline-flex items-center rounded-lg border border-edge bg-surface-muted p-0.5">
+            {([36, 40, 44] as const satisfies readonly RightPanelRailVerticalWidth[]).map((w) => (
+              <button
+                key={w}
+                type="button"
+                onClick={() => updateConfig({ verticalWidth: w })}
+                className={cn(
+                  "rounded-md px-2.5 py-1 font-mono text-xs transition-colors",
+                  config.verticalWidth === w
+                    ? "bg-surface-hover font-medium text-content"
+                    : "text-content-subtle hover:text-content",
+                )}
+              >
+                {w}px
+              </button>
+            ))}
+          </div>
+        </SettingRow>
       ) : (
         <SettingRow
           title={t("settings.appearance.rightRailLabelMode")}

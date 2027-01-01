@@ -333,7 +333,7 @@ export function TerminalPanel({ active }: { active: boolean }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* Session tab strip + actions */}
-      <div className="flex shrink-0 items-center gap-0.5 border-b border-edge px-1">
+      <div className="flex h-10 shrink-0 items-center gap-0.5 border-b border-edge px-1.5">
         <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto py-0.5">
           {sessions.map((s) => {
             const isActive = s.key === activeKey;

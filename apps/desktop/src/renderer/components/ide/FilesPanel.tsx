@@ -166,7 +166,7 @@ export function FilesPanel() {
       aria-label={fileTreeHidden ? t("ide.files.showTree") : t("ide.files.hideTree")}
       aria-pressed={fileTreeHidden}
       className={cn(
-        "flex shrink-0 items-center justify-center rounded p-0.5 transition-colors",
+        "flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors",
         fileTreeHidden
           ? "bg-surface-hover text-content"
           : "text-content-subtle hover:bg-surface-hover hover:text-content",
@@ -221,7 +221,7 @@ export function FilesPanel() {
     if (hidden) {
       if (isBotContext && !activeFile) return null;
       return (
-        <div className="flex h-8 shrink-0 items-center gap-2 border-b border-edge bg-surface-muted/30 pl-2.5 pr-1.5">
+        <div className={cn("flex shrink-0 items-center gap-2 border-b border-edge bg-surface-muted/30 pl-2.5 pr-1.5", isBotContext ? "h-8" : "h-10")}>
           <span
             className="ide-empty-fade-in min-w-0 flex-1 truncate text-[11px] font-medium text-content-subtle/70 select-none"
             title={activeFile ?? undefined}
@@ -234,7 +234,7 @@ export function FilesPanel() {
     }
     if (!activeFile) {
       return (
-        <div className="flex h-8 shrink-0 items-center border-b border-edge bg-surface-muted/30 px-2.5">
+        <div className={cn("flex shrink-0 items-center border-b border-edge bg-surface-muted/30 px-2.5", isBotContext ? "h-8" : "h-10")}>
           <span className="ide-empty-fade-in text-[11px] font-medium text-content-subtle/70 select-none">
             {t("ide.files.editorPlaceholder")}
           </span>
@@ -269,9 +269,9 @@ export function FilesPanel() {
   const treeColumn = (
     <div data-files-panel="true" className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {!isBotContext && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge px-2 py-1.5">
+        <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-edge px-2.5">
           <span
-            className="flex min-w-0 flex-1 items-center gap-1.5 px-1 text-[12px] font-medium text-content-muted"
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-[12px] font-medium text-content-muted"
             title={projectPath}
           >
             <FolderTypeIcon path={projectPath} open size={15} />
@@ -283,7 +283,7 @@ export function FilesPanel() {
             title={t("ide.files.refreshDir")}
             aria-label={t("ide.files.refreshDir")}
             className={cn(
-              "flex shrink-0 items-center justify-center rounded p-0.5 transition-colors",
+              "flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors",
               "text-content-subtle hover:bg-surface-hover hover:text-content",
             )}
           >
@@ -295,7 +295,7 @@ export function FilesPanel() {
             title={t("ide.files.searchFilesHint")}
             aria-label={t("ide.files.searchFiles")}
             className={cn(
-              "flex shrink-0 items-center justify-center rounded p-0.5 transition-colors",
+              "flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors",
               "text-content-subtle hover:bg-surface-hover hover:text-content",
             )}
           >

@@ -321,7 +321,7 @@ export function GitHubPanel() {
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       {/* header: repo picker + token status + refresh */}
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-edge px-2 py-1.5">
+      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-edge px-2">
         <IconBrandGithub size={14} className="shrink-0 text-content-subtle" />
         <select
           value={selected?.slug ?? ""}

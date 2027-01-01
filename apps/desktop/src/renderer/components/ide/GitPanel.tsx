@@ -224,7 +224,7 @@ export function GitPanel() {
     body = (
       <>
         {/* Sub-tab strip: 更改 | 历史 | 工作树 + rescan */}
-        <div className="flex shrink-0 items-center border-b border-edge">
+        <div className="flex h-10 shrink-0 items-center border-b border-edge">
           <SubTabButton
             active={subTab === "changes"}
             onClick={() => switchSubTab("changes")}
@@ -367,7 +367,7 @@ function SubTabButton({
       type="button"
       onClick={onClick}
       className={cn(
-        "flex items-center gap-1 px-3 py-1.5 [font-size:var(--right-panel-font-size)] font-medium transition-colors",
+        "flex h-full items-center gap-1 px-3 [font-size:var(--right-panel-font-size)] font-medium transition-colors",
         active
           ? "border-b-2 border-accent text-content"
           : "border-b-2 border-transparent text-content-subtle hover:text-content-muted",

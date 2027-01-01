@@ -910,7 +910,7 @@ export type RightPanelRailVerticalWidth = z.infer<typeof RightPanelRailVerticalW
 
 export const RightPanelRailConfigSchema = z.object({
   orientation: RightPanelRailOrientationSchema.default("horizontal"),
-  verticalPlacement: RightPanelRailVerticalPlacementSchema.default("standalone"),
+  verticalPlacement: RightPanelRailVerticalPlacementSchema.default("embedded"),
   verticalWidth: RightPanelRailVerticalWidthSchema.default(40),
   labelMode: RightPanelRailLabelModeSchema.default("active"),
   colorTint: z.boolean().default(true),
@@ -923,7 +923,7 @@ export type RightPanelRailConfig = z.infer<typeof RightPanelRailConfigSchema>;
 
 export const DEFAULT_RIGHT_PANEL_RAIL_CONFIG: RightPanelRailConfig = {
   orientation: "horizontal",
-  verticalPlacement: "standalone",
+  verticalPlacement: "embedded",
   verticalWidth: 40,
   labelMode: "active",
   colorTint: true,
