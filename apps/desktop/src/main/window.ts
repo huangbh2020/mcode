@@ -75,41 +75,31 @@ function bgColor(): string {
   return mode === "dark" ? "#1a1d24" : "#ffffff";
 }
 
-/** Title-bar overlay colour scheme that matches the app theme. The overlay sits
- *  behind the native min/max/close buttons when `titleBarStyle: 'hidden'` is
- *  active, so it must visually blend with the custom titlebar in the renderer.
- *
- *  `color` mirrors --surface-muted; `symbolColor` mirrors --content-subtle.
- *  Values must stay in sync with styles.css.
- *
- *  `height` must match the renderer titlebar's height (h-10 = 40px): Electron
- *  draws the overlay aligned to the top of the window, and the buttons are
- *  centered within `height`. If this is smaller than the bar (e.g. 32), the
- *  buttons sit too high instead of being vertically centered. */
-function overlayColors() {
-  const mode = getEffectiveTheme();
-  const sketch = getThemeStylePreference() === "sketch";
-  const sketchChrome = sketch ? SKETCH_CHROME_COLORS[getSketchPalettePreference()][mode] : null;
-  return {
-    // 贯穿双块布局下，Windows 原生三键位于右侧大块头部（bg-surface）右上角。
-    color: sketchChrome ? sketchChrome.bg : mode === "dark" ? "#2a2e37" : "#ffffff",
-    symbolColor: sketchChrome ? sketchChrome.symbol : mode === "dark" ? "#9ca3b2" : "#71717a",
-    // 独立三栏布局外框有 p-[3px] 边距 + 1px 边框，头部栏 h-10 位于 y=4..44（中心 y=24）。
-    // height: 43 让 Windows 原生三键居中在 ~21.5px 且底边不压住 y=44 的分割线。
-    height: 43,
-  };
+export function updateTitleBarOverlay(): void {
+  // Windows/Linux use custom rounded window controls inside the renderer titlebar
+  // so no native opaque titleBarOverlay rectangle cuts off the rounded-xl card border.
 }
 
-/** Update the title-bar overlay colors (called when the theme switches).
- *
- *  `setTitleBarOverlay` only exists on Windows and Linux, where
- *  `titleBarOverlay` paints the area behind the native min/max/close buttons.
- *  macOS uses the traffic-light buttons (see `trafficLightPosition`) and has no
- *  overlay, so the call is a no-op there - without this guard it throws
- *  "setTitleBarOverlay is not a function" on macOS. */
-export function updateTitleBarOverlay(): void {
-  if (process.platform === "darwin") return;
-  mainWindow?.setTitleBarOverlay(overlayColors());
+export function minimizeMainWindow(): void {
+  mainWindow?.minimize();
+}
+
+export function toggleMaximizeMainWindow(): boolean {
+  if (!mainWindow) return false;
+  if (mainWindow.isMaximized()) {
+    mainWindow.unmaximize();
+    return false;
+  }
+  mainWindow.maximize();
+  return true;
+}
+
+export function closeMainWindow(): void {
+  mainWindow?.close();
+}
+
+export function isMainWindowMaximized(): boolean {
+  return mainWindow?.isMaximized() ?? false;
 }
 
 /** V8 old-space ceiling for the renderer, applied via `--js-flags` on the
@@ -184,12 +174,12 @@ export function createMainWindow(): BrowserWindow {
     // the dev experience (otherwise the default Electron icon shows up).
     icon: join(__dirname, "../../build/icon.png"),
     backgroundColor: bgColor(),
-    // Hidden title-bar + overlay lets us render custom content (the toggle
-    // button plus a draggable handle) in the title-bar row alongside the
-    // native window-control buttons (min / max / close).  The overlay colours
-    // are set once here and kept in sync by updateTitleBarOverlay().
+    // Hidden title bar lets the renderer draw the entire rounded chrome.
+    // On Windows/Linux we intentionally omit titleBarOverlay so the OS does not
+    // paint an opaque sharp-cornered rectangle over the top-right rounded-xl
+    // card border; custom window-control buttons in Titlebar.tsx drive IPC.
     titleBarStyle: "hidden",
-    titleBarOverlay: overlayColors(),
+    // Keep titleBarOverlay strictly undefined on all platforms (macOS uses traffic lights).
     // macOS 交通灯：外框 p-[3px] + 1px 边框使头部 h-10 中心落在 y=24，
     // 12px 圆点原点设在 y=17（中心 y=23）即可与三栏顶部栏图标基本对齐。
     // Ignored on Windows/Linux.
@@ -249,6 +239,10 @@ export function createMainWindow(): BrowserWindow {
   // hook the minimize/restore pair for a deterministic signal.
   mainWindow.on("minimize", () => pushFocus(false));
   mainWindow.on("restore", () => pushFocus(true));
+  const pushMaximized = (maximized: boolean) =>
+    sendToRenderer(IPC.WINDOW_MAXIMIZED_CHANGED, { maximized });
+  mainWindow.on("maximize", () => pushMaximized(true));
+  mainWindow.on("unmaximize", () => pushMaximized(false));
   // Null out the reference once the window is gone so the optional chains in
   // sendToRenderer / updateTitleBarOverlay / getMainWindow short-circuit
   // instead of operating on a destroyed BrowserWindow. Without this, async

@@ -109,6 +109,32 @@ const PERMISSION_HINT_KEYS: Record<string, MessageId> = {
   "codex-sdk:full-access": "chat.permission.hintCodexFullAccess",
 };
 
+/** Localized mode labels by value (provider-qualified entries first).
+ *  Shared with StatusBar so pill, dropdown, and footer stay aligned. */
+export const PERMISSION_LABEL_KEYS: Record<string, MessageId> = {
+  plan: "chat.permission.labelPlan",
+  isolated: "chat.permission.labelIsolated",
+  default: "chat.permission.labelDefault",
+  acceptEdits: "chat.permission.labelAcceptEdits",
+  bypassPermissions: "chat.permission.labelBypass",
+  dontAsk: "chat.permission.labelDontAsk",
+  auto: "chat.permission.labelAuto",
+  "codex-sdk:read-only": "chat.permission.labelCodexReadOnly",
+  "codex-sdk:default": "chat.permission.labelCodexDefault",
+  "codex-sdk:full-access": "chat.permission.labelCodexFullAccess",
+};
+
+/** Resolve a permission mode's localized label with provider-qualified fallback. */
+export function resolvePermissionLabel(
+  providerId: string,
+  value: string,
+  t: (key: MessageId) => string,
+  fallbackLabel?: string,
+): string {
+  const key = PERMISSION_LABEL_KEYS[`${providerId}:${value}`] ?? PERMISSION_LABEL_KEYS[value];
+  return key ? t(key) : (fallbackLabel ?? FALLBACK_LABEL[value] ?? value);
+}
+
 /** Short tile captions by mode value (provider-qualified entries first). */
 const PERMISSION_TILE_KEYS: Record<string, MessageId> = {
   plan: "chat.permission.tilePlan",
@@ -474,7 +500,11 @@ export function PermissionChip({
     .sort((a, b) => a.rank - b.rank)
     .map((e) => e.m);
   const activeMode = modes.find((m) => m.value === permissionMode);
-  const permLabel = activeMode?.label ?? FALLBACK_LABEL[permissionMode] ?? permissionMode;
+  const labelOf = (m: PermissionModeOption): string =>
+    resolvePermissionLabel(providerId, m.value, t, m.label);
+  const permLabel = activeMode
+    ? labelOf(activeMode)
+    : resolvePermissionLabel(providerId, permissionMode, t);
   const permColorVar = colorVarOf(activeMode?.color);
   const fullHintOf = (m: PermissionModeOption): string => {
     const key = PERMISSION_HINT_KEYS[`${providerId}:${m.value}`] ?? PERMISSION_HINT_KEYS[m.value];
@@ -497,7 +527,7 @@ export function PermissionChip({
         // Pill segment: inline color so the semantic risk telegraph survives
         // (the segment's unlayered CSS color beats Tailwind classes).
         style={!stacked && permColorVar ? { color: `rgb(${permColorVar})` } : undefined}
-        title="Permission mode for the next session"
+        title={t("chat.permission.section")}
       >
         {stacked ? (
           <>
@@ -581,7 +611,7 @@ export function PermissionChip({
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[12.5px] font-semibold leading-tight text-content">
-                      {m.label}
+                      {labelOf(m)}
                     </span>
                     <span className="mt-0.5 block truncate text-[11px] leading-snug text-content-subtle">
                       {tileOf(m)}

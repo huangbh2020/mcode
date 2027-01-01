@@ -1283,6 +1283,7 @@ const on: Api["on"] = {
   updateDownloadProgress: () => () => {},
   updateDownloaded: () => () => {},
   windowFocusChanged: () => () => {},
+  windowMaximizedChanged: () => () => {},
   notificationFocusSession: () => () => {},
   // Relay events are desktop-only (the phone doesn't manage SSH).
   relayEvent: () => () => {},

@@ -11,7 +11,13 @@ import type { IpcMain } from "electron";
 import { app } from "electron";
 import { IPC, PerfLogSchema, type AppInfoResult } from "@contracts/ipc";
 import { log } from "@main/lib/logger.js";
-import { requestQuit } from "@main/window.js";
+import {
+  closeMainWindow,
+  isMainWindowMaximized,
+  minimizeMainWindow,
+  requestQuit,
+  toggleMaximizeMainWindow,
+} from "@main/window.js";
 
 const PERF_RATE_WINDOW_MS = 10_000;
 const MAX_PERF_LOGS_PER_WINDOW = 40;
@@ -33,6 +39,14 @@ export function registerAppHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.APP_CONFIRM_QUIT, () => {
     requestQuit();
   });
+  ipcMain.handle(IPC.APP_WINDOW_MINIMIZE, () => {
+    minimizeMainWindow();
+  });
+  ipcMain.handle(IPC.APP_WINDOW_TOGGLE_MAXIMIZE, (): boolean => toggleMaximizeMainWindow());
+  ipcMain.handle(IPC.APP_WINDOW_CLOSE, () => {
+    closeMainWindow();
+  });
+  ipcMain.handle(IPC.APP_WINDOW_IS_MAXIMIZED, (): boolean => isMainWindowMaximized());
   // Fire-and-forget renderer perf marks / longtasks (rate-limited, validated).
   ipcMain.on(IPC.APP_PERF_LOG, (_evt, raw: unknown) => {
     const parsed = PerfLogSchema.safeParse(raw);

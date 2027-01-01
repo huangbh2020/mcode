@@ -6163,11 +6163,10 @@ function ChatPaneForSession({
               </RenderErrorBoundary>
             </div>
           )}
-          {upstreamIssue && (
-            <div className="mt-1.5 flex items-center gap-1.5">
-              <UpstreamRetryHint issue={upstreamIssue} />
-            </div>
-          )}
+          <div className="mt-1.5 flex items-center gap-1.5">
+            <IconLoader2 size={12} className="animate-spin text-accent" />
+            {upstreamIssue && <UpstreamRetryHint issue={upstreamIssue} />}
+          </div>
         </div>
       </div>
     );

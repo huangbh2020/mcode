@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { isElectron, isMac } from "@renderer/lib/platform.js";
 import {
@@ -172,14 +172,15 @@ export function RightPanelHeader({
   );
 }
 
-/** 中间「聊天区域」顶部栏（h-10 / 40px，bg-surface）：
- *  与左侧栏头部及右侧边栏顶部栏严格等高齐平。
- *  左栏收起时自动显示 BrandLogo 展开入口（macOS 下同时预留交通灯空间）；
- *  右栏收起或处于悬停抽屉态时，承接插件/终端/显示右栏按钮（Windows/Linux 上同时预留原生三键空间）。 */
+/** 合并后的中间 + 右侧顶部工具栏（方案 A：独立圆角卡片 h-10 / 40px，bg-surface）：
+ *  与左侧栏头部严格等高齐平，消除中/右顶栏之间的竖向缝隙与双圆角断点；
+ *  下方聊天主区域与右侧边栏各自保持独立 rounded-xl 圆角卡片。
+ *  左栏收起或宽屏/右栏最大化时自动承接 BrandLogo / macOS 交通灯占位；
+ *  右栏展开/收起/抽屉态下均常驻插件、底部终端、显示/隐藏右栏按钮，并统一预留 Windows/Linux 原生三键空间。 */
 export function ChatTopbar({
   leftOpen,
   rightOpen,
-  showRightTools = !rightOpen,
+  showRightTools = true,
   reserveWindowControls = false,
   reserveTrafficLights = false,
   onToggleLeft,
@@ -187,11 +188,11 @@ export function ChatTopbar({
 }: {
   leftOpen: boolean;
   rightOpen: boolean;
-  /** 右栏隐藏时在中栏临时展示插件/终端/显示右栏按钮，避免入口失联。 */
+  /** 是否在顶栏右侧展示插件/终端/显示右栏按钮（合并顶栏下默认常驻）。 */
   showRightTools?: boolean;
   /** Windows/Linux 右上角原生最小化/最大化/关闭按钮占位（138px）。 */
   reserveWindowControls?: boolean;
-  /** macOS 左上角系统红黄绿按钮占位（78px，左栏收起或宽屏模式时由中栏承接）。 */
+  /** macOS 左上角系统红黄绿按钮占位（78px，左栏收起/宽屏/右栏最大化时由合体顶栏承接）。 */
   reserveTrafficLights?: boolean;
   onToggleLeft?: () => void;
   onToggleRight?: () => void;
@@ -212,12 +213,14 @@ export function ChatTopbar({
   };
 
   const showLeftRestore = !leftOpen || widePanelOpen;
+  const showWindowControls = reserveWindowControls && isElectron;
 
   return (
     <div
       className={cn(
-        "relative z-20 flex h-10 shrink-0 items-center gap-1 overflow-hidden border-b border-edge bg-surface px-2",
-        reserveWindowControls && "pr-[138px]",
+        "relative z-20 flex h-10 shrink-0 items-center gap-1 overflow-hidden rounded-xl border border-edge bg-surface pl-2",
+        showWindowControls ? "pr-0" : "pr-2",
+        reserveWindowControls && !isElectron && "pr-[138px]",
         reserveTrafficLights && "pl-[78px]",
       )}
       style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
@@ -324,6 +327,83 @@ export function ChatTopbar({
           </>
         )}
       </div>
+      {showWindowControls && <WindowControls />}
+    </div>
+  );
+}
+
+/** Custom Windows/Linux window-control buttons rendered INSIDE the rounded
+ *  topbar card so all four corners keep true rounded-xl clipping and a
+ *  continuous border with zero native overlay rectangle cutting over them. */
+function WindowControls() {
+  const { t } = useI18n();
+  const [maximized, setMaximized] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void window.api.app.windowIsMaximized().then((v) => {
+      if (alive) setMaximized(v);
+    }).catch(() => {});
+    const off = window.api.on.windowMaximizedChanged((msg) => {
+      setMaximized(msg.maximized);
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
+
+  const handleToggleMaximize = () => {
+    void window.api.app.windowToggleMaximize().then((v) => {
+      setMaximized(v);
+    }).catch(() => {});
+  };
+
+  return (
+    <div
+      className="ml-1 flex h-full shrink-0 items-stretch"
+      style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+    >
+      <button
+        type="button"
+        onClick={() => void window.api.app.windowMinimize()}
+        className="flex w-[42px] items-center justify-center text-content-subtle transition-colors hover:bg-surface-hover hover:text-content"
+        title={t("layout.window.minimize")}
+        aria-label={t("layout.window.minimize")}
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
+          <path d="M1 5h8" stroke="currentColor" strokeWidth="1.15" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        onClick={handleToggleMaximize}
+        className="flex w-[42px] items-center justify-center text-content-subtle transition-colors hover:bg-surface-hover hover:text-content"
+        title={maximized ? t("layout.window.restore") : t("layout.window.maximize")}
+        aria-label={maximized ? t("layout.window.restore") : t("layout.window.maximize")}
+      >
+        {maximized ? (
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden>
+            <path d="M2.5 3.2H7.2V8.1H2.5V3.2Z" stroke="currentColor" strokeWidth="1.1" />
+            <path d="M3.8 3.2V1.9H8.5V6.8H7.2" stroke="currentColor" strokeWidth="1.1" />
+          </svg>
+        ) : (
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden>
+            <rect x="1.5" y="1.5" width="7" height="7" stroke="currentColor" strokeWidth="1.1" />
+          </svg>
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={() => void window.api.app.windowClose()}
+        className="flex w-[42px] items-center justify-center text-content-subtle transition-colors hover:bg-[#c42b1c] hover:text-white"
+        title={t("layout.window.close")}
+        aria-label={t("layout.window.close")}
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
+          <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" strokeWidth="1.15" />
+        </svg>
+      </button>
     </div>
   );
 }
@@ -393,20 +473,20 @@ export function Titlebar({
 
   return (
     <div
-      className="relative z-20 flex h-10 shrink-0 items-stretch overflow-hidden bg-surface"
+      className={cn(
+        "relative z-20 flex h-10 shrink-0 items-stretch overflow-hidden bg-surface",
+        (isOverlayPage || isBrowserOverlay) && "border-b border-edge",
+      )}
       style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
     >
       <div
         className={cn(
-          "relative flex flex-1 items-center gap-1 overflow-hidden bg-surface pl-2.5 pr-2",
-          !isMac && "pr-[138px]",
+          "relative flex flex-1 items-center gap-1 overflow-hidden bg-surface pl-2.5",
+          !isMac && isElectron ? "pr-0" : "pr-2",
           // 通栏顶栏始终从窗口最左侧开始，macOS 统一预留交通灯空间。
           isMac && "pl-[78px]",
         )}
       >
-        {(isOverlayPage || isBrowserOverlay) && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-0 h-px bg-edge" />
-        )}
         {isOverlayPage ? (
           <>
             {brandElement}
@@ -550,6 +630,7 @@ export function Titlebar({
           </>
         )}
       </div>
+      {!isMac && isElectron && <WindowControls />}
     </div>
   );
 }

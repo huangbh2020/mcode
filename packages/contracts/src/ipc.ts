@@ -4811,6 +4811,15 @@ export interface WindowFocusChangedMessage {
 }
 
 /**
+ * Pushed from main -> renderer whenever the main window maximizes or restores
+ * so custom Windows/Linux window controls keep the maximize/restore icon in sync.
+ */
+export interface WindowMaximizedChangedMessage {
+  channel: "window:maximizedChanged";
+  maximized: boolean;
+}
+
+/**
  * Pushed from main -> renderer when the user clicks an OS notification. The
  * main process has already shown + focused the window; this event tells the
  * renderer which session to navigate to (selectSession / openTab) so the user
@@ -4968,6 +4977,7 @@ export type MainToRendererMessage =
   | UpdateDownloadProgressMessage
   | UpdateDownloadedMessage
   | WindowFocusChangedMessage
+  | WindowMaximizedChangedMessage
   | NotificationFocusSessionMessage
   | RelayEventMessage
   | AutomationEventMessage
@@ -6350,6 +6360,11 @@ export interface RpcMap {
   /** Renderer confirmed quitting (quit-confirm dialog). Main sets its
    *  quit-confirmed flag — which lets the close interceptor pass — and quits. */
   "app.confirmQuit": () => Promise<void>;
+  /** Custom window controls for Windows/Linux rounded titlebar (replaces native titleBarOverlay). */
+  "app.windowMinimize": () => Promise<void>;
+  "app.windowToggleMaximize": () => Promise<boolean>;
+  "app.windowClose": () => Promise<void>;
+  "app.windowIsMaximized": () => Promise<boolean>;
   /** Fire-and-forget renderer performance mark / longtask log entry. */
   "app.perfLog": (input: PerfLogInput) => void;
   /** Open a path in the OS file manager. Main refuses any path that isn't a
@@ -7035,6 +7050,10 @@ export const IPC = {
   // chat turns are running; renderer answers with app.confirmQuit.
   APP_QUIT_REQUEST: "app:quitRequest",
   APP_CONFIRM_QUIT: "app:confirmQuit",
+  APP_WINDOW_MINIMIZE: "app:windowMinimize",
+  APP_WINDOW_TOGGLE_MAXIMIZE: "app:windowToggleMaximize",
+  APP_WINDOW_CLOSE: "app:windowClose",
+  APP_WINDOW_IS_MAXIMIZED: "app:windowIsMaximized",
   APP_PERF_LOG: "app:perfLog",
   // Open a project root in the OS file manager (main refuses non-project paths)
   SHELL_OPEN_PATH: "shell:openPath",
@@ -7233,6 +7252,7 @@ export const IPC = {
   UPDATE_DOWNLOAD_PROGRESS: "update:downloadProgress",
   UPDATE_DOWNLOADED: "update:downloaded",
   WINDOW_FOCUS_CHANGED: "window:focusChanged",
+  WINDOW_MAXIMIZED_CHANGED: "window:maximizedChanged",
 } as const;
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC];

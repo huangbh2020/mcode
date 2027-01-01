@@ -550,6 +550,12 @@ export const en = {
   "layout.mobile.relayPublicUrlPlaceholder": "e.g. https://mcode.example.com",
   "layout.mobile.relayPublicUrlHint": "If you reverse-proxy the public port with Caddy or Nginx, set your HTTPS domain so QR & share links use HTTPS (enabling PWA & clipboard).",
 
+  /* ── custom window controls (Windows/Linux rounded titlebar) ── */
+  "layout.window.minimize": "Minimize",
+  "layout.window.maximize": "Maximize",
+  "layout.window.restore": "Restore",
+  "layout.window.close": "Close",
+
   /* ── quit confirmation (close button while chat turns run) ── */
   "layout.quitConfirmTitle": "Quit Mcode",
   "layout.quitConfirmDesc": "{n} session(s) still running — quitting will interrupt them",

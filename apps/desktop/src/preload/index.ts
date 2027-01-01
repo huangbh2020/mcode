@@ -311,6 +311,13 @@ const api = {
     /** Confirm quitting from the quit-confirm dialog (app:quitRequest). Main
      *  sets its quit-confirmed flag and quits. */
     confirmQuit: (() => ipcRenderer.invoke(IPC.APP_CONFIRM_QUIT)) as RpcMap["app.confirmQuit"],
+    windowMinimize: (() =>
+      ipcRenderer.invoke(IPC.APP_WINDOW_MINIMIZE)) as RpcMap["app.windowMinimize"],
+    windowToggleMaximize: (() =>
+      ipcRenderer.invoke(IPC.APP_WINDOW_TOGGLE_MAXIMIZE)) as RpcMap["app.windowToggleMaximize"],
+    windowClose: (() => ipcRenderer.invoke(IPC.APP_WINDOW_CLOSE)) as RpcMap["app.windowClose"],
+    windowIsMaximized: (() =>
+      ipcRenderer.invoke(IPC.APP_WINDOW_IS_MAXIMIZED)) as RpcMap["app.windowIsMaximized"],
     /** Fire-and-forget renderer perf mark / longtask entry forwarded to main.log. */
     perfLog: ((input) => ipcRenderer.send(IPC.APP_PERF_LOG, input)) as RpcMap["app.perfLog"],
   },
@@ -1178,6 +1185,16 @@ const api = {
       ipcRenderer.on(IPC.WINDOW_FOCUS_CHANGED, listener);
       return () => {
         ipcRenderer.off(IPC.WINDOW_FOCUS_CHANGED, listener);
+      };
+    },
+    /** Fires when the main window maximizes or unmaximizes (syncs custom window controls). */
+    windowMaximizedChanged(handler: (msg: Extract<MainToRendererMessage, { channel: "window:maximizedChanged" }>) => void): () => void {
+      const listener = (_e: unknown, msg: MainToRendererMessage) => {
+        if (msg.channel === IPC.WINDOW_MAXIMIZED_CHANGED) handler(msg);
+      };
+      ipcRenderer.on(IPC.WINDOW_MAXIMIZED_CHANGED, listener);
+      return () => {
+        ipcRenderer.off(IPC.WINDOW_MAXIMIZED_CHANGED, listener);
       };
     },
     /** Fires when the user clicks an OS notification. Main has already shown +

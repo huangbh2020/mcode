@@ -552,6 +552,12 @@ export const zh = {
   "layout.mobile.relayPublicUrlPlaceholder": "例如：https://mcode.example.com",
   "layout.mobile.relayPublicUrlHint": "若你在 VPS 上用 Caddy / Nginx 反代到公网端口，填写 HTTPS 域名后二维码将自动使用安全链接（支持主屏幕 PWA 与剪贴板）。",
 
+  /* ── custom window controls (Windows/Linux rounded titlebar) ── */
+  "layout.window.minimize": "最小化",
+  "layout.window.maximize": "最大化",
+  "layout.window.restore": "还原",
+  "layout.window.close": "关闭",
+
   /* ── quit confirmation (close button while chat turns run) ── */
   "layout.quitConfirmTitle": "退出 Mcode",
   "layout.quitConfirmDesc": "{n} 个会话正在执行任务，退出会中断它们",

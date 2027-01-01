@@ -276,7 +276,9 @@ export function ThreePaneLayout({
                   // the native min/max/close overlay that zone — a
                   // full-height drawer would park them under the OS buttons.
                   // h-full (base) → h-auto: top/bottom insets stretch it.
-                  "fixed right-[3px] top-[3px] bottom-[3px] z-[45] h-auto shrink-0 rounded-xl border border-edge-panel/70",
+                  // Stops below the merged WorkspaceTopbar (3px outer pad + 40px bar + 3px gap = 46px)
+                  // so the drawer never covers the toolbar toggle or native OS window buttons.
+                  "fixed right-[3px] top-[46px] bottom-[3px] z-[45] h-auto shrink-0 rounded-xl border border-edge-panel/70",
                   rightPeekArmed &&
                     "transition-[transform,opacity,box-shadow] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]",
                   rightPeekOpen

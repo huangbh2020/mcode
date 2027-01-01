@@ -239,6 +239,17 @@ export const en = {
   "chat.permission.hintIsolated": "Project isolation: reads, writes and bash write-targets stay inside the current project; in-project edits auto-allowed (a guardrail against mistakes, not a sandbox)",
   "chat.permission.hintBypass": "Skip all permission checks (use with care)",
   "chat.permission.rowLabel": "Permissions",
+  // ── permission mode labels (provider-qualified keys distinguish Codex semantics) ──
+  "chat.permission.labelPlan": "Plan",
+  "chat.permission.labelIsolated": "Isolated",
+  "chat.permission.labelDefault": "Default",
+  "chat.permission.labelAcceptEdits": "Edit Auto",
+  "chat.permission.labelBypass": "Bypass",
+  "chat.permission.labelDontAsk": "DontAsk",
+  "chat.permission.labelAuto": "Auto",
+  "chat.permission.labelCodexReadOnly": "Read Only",
+  "chat.permission.labelCodexDefault": "Default",
+  "chat.permission.labelCodexFullAccess": "Full Access",
   // ── permission block-picker tile captions:short phrases inside the tile; full text stays in hint* ──
   "chat.permission.tilePlan": "Read-only",
   "chat.permission.tileDefault": "Standard approval",

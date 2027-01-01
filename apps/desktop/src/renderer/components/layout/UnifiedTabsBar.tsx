@@ -56,7 +56,7 @@ import {
 import { resolveBotIdForSession } from "@renderer/components/bots/botWorkerTabsLayout.js";
 import { NewSessionMenu } from "./NewSessionMenu.js";
 import { ProjectAvatar } from "./ProjectAvatar.js";
-import { TabBarChevronButton } from "./TabBarChrome.js";
+import { TabBarChevronButton, TabInverseCorners } from "./TabBarChrome.js";
 import { BotTabAvatar, SortableSessionTab, findSession } from "./SessionTabs.js";
 import {
   MENU_ITEM_CLASS,
@@ -1597,14 +1597,14 @@ export function CenterFileSubbar() {
           <div
             inert={!visible || undefined}
             className={cn(
-              "center-file-subbar-inner flex shrink-0 items-stretch border-b border-edge/80 bg-surface-muted/65 text-[11.5px] dark:bg-surface-muted/85",
-              multiRow ? "min-h-[33px]" : "h-[33px]",
+              "center-file-subbar-inner flex shrink-0 items-center bg-surface-muted/40 shadow-[inset_0_-1px_0_0_rgb(var(--edge))] dark:bg-surface/40",
+              multiRow ? "min-h-[38px]" : "h-[38px]",
             )}
           >
-            {/* 中间可滚动的文件 + Plan 标签轨（含左右箭头、边缘渐隐、底部进度条） */}
-            <div className="group/tabs relative flex min-w-0 flex-1 items-stretch">
+            {/* 中间可滚动的文件 + Plan 标签轨（与 OpenTabsBar 统一的曲线附着标签形态） */}
+            <div className="group/tabs relative flex min-w-0 flex-1 items-stretch self-stretch">
               {!multiRow && canScrollLeft && (
-                <div className="flex h-8 shrink-0 items-center bg-surface-muted/80 px-0.5">
+                <div className="flex shrink-0 items-center pl-1">
                   <TabBarChevronButton
                     dir="left"
                     onClick={() => scrollByPage(-1)}
@@ -1619,10 +1619,10 @@ export function CenterFileSubbar() {
                   onScroll={recomputeScrollState}
                   onWheel={onWheel}
                   className={cn(
-                    "no-scrollbar flex items-stretch",
+                    "no-scrollbar flex h-full items-end gap-1.5 px-2.5 pt-1",
                     multiRow
-                      ? "max-h-[108px] flex-wrap content-start overflow-y-auto"
-                      : "h-8 overflow-x-auto",
+                      ? "max-h-[114px] flex-wrap content-start gap-y-1 overflow-y-auto"
+                      : "overflow-x-auto",
                   )}
                 >
                   {/* Plugin panel synthetic tabs (`allowMainTab`, §5.6) — pinned on the left; files open to their right */}
@@ -1658,20 +1658,14 @@ export function CenterFileSubbar() {
                           }
                         }}
                         className={cn(
-                          "group relative flex h-8 cursor-pointer select-none items-center gap-1.5 border-r border-edge/60 px-2.5 text-[12px] transition-colors",
-                          "min-w-0 max-w-[170px] shrink-0",
-                          multiRow && "border-b border-edge/60",
+                          "group relative flex h-[34px] cursor-pointer select-none items-center gap-1.5 rounded-t-xl rounded-b-none px-2.5 text-[11px]",
+                          "min-w-0 max-w-[180px] shrink-0",
                           isActive
-                            ? "bg-surface font-medium text-content"
-                            : "bg-transparent text-content-muted hover:bg-surface/60 hover:text-content",
+                            ? "z-10 pb-px bg-surface text-content font-medium border-t border-x border-edge"
+                            : "text-content-muted hover:text-content hover:bg-surface-hover/50 border-t border-x border-transparent",
                         )}
                       >
-                        {isActive && (
-                          <span
-                            aria-hidden
-                            className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-accent"
-                          />
-                        )}
+                        {isActive && <TabInverseCorners />}
                         <PluginIcon
                           icon={plugin.resolvedPanelIcons?.[panel.id] ?? plugin.resolvedIcon}
                           size={12}
@@ -1684,7 +1678,13 @@ export function CenterFileSubbar() {
                             e.stopPropagation();
                             closePluginPanelTab(tabKey);
                           }}
-                          className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle hover:bg-black/10 hover:text-content dark:hover:bg-white/15"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          className={cn(
+                            "ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-all hover:bg-black/10 dark:hover:bg-white/15 hover:text-content",
+                            isActive
+                              ? "opacity-100"
+                              : "opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100",
+                          )}
                           title={t("common.close")}
                         >
                           <IconX size={10} />
@@ -1699,7 +1699,7 @@ export function CenterFileSubbar() {
                         <SortableFileTab
                           key={path}
                           path={path}
-                          variant="vscode"
+                          variant="attached"
                           multiRow={multiRow}
                           isActive={
                             path === displayActiveFile &&
@@ -1744,21 +1744,15 @@ export function CenterFileSubbar() {
                         }
                       }}
                       className={cn(
-                        "group relative flex h-8 cursor-pointer select-none items-center gap-1.5 border-r border-edge/60 px-2.5 text-[12px] transition-colors",
-                        "min-w-0 max-w-[150px] shrink-0",
-                        multiRow && "border-b border-edge/60",
+                        "group relative flex h-[34px] cursor-pointer select-none items-center gap-1.5 rounded-t-xl rounded-b-none px-2.5 text-[11px]",
+                        "min-w-0 max-w-[180px] shrink-0",
                         isPlanTabActive
-                          ? "bg-surface font-medium text-content"
-                          : "bg-transparent text-content-muted hover:bg-surface/60 hover:text-content",
+                          ? "z-10 pb-px bg-surface text-content font-medium border-t border-x border-edge"
+                          : "text-content-muted hover:text-content hover:bg-surface-hover/50 border-t border-x border-transparent",
                       )}
                     >
-                      {isPlanTabActive && (
-                        <span
-                          aria-hidden
-                          className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-accent"
-                        />
-                      )}
-                      <IconClipboard size={12} className="shrink-0 text-emerald-500" />
+                      {isPlanTabActive && <TabInverseCorners />}
+                      <IconClipboard size={12} className="shrink-0 text-accent" />
                       <span className="min-w-0 flex-1 truncate">{t("ide.editor.planTab")}</span>
                       <button
                         type="button"
@@ -1767,7 +1761,13 @@ export function CenterFileSubbar() {
                           e.stopPropagation();
                           if (activeId) closePlanDrawer(activeId);
                         }}
-                        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle hover:bg-black/10 hover:text-content dark:hover:bg-white/15"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        className={cn(
+                          "ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-content-subtle transition-all hover:bg-black/10 dark:hover:bg-white/15 hover:text-content",
+                          isPlanTabActive
+                            ? "opacity-100"
+                            : "opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100",
+                        )}
                         title={t("common.close")}
                       >
                         <IconX size={10} />
@@ -1777,10 +1777,10 @@ export function CenterFileSubbar() {
                 </div>
 
                 {!multiRow && canScrollLeft && (
-                  <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r from-surface-muted to-transparent" />
+                  <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r from-surface-muted/80 to-transparent dark:from-surface/80" />
                 )}
                 {!multiRow && canScrollRight && (
-                  <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-surface-muted to-transparent" />
+                  <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-surface-muted/80 to-transparent dark:from-surface/80" />
                 )}
 
                 {!multiRow && scrollThumb && (
@@ -1797,7 +1797,7 @@ export function CenterFileSubbar() {
               </div>
 
               {!multiRow && canScrollRight && (
-                <div className="flex h-8 shrink-0 items-center bg-surface-muted/80 px-0.5">
+                <div className="flex shrink-0 items-center pr-0.5">
                   <TabBarChevronButton
                     dir="right"
                     onClick={() => scrollByPage(1)}
@@ -1809,7 +1809,7 @@ export function CenterFileSubbar() {
 
             {/* 右侧固定操作区：全部文件快速跳转（+ 多行开关） */}
             {showAllTabsBtn && (
-              <div className="flex h-8 shrink-0 self-start items-center border-l border-edge bg-surface-card/90 px-1.5">
+              <div className="flex h-[38px] shrink-0 self-start items-center px-1.5">
                 <AllFileTabsPopover
                   openFiles={displayOpenFiles}
                   activeFile={displayActiveFile}

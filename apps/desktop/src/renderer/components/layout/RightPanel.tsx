@@ -20,9 +20,7 @@ import { getBotAttentionSummary } from "@renderer/components/bots/botPendingAtte
 import { resolveShortcut, acceleratorToDisplayString } from "@renderer/lib/shortcuts.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { isElectron } from "@renderer/lib/platform.js";
-import { RightPanelHeader } from "./Titlebar.js";
-import {
-  RightPanelRail,
+import { RightPanelRail,
   defaultPluginTintColor,
   deriveShortRailLabel,
   type RailItem,
@@ -77,15 +75,7 @@ const SESSION_TAB_META: ReadonlyArray<{
   { id: "github", labelKey: "layout.tabGithub", Icon: IconBrandGithub, commandId: null, defaultColor: "#94a3b8" },
 ];
 
-export function RightPanel({
-  reserveWindowControls = false,
-  reserveTrafficLights = false,
-  onToggleRight,
-}: {
-  reserveWindowControls?: boolean;
-  reserveTrafficLights?: boolean;
-  onToggleRight?: () => void;
-} = {}) {
+export function RightPanel() {
   const { t, locale } = useI18n();
   const sessionId = useSessionStore((s) => s.activeSessionId);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
@@ -495,13 +485,6 @@ export function RightPanel({
       tabIndex={-1}
       className="flex h-full flex-col outline-none"
     >
-      <RightPanelHeader
-        rightOpen={rightOpen}
-        reserveWindowControls={reserveWindowControls}
-        reserveTrafficLights={reserveTrafficLights}
-        onToggleRight={onToggleRight}
-      />
-
       <RightPanelRail
         items={railItems}
         activeId={activeRailId}

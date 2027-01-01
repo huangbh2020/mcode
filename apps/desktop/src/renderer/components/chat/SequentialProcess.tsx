@@ -21,6 +21,7 @@ import {
   IconBrain,
   IconChevronRight,
   IconAlertCircle,
+  IconLoader2,
   IconMessage,
 } from "@renderer/lib/icons.js";
 import type { Block, TurnMeta } from "@renderer/stores/sessionStore.js";
@@ -262,7 +263,11 @@ function InlineTurnMeta({
             completed ? "is-done" : "is-running",
           )}
         >
-          <span className="seq-steady-dot" aria-hidden />
+          {completed ? (
+            <span className="seq-steady-dot" aria-hidden />
+          ) : (
+            <IconLoader2 size={10.5} className="shrink-0 animate-spin" aria-hidden />
+          )}
           <span>
             {t(
               completed

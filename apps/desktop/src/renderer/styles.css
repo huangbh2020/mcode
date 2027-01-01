@@ -4235,13 +4235,13 @@ html.sketch.dark body::after {
 }
 
 .center-file-subbar-shell[data-open="true"] {
-  height: 33px;
+  height: 38px;
   transition: height 200ms var(--chat-ease-out);
 }
 
 .center-file-subbar-shell[data-open="true"][data-multirow="true"] {
   height: auto;
-  max-height: 112px;
+  max-height: 118px;
 }
 
 .center-file-subbar-inner {

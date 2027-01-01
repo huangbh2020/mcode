@@ -410,11 +410,7 @@ export function App() {
   // sidebar share is percentage-based so the 3:7 split scales on resize).
   const rootRef = useRef<HTMLDivElement>(null);
   const leftAsideRef = useRef<HTMLElement>(null);
-  const rightInTopCorner = !isMac && ((rightOpen && !rightDrawer) || (rightDrawer && rightPeekOpen));
-  const centerOccupiesTopRight = !isMac && (!rightOpen || (rightDrawer && !rightPeekOpen));
-  const rightPanelVisible = rightOpen || (rightDrawer && rightPeekOpen);
-  const chatReservesTrafficLights = isMac && (!leftOpen || widePanelOpen) && !rightPanelMaximized;
-  const rightReservesTrafficLights = isMac && rightPanelMaximized;
+  const workspaceReservesTrafficLights = isMac && (!leftOpen || widePanelOpen || rightPanelMaximized);
   // Convert a px drag delta into a percentage-point delta of the window
   // width. The divider sits to the RIGHT of the sidebar, so the sign flip
   // (none needed here — dragging right widens) lives in adjustLeftWidthPct.
@@ -441,7 +437,8 @@ export function App() {
   };
 
   return (
-    // 独立三栏贯穿顶底布局：左 | 中 | 右 三个面板各自拥有完整四角圆角与边框，统一 3px 呼吸缝。
+    // 方案 A 合并顶栏布局：左侧栏贯穿整高；右侧工作区上方为合并后的独立圆角顶部工具栏，
+    // 下方中栏与右栏各自保持独立圆角卡片，统一 3px 呼吸缝。
     <div ref={rootRef} className="relative flex h-full w-full flex-row gap-[3px] bg-surface-muted p-[3px] text-content">
       {/* Command palette + file search dialog overlay both workspace and
           settings views. The browser panel overlay mounts here too - it
@@ -554,58 +551,55 @@ export function App() {
           onDoubleClick={resetLeftWidthPct}
         />
       )}
-      {/* ② 中间聊天面板 + ③ 右侧边栏面板（各自独立贯穿顶底，四角圆角，统一 3px 分舱缝隙） */}
-      <ThreePaneLayout
-        left={null}
-        center={
-          <CenterPane
-            wide={widePanelOpen}
-            centerOccupiesTopRight={centerOccupiesTopRight}
-            leftOpen={leftOpen}
+      {/* ② 右侧工作区：顶部为合体圆角工具栏（合并原中栏与右栏顶部栏），
+          下方为独立分舱的中栏主区域卡片 + 右侧边栏卡片（四角圆角，统一 3px 分舱缝隙） */}
+      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col gap-[3px]">
+        <ChatTopbar
+          leftOpen={leftOpen}
+          rightOpen={rightOpen}
+          showRightTools
+          reserveWindowControls={!isMac}
+          reserveTrafficLights={workspaceReservesTrafficLights}
+          onToggleLeft={() => setLeftOpen(!leftOpen)}
+          onToggleRight={() => setRightOpen(!rightOpen)}
+        />
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-row gap-[3px]">
+          <ThreePaneLayout
+            left={null}
+            center={<CenterPane wide={widePanelOpen} />}
+            right={<RightPanel />}
+            leftOpen={false}
+            centerChromeless
+            attachToTitlebar={false}
+            flushTopLeft={false}
+            flushLeftEdge={false}
             rightOpen={rightOpen}
-            showRightTools={!rightPanelVisible}
-            reserveTrafficLights={chatReservesTrafficLights}
-            onToggleLeft={() => setLeftOpen(!leftOpen)}
-            onToggleRight={() => setRightOpen(!rightOpen)}
+            rightWidth={rightWidth}
+            rightMaximized={rightPanelMaximized}
+            rightWidthPct={widePanelOpen ? widePanelPct : undefined}
+            rightPeekDrawer={rightDrawer}
+            rightPeekArmed={rightDrawerArmed}
+            rightPeekOpen={rightPeekOpen}
+            onRightPeekMouseEnter={cancelRightPeekClose}
+            onRightPeekMouseLeave={scheduleRightPeekClose}
+            bottomTerminal={
+              terminalPosition === "bottom" ? (
+                <Suspense fallback={null}>
+                  <BottomTerminalBar active={bottomTerminalOpen} />
+                </Suspense>
+              ) : undefined
+            }
+            bottomTerminalOpen={terminalPosition === "bottom" && bottomTerminalOpen}
+            bottomTerminalHeight={bottomTerminalHeight}
+            disableRightTransition={effectiveRightTab === "browser"}
+            onRightDragChange={setBrowserResizing}
+            onResizeBottomTerminal={adjustBottomTerminalHeight}
+            onResetBottomTerminal={resetBottomTerminalHeight}
+            onResizeRight={widePanelOpen ? handleWidePanelResize : adjustRightWidth}
+            onResetRight={widePanelOpen ? resetWidePanelPct : resetRightWidth}
           />
-        }
-        right={
-          <RightPanel
-            reserveWindowControls={rightInTopCorner}
-            reserveTrafficLights={rightReservesTrafficLights}
-            onToggleRight={() => setRightOpen(!rightOpen)}
-          />
-        }
-        leftOpen={false}
-        centerChromeless
-        attachToTitlebar={false}
-        flushTopLeft={false}
-        flushLeftEdge={false}
-        rightOpen={rightOpen}
-        rightWidth={rightWidth}
-        rightMaximized={rightPanelMaximized}
-        rightWidthPct={widePanelOpen ? widePanelPct : undefined}
-        rightPeekDrawer={rightDrawer}
-        rightPeekArmed={rightDrawerArmed}
-        rightPeekOpen={rightPeekOpen}
-        onRightPeekMouseEnter={cancelRightPeekClose}
-        onRightPeekMouseLeave={scheduleRightPeekClose}
-        bottomTerminal={
-          terminalPosition === "bottom" ? (
-            <Suspense fallback={null}>
-              <BottomTerminalBar active={bottomTerminalOpen} />
-            </Suspense>
-          ) : undefined
-        }
-        bottomTerminalOpen={terminalPosition === "bottom" && bottomTerminalOpen}
-        bottomTerminalHeight={bottomTerminalHeight}
-        disableRightTransition={effectiveRightTab === "browser"}
-        onRightDragChange={setBrowserResizing}
-        onResizeBottomTerminal={adjustBottomTerminalHeight}
-        onResetBottomTerminal={resetBottomTerminalHeight}
-        onResizeRight={widePanelOpen ? handleWidePanelResize : adjustRightWidth}
-        onResetRight={widePanelOpen ? resetWidePanelPct : resetRightWidth}
-      />
+        </div>
+      </div>
       {/* Git diff dialog (the "dialog" open-mode). Portaled to <body>;
           renders nothing when closed or empty. Mounted at the workspace
           level so it overlays the editor while staying app-scoped.
@@ -732,37 +726,8 @@ function CornerOverlayColumn({ children }: { children: ReactNode }) {
  *  (the plan opens as the WidePlanDialog overlay instead). Toggling wide is
  *  a relayout, never a remount — the chat panes (Tiptap composers, scroll,
  *  drafts) and everything else below this point survive the toggle. */
-function CenterPane({
-  wide,
-  centerOccupiesTopRight = false,
-  leftOpen = true,
-  rightOpen = true,
-  showRightTools = !rightOpen,
-  reserveTrafficLights = false,
-  onToggleLeft,
-  onToggleRight,
-}: {
-  wide: boolean;
-  centerOccupiesTopRight?: boolean;
-  leftOpen?: boolean;
-  rightOpen?: boolean;
-  showRightTools?: boolean;
-  reserveTrafficLights?: boolean;
-  onToggleLeft?: () => void;
-  onToggleRight?: () => void;
-}) {
-  return (
-    <UnifiedTabbedPane
-      wide={wide}
-      centerOccupiesTopRight={centerOccupiesTopRight}
-      leftOpen={leftOpen}
-      rightOpen={rightOpen}
-      showRightTools={showRightTools}
-      reserveTrafficLights={reserveTrafficLights}
-      onToggleLeft={onToggleLeft}
-      onToggleRight={onToggleRight}
-    />
-  );
+function CenterPane({ wide }: { wide: boolean }) {
+  return <UnifiedTabbedPane wide={wide} />;
 }
 
 /** Per-tab surface router: a kind="terminal" session renders the PTY pane
@@ -859,25 +824,7 @@ function SplitChatHeader({ sessionId }: { sessionId: string | null }) {
   );
 }
 
-function UnifiedTabbedPane({
-  wide,
-  centerOccupiesTopRight = false,
-  leftOpen = true,
-  rightOpen = true,
-  showRightTools = !rightOpen,
-  reserveTrafficLights = false,
-  onToggleLeft,
-  onToggleRight,
-}: {
-  wide: boolean;
-  centerOccupiesTopRight?: boolean;
-  leftOpen?: boolean;
-  rightOpen?: boolean;
-  showRightTools?: boolean;
-  reserveTrafficLights?: boolean;
-  onToggleLeft?: () => void;
-  onToggleRight?: () => void;
-}) {
+function UnifiedTabbedPane({ wide }: { wide: boolean }) {
   // Resolve the active file bucket across BOTH regular projects and Bot
   // workspaces (so Bot files follow `tabsFilePreviewPlacement`: center /
   // center-split / sidebar identically to regular sessions).
@@ -1061,16 +1008,7 @@ function UnifiedTabbedPane({
           split editor, and right all share identical 4-corner rounding and
           3px breathing gaps. */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-edge bg-surface">
-        <ChatTopbar
-          leftOpen={leftOpen}
-          rightOpen={rightOpen}
-          showRightTools={showRightTools}
-          reserveWindowControls={centerOccupiesTopRight && !showSplitEditor}
-          reserveTrafficLights={reserveTrafficLights}
-          onToggleLeft={onToggleLeft}
-          onToggleRight={onToggleRight}
-        />
-        {/* 方案 A：会话 Tab 已迁入顶部通栏；中栏仅在打开中间独占代码文件或 Plan 时按需浮现 32px 轻量上下文条，纯对话与分屏左栏均零占高。 */}
+        {/* 方案 A：顶部工具栏已提升至工作区顶层横跨中+右；中栏仅在打开中间独占代码文件或 Plan 时按需浮现 32px 轻量上下文条，纯对话与分屏左栏均零占高。 */}
         <FilesWorkspaceProvider value={filesScope}>
           <CenterFileSubbar />
         </FilesWorkspaceProvider>
@@ -1178,8 +1116,6 @@ function UnifiedTabbedPane({
             <FilesWorkspaceProvider value={filesScope}>
               <EditorColumn
                 filePath={activeFile}
-                tallTabsBar
-                reserveWindowControls={centerOccupiesTopRight}
                 showSplitPluginTabs
                 tabsTrailing={<EditorPlacementMenu variant="icon" />}
               />

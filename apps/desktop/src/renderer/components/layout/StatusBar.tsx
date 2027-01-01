@@ -1,6 +1,7 @@
 import { CLAUDE_CLI_CONFIG_ID, CLAUDE_CLI_DEFAULT_MODEL } from "@contracts/customModel";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { resolvePermissionLabel } from "@renderer/components/chat/EffortPermissionControl.js";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconShield,
@@ -85,7 +86,7 @@ export function StatusBar() {
         )}
       >
         <span className="shrink-0 opacity-90">{modeIcon}</span>
-        {modeMeta?.label ?? permissionMode}
+        {resolvePermissionLabel(providerId, permissionMode, t, modeMeta?.label)}
       </span>
 
       <div className="flex-1" />
