@@ -420,8 +420,8 @@ export function RightPanelRail({
     if (isVertical) {
       return { visiblePinned: pinnedItems, overflowPinned: [] as RailItem[] };
     }
-    // Reserve space for right-end Hub trigger + maximize button + rail horizontal padding
-    const availWidth = Math.max(120, railWidth - 96);
+    // Reserve space for right-end Hub trigger + orientation toggle + maximize button + rail horizontal padding
+    const availWidth = Math.max(120, railWidth - 126);
     let reserved = 0;
     for (const ep of ephemeralItems) {
       reserved += estimateRailItemWidth(ep, ep.id === activeId, true, config.labelMode) + 3;
@@ -1008,6 +1008,43 @@ export function RightPanelRail({
     </button>
   );
 
+  const orientationToggleButton = (
+    <button
+      type="button"
+      onClick={() => {
+        clearTooltipNow();
+        setCtxMenu(null);
+        setHubOpen(false);
+        onUpdateConfig({
+          orientation: isVertical ? "horizontal" : "vertical",
+        });
+      }}
+      className={cn(
+        "flex shrink-0 items-center justify-center outline-none transition-colors",
+        isVertical
+          ? cn("rounded-md", vBtnSizeClass)
+          : "h-7 w-7 rounded-md",
+        "text-content-muted hover:bg-surface-hover/85 hover:text-content",
+      )}
+      title={t(
+        isVertical
+          ? "layout.rightRail.switchToHorizontal"
+          : "layout.rightRail.switchToVertical",
+      )}
+      aria-label={t(
+        isVertical
+          ? "layout.rightRail.switchToHorizontal"
+          : "layout.rightRail.switchToVertical",
+      )}
+    >
+      {isVertical ? (
+        <IconLayoutNavbar size={15} className="shrink-0" />
+      ) : (
+        <IconLayoutSidebarRight size={15} className="shrink-0" />
+      )}
+    </button>
+  );
+
   const maximizeButton = (
     <button
       type="button"
@@ -1116,6 +1153,7 @@ export function RightPanelRail({
             <span aria-hidden className="mb-1.5 h-px w-4 shrink-0 bg-edge/80" />
             <div className="flex w-full flex-col items-center gap-1">
               {hubTriggerButton}
+              {orientationToggleButton}
               {maximizeButton}
             </div>
           </div>
@@ -1154,7 +1192,7 @@ export function RightPanelRail({
             )}
           </div>
 
-          {/* Right end: Panel Hub trigger (also acts as drop-to-hide target) + maximize */}
+          {/* Right end: Panel Hub trigger (also acts as drop-to-hide target) + orientation toggle + maximize */}
           <div
             className={cn(
               "flex shrink-0 items-center gap-0.5 pl-1",
@@ -1162,6 +1200,7 @@ export function RightPanelRail({
             )}
           >
             {hubTriggerButton}
+            {orientationToggleButton}
             {maximizeButton}
           </div>
         </>
