@@ -29,7 +29,6 @@ import {
   IconSettings,
   IconTrash,
 } from "@renderer/lib/icons.js";
-import { isWebTransport } from "@renderer/lib/api.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import {
   EMPTY_BOT_SESSIONS,
@@ -105,7 +104,7 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
   const prefetchedBotIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!loaded && !isWebTransport) {
+    if (!loaded) {
       void loadBots();
     }
   }, [loaded, loadBots]);
@@ -113,7 +112,7 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
   // Hydrate each Bot's session list once so we know whether it has >= 2
   // unarchived chats (chevron visibility) and its archived chat count.
   useEffect(() => {
-    if (!sectionOpen || !loaded || isWebTransport) return;
+    if (!sectionOpen || !loaded) return;
     for (const bot of bots) {
       if (sessionsByBot[bot.id] !== undefined) continue;
       if (prefetchedBotIdsRef.current.has(bot.id)) continue;
@@ -256,8 +255,6 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
     }
     return Array.from(set);
   }, [customGroups, bots]);
-
-  if (isWebTransport) return null;
 
   const describeSubtitle = (bot: Bot): string => {
     if (bot.defaultProjectId) {

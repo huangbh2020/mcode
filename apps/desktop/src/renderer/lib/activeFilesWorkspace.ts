@@ -16,7 +16,6 @@
 import { useEffect, useMemo } from "react";
 import { BOT_HOME_PROJECT_ID, type Bot } from "@contracts/bot";
 import type { FileViewMode } from "@contracts/ipc";
-import { isWebTransport } from "@renderer/lib/api.js";
 import {
   buildBotFileWorkspaceOptions,
   findWorkspaceOptionForPath,
@@ -79,7 +78,7 @@ export function useActiveFilesWorkspace(): ActiveFilesWorkspace {
     activeProjectId === BOT_HOME_PROJECT_ID || activeSession?.kind === "bot";
 
   useEffect(() => {
-    if (!botsLoaded && !isWebTransport && isBotContext) {
+    if (!botsLoaded && isBotContext) {
       void useBotStore.getState().loadBots();
     }
   }, [botsLoaded, isBotContext]);
@@ -94,7 +93,7 @@ export function useActiveFilesWorkspace(): ActiveFilesWorkspace {
 
   // Ensure the Bot's session list is hydrated so Worker worktrees populate in the switcher.
   useEffect(() => {
-    if (!bot || isWebTransport) return;
+    if (!bot) return;
     if (useBotStore.getState().sessionsByBot[bot.id] === undefined) {
       void useBotStore.getState().loadBotSessions(bot.id);
     }

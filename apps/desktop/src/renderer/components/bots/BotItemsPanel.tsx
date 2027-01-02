@@ -22,7 +22,7 @@ import {
   IconTrash,
   IconX,
 } from "@renderer/lib/icons.js";
-import { api } from "@renderer/lib/api.js";
+import { api, isWebTransport } from "@renderer/lib/api.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { EMPTY_BOT_ITEMS, useBotStore } from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
@@ -327,7 +327,13 @@ function StandardItemCard({
                 <button
                   key={`${link.kind}:${link.ref}`}
                   type="button"
-                  onClick={() => void api.browser.openExternal({ url: link.ref })}
+                  onClick={() => {
+                    if (isWebTransport) {
+                      window.open(link.ref, "_blank", "noopener,noreferrer");
+                    } else {
+                      void api.browser.openExternal({ url: link.ref });
+                    }
+                  }}
                   className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400 hover:bg-sky-500/20"
                 >
                   <IconLink size={10} />

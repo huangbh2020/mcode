@@ -17,7 +17,8 @@
  * the heavy per-session payloads (`turnFiles.before` can hold whole file
  * contents) must not ride a list-sync event.
  */
-import { IPC } from "@contracts/ipc";
+import { IPC, type BotEventMessage } from "@contracts/ipc";
+import type { BotNeedsYouSummary } from "@contracts/bot";
 import type { RuntimeEvent, SessionListEntry } from "@contracts/runtime";
 import type { Session } from "@contracts/session";
 import { sendToRenderer } from "@main/window.js";
@@ -93,13 +94,25 @@ export function broadcastGitChanged(repoPath: string): void {
   broadcastRuntimeEvent({ type: "git.changed", sessionId: "", repoPath });
 }
 
+/** Broadcast a Bot lifecycle/files/items/channel/needs-you event to BOTH the
+ *  desktop renderer (`IPC.BOT_EVENT`) and every connected remote/mobile client
+ *  over SSE (`event: bot`). */
+export function broadcastBotEvent(
+  botId: string | null,
+  kind: BotEventMessage["kind"],
+  needsYou?: BotNeedsYouSummary,
+): void {
+  const msg: BotEventMessage =
+    needsYou !== undefined
+      ? { channel: IPC.BOT_EVENT, botId, kind, needsYou }
+      : { channel: IPC.BOT_EVENT, botId, kind };
+  sendToRenderer(IPC.BOT_EVENT, msg);
+  mobileEventBus.broadcastBot(msg);
+}
+
 /** Notify the renderer that a Bot row changed out-of-band (e.g. account deletion cascade). */
 export function broadcastBotUpdated(botId: string): void {
-  sendToRenderer(IPC.BOT_EVENT, {
-    channel: IPC.BOT_EVENT,
-    botId,
-    kind: "updated",
-  });
+  broadcastBotEvent(botId, "updated");
 }
 
 /** Notify the renderer that an Automation row changed out-of-band (e.g. account deletion cascade). */

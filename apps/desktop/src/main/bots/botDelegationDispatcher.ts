@@ -18,7 +18,6 @@
  *     and Bot B completes its final summary turn, then wake Bot A with a
  *     `<mcode-delegation-report>` and IM-style quote bar.
  */
-import { IPC } from "@contracts/ipc";
 import type { BotDelegationCardPayload, RuntimeEvent, TurnReplyQuote } from "@contracts/runtime";
 import type { Bot } from "@contracts/bot";
 import type { MessageRecord, Session } from "@contracts/session";
@@ -26,8 +25,7 @@ import { BotRepo } from "@main/store/botRepositories.js";
 import { MessageRepo, SessionRepo } from "@main/store/repositories.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { executeSendTurn } from "@main/claude/sessionActions.js";
-import { broadcastRuntimeEvent } from "@main/lib/sessionSync.js";
-import { sendToRenderer } from "@main/window.js";
+import { broadcastBotEvent, broadcastRuntimeEvent } from "@main/lib/sessionSync.js";
 import { uid } from "@main/utils.js";
 import { log } from "@main/lib/logger.js";
 import { botManager } from "./BotManager.js";
@@ -107,11 +105,7 @@ let observerAttached = false;
 let detachObserver: (() => void) | null = null;
 
 function emitBotUpdated(botId: string): void {
-  sendToRenderer(IPC.BOT_EVENT, {
-    channel: IPC.BOT_EVENT,
-    botId,
-    kind: "updated",
-  });
+  broadcastBotEvent(botId, "updated");
 }
 
 function summarizeToolActivity(toolName: string, input: unknown): string {

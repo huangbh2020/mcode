@@ -11,18 +11,29 @@
  * the mobile client re-fetches the session message snapshot via RPC to recover
  * the fully-aggregated state — cheaper and simpler than replaying a ring buffer.
  */
+import type { BotEventMessage } from "@contracts/ipc";
 import type { RuntimeEvent } from "@contracts/runtime";
 
 type Subscriber = (e: RuntimeEvent) => void;
+type BotSubscriber = (msg: BotEventMessage) => void;
 
 export class MobileEventBus {
   private subscribers = new Set<Subscriber>();
+  private botSubscribers = new Set<BotSubscriber>();
 
   /** Register a subscriber. Returns an unsubscribe function. */
   subscribe(fn: Subscriber): () => void {
     this.subscribers.add(fn);
     return () => {
       this.subscribers.delete(fn);
+    };
+  }
+
+  /** Register a Bot push-event subscriber (`bot:event`). Returns an unsubscribe function. */
+  subscribeBot(fn: BotSubscriber): () => void {
+    this.botSubscribers.add(fn);
+    return () => {
+      this.botSubscribers.delete(fn);
     };
   }
 
@@ -38,9 +49,26 @@ export class MobileEventBus {
     }
   }
 
+  /** Fan a Bot lifecycle/files/items/channel/needs-you event out to every
+   *  connected SSE client. */
+  broadcastBot(msg: BotEventMessage): void {
+    for (const fn of this.botSubscribers) {
+      try {
+        fn(msg);
+      } catch {
+        // ignore — a throwing subscriber is dropped for this event only
+      }
+    }
+  }
+
   /** Number of currently-subscribed clients (for diagnostics / UI). */
   get size(): number {
     return this.subscribers.size;
+  }
+
+  /** Number of currently-subscribed Bot event clients. */
+  get botSize(): number {
+    return this.botSubscribers.size;
   }
 }
 

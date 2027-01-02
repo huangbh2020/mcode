@@ -13,17 +13,12 @@ import type {
   BotItemStatus,
   BotNeedsYouSummary,
 } from "@contracts/bot";
-import { IPC } from "@contracts/ipc";
 import { BotItemRepo, BotRepo } from "@main/store/botRepositories.js";
-import { sendToRenderer } from "@main/window.js";
+import { broadcastBotEvent } from "@main/lib/sessionSync.js";
 import { uid } from "@main/utils.js";
 
 function emitItemsEvent(botId: string): void {
-  sendToRenderer(IPC.BOT_EVENT, {
-    channel: IPC.BOT_EVENT,
-    botId,
-    kind: "items",
-  });
+  broadcastBotEvent(botId, "items");
 }
 
 function toNeedsYouSummary(item: BotItem): BotNeedsYouSummary {
@@ -44,12 +39,7 @@ function toNeedsYouSummary(item: BotItem): BotNeedsYouSummary {
 }
 
 function emitNeedsYouEvent(summary: BotNeedsYouSummary): void {
-  sendToRenderer(IPC.BOT_EVENT, {
-    channel: IPC.BOT_EVENT,
-    botId: summary.botId,
-    kind: "needs-you",
-    needsYou: summary,
-  });
+  broadcastBotEvent(summary.botId, "needs-you", summary);
 }
 
 function mergeLink(existing: BotItemLink[], incoming: BotItemLink): BotItemLink[] {

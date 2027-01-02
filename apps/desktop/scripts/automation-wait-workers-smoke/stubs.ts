@@ -320,6 +320,7 @@ export function broadcastRuntimeEvent(e: RuntimeEvent): void {
   emitEvent(e);
 }
 export function broadcastSessionChanged(): void {}
+export function broadcastBotEvent(): void {}
 export function broadcastBotUpdated(): void {}
 export function broadcastAutomationChanged(): void {}
 export function broadcastSessionDeleted(): void {}

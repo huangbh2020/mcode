@@ -24,10 +24,26 @@ import { getProviderIcon } from "@renderer/lib/providerIcon.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import { formatRelativeTime } from "@renderer/lib/time.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
+import {
+  EMPTY_BOT_SESSIONS,
+  EMPTY_NEEDS_YOU_SUMMARIES,
+  getBotArchivedChatSessions,
+  getBotChatSessions,
+  useBotStore,
+} from "@renderer/stores/botStore.js";
+import { useToastStore } from "@renderer/stores/toastStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { worktreeDisplayName } from "@renderer/lib/worktree.js";
 import { Input } from "@renderer/components/ui/index.js";
+import { BotAvatarView, type BotAvatarStatus } from "@renderer/components/bots/BotAvatarView.js";
+import {
+  buildBotSessionIndex,
+  collectBotWorkerSessions,
+  getBotAttentionSummaryFromIndex,
+  getSessionPendingAttention,
+} from "@renderer/components/bots/botPendingAttention.js";
 import type { MobileConnectionState } from "@renderer/lib/webApi.js";
+import type { Bot, BotNeedsYouSummary } from "@contracts/bot";
 import type { Project, Session } from "@contracts/session";
 import {
   IconX,
@@ -38,8 +54,14 @@ import {
   IconFolder,
   IconGitFork,
   IconGitBranch,
+  IconHome,
+  IconLink,
+  IconArrowDownLeft,
   IconMessage,
+  IconMessageCircle,
+  IconRobot,
   IconSettings,
+  IconShieldLock,
   IconArchive,
   IconPin,
   IconPinnedFilled,
@@ -54,7 +76,7 @@ import {
 /** The phone shell's three destinations. */
 export type MobileView = "chat" | "files" | "git";
 
-type DrawerTab = "recent" | "projects";
+type DrawerTab = "recent" | "bots" | "projects";
 type SessionStatus = "waiting" | "failed" | "running" | "unread" | "idle";
 
 const RECENT_LIMIT = 6;
@@ -66,7 +88,14 @@ const FEED_PAGE_SIZE = 30;
 type SheetTarget =
   | { kind: "session"; session: Session }
   | { kind: "archived-session"; session: Session }
-  | { kind: "archived-project"; project: Project };
+  | { kind: "archived-project"; project: Project }
+  | { kind: "bot"; bot: Bot }
+  | { kind: "bot-chat"; bot: Bot; session: Session; isRunning: boolean }
+  | { kind: "archived-bot-chat"; bot: Bot; session: Session };
+
+type RenameTarget =
+  | { kind: "session"; session: Session }
+  | { kind: "bot-chat"; bot: Bot; session: Session; initialTitle: string };
 
 export function MobileSessionDrawer({
   open,
@@ -106,6 +135,7 @@ export function MobileSessionDrawer({
   const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
   const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
   const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
+  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
 
   const loadMoreSessions = useSessionStore((s) => s.loadMoreSessions);
   const loadMoreArchivedSessions = useSessionStore((s) => s.loadMoreArchivedSessions);
@@ -116,17 +146,45 @@ export function MobileSessionDrawer({
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const archiveProject = useSessionStore((s) => s.archiveProject);
   const deleteProject = useSessionStore((s) => s.deleteProject);
+  const openTab = useSessionStore((s) => s.openTab);
+
+  // Bot store slices (stable references only)
+  const bots = useBotStore((s) => s.bots);
+  const botsLoaded = useBotStore((s) => s.loaded);
+  const sessionsByBot = useBotStore((s) => s.sessionsByBot);
+  const needsYouCounts = useBotStore((s) => s.needsYouCounts);
+  const needsYouSummariesByBot = useBotStore((s) => s.needsYouSummariesByBot);
+  const openWorkerTabsByBot = useBotStore((s) => s.openWorkerTabsByBot);
+  const workerOriginsById = useBotStore((s) => s.workerOriginsById);
+  const loadBots = useBotStore((s) => s.loadBots);
+  const loadBotSessions = useBotStore((s) => s.loadBotSessions);
+  const openBotHomeChat = useBotStore((s) => s.openBotHomeChat);
+  const openBotLastChat = useBotStore((s) => s.openBotLastChat);
+  const openBotChatTab = useBotStore((s) => s.openBotChatTab);
+  const openBotWorkerTab = useBotStore((s) => s.openBotWorkerTab);
+  const startBotChat = useBotStore((s) => s.startBotChat);
+  const renameBotChat = useBotStore((s) => s.renameBotChat);
+  const archiveBotChat = useBotStore((s) => s.archiveBotChat);
+  const deleteBotChat = useBotStore((s) => s.deleteBotChat);
+  const setBotPinned = useBotStore((s) => s.setPinned);
+  const openBotDetail = useBotStore((s) => s.openBotDetail);
+  const openBotNeedsYou = useBotStore((s) => s.openBotNeedsYou);
 
   const { mounted, entered } = useEnterExit(open, 200);
   const { t } = useI18n();
 
   const [tab, setTab] = useState<DrawerTab>("recent");
   const [sheet, setSheet] = useState<SheetTarget | null>(null);
-  const [renaming, setRenaming] = useState<Session | null>(null);
+  const [renaming, setRenaming] = useState<RenameTarget | null>(null);
   const [armDelete, setArmDelete] = useState(false);
+  const [armArchiveRunning, setArmArchiveRunning] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   // Tracks which project cards are showing more than `PROJECT_PREVIEW_LIMIT` rows.
   const [expandedProjCards, setExpandedProjCards] = useState<Record<string, boolean>>({});
+  // Tracks which Bot cards have expanded full chat lists or archived chat sections.
+  const [expandedBotCards, setExpandedBotCards] = useState<Record<string, boolean>>({});
+  const [expandedBotArchive, setExpandedBotArchive] = useState<Record<string, boolean>>({});
+  const prefetchedBotIdsRef = useRef<Set<string>>(new Set());
 
   // Cross-project recent feed fetched via `session:listAll` (non-pinned rows).
   const [feedSessions, setFeedSessions] = useState<Session[]>([]);
@@ -152,17 +210,50 @@ export function MobileSessionDrawer({
     [activeProjects],
   );
 
-  // Reset transient overlays when the drawer closes (reopens calmly on "近期").
+  // Reset transient overlays when the drawer closes; pick a calm default tab on open.
   useEffect(() => {
-    if (open) return;
-    setSheet(null);
-    setRenaming(null);
-    setArmDelete(false);
-    setQuery("");
-    setSearchResults(null);
-    setTab("recent");
-    setExpandedProjCards({});
+    if (!open) {
+      setSheet(null);
+      setRenaming(null);
+      setArmDelete(false);
+      setArmArchiveRunning(false);
+      setQuery("");
+      setSearchResults(null);
+      setExpandedProjCards({});
+      setExpandedBotCards({});
+      setExpandedBotArchive({});
+      return;
+    }
+    const activeRow = activeSessionId ? orchWorkersById[activeSessionId] : undefined;
+    const isBotActive =
+      activeRow?.kind === "bot" ||
+      activeRow?.kind === "bot-worker" ||
+      (activeSessionId != null && bots.some((b) => b.homeSessionId === activeSessionId));
+    if (isBotActive || (activeProjects.length === 0 && bots.length > 0)) {
+      setTab("bots");
+    } else {
+      setTab("recent");
+    }
   }, [open]);
+
+  // Hydrate Bot roster + per-bot sessions when drawer opens so conversation
+  // counts, archived chats, and Worker statuses are immediately available.
+  useEffect(() => {
+    if (!open) return;
+    if (!botsLoaded) {
+      void loadBots();
+    }
+  }, [open, botsLoaded, loadBots]);
+
+  useEffect(() => {
+    if (!open || !botsLoaded) return;
+    for (const bot of bots) {
+      if (sessionsByBot[bot.id] !== undefined) continue;
+      if (prefetchedBotIdsRef.current.has(bot.id)) continue;
+      prefetchedBotIdsRef.current.add(bot.id);
+      void loadBotSessions(bot.id);
+    }
+  }, [open, botsLoaded, bots, sessionsByBot, loadBotSessions]);
 
   // Refresh the cross-project recent feed whenever the drawer opens.
   useEffect(() => {
@@ -360,8 +451,353 @@ export function MobileSessionDrawer({
 
   const openSheet = useCallback((next: SheetTarget) => {
     setArmDelete(false);
+    setArmArchiveRunning(false);
     setSheet(next);
   }, []);
+
+  // Ordered Bot list (pinned first) + live attention / conversations / workers summary.
+  const orderedBots = useMemo(() => {
+    const pinned = bots.filter((b) => b.pinnedAt != null);
+    const rest = bots.filter((b) => b.pinnedAt == null);
+    return [...pinned, ...rest];
+  }, [bots]);
+
+  const activeWorkerOrigin = activeSessionId ? (workerOriginsById[activeSessionId] ?? null) : null;
+
+  const { botMetaById, totalBotApprovals, totalBotNeedsYou } = useMemo(() => {
+    const index = buildBotSessionIndex(sessionsByBot, orchWorkersById);
+    const metaMap = new Map<
+      string,
+      {
+        chatSessions: Session[];
+        archivedSessions: Session[];
+        workerSessions: Session[];
+        highlightedWorkers: Session[];
+        homeSession: Session | null;
+        isContactActive: boolean;
+        effectiveActiveChatId: string | null;
+        pendingApprovalCount: number;
+        firstBlockedSessionId: string | null;
+        runningWorkerCount: number;
+        botNeedsYou: number;
+        needsYouSummaries: BotNeedsYouSummary[];
+        avatarStatus: BotAvatarStatus;
+      }
+    >();
+    let approvalSum = 0;
+    let needsSum = 0;
+
+    for (const bot of orderedBots) {
+      const attention = getBotAttentionSummaryFromIndex(
+        bot.id,
+        bot.homeSessionId,
+        index,
+        runningBySession,
+        pendingApprovals,
+        pendingPlanApprovalBySession,
+        pendingQuestionBySession,
+      );
+      approvalSum += attention.totalPending;
+
+      const chatSessions = getBotChatSessions(bot, sessionsByBot[bot.id], orchWorkersById);
+      const archivedSessions = getBotArchivedChatSessions(
+        bot,
+        sessionsByBot[bot.id],
+        orchWorkersById,
+      );
+      const homeSession =
+        chatSessions.find((cs) => cs.botRole === "home" || cs.id === bot.homeSessionId) ?? null;
+      const ownChatIds =
+        chatSessions.length > 0
+          ? chatSessions.map((cs) => cs.id)
+          : bot.homeSessionId
+            ? [bot.homeSessionId]
+            : [];
+
+      const workerSessions = Array.from(
+        collectBotWorkerSessions(bot.id, sessionsByBot, orchWorkersById).values(),
+      )
+        .filter((s) => s.kind === "bot-worker")
+        .sort((a, b) => {
+          const aWait = waitingSessionIds.has(a.id) ? 1 : 0;
+          const bWait = waitingSessionIds.has(b.id) ? 1 : 0;
+          if (aWait !== bWait) return bWait - aWait;
+          const aRun = runningBySession[a.id] ? 1 : 0;
+          const bRun = runningBySession[b.id] ? 1 : 0;
+          if (aRun !== bRun) return bRun - aRun;
+          return (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt);
+        });
+
+      const openWorkerSet = new Set(openWorkerTabsByBot[bot.id] ?? []);
+      const highlightedWorkers = workerSessions.filter(
+        (w) =>
+          waitingSessionIds.has(w.id) ||
+          Boolean(runningBySession[w.id]) ||
+          openWorkerSet.has(w.id) ||
+          w.id === activeSessionId,
+      );
+
+      // Locate the first blocked session (prefer own chat, then blocked worker/descendant).
+      let firstBlockedSessionId: string | null = null;
+      for (const sid of ownChatIds) {
+        if (waitingSessionIds.has(sid)) {
+          firstBlockedSessionId = sid;
+          break;
+        }
+      }
+      if (!firstBlockedSessionId) {
+        for (const w of workerSessions) {
+          if (waitingSessionIds.has(w.id)) {
+            firstBlockedSessionId = w.id;
+            break;
+          }
+        }
+      }
+      if (!firstBlockedSessionId && attention.totalPending > 0) {
+        // Fallback: scan all subordinate sessions (e.g. delegated peer-Bot subtrees).
+        const subMap = collectBotWorkerSessions(bot.id, sessionsByBot, orchWorkersById);
+        for (const sid of subMap.keys()) {
+          if (waitingSessionIds.has(sid)) {
+            firstBlockedSessionId = sid;
+            break;
+          }
+        }
+      }
+
+      const effectiveActiveChatId =
+        activeSessionId && ownChatIds.includes(activeSessionId)
+          ? activeSessionId
+          : activeWorkerOrigin && ownChatIds.includes(activeWorkerOrigin)
+            ? activeWorkerOrigin
+            : null;
+      const isContactActive =
+        effectiveActiveChatId !== null ||
+        workerSessions.some((w) => w.id === activeSessionId);
+
+      const isAnyRunning =
+        ownChatIds.some((sid) => Boolean(runningBySession[sid])) || attention.runningWorkers > 0;
+      const needsYouSummaries = needsYouSummariesByBot[bot.id] ?? EMPTY_NEEDS_YOU_SUMMARIES;
+      const botNeedsYou = needsYouCounts[bot.id] ?? needsYouSummaries.length;
+      needsSum += botNeedsYou;
+
+      const avatarStatus: BotAvatarStatus =
+        attention.totalPending > 0
+          ? "approval"
+          : isAnyRunning
+            ? "running"
+            : bot.paused
+              ? "paused"
+              : "online";
+
+      metaMap.set(bot.id, {
+        chatSessions,
+        archivedSessions,
+        workerSessions,
+        highlightedWorkers,
+        homeSession,
+        isContactActive,
+        effectiveActiveChatId,
+        pendingApprovalCount: attention.totalPending,
+        firstBlockedSessionId,
+        runningWorkerCount: attention.runningWorkers,
+        botNeedsYou,
+        needsYouSummaries,
+        avatarStatus,
+      });
+    }
+
+    return {
+      botMetaById: metaMap,
+      totalBotApprovals: approvalSum,
+      totalBotNeedsYou: needsSum,
+    };
+  }, [
+    orderedBots,
+    sessionsByBot,
+    orchWorkersById,
+    runningBySession,
+    pendingApprovals,
+    pendingPlanApprovalBySession,
+    pendingQuestionBySession,
+    waitingSessionIds,
+    openWorkerTabsByBot,
+    activeSessionId,
+    activeWorkerOrigin,
+    needsYouCounts,
+    needsYouSummariesByBot,
+  ]);
+
+  const getBotChatLabel = useCallback(
+    (bot: Bot, s: Session, chatList: ReadonlyArray<Session>, index?: number): string => {
+      const isHome = s.botRole === "home" || s.id === bot.homeSessionId;
+      if (isHome) {
+        if (!s.title || s.title === bot.name || s.title === `${bot.name} · Home`) {
+          return t("bots.tabs.home");
+        }
+        return s.title;
+      }
+      if (!s.title || s.title === "New session") {
+        const idx =
+          index !== undefined && index >= 0 ? index : chatList.findIndex((c) => c.id === s.id);
+        return t("bots.tabs.chatFallback", { n: Math.max(1, idx + 1) });
+      }
+      return s.title;
+    },
+    [t],
+  );
+
+  const describeBotSubtitle = useCallback(
+    (bot: Bot): string => {
+      if (bot.defaultProjectId) {
+        const name = projectById.get(bot.defaultProjectId)?.name;
+        if (name) return t("bots.boundProjectTag", { name });
+      }
+      if (bot.description.trim()) return bot.description.trim();
+      if (bot.projectScope === "all") return t("bots.allProjectsTag");
+      if (bot.projectScope === "selected" && bot.allowedProjectIds.length > 0) {
+        return t("bots.selectedProjectsTag", { n: bot.allowedProjectIds.length });
+      }
+      return t("bots.noProjectTag");
+    },
+    [projectById, t],
+  );
+
+  const handleOpenBotPrimary = useCallback(
+    (bot: Bot) => {
+      const meta = botMetaById.get(bot.id);
+      if (meta?.homeSession && (bot.firstRunCompleted || bot.description.trim().length === 0)) {
+        void openBotLastChat(bot.id);
+      } else {
+        void openBotHomeChat(bot.id);
+      }
+      onPickSession(meta?.homeSession ?? undefined);
+    },
+    [botMetaById, openBotHomeChat, openBotLastChat, onPickSession],
+  );
+
+  const handleOpenBotChat = useCallback(
+    (bot: Bot, s: Session) => {
+      void openBotChatTab(bot.id, s.id);
+      onPickSession(s);
+    },
+    [openBotChatTab, onPickSession],
+  );
+
+  const handleOpenBotWorker = useCallback(
+    (bot: Bot, worker: Session) => {
+      const originSessionId =
+        worker.parentSessionId ?? botMetaById.get(bot.id)?.effectiveActiveChatId ?? bot.homeSessionId ?? undefined;
+      void openBotWorkerTab(bot.id, worker.id, { originSessionId });
+      onPickSession(worker);
+    },
+    [botMetaById, openBotWorkerTab, onPickSession],
+  );
+
+  const handleOpenBotBlockedSession = useCallback(
+    (bot: Bot) => {
+      const meta = botMetaById.get(bot.id);
+      const blockedId = meta?.firstBlockedSessionId ?? null;
+      if (!blockedId) {
+        void openBotLastChat(bot.id);
+        onPickSession();
+        return;
+      }
+      const blockedWorker = meta?.workerSessions.find((w) => w.id === blockedId);
+      if (blockedWorker) {
+        handleOpenBotWorker(bot, blockedWorker);
+        return;
+      }
+      const blockedChat = meta?.chatSessions.find((c) => c.id === blockedId);
+      if (blockedChat) {
+        handleOpenBotChat(bot, blockedChat);
+        return;
+      }
+      void openTab(blockedId);
+      onPickSession();
+    },
+    [botMetaById, handleOpenBotChat, handleOpenBotWorker, openBotLastChat, openTab, onPickSession],
+  );
+
+  const handleStartBotChat = useCallback(
+    (bot: Bot) => {
+      void startBotChat(bot.id)
+        .then((session) => onPickSession(session))
+        .catch((err) => {
+          useToastStore.getState().push({
+            kind: "error",
+            title: t("bots.tabs.createFailed", { error: (err as Error).message }),
+          });
+        });
+    },
+    [onPickSession, startBotChat, t],
+  );
+
+  const handleArchiveBotChat = useCallback(
+    (bot: Bot, s: Session, archived: boolean, activateAfterRestore = false) => {
+      const meta = botMetaById.get(bot.id);
+      const label = getBotChatLabel(bot, s, meta?.chatSessions ?? EMPTY_BOT_SESSIONS);
+      const wasActive = useSessionStore.getState().activeSessionId === s.id;
+      void archiveBotChat(bot.id, s.id, archived)
+        .then(async () => {
+          if (archived) {
+            useToastStore.getState().push({
+              kind: "info",
+              title: t("bots.tabs.closedToHistoryToast", { title: label }),
+              dedupKey: `bot-archive:${s.id}`,
+              duration: 6000,
+              actionLabel: t("bots.tabs.undo"),
+              onAction: () => {
+                void archiveBotChat(bot.id, s.id, false).then(() => {
+                  if (wasActive) return openBotChatTab(bot.id, s.id);
+                  return undefined;
+                });
+              },
+            });
+          } else {
+            if (activateAfterRestore) {
+              await openBotChatTab(bot.id, s.id);
+              onPickSession(s);
+            }
+            useToastStore.getState().push({
+              kind: "info",
+              title: t("bots.tabs.reopenedToast", { title: label }),
+              dedupKey: `bot-reopen:${s.id}`,
+              duration: 3500,
+            });
+          }
+        })
+        .catch((err) => {
+          useToastStore.getState().push({
+            kind: "error",
+            title: t(archived ? "bots.tabs.archiveFailed" : "bots.tabs.reopenFailed", {
+              error: (err as Error).message,
+            }),
+          });
+        });
+    },
+    [archiveBotChat, botMetaById, getBotChatLabel, onPickSession, openBotChatTab, t],
+  );
+
+  // Bot + Bot chat matches for drawer search
+  const botSearchMatches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return null;
+    const matchedBots: Bot[] = [];
+    const matchedChats: Array<{ bot: Bot; session: Session; label: string }> = [];
+    for (const bot of orderedBots) {
+      const botHit =
+        bot.name.toLowerCase().includes(q) || bot.description.toLowerCase().includes(q);
+      if (botHit) matchedBots.push(bot);
+      const chats = botMetaById.get(bot.id)?.chatSessions ?? EMPTY_BOT_SESSIONS;
+      chats.forEach((s, idx) => {
+        const label = getBotChatLabel(bot, s, chats, idx);
+        if (label.toLowerCase().includes(q) || s.title.toLowerCase().includes(q)) {
+          matchedChats.push({ bot, session: s, label });
+        }
+      });
+    }
+    return { bots: matchedBots, chats: matchedChats };
+  }, [query, orderedBots, botMetaById, getBotChatLabel]);
 
   const pickSession = useCallback(
     (s: Session) => {
@@ -499,35 +935,70 @@ export function MobileSessionDrawer({
           </button>
         </div>
 
-        {/* Minimal 2-segment switcher: Recent vs flat Projects */}
-        {!searchResults && activeProjects.length > 0 && (
+        {/* 3-segment switcher: Recent | Bots | Projects */}
+        {!searchResults && (activeProjects.length > 0 || orderedBots.length > 0) && (
           <div className="shrink-0 px-3 pb-2">
             <div className="flex items-center gap-0.5 rounded-[10px] border border-edge/65 bg-surface-card-well p-0.5">
               <button
                 type="button"
                 onClick={() => setTab("recent")}
                 className={cn(
-                  "flex h-7 flex-1 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors",
+                  "flex h-7 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg px-1.5 text-[11.5px] font-medium transition-colors",
                   tab === "recent"
                     ? "bg-surface font-semibold text-content shadow-sm"
                     : "text-content-muted active:text-content",
                 )}
               >
-                <IconClock size={14} className="shrink-0" />
-                <span>{t("layout.mobile.tabRecent")}</span>
+                <IconClock size={13} className="shrink-0" />
+                <span className="truncate">{t("layout.mobile.tabRecent")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("bots")}
+                className={cn(
+                  "flex h-7 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg px-1.5 text-[11.5px] font-medium transition-colors",
+                  tab === "bots"
+                    ? "bg-surface font-semibold text-content shadow-sm"
+                    : "text-content-muted active:text-content",
+                )}
+              >
+                <IconRobot size={13} className="shrink-0" />
+                <span className="truncate">
+                  {orderedBots.length > 0
+                    ? t("layout.mobile.tabBots", { n: orderedBots.length })
+                    : t("layout.mobile.tabBotsEmpty")}
+                </span>
+                {totalBotApprovals > 0 && (
+                  <span
+                    aria-label={t("layout.mobile.approvalBadgeLabel", { n: totalBotApprovals })}
+                    className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-warning/20 px-1 text-[9.5px] font-bold tabular-nums leading-none text-warning"
+                  >
+                    {totalBotApprovals}
+                  </span>
+                )}
+                {totalBotNeedsYou > 0 && (
+                  <span
+                    aria-label={t("layout.mobile.needsYouBadgeLabel", { n: totalBotNeedsYou })}
+                    className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-rose-500/18 px-1 text-[9.5px] font-bold tabular-nums leading-none text-rose-500"
+                  >
+                    {totalBotNeedsYou}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
                 onClick={() => setTab("projects")}
                 className={cn(
-                  "flex h-7 flex-1 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors",
+                  "flex h-7 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg px-1.5 text-[11.5px] font-medium transition-colors",
                   tab === "projects"
                     ? "bg-surface font-semibold text-content shadow-sm"
                     : "text-content-muted active:text-content",
                 )}
               >
-                <IconStack2 size={14} className="shrink-0" />
-                <span>{t("layout.mobile.tabProjects", { n: activeProjects.length })}</span>
+                <IconStack2 size={13} className="shrink-0" />
+                <span className="truncate">
+                  {t("layout.mobile.tabProjects", { n: activeProjects.length })}
+                </span>
               </button>
             </div>
           </div>
@@ -541,25 +1012,479 @@ export function MobileSessionDrawer({
           )}
         >
           {searchResults ? (
-            searchResults.length === 0 ? (
+            searchResults.length === 0 &&
+            (!botSearchMatches ||
+              (botSearchMatches.bots.length === 0 && botSearchMatches.chats.length === 0)) ? (
               <div className="px-5 py-9 text-center text-xs text-content-subtle">
                 {t("layout.mobile.noMatchingThreads")}
               </div>
             ) : (
               <>
-                <SectionHeader
-                  label={t("layout.mobile.searchResultsSection")}
-                  count={searchResults.length}
-                />
-                <div className="flex flex-col gap-0.5 px-2">
-                  {searchResults.map((s) => renderCard(s, { showProject: true }))}
-                </div>
+                {botSearchMatches &&
+                  (botSearchMatches.bots.length > 0 || botSearchMatches.chats.length > 0) && (
+                    <>
+                      <SectionHeader
+                        label={t("layout.mobile.searchBotsSection")}
+                        count={botSearchMatches.bots.length + botSearchMatches.chats.length}
+                      />
+                      <div className="mb-1.5 flex flex-col gap-1 px-2">
+                        {botSearchMatches.bots.map((bot) => {
+                          const meta = botMetaById.get(bot.id);
+                          return (
+                            <button
+                              key={`bot-hit:${bot.id}`}
+                              type="button"
+                              onClick={() => handleOpenBotPrimary(bot)}
+                              className="flex min-h-[46px] items-center gap-2.5 rounded-xl border border-edge/50 bg-surface-card px-2.5 py-1.5 text-left active:bg-surface-hover/65"
+                            >
+                              <BotAvatarView
+                                avatar={bot.avatar}
+                                name={bot.name}
+                                size={26}
+                                radius={8}
+                                paused={bot.paused}
+                                status={meta?.avatarStatus}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-[13px] font-semibold text-content">
+                                  {bot.name}
+                                </div>
+                                <div className="truncate text-[11px] text-content-subtle">
+                                  {describeBotSubtitle(bot)}
+                                </div>
+                              </div>
+                              {meta && meta.pendingApprovalCount > 0 && (
+                                <span className="inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full bg-warning/18 px-1.5 text-[10px] font-semibold text-warning">
+                                  <IconShieldLock size={11} />
+                                  {meta.pendingApprovalCount}
+                                </span>
+                              )}
+                              {meta && meta.botNeedsYou > 0 && (
+                                <span className="inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full border border-rose-500/35 bg-rose-500/15 px-1.5 text-[10px] font-semibold text-rose-500">
+                                  <IconAlertCircle size={11} />
+                                  {meta.botNeedsYou}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                        {botSearchMatches.chats.map(({ bot, session, label }) => (
+                          <button
+                            key={`bot-chat-hit:${session.id}`}
+                            type="button"
+                            onClick={() => handleOpenBotChat(bot, session)}
+                            className="flex min-h-[44px] items-center gap-2.5 rounded-xl border border-edge/40 bg-surface/75 px-2.5 py-1.5 text-left active:bg-surface-hover/65"
+                          >
+                            <BotAvatarView avatar={bot.avatar} name={bot.name} size={22} radius={6} />
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-[13px] font-medium text-content">
+                                {label}
+                              </div>
+                              <div className="truncate text-[11px] text-content-subtle">
+                                {bot.name}
+                              </div>
+                            </div>
+                            <span className="shrink-0 text-[10.5px] tabular-nums text-content-subtle">
+                              {formatRelativeTime(session.updatedAt)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                {searchResults.length > 0 && (
+                  <>
+                    <SectionHeader
+                      label={t("layout.mobile.searchResultsSection")}
+                      count={searchResults.length}
+                    />
+                    <div className="flex flex-col gap-0.5 px-2">
+                      {searchResults.map((s) => renderCard(s, { showProject: true }))}
+                    </div>
+                  </>
+                )}
               </>
             )
-          ) : activeProjects.length === 0 ? (
+          ) : activeProjects.length === 0 && orderedBots.length === 0 ? (
             <div className="px-5 py-9 text-center text-xs leading-relaxed text-content-subtle">
               {t("layout.mobile.noProjectsHint")}
             </div>
+          ) : tab === "bots" ? (
+            /* Flat Bots tab — rounded card per Bot with chats, archived chats, workers & independent badges */
+            <>
+              <SectionHeader
+                label={t("layout.mobile.botsFlatHeader")}
+                count={orderedBots.length}
+              />
+              {orderedBots.length === 0 ? (
+                <div className="px-5 py-9 text-center text-xs leading-relaxed text-content-subtle">
+                  {t("layout.mobile.noBotsHint")}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2 px-2">
+                  {orderedBots.map((bot) => {
+                    const meta = botMetaById.get(bot.id);
+                    const chats = meta?.chatSessions ?? EMPTY_BOT_SESSIONS;
+                    const archivedChats = meta?.archivedSessions ?? EMPTY_BOT_SESSIONS;
+                    const workers = meta?.highlightedWorkers ?? EMPTY_BOT_SESSIONS;
+                    const isExpanded = Boolean(expandedBotCards[bot.id]);
+                    const visibleChats = isExpanded ? chats : chats.slice(0, PROJECT_PREVIEW_LIMIT);
+                    const hasHiddenChats = chats.length > PROJECT_PREVIEW_LIMIT;
+                    const isArchiveExpanded = Boolean(expandedBotArchive[bot.id]);
+                    const pendingApprovalCount = meta?.pendingApprovalCount ?? 0;
+                    const botNeedsYou = meta?.botNeedsYou ?? 0;
+                    const firstNeedsYou = meta?.needsYouSummaries[0] ?? null;
+                    const runningWorkerCount = meta?.runningWorkerCount ?? 0;
+
+                    return (
+                      <section
+                        key={bot.id}
+                        className={cn(
+                          "overflow-hidden rounded-[14px] border bg-surface-card",
+                          meta?.isContactActive
+                            ? "border-accent/45 shadow-sm"
+                            : pendingApprovalCount > 0
+                              ? "border-warning/45"
+                              : botNeedsYou > 0
+                                ? "border-rose-500/35"
+                                : "border-edge/65",
+                        )}
+                      >
+                        {/* Bot card header */}
+                        <div className="flex items-center gap-1.5 border-b border-edge/45 py-2 pl-2.5 pr-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenBotPrimary(bot)}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left active:opacity-75"
+                          >
+                            <BotAvatarView
+                              avatar={bot.avatar}
+                              name={bot.name}
+                              size={28}
+                              radius={8}
+                              paused={bot.paused}
+                              status={meta?.avatarStatus}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1">
+                                {bot.pinnedAt != null && (
+                                  <IconPinnedFilled
+                                    size={10}
+                                    className="shrink-0 text-accent"
+                                    aria-label={t("bots.pin")}
+                                  />
+                                )}
+                                <span className="truncate text-[13px] font-semibold text-content">
+                                  {bot.name}
+                                </span>
+                                {bot.paused && (
+                                  <span className="shrink-0 rounded bg-surface-muted px-1 text-[9.5px] text-content-subtle">
+                                    {t("bots.paused")}
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                className={cn(
+                                  "truncate text-[10.5px]",
+                                  pendingApprovalCount > 0
+                                    ? "font-medium text-warning"
+                                    : botNeedsYou > 0
+                                      ? "font-medium text-rose-500"
+                                      : runningWorkerCount > 0
+                                        ? "text-accent-strong"
+                                        : "text-content-subtle",
+                                )}
+                              >
+                                {pendingApprovalCount > 0
+                                  ? t("bots.approval.sidebarWaiting", { n: pendingApprovalCount })
+                                  : botNeedsYou > 0
+                                    ? firstNeedsYou
+                                      ? t("bots.needsYou.sidebarLine", { title: firstNeedsYou.title })
+                                      : t("bots.needsYou.sidebarCount", { n: botNeedsYou })
+                                    : runningWorkerCount > 0
+                                      ? t("bots.contact.workersActive", { n: runningWorkerCount })
+                                      : describeBotSubtitle(bot)}
+                              </div>
+                            </div>
+                          </button>
+
+                          {/* Independent Approval & Needs-You badges */}
+                          {pendingApprovalCount > 0 && (
+                            <button
+                              type="button"
+                              aria-label={t("layout.mobile.approvalBadgeLabel", {
+                                n: pendingApprovalCount,
+                              })}
+                              onClick={() => handleOpenBotBlockedSession(bot)}
+                              className="inline-flex h-[24px] shrink-0 items-center gap-0.5 rounded-full border border-warning/40 bg-warning/16 px-1.5 text-[10.5px] font-semibold tabular-nums text-warning active:opacity-75"
+                            >
+                              <IconShieldLock size={11.5} className="shrink-0 animate-pulse" />
+                              <span>{pendingApprovalCount}</span>
+                            </button>
+                          )}
+                          {botNeedsYou > 0 && (
+                            <button
+                              type="button"
+                              aria-label={t("layout.mobile.needsYouBadgeLabel", { n: botNeedsYou })}
+                              onClick={() => {
+                                void openBotNeedsYou(bot.id, firstNeedsYou?.id);
+                                onPickSession();
+                              }}
+                              className="inline-flex h-[24px] shrink-0 items-center gap-0.5 rounded-full border border-rose-500/40 bg-rose-500/14 px-1.5 text-[10.5px] font-semibold tabular-nums text-rose-500 active:opacity-75"
+                            >
+                              <IconAlertCircle size={11.5} className="shrink-0" />
+                              <span>{botNeedsYou}</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleStartBotChat(bot)}
+                            className="flex h-[26px] shrink-0 items-center gap-0.5 rounded-[7px] bg-accent/12 px-2 text-[11px] font-semibold text-accent-strong active:opacity-75"
+                          >
+                            <IconPlus size={12} />
+                            <span>{t("layout.mobile.newShort")}</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={t("layout.mobile.moreActions")}
+                            onClick={() => openSheet({ kind: "bot", bot })}
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-content-subtle active:bg-surface-hover active:text-content"
+                          >
+                            <IconDotsVertical size={15} />
+                          </button>
+                        </div>
+
+                        {/* Conversation rows */}
+                        <div className="flex flex-col gap-0.5 p-1">
+                          {visibleChats.length === 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenBotPrimary(bot)}
+                              className="flex min-h-[42px] items-center gap-2 rounded-lg px-2.5 text-left text-xs text-content-muted active:bg-surface-hover/60"
+                            >
+                              <IconHome size={13} className="shrink-0 text-content-subtle" />
+                              <span>{t("bots.tabs.home")}</span>
+                            </button>
+                          ) : (
+                            visibleChats.map((s, idx) => {
+                              const isHome = s.botRole === "home" || s.id === bot.homeSessionId;
+                              const isActiveChat = s.id === meta?.effectiveActiveChatId;
+                              const isRunningChat = Boolean(runningBySession[s.id]);
+                              const hasPendingChat = Boolean(
+                                getSessionPendingAttention(
+                                  s.id,
+                                  pendingApprovals,
+                                  pendingPlanApprovalBySession,
+                                  pendingQuestionBySession,
+                                ),
+                              );
+                              const unread = unreadBySession[s.id] ?? 0;
+                              const label = getBotChatLabel(bot, s, chats, idx);
+                              return (
+                                <div
+                                  key={s.id}
+                                  className={cn(
+                                    "flex items-stretch rounded-xl border transition-colors",
+                                    isActiveChat
+                                      ? hasPendingChat
+                                        ? "border-warning/60 bg-surface shadow-sm"
+                                        : "border-accent/50 bg-surface shadow-sm"
+                                      : hasPendingChat
+                                        ? "border-warning/30 bg-warning/[0.07]"
+                                        : "border-transparent",
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenBotChat(bot, s)}
+                                    className="flex min-h-[42px] min-w-0 flex-1 items-center gap-2 rounded-l-xl py-1.5 pl-2.5 pr-1 text-left active:bg-surface-hover/55"
+                                  >
+                                    <BotChatRoleGlyph
+                                      session={s}
+                                      isHome={isHome}
+                                      isActive={isActiveChat}
+                                      isRunning={isRunningChat}
+                                      hasPending={hasPendingChat}
+                                    />
+                                    <span
+                                      className={cn(
+                                        "min-w-0 flex-1 truncate text-[13px]",
+                                        isActiveChat || hasPendingChat
+                                          ? "font-semibold text-content"
+                                          : "font-medium text-content-muted",
+                                      )}
+                                    >
+                                      {label}
+                                    </span>
+                                    {hasPendingChat ? (
+                                      <span className="shrink-0 rounded-full bg-warning/16 px-1.5 py-[1px] text-[10px] font-semibold text-warning">
+                                        {t("layout.mobile.statusWaiting")}
+                                      </span>
+                                    ) : isRunningChat ? (
+                                      <span className="shrink-0 rounded-full bg-accent/12 px-1.5 py-[1px] text-[10px] font-semibold text-accent-strong">
+                                        {t("layout.mobile.statusRunning")}
+                                      </span>
+                                    ) : unread > 0 ? (
+                                      <span className="shrink-0 rounded-full bg-success/14 px-1.5 py-[1px] text-[10px] font-semibold text-success tabular-nums">
+                                        {unread > 9 ? "9+" : unread}
+                                      </span>
+                                    ) : (
+                                      <span className="shrink-0 text-[10.5px] tabular-nums text-content-subtle">
+                                        {formatRelativeTime(s.updatedAt)}
+                                      </span>
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={t("layout.mobile.moreActions")}
+                                    onClick={() =>
+                                      openSheet({
+                                        kind: "bot-chat",
+                                        bot,
+                                        session: s,
+                                        isRunning: isRunningChat,
+                                      })
+                                    }
+                                    className="flex w-[32px] shrink-0 items-center justify-center rounded-r-xl text-content-subtle active:bg-surface-hover active:text-content"
+                                  >
+                                    <IconDotsVertical size={15} />
+                                  </button>
+                                </div>
+                              );
+                            })
+                          )}
+
+                          {hasHiddenChats && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedBotCards((prev) => ({
+                                  ...prev,
+                                  [bot.id]: !isExpanded,
+                                }))
+                              }
+                              className="flex h-8 w-full items-center justify-center rounded-lg text-[11.5px] font-medium text-content-subtle active:bg-surface-hover/60"
+                            >
+                              {isExpanded
+                                ? t("layout.mobile.collapseShort")
+                                : t("layout.mobile.showAllCount", { n: chats.length })}
+                            </button>
+                          )}
+
+                          {/* Active / awaiting-approval / open Worker quick-jump strip */}
+                          {workers.length > 0 && (
+                            <div className="mt-0.5 border-t border-edge/40 px-1.5 pb-1 pt-1.5">
+                              <div className="mb-1 flex items-center gap-1 px-1 text-[10px] font-semibold text-content-subtle">
+                                <IconGitFork size={11} className="shrink-0" />
+                                <span>
+                                  {t("layout.mobile.botWorkersActive", { n: workers.length })}
+                                </span>
+                              </div>
+                              <div className="flex flex-col gap-1">
+                                {workers.map((w) => {
+                                  const wPending = waitingSessionIds.has(w.id);
+                                  const wRunning = Boolean(runningBySession[w.id]);
+                                  const wActive = w.id === activeSessionId;
+                                  return (
+                                    <button
+                                      key={w.id}
+                                      type="button"
+                                      onClick={() => handleOpenBotWorker(bot, w)}
+                                      className={cn(
+                                        "flex min-h-[36px] w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-left text-[12px] transition-colors active:opacity-80",
+                                        wPending
+                                          ? "border-warning/45 bg-warning/10 text-warning"
+                                          : wActive
+                                            ? "border-accent/55 bg-accent/10 text-content"
+                                            : "border-dashed border-edge/80 bg-surface-muted/50 text-content-muted",
+                                      )}
+                                    >
+                                      <span className="shrink-0 rounded bg-content/[0.08] px-1 py-[1px] font-mono text-[9px] font-bold">
+                                        {t("bots.workerTabs.prefix")}
+                                      </span>
+                                      {wPending ? (
+                                        <IconShieldLock
+                                          size={12}
+                                          className="shrink-0 animate-pulse text-warning"
+                                        />
+                                      ) : wRunning ? (
+                                        <IconLoader2
+                                          size={12}
+                                          className="shrink-0 animate-spin text-accent"
+                                        />
+                                      ) : (
+                                        <IconGitFork
+                                          size={11.5}
+                                          className="shrink-0 text-content-subtle"
+                                        />
+                                      )}
+                                      <span className="min-w-0 flex-1 truncate font-medium">
+                                        {w.title || "Worker"}
+                                      </span>
+                                      <IconChevronRight
+                                        size={12}
+                                        className="shrink-0 opacity-60"
+                                      />
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Per-Bot collapsible archived chats */}
+                          {archivedChats.length > 0 && (
+                            <div className="mt-0.5 border-t border-edge/40 pt-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedBotArchive((prev) => ({
+                                    ...prev,
+                                    [bot.id]: !isArchiveExpanded,
+                                  }))
+                                }
+                                className="flex h-8 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[11px] text-content-subtle active:bg-surface-hover/60"
+                              >
+                                <IconChevronRight
+                                  size={12}
+                                  className={cn(
+                                    "shrink-0 transition-transform",
+                                    isArchiveExpanded && "rotate-90",
+                                  )}
+                                />
+                                <IconArchive size={12.5} className="shrink-0" />
+                                <span className="flex-1 truncate">
+                                  {t("layout.mobile.botArchivedChats", {
+                                    n: archivedChats.length,
+                                  })}
+                                </span>
+                              </button>
+                              {isArchiveExpanded && (
+                                <div className="mt-1 flex flex-col gap-1 px-1 pb-1">
+                                  {archivedChats.map((s) => (
+                                    <ArchivedRow
+                                      key={s.id}
+                                      dotColor={bot.avatar.color}
+                                      title={getBotChatLabel(bot, s, chats)}
+                                      restoreLabel={t("layout.mobile.restoreShort")}
+                                      onRestore={() => handleArchiveBotChat(bot, s, false, false)}
+                                      onMore={() =>
+                                        openSheet({ kind: "archived-bot-chat", bot, session: s })
+                                      }
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
+            </>
           ) : tab === "recent" ? (
             <>
               <SectionHeader
@@ -584,11 +1509,54 @@ export function MobileSessionDrawer({
                 </div>
               )}
 
+              {/* Direct entry to Bots tab (with independent Approval & Needs-You badges) */}
+              {orderedBots.length > 0 && (
+                <div className="px-2.5 pt-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setTab("bots")}
+                    className={cn(
+                      "flex h-[38px] w-full items-center gap-2 rounded-[10px] border px-2.5 text-left text-xs font-medium active:bg-surface-hover/70",
+                      totalBotApprovals > 0
+                        ? "border-warning/45 bg-warning/[0.06] text-content"
+                        : totalBotNeedsYou > 0
+                          ? "border-rose-500/35 bg-rose-500/[0.05] text-content"
+                          : "border-edge/85 bg-surface/65 text-content-muted",
+                    )}
+                  >
+                    <IconRobot size={14} className="shrink-0 text-content-subtle" />
+                    <span className="flex-1 truncate">
+                      {t("layout.mobile.browseAllBots", { n: orderedBots.length })}
+                    </span>
+                    {totalBotApprovals > 0 && (
+                      <span
+                        aria-label={t("layout.mobile.approvalBadgeLabel", { n: totalBotApprovals })}
+                        className="inline-flex h-4.5 min-w-[18px] shrink-0 items-center gap-0.5 rounded-full bg-warning/18 px-1.5 text-[10px] font-semibold tabular-nums text-warning"
+                      >
+                        <IconShieldLock size={10.5} />
+                        {totalBotApprovals}
+                      </span>
+                    )}
+                    {totalBotNeedsYou > 0 && (
+                      <span
+                        aria-label={t("layout.mobile.needsYouBadgeLabel", { n: totalBotNeedsYou })}
+                        className="inline-flex h-4.5 min-w-[18px] shrink-0 items-center gap-0.5 rounded-full border border-rose-500/35 bg-rose-500/14 px-1.5 text-[10px] font-semibold tabular-nums text-rose-500"
+                      >
+                        <IconAlertCircle size={10.5} />
+                        {totalBotNeedsYou}
+                      </span>
+                    )}
+                    <IconChevronRight size={13} className="shrink-0 text-content-subtle" />
+                  </button>
+                </div>
+              )}
+
               {/* Direct entry to flat Projects tab */}
-              <div className="px-2.5 pt-2.5">
-                <button
-                  type="button"
-                  onClick={() => setTab("projects")}
+              {activeProjects.length > 0 && (
+                <div className="px-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setTab("projects")}
                   className="flex h-[38px] w-full items-center gap-2 rounded-[10px] border border-edge/85 bg-surface/65 px-2.5 text-left text-xs font-medium text-content-muted active:bg-surface-hover/70"
                 >
                   <IconStack2 size={14} className="shrink-0 text-content-subtle" />
@@ -598,6 +1566,7 @@ export function MobileSessionDrawer({
                   <IconChevronRight size={13} className="shrink-0 text-content-subtle" />
                 </button>
               </div>
+              )}
 
               {/* Quiet collapsed archived bin */}
               {archivedCount > 0 && (
@@ -816,14 +1785,16 @@ export function MobileSessionDrawer({
         <ActionSheet
           target={sheet}
           armDelete={armDelete}
+          armArchiveRunning={armArchiveRunning}
           onArmDelete={() => setArmDelete(true)}
+          onArmArchiveRunning={() => setArmArchiveRunning(true)}
           onClose={() => setSheet(null)}
           onTogglePin={(s) => {
             void setSessionPinned(s.id, s.pinnedAt == null);
             setSheet(null);
           }}
           onRename={(s) => {
-            setRenaming(s);
+            setRenaming({ kind: "session", session: s });
             setSheet(null);
           }}
           onArchive={(s) => {
@@ -848,18 +1819,64 @@ export function MobileSessionDrawer({
             void deleteProject(pid);
             setSheet(null);
           }}
+          onTogglePinBot={(b) => {
+            void setBotPinned(b.id, b.pinnedAt == null);
+            setSheet(null);
+          }}
+          onNewBotChat={(b) => {
+            setSheet(null);
+            handleStartBotChat(b);
+          }}
+          onOpenBotDetail={(b) => {
+            setSheet(null);
+            openBotDetail(b.id);
+            onClose();
+          }}
+          onRenameBotChat={(b, s) => {
+            const chats = botMetaById.get(b.id)?.chatSessions ?? EMPTY_BOT_SESSIONS;
+            setRenaming({
+              kind: "bot-chat",
+              bot: b,
+              session: s,
+              initialTitle: getBotChatLabel(b, s, chats),
+            });
+            setSheet(null);
+          }}
+          onArchiveBotChat={(b, s) => {
+            setSheet(null);
+            handleArchiveBotChat(b, s, true, false);
+          }}
+          onRestoreBotChat={(b, s, openAfter) => {
+            setSheet(null);
+            handleArchiveBotChat(b, s, false, openAfter);
+          }}
+          onDeleteBotChat={(b, s) => {
+            setSheet(null);
+            void deleteBotChat(b.id, s.id);
+          }}
+          onReturnToDelegatedParent={(parentSessionId) => {
+            setSheet(null);
+            void openTab(parentSessionId);
+            onPickSession();
+          }}
         />
       )}
       {renaming && (
         <RenameSheet
-          session={renaming}
+          initialTitle={
+            renaming.kind === "bot-chat" ? renaming.initialTitle : renaming.session.title
+          }
           onClose={() => setRenaming(null)}
           onSubmit={(title) => {
-            const targetId = renaming.id;
-            setFeedSessions((prev) =>
-              prev.map((s) => (s.id === targetId ? { ...s, title } : s)),
-            );
-            void renameSession(targetId, title);
+            if (renaming.kind === "bot-chat") {
+              void renameBotChat(renaming.bot.id, renaming.session.id, title);
+            } else {
+              const targetId = renaming.session.id;
+              setFeedSessions((prev) =>
+                prev.map((s) => (s.id === targetId ? { ...s, title } : s)),
+              );
+              void renameSession(targetId, title);
+            }
             setRenaming(null);
           }}
         />
@@ -1182,12 +2199,67 @@ function SheetItem({
   );
 }
 
+function BotChatRoleGlyph({
+  session,
+  isHome,
+  isActive,
+  isRunning,
+  hasPending,
+}: {
+  session: Session;
+  isHome: boolean;
+  isActive: boolean;
+  isRunning: boolean;
+  hasPending: boolean;
+}) {
+  if (hasPending) {
+    return (
+      <IconShieldLock size={14} stroke={2} className="shrink-0 animate-pulse text-warning" />
+    );
+  }
+  if (isRunning) {
+    return <IconLoader2 size={14} stroke={2} className="shrink-0 animate-spin text-accent" />;
+  }
+  if (isHome) {
+    return (
+      <IconHome
+        size={14}
+        className={cn("shrink-0", isActive ? "text-accent-strong" : "text-content-subtle")}
+      />
+    );
+  }
+  if (session.botRole === "channel") {
+    return (
+      <IconLink
+        size={14}
+        className={cn("shrink-0", isActive ? "text-emerald-500" : "text-content-subtle")}
+      />
+    );
+  }
+  if (session.botRole === "delegated") {
+    return (
+      <IconArrowDownLeft
+        size={14}
+        className={cn("shrink-0", isActive ? "text-sky-400" : "text-sky-400/80")}
+      />
+    );
+  }
+  return (
+    <IconMessageCircle
+      size={14}
+      className={cn("shrink-0", isActive ? "text-accent-strong" : "text-content-subtle")}
+    />
+  );
+}
+
 /* ── Row action sheet (two-tap delete arm) ── */
 
 function ActionSheet({
   target,
   armDelete,
+  armArchiveRunning,
   onArmDelete,
+  onArmArchiveRunning,
   onClose,
   onTogglePin,
   onRename,
@@ -1196,10 +2268,20 @@ function ActionSheet({
   onDeleteSession,
   onRestoreProject,
   onDeleteProject,
+  onTogglePinBot,
+  onNewBotChat,
+  onOpenBotDetail,
+  onRenameBotChat,
+  onArchiveBotChat,
+  onRestoreBotChat,
+  onDeleteBotChat,
+  onReturnToDelegatedParent,
 }: {
   target: SheetTarget;
   armDelete: boolean;
+  armArchiveRunning: boolean;
   onArmDelete: () => void;
+  onArmArchiveRunning: () => void;
   onClose: () => void;
   onTogglePin: (s: Session) => void;
   onRename: (s: Session) => void;
@@ -1208,6 +2290,14 @@ function ActionSheet({
   onDeleteSession: (s: Session) => void;
   onRestoreProject: (projectId: string) => void;
   onDeleteProject: (projectId: string) => void;
+  onTogglePinBot: (bot: Bot) => void;
+  onNewBotChat: (bot: Bot) => void;
+  onOpenBotDetail: (bot: Bot) => void;
+  onRenameBotChat: (bot: Bot, s: Session) => void;
+  onArchiveBotChat: (bot: Bot, s: Session) => void;
+  onRestoreBotChat: (bot: Bot, s: Session, openAfter: boolean) => void;
+  onDeleteBotChat: (bot: Bot, s: Session) => void;
+  onReturnToDelegatedParent: (parentSessionId: string) => void;
 }) {
   const { t } = useI18n();
   const { entered } = useEnterExit(true, 0);
@@ -1286,6 +2376,107 @@ function ActionSheet({
       );
       break;
     }
+    case "bot": {
+      const b = target.bot;
+      const pinned = b.pinnedAt != null;
+      headerTitle = b.name;
+      body = (
+        <>
+          <SheetItem
+            icon={<IconPlus size={18} />}
+            label={t("bots.tabs.newChat")}
+            onClick={() => onNewBotChat(b)}
+          />
+          <SheetItem
+            icon={pinned ? <IconPinnedFilled size={18} /> : <IconPin size={18} />}
+            label={pinned ? t("bots.unpin") : t("bots.pin")}
+            onClick={() => onTogglePinBot(b)}
+          />
+          <SheetItem
+            icon={<IconSettings size={18} />}
+            label={t("layout.mobile.openBotDetail")}
+            onClick={() => onOpenBotDetail(b)}
+          />
+        </>
+      );
+      break;
+    }
+    case "bot-chat": {
+      const { bot: b, session: s, isRunning } = target;
+      const isHome = s.botRole === "home" || s.id === b.homeSessionId;
+      const canArchiveOrDelete = !isHome && s.botRole === "chat";
+      headerTitle = s.title || b.name;
+      body = (
+        <>
+          <SheetItem
+            icon={<IconPencil size={18} />}
+            label={t("layout.mobile.rename")}
+            onClick={() => onRenameBotChat(b, s)}
+          />
+          {s.botRole === "delegated" && s.parentSessionId && (
+            <SheetItem
+              icon={<IconArrowDownLeft size={18} />}
+              label={t("layout.mobile.botBackToChat")}
+              onClick={() => onReturnToDelegatedParent(s.parentSessionId!)}
+            />
+          )}
+          {canArchiveOrDelete && (
+            <>
+              {isRunning && armArchiveRunning && (
+                <div className="mx-4 my-1 rounded-lg border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning">
+                  {t("layout.mobile.archiveRunningWarn")}
+                </div>
+              )}
+              <SheetItem
+                icon={<IconArchive size={18} />}
+                label={
+                  isRunning && armArchiveRunning
+                    ? t("layout.mobile.tapAgainToArchive")
+                    : t("layout.archive")
+                }
+                onClick={() =>
+                  isRunning && !armArchiveRunning
+                    ? onArmArchiveRunning()
+                    : onArchiveBotChat(b, s)
+                }
+              />
+              <SheetItem
+                danger
+                icon={<IconTrash size={18} />}
+                label={armDelete ? t("layout.mobile.tapAgainToDelete") : t("common.delete")}
+                onClick={() => (armDelete ? onDeleteBotChat(b, s) : onArmDelete())}
+              />
+            </>
+          )}
+        </>
+      );
+      break;
+    }
+    case "archived-bot-chat": {
+      const { bot: b, session: s } = target;
+      headerTitle = s.title || b.name;
+      body = (
+        <>
+          <SheetItem
+            icon={<IconMessage size={18} />}
+            label={t("layout.mobile.restoreAndOpen")}
+            onClick={() => onRestoreBotChat(b, s, true)}
+          />
+          <SheetItem
+            icon={<IconArchive size={18} />}
+            label={t("layout.restoreToList")}
+            onClick={() => onRestoreBotChat(b, s, false)}
+          />
+          <SheetItem
+            danger
+            icon={<IconTrash size={18} />}
+            label={armDelete ? t("layout.mobile.tapAgainToDelete") : t("layout.deleteForever")}
+            onClick={() => (armDelete ? onDeleteBotChat(b, s) : onArmDelete())}
+          />
+        </>
+      );
+      break;
+    }
   }
 
   return (
@@ -1303,16 +2494,16 @@ function ActionSheet({
 /* ── Rename sheet ── */
 
 function RenameSheet({
-  session,
+  initialTitle,
   onClose,
   onSubmit,
 }: {
-  session: Session;
+  initialTitle: string;
   onClose: () => void;
   onSubmit: (title: string) => void;
 }) {
   const { t } = useI18n();
-  const [value, setValue] = useState(session.title);
+  const [value, setValue] = useState(initialTitle);
   const { entered } = useEnterExit(true, 0);
   const trimmed = value.trim();
   const submit = () => {

@@ -27,12 +27,14 @@ import {
   type BotTemplateInfo,
   type BotUpdateInput,
 } from "@contracts/bot";
-import { IPC } from "@contracts/ipc";
 import type { MessageRecord, Project, Session } from "@contracts/session";
 import { BotRepo } from "@main/store/botRepositories.js";
 import { MessageRepo, ProjectRepo, SessionRepo } from "@main/store/repositories.js";
-import { sendToRenderer } from "@main/window.js";
-import { broadcastSessionChanged, broadcastSessionDeleted } from "@main/lib/sessionSync.js";
+import {
+  broadcastBotEvent,
+  broadcastSessionChanged,
+  broadcastSessionDeleted,
+} from "@main/lib/sessionSync.js";
 import { addReadGuardAllowedRoot } from "@main/lib/readGuard.js";
 import { invalidateUsageStats } from "@main/lib/usageStats.js";
 import { is, uid } from "@main/utils.js";
@@ -74,11 +76,7 @@ function emitBotEvent(
   botId: string | null,
   kind: "updated" | "deleted" | "files" | "items" | "channel",
 ): void {
-  sendToRenderer(IPC.BOT_EVENT, {
-    channel: IPC.BOT_EVENT,
-    botId,
-    kind,
-  });
+  broadcastBotEvent(botId, kind);
 }
 
 class BotManager {

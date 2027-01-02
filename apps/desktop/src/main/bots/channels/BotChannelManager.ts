@@ -24,13 +24,11 @@ import type {
   BotMemberAddInput,
   BotMemberRemoveInput,
 } from "@contracts/bot";
-import { IPC } from "@contracts/ipc";
 import type { RuntimeEvent } from "@contracts/runtime";
 import { BotChannelLinkRepo, BotRepo } from "@main/store/botRepositories.js";
 import { SessionRepo } from "@main/store/repositories.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
-import { broadcastSessionChanged } from "@main/lib/sessionSync.js";
-import { sendToRenderer } from "@main/window.js";
+import { broadcastBotEvent, broadcastSessionChanged } from "@main/lib/sessionSync.js";
 import { uid } from "@main/utils.js";
 import { log } from "@main/lib/logger.js";
 import { botManager } from "../BotManager.js";
@@ -89,11 +87,7 @@ interface CachedWebhook {
 }
 
 function emitChannelEvent(botId: string): void {
-  sendToRenderer(IPC.BOT_EVENT, {
-    channel: IPC.BOT_EVENT,
-    botId,
-    kind: "channel",
-  });
+  broadcastBotEvent(botId, "channel");
 }
 
 function mapKey(botId: string, channelId: string): string {

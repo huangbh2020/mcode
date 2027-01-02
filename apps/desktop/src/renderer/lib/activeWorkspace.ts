@@ -9,7 +9,6 @@
  */
 import { useEffect, useMemo } from "react";
 import { BOT_HOME_PROJECT_ID } from "@contracts/bot";
-import { isWebTransport } from "@renderer/lib/api.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { resolveBotHomePath, useBotStore } from "@renderer/stores/botStore.js";
 
@@ -36,7 +35,7 @@ export function useActiveFileWorkspace(): ActiveFileWorkspace {
   // Ensure the Bot roster + botsRoot are loaded even when the left sidebar
   // hasn't mounted yet (e.g. collapsed sidebar on a restored Bot tab).
   useEffect(() => {
-    if (!botsLoaded && !isWebTransport && isBotContext) {
+    if (!botsLoaded && isBotContext) {
       void useBotStore.getState().loadBots();
     }
   }, [botsLoaded, isBotContext]);

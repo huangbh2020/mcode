@@ -51,6 +51,7 @@ import { mobileEventBus } from "./MobileEventBus.js";
 import { encodeJsonBody } from "./httpJson.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { dispatchMobileRpc, RpcError, type DeviceContext } from "./mobileRpc.js";
+import { registerMobileBotRpc } from "./mobileBotRpc.js";
 import { registerMobileGitRpc } from "./mobileGitRpc.js";
 import { serveMobileAsset } from "./serveMobileStatic.js";
 import { log } from "@main/lib/logger.js";
@@ -482,6 +483,16 @@ function handleEvents(req: IncomingMessage, res: ServerResponse, device: PairedD
     writeFrame(`data: ${JSON.stringify({ sessionId: pendingEvent.sessionId, event: pendingEvent })}\n\n`);
   }
 
+  // 4. Signal a lightweight Bot roster/needs-you refresh on (re)connect so
+  //    phones/remote windows recover any Bot events missed while offline.
+  writeFrame(
+    `event: bot\ndata: ${JSON.stringify({
+      channel: "bot:event",
+      botId: null,
+      kind: "updated",
+    })}\n\n`,
+  );
+
   const unsubscribe = mobileEventBus.subscribe((e) => {
     if (res.writableEnded || res.destroyed) return;
     // Backpressure guard: drop high-frequency streaming deltas when the
@@ -497,6 +508,11 @@ function handleEvents(req: IncomingMessage, res: ServerResponse, device: PairedD
     writeFrame(`data: ${JSON.stringify({ sessionId: e.sessionId, event: e })}\n\n`);
   });
 
+  const unsubscribeBot = mobileEventBus.subscribeBot((msg) => {
+    if (res.writableEnded || res.destroyed) return;
+    writeFrame(`event: bot\ndata: ${JSON.stringify(msg)}\n\n`);
+  });
+
   // Named SSE `ping` event (unlike `: ping` comments, EventSource dispatches
   // named events to client listeners so the phone can run a watchdog timer).
   const heartbeat = setInterval(() => {
@@ -506,6 +522,7 @@ function handleEvents(req: IncomingMessage, res: ServerResponse, device: PairedD
   const cleanup = () => {
     untrack();
     unsubscribe();
+    unsubscribeBot();
     clearInterval(heartbeat);
     try {
       res.end();
@@ -592,12 +609,17 @@ export async function startMobileServer(): Promise<MobileServerHandle> {
     return makeIdleHandle();
   }
 
-  // Register the git subset into the mobile RPC whitelist (idempotent — the
-  // table absorbs the extra handlers). Done once per server start.
+  // Register the git and bot subsets into the mobile RPC whitelist (idempotent).
+  // Done once per server start.
   try {
     registerMobileGitRpc();
   } catch (err) {
     log.warn(`mobile: git RPC registration failed: ${(err as Error).message}`);
+  }
+  try {
+    registerMobileBotRpc();
+  } catch (err) {
+    log.warn(`mobile: bot RPC registration failed: ${(err as Error).message}`);
   }
 
   const port = await resolvePort();

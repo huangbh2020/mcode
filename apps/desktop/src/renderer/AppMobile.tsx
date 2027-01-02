@@ -25,10 +25,15 @@ import { MobileSessionDrawer, type MobileView } from "./components/mobile/Mobile
 import { MobileFilesScreen } from "./components/mobile/MobileFilesScreen.js";
 import { MobileGitScreen } from "./components/mobile/MobileGitScreen.js";
 import { MobileViewerOverlay } from "./components/mobile/MobileViewerOverlay.js";
+import { BotAvatarView } from "./components/bots/BotAvatarView.js";
+import { BotDetailDialog } from "./components/bots/BotDetailDialog.js";
+import { resolveBotIdForSession } from "./components/bots/botWorkerTabsLayout.js";
 import { useClaudeEvents } from "./hooks/useClaudeEvents.js";
 import { useMobileViewport } from "./hooks/useMobileViewport.js";
 import { useMobileBackHandler } from "./hooks/useMobileBackStack.js";
 import { useSessionStore, selectActiveEnvPath } from "./stores/sessionStore.js";
+import { EMPTY_NEEDS_YOU_SUMMARIES, useBotStore } from "./stores/botStore.js";
+import { useToastStore } from "./stores/toastStore.js";
 import { useTheme } from "./lib/theme.js";
 import { useChatAppearance, useRightPanelAppearance, useThemeStyle } from "./lib/appearance.js";
 import type { Session } from "@contracts/session";
@@ -51,6 +56,7 @@ import {
 } from "./lib/webApi.js";
 import {
   IconMenu2,
+  IconArrowLeft,
   IconSettings,
   IconFolder,
   IconGitFork,
@@ -61,6 +67,7 @@ import {
   IconCheck,
   IconRefresh,
   IconAlertCircle,
+  IconShieldLock,
   SpinnerIcon,
   type TablerIconProps,
 } from "./lib/icons.js";
@@ -157,9 +164,11 @@ function MobileShell() {
   useClaudeEvents();
   const { keyboardOpen } = useMobileViewport();
   const init = useSessionStore((s) => s.init);
+  const loadBots = useBotStore((s) => s.loadBots);
   useEffect(() => {
     void init();
-  }, [init]);
+    void loadBots();
+  }, [init, loadBots]);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [view, setView] = useState<MobileView>("chat");
@@ -175,12 +184,27 @@ function MobileShell() {
   const sessionsByProject = useSessionStore((s) => s.sessionsByProject);
   const pinnedSessions = useSessionStore((s) => s.pinnedSessions);
   const streamSessions = useSessionStore((s) => s.streamSessions);
+  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
   const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
   const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
   const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
   const mobileViewer = useSessionStore((s) => s.mobileViewer);
   const closeMobileViewer = useSessionStore((s) => s.closeMobileViewer);
   const startSession = useSessionStore((s) => s.startSession);
+  const openTab = useSessionStore((s) => s.openTab);
+
+  // Bot store slices (stable refs only)
+  const bots = useBotStore((s) => s.bots);
+  const sessionsByBot = useBotStore((s) => s.sessionsByBot);
+  const needsYouCounts = useBotStore((s) => s.needsYouCounts);
+  const needsYouSummariesByBot = useBotStore((s) => s.needsYouSummariesByBot);
+  const activeDetailBotId = useBotStore((s) => s.activeDetailBotId);
+  const loadBotSessions = useBotStore((s) => s.loadBotSessions);
+  const startBotChat = useBotStore((s) => s.startBotChat);
+  const openBotChatTab = useBotStore((s) => s.openBotChatTab);
+  const closeBotWorkerTab = useBotStore((s) => s.closeBotWorkerTab);
+  const openBotNeedsYou = useBotStore((s) => s.openBotNeedsYou);
+  const closeBotDetail = useBotStore((s) => s.closeBotDetail);
 
   const activeProject = useSessionStore((s) =>
     s.activeProjectId ? s.projects.find((p) => p.id === s.activeProjectId) ?? null : null,
@@ -198,14 +222,102 @@ function MobileShell() {
   const setSettingsOpen = useSessionStore((s) => s.setSettingsOpen);
   const { t } = useI18n();
 
-  // Count pending interactive decisions across all sessions (for attention dot).
-  const totalPendingCount = useMemo(() => {
+  const lookupSessionById = useCallback(
+    (id: string): Session | null => {
+      const workerHit = orchWorkersById[id];
+      if (workerHit) return workerHit;
+      for (const list of Object.values(sessionsByBot)) {
+        const hit = list?.find((x) => x.id === id);
+        if (hit) return hit;
+      }
+      for (const list of Object.values(sessionsByProject)) {
+        const hit = list?.find((x) => x.id === id);
+        if (hit) return hit;
+      }
+      const pinnedHit = pinnedSessions.find((x) => x.id === id);
+      if (pinnedHit) return pinnedHit;
+      const streamHit = streamSessions.find((x) => x.id === id);
+      if (streamHit) return streamHit;
+      if (pickedSessionHint && pickedSessionHint.id === id) return pickedSessionHint;
+      return null;
+    },
+    [orchWorkersById, sessionsByBot, sessionsByProject, pinnedSessions, streamSessions, pickedSessionHint],
+  );
+
+  const activeSession = useMemo(
+    () => (activeSessionId ? lookupSessionById(activeSessionId) : null),
+    [activeSessionId, lookupSessionById],
+  );
+
+  const activeBot = useMemo(() => {
+    if (!activeSessionId) return null;
+    const resolvedId = resolveBotIdForSession(activeSession, bots, lookupSessionById);
+    if (resolvedId) {
+      return bots.find((b) => b.id === resolvedId) ?? null;
+    }
+    return bots.find((b) => b.homeSessionId === activeSessionId) ?? null;
+  }, [activeSessionId, activeSession, bots, lookupSessionById]);
+
+  const isBotWorkerSession =
+    activeSession?.kind === "bot-worker" && Boolean(activeBot);
+  const isDelegatedBotSession =
+    activeSession?.kind === "bot" &&
+    activeSession.botRole === "delegated" &&
+    Boolean(activeSession.parentSessionId);
+
+  const delegatedCallerInfo = useMemo(() => {
+    if (!isDelegatedBotSession || !activeSession?.parentSessionId) return null;
+    const parentId = activeSession.parentSessionId;
+    const parentSess = lookupSessionById(parentId);
+    const callerBot = parentSess?.botId
+      ? (bots.find((b) => b.id === parentSess.botId) ?? null)
+      : null;
+    return { parentSessionId: parentId, callerBot };
+  }, [isDelegatedBotSession, activeSession?.parentSessionId, lookupSessionById, bots]);
+
+  // Lazily hydrate sessions for the currently active Bot so tabs & return targets stay fresh.
+  useEffect(() => {
+    if (!activeBot) return;
+    if (sessionsByBot[activeBot.id] === undefined) {
+      void loadBotSessions(activeBot.id);
+    }
+  }, [activeBot, sessionsByBot, loadBotSessions]);
+
+  // Independent approval count (tool approvals + plan approvals + AskUserQuestion across all sessions & workers).
+  const { totalPendingApprovals, firstPendingApprovalSessionId } = useMemo(() => {
     const ids = new Set<string>();
-    for (const p of pendingApprovals) ids.add(`a:${p.requestId}`);
-    for (const sid of Object.keys(pendingQuestionBySession)) ids.add(`q:${sid}`);
-    for (const sid of Object.keys(pendingPlanApprovalBySession)) ids.add(`p:${sid}`);
-    return ids.size;
+    let firstSid: string | null = null;
+    for (const p of pendingApprovals) {
+      ids.add(`a:${p.requestId}`);
+      if (!firstSid) firstSid = p.sessionId;
+    }
+    for (const sid of Object.keys(pendingQuestionBySession)) {
+      ids.add(`q:${sid}`);
+      if (!firstSid) firstSid = sid;
+    }
+    for (const sid of Object.keys(pendingPlanApprovalBySession)) {
+      ids.add(`p:${sid}`);
+      if (!firstSid) firstSid = sid;
+    }
+    return { totalPendingApprovals: ids.size, firstPendingApprovalSessionId: firstSid };
   }, [pendingApprovals, pendingQuestionBySession, pendingPlanApprovalBySession]);
+
+  // Independent Bot needs-you count & jump target (never merged into approvals).
+  const { totalNeedsYou, firstNeedsYouTarget } = useMemo(() => {
+    let total = 0;
+    let first: { botId: string; itemId?: string } | null = null;
+    for (const bot of bots) {
+      const summaries = needsYouSummariesByBot[bot.id] ?? EMPTY_NEEDS_YOU_SUMMARIES;
+      const count = needsYouCounts[bot.id] ?? summaries.length;
+      if (count > 0) {
+        total += count;
+        if (!first) {
+          first = { botId: bot.id, itemId: summaries[0]?.id };
+        }
+      }
+    }
+    return { totalNeedsYou: total, firstNeedsYouTarget: first };
+  }, [bots, needsYouCounts, needsYouSummariesByBot]);
 
   const otherRunningCount = useMemo(() => {
     let n = 0;
@@ -225,34 +337,69 @@ function MobileShell() {
     setDrawerOpen(false);
   }, [activeSessionId]);
 
-  // Hardware/swipe Back button stack:
-  // Non-chat view → returns to chat; Drawer/Settings/Viewer → dismisses layer.
+  const handleReturnFromSubSession = useCallback(() => {
+    if (isBotWorkerSession && activeBot && activeSessionId) {
+      void closeBotWorkerTab(activeBot.id, activeSessionId);
+      setView("chat");
+      return;
+    }
+    if (delegatedCallerInfo) {
+      if (delegatedCallerInfo.callerBot) {
+        void openBotChatTab(delegatedCallerInfo.callerBot.id, delegatedCallerInfo.parentSessionId);
+      } else {
+        void openTab(delegatedCallerInfo.parentSessionId);
+      }
+      setView("chat");
+    }
+  }, [
+    isBotWorkerSession,
+    activeBot,
+    activeSessionId,
+    closeBotWorkerTab,
+    delegatedCallerInfo,
+    openBotChatTab,
+    openTab,
+  ]);
+
+  const canReturnFromSubSession = isBotWorkerSession || Boolean(delegatedCallerInfo);
+
+  // Hardware/swipe Back button stack (registered from deepest layer to topmost overlay):
+  // Worker/Delegated sub-session → return to originating Bot chat;
+  // Non-chat view → chat; Drawer / BotDetail / Settings / Viewer → dismiss overlay.
+  useMobileBackHandler(
+    view === "chat" && canReturnFromSubSession,
+    handleReturnFromSubSession,
+  );
   useMobileBackHandler(view !== "chat", () => setView("chat"));
   useMobileBackHandler(drawerOpen, () => setDrawerOpen(false));
+  useMobileBackHandler(Boolean(activeDetailBotId), closeBotDetail);
   useMobileBackHandler(settingsOpen, () => setSettingsOpen(false));
   useMobileBackHandler(!!mobileViewer, () => closeMobileViewer());
 
   const title = useMemo(() => {
     if (!activeSessionId) return "Mcode";
-    for (const list of Object.values(sessionsByProject)) {
-      const hit = list?.find((x) => x.id === activeSessionId);
-      if (hit) return hit.title;
+    if (activeBot && activeSession) {
+      if (isBotWorkerSession) {
+        return activeSession.title || "Worker";
+      }
+      const isHome =
+        activeSession.botRole === "home" || activeSession.id === activeBot.homeSessionId;
+      if (isHome) return activeBot.name;
+      if (activeSession.title && activeSession.title !== "New session") {
+        return activeSession.title;
+      }
+      return activeBot.name;
     }
-    const pinnedHit = pinnedSessions.find((x) => x.id === activeSessionId);
-    if (pinnedHit) return pinnedHit.title;
-    const streamHit = streamSessions.find((x) => x.id === activeSessionId);
-    if (streamHit) return streamHit.title;
-    if (pickedSessionHint && pickedSessionHint.id === activeSessionId) {
-      return pickedSessionHint.title;
-    }
+    if (activeBot) return activeBot.name;
+    if (activeSession) return activeSession.title;
     return "Mcode";
-  }, [activeSessionId, sessionsByProject, pinnedSessions, streamSessions, pickedSessionHint]);
+  }, [activeSessionId, activeBot, activeSession, isBotWorkerSession]);
 
   // Left-edge swipe-right gesture to open the session drawer.
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const onTouchStart = useCallback(
     (e: TouchEvent<HTMLDivElement>) => {
-      if (drawerOpen || settingsOpen || mobileViewer || e.touches.length !== 1) return;
+      if (drawerOpen || settingsOpen || mobileViewer || activeDetailBotId || e.touches.length !== 1) return;
       const touch = e.touches[0];
       if (touch.clientX <= 24) {
         swipeStartRef.current = { x: touch.clientX, y: touch.clientY };
@@ -260,7 +407,7 @@ function MobileShell() {
         swipeStartRef.current = null;
       }
     },
-    [drawerOpen, settingsOpen, mobileViewer],
+    [drawerOpen, settingsOpen, mobileViewer, activeDetailBotId],
   );
   const onTouchEnd = useCallback((e: TouchEvent<HTMLDivElement>) => {
     const start = swipeStartRef.current;
@@ -275,14 +422,52 @@ function MobileShell() {
   }, []);
 
   const handleQuickNewSession = useCallback(() => {
+    if (activeBot && !isBotWorkerSession) {
+      void startBotChat(activeBot.id).catch((err) => {
+        useToastStore.getState().push({
+          kind: "error",
+          title: t("bots.tabs.createFailed", { error: (err as Error).message }),
+        });
+      });
+      setView("chat");
+      return;
+    }
     if (!newSessionProjectId) return;
     void startSession(newSessionProjectId);
     setView("chat");
-  }, [newSessionProjectId, startSession]);
+  }, [activeBot, isBotWorkerSession, startBotChat, newSessionProjectId, startSession, t]);
+
+  const handleJumpFirstApproval = useCallback(() => {
+    if (!firstPendingApprovalSessionId) {
+      setDrawerOpen(true);
+      return;
+    }
+    void openTab(firstPendingApprovalSessionId);
+    setView("chat");
+  }, [firstPendingApprovalSessionId, openTab]);
+
+  const handleJumpFirstNeedsYou = useCallback(() => {
+    if (!firstNeedsYouTarget) {
+      setDrawerOpen(true);
+      return;
+    }
+    setView("chat");
+    void openBotNeedsYou(firstNeedsYouTarget.botId, firstNeedsYouTarget.itemId);
+  }, [firstNeedsYouTarget, openBotNeedsYou]);
 
   const showConnBanner =
     conn.state === "reconnecting" || conn.state === "offline" || conn.state === "connecting";
-  const contextLabel = worktree ? worktree.name : activeProject?.name ?? null;
+  const contextLabel = activeBot
+    ? isBotWorkerSession
+      ? `${t("bots.workerHeader.badge")} · ${activeBot.name}`
+      : isDelegatedBotSession
+        ? activeBot.name
+        : activeSession?.botRole === "home" || activeSession?.id === activeBot.homeSessionId
+          ? t("bots.tabs.home")
+          : activeBot.name
+    : worktree
+      ? worktree.name
+      : activeProject?.name ?? null;
   const connStatusLabel =
     conn.state === "connected"
       ? t("layout.mobile.connConnected")
@@ -298,15 +483,23 @@ function MobileShell() {
         ? "bg-danger"
         : "bg-warning";
 
+  const returnLabel = isBotWorkerSession
+    ? t("layout.mobile.botBackToChat")
+    : delegatedCallerInfo
+      ? t("layout.mobile.botBackToCaller", {
+          name: delegatedCallerInfo.callerBot?.name ?? "Bot",
+        })
+      : t("layout.mobile.back");
+
   return (
     <div
       className="mobile-shell-root flex w-full flex-col bg-surface text-content"
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
     >
-      {/* Clean 44px mobile header: drawer trigger, two-line title+context
-          stack, primary quick action (+ on chat, back-to-chat on Files/Git),
-          and a single ⋯ menu hosting Chat/Files/Git switching & Settings. */}
+      {/* Clean 44px mobile header: drawer trigger (+ one-tap return when inside
+          a Worker / Delegated session), Bot-aware title+context stack, independent
+          Approval & Needs-You badges, quick "+" action, and ⋯ menu. */}
       <header className="flex h-11 shrink-0 items-center gap-1 border-b border-edge bg-surface-muted px-1.5">
         <button
           type="button"
@@ -315,26 +508,57 @@ function MobileShell() {
           className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
         >
           <IconMenu2 size={18} />
-          {(totalPendingCount > 0 || otherRunningCount > 0) && (
+          {totalPendingApprovals > 0 && (
             <span
+              aria-label={t("layout.mobile.approvalBadgeLabel", { n: totalPendingApprovals })}
+              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-warning ring-2 ring-surface-muted"
+            />
+          )}
+          {totalNeedsYou > 0 && (
+            <span
+              aria-label={t("layout.mobile.needsYouBadgeLabel", { n: totalNeedsYou })}
               className={cn(
-                "absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full ring-2 ring-surface-muted",
-                totalPendingCount > 0 ? "bg-warning" : "bg-accent",
+                "absolute right-1.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-surface-muted",
+                totalPendingApprovals > 0 ? "bottom-1.5" : "top-1.5",
               )}
             />
           )}
+          {totalPendingApprovals === 0 && totalNeedsYou === 0 && otherRunningCount > 0 && (
+            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-accent ring-2 ring-surface-muted" />
+          )}
         </button>
 
-        {/* Clean title + subtle second-line context (no cramped inline pills). */}
+        {view === "chat" && canReturnFromSubSession && (
+          <button
+            type="button"
+            aria-label={returnLabel}
+            title={returnLabel}
+            onClick={handleReturnFromSubSession}
+            className="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-edge/80 bg-surface px-2 text-[11.5px] font-medium text-content active:bg-surface-hover"
+          >
+            <IconArrowLeft size={14} className="shrink-0" />
+            <span className="max-w-[74px] truncate">{returnLabel}</span>
+          </button>
+        )}
+
+        {/* Clean title + subtle second-line context (Bot-aware). */}
         <button
           type="button"
           onClick={() => setDrawerOpen(true)}
           className="flex min-w-0 flex-1 flex-col justify-center rounded-lg px-1 py-0.5 text-left active:bg-surface-hover/60"
         >
           <span className="flex min-w-0 items-center gap-1.5">
-            {running && (
+            {running ? (
               <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
-            )}
+            ) : activeBot ? (
+              <BotAvatarView
+                avatar={activeBot.avatar}
+                name={activeBot.name}
+                size={16}
+                radius={5}
+                paused={activeBot.paused}
+              />
+            ) : null}
             <span className="min-w-0 truncate text-[13.5px] font-semibold leading-tight text-content">
               {title}
             </span>
@@ -350,18 +574,48 @@ function MobileShell() {
                 </span>
               )}
               {view !== "chat" && contextLabel && <span aria-hidden>·</span>}
-              {worktree && <IconGitFork size={9} className="shrink-0 text-accent" />}
+              {!activeBot && worktree && <IconGitFork size={9} className="shrink-0 text-accent" />}
               {contextLabel && <span className="min-w-0 truncate">{contextLabel}</span>}
             </span>
           )}
         </button>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {/* Independent Approval & Needs-You quick badges */}
+          {totalPendingApprovals > 0 && (
+            <button
+              type="button"
+              aria-label={t("layout.mobile.approvalBadgeLabel", { n: totalPendingApprovals })}
+              title={t("layout.mobile.approvalBadgeLabel", { n: totalPendingApprovals })}
+              onClick={handleJumpFirstApproval}
+              className="inline-flex h-7 shrink-0 items-center gap-0.5 rounded-full border border-warning/40 bg-warning/16 px-1.5 text-[10.5px] font-bold tabular-nums text-warning active:opacity-75"
+            >
+              <IconShieldLock size={12} className="shrink-0 animate-pulse" />
+              <span>{totalPendingApprovals}</span>
+            </button>
+          )}
+          {totalNeedsYou > 0 && (
+            <button
+              type="button"
+              aria-label={t("layout.mobile.needsYouBadgeLabel", { n: totalNeedsYou })}
+              title={t("layout.mobile.needsYouBadgeLabel", { n: totalNeedsYou })}
+              onClick={handleJumpFirstNeedsYou}
+              className="inline-flex h-7 shrink-0 items-center gap-0.5 rounded-full border border-rose-500/40 bg-rose-500/14 px-1.5 text-[10.5px] font-bold tabular-nums text-rose-500 active:opacity-75"
+            >
+              <IconAlertCircle size={12} className="shrink-0" />
+              <span>{totalNeedsYou}</span>
+            </button>
+          )}
+
           {view === "chat" ? (
-            newSessionProjectId && (
+            ((activeBot && !isBotWorkerSession) || newSessionProjectId) && (
               <button
                 type="button"
-                aria-label={t("layout.newSession")}
+                aria-label={
+                  activeBot && !isBotWorkerSession
+                    ? t("bots.tabs.newChat")
+                    : t("layout.newSession")
+                }
                 onClick={handleQuickNewSession}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
               >
@@ -376,11 +630,6 @@ function MobileShell() {
               className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-accent active:bg-surface-hover"
             >
               <IconMessage size={18} />
-              {totalPendingCount > 0 && (
-                <span className="absolute right-1 top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-warning px-1 text-[9px] font-bold leading-none text-surface">
-                  {totalPendingCount}
-                </span>
-              )}
             </button>
           )}
 
@@ -421,12 +670,19 @@ function MobileShell() {
                           active ? "font-semibold text-accent-strong" : "text-content",
                         )}
                       >
-                        <span className="flex items-center gap-2.5">
+                        <span className="flex items-center gap-2">
                           <NavIcon size={16} className="shrink-0 opacity-85" />
                           <span>{t(labelKey)}</span>
-                          {id === "chat" && totalPendingCount > 0 && (
-                            <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning px-1 text-[10px] font-bold leading-none text-surface">
-                              {totalPendingCount}
+                          {id === "chat" && totalPendingApprovals > 0 && (
+                            <span className="inline-flex h-4 min-w-[16px] items-center justify-center gap-0.5 rounded-full bg-warning/20 px-1 text-[10px] font-bold leading-none text-warning">
+                              <IconShieldLock size={9.5} />
+                              {totalPendingApprovals}
+                            </span>
+                          )}
+                          {id === "chat" && totalNeedsYou > 0 && (
+                            <span className="inline-flex h-4 min-w-[16px] items-center justify-center gap-0.5 rounded-full bg-rose-500/18 px-1 text-[10px] font-bold leading-none text-rose-500">
+                              <IconAlertCircle size={9.5} />
+                              {totalNeedsYou}
                             </span>
                           )}
                         </span>
@@ -535,6 +791,7 @@ function MobileShell() {
       )}
 
       <ModelConfigPrompt />
+      <BotDetailDialog />
       <MobileSettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <MobileViewerOverlay />
       <Toaster />

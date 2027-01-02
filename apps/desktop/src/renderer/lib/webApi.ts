@@ -27,7 +27,7 @@
  * mobile shell hides the UI that would call it.
  */
 import type { Api } from "../../preload/index.js";
-import { IPC } from "@contracts/ipc";
+import { IPC, type BotEventMessage } from "@contracts/ipc";
 import type { Locale, PickedImage } from "@contracts/ipc";
 import type { RuntimeEvent } from "@contracts/runtime";
 import type { ThemeState } from "./theme.js";
@@ -594,10 +594,16 @@ export interface MobileConnectionSnapshot {
 }
 
 type RuntimeSubscriber = (e: RuntimeEvent) => void;
+type BotSubscriber = (msg: BotEventMessage) => void;
 type ConnectionSubscriber = (snap: MobileConnectionSnapshot) => void;
 
 const runtimeSubscribers = new Set<RuntimeSubscriber>();
+const botSubscribers = new Set<BotSubscriber>();
 const connectionSubscribers = new Set<ConnectionSubscriber>();
+
+function hasSseSubscribers(): boolean {
+  return runtimeSubscribers.size > 0 || botSubscribers.size > 0;
+}
 
 /** Server emits `event: ping` every 15s; 38s silence (~2.5 missed beats)
  *  means the TCP link is likely half-open and needs an explicit teardown +
@@ -680,7 +686,7 @@ function armWatchdog(): void {
 }
 
 function scheduleSseReconnect(immediate = false): void {
-  if (runtimeSubscribers.size === 0 || !readAuth().token) {
+  if (!hasSseSubscribers() || !readAuth().token) {
     closeSse("idle");
     return;
   }
@@ -703,14 +709,14 @@ function scheduleSseReconnect(immediate = false): void {
 /** Force an immediate SSE reconnect (used by the offline/reconnecting banner
  *  button and by foreground/online wakeups). */
 export function reconnectMobileSse(): void {
-  if (runtimeSubscribers.size === 0 || !readAuth().token) return;
+  if (!hasSseSubscribers() || !readAuth().token) return;
   scheduleSseReconnect(true);
 }
 
 /** Called when the phone tab returns to foreground or regains network:
  *  rebuilds the stream if closed, offline, or stale past one heartbeat window. */
 export function notifyMobileForegroundWake(): void {
-  if (runtimeSubscribers.size === 0 || !readAuth().token) return;
+  if (!hasSseSubscribers() || !readAuth().token) return;
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     closeSse("offline");
     return;
@@ -727,7 +733,7 @@ export function notifyMobileForegroundWake(): void {
 }
 
 export function notifyMobileOffline(): void {
-  if (runtimeSubscribers.size === 0) return;
+  if (!hasSseSubscribers()) return;
   closeSse("offline");
 }
 
@@ -766,6 +772,24 @@ function ensureSse(): void {
     });
   });
 
+  es.addEventListener("bot", (ev) => {
+    if (sse !== es) return;
+    armWatchdog();
+    publishConnectionState({
+      state: "connected",
+      lastHeartbeatAt: Date.now(),
+      reconnectAttempt: 0,
+    });
+    try {
+      const parsed = JSON.parse((ev as MessageEvent).data as string) as BotEventMessage;
+      if (parsed && parsed.channel === IPC.BOT_EVENT) {
+        for (const fn of botSubscribers) fn(parsed);
+      }
+    } catch {
+      // malformed frame — ignore
+    }
+  });
+
   es.onmessage = (ev) => {
     if (sse !== es) return;
     armWatchdog();
@@ -795,7 +819,18 @@ function subscribeRuntime(fn: RuntimeSubscriber): () => void {
   ensureSse();
   return () => {
     runtimeSubscribers.delete(fn);
-    if (runtimeSubscribers.size === 0) {
+    if (!hasSseSubscribers()) {
+      closeSse("idle");
+    }
+  };
+}
+
+function subscribeBot(fn: BotSubscriber): () => void {
+  botSubscribers.add(fn);
+  ensureSse();
+  return () => {
+    botSubscribers.delete(fn);
+    if (!hasSseSubscribers()) {
       closeSse("idle");
     }
   };
@@ -1264,9 +1299,62 @@ const clipboardFile: Api["clipboardFile"] = {
   hasFiles: () => Promise.resolve({ hasFiles: false }),
 };
 
-/** Push-event surface. `claudeEvent` rides the SSE stream; every other
- *  channel is desktop-only and subscribes to nothing (the mobile shell hides
- *  the UI that would consume them — theme is localStorage-managed, window
+const bot: Api["bot"] = {
+  list: () => rpc(IPC.BOT_LIST),
+  get: (input) => rpc(IPC.BOT_GET, input),
+  templates: () => rpc(IPC.BOT_TEMPLATES),
+  create: (input) => rpc(IPC.BOT_CREATE, input),
+  update: (input) => rpc(IPC.BOT_UPDATE, input),
+  delete: (input) => rpc(IPC.BOT_DELETE, input),
+  pin: (input) => rpc(IPC.BOT_PIN, input),
+  reorder: (input) => rpc(IPC.BOT_REORDER, input),
+  readHomeFiles: (input) => rpc(IPC.BOT_READ_HOME_FILES, input),
+  saveHomeFile: (input) => rpc(IPC.BOT_SAVE_HOME_FILE, input),
+  restoreMemory: (input) => rpc(IPC.BOT_RESTORE_MEMORY, input),
+  openHomeChat: (input) => rpc(IPC.BOT_OPEN_HOME_CHAT, input),
+  bootstrapSoul: (input) => rpc(IPC.BOT_BOOTSTRAP_SOUL, input),
+  startChat: (input) => rpc(IPC.BOT_START_CHAT, input),
+  listSessions: (input) => rpc(IPC.BOT_LIST_SESSIONS, input),
+  listItems: (input) => rpc(IPC.BOT_ITEMS_LIST, input),
+  needsYouCounts: () => rpc(IPC.BOT_ITEMS_COUNTS),
+  needsYouSummaries: () => rpc(IPC.BOT_ITEMS_SUMMARIES),
+  answerItem: (input) => rpc(IPC.BOT_ITEM_ANSWER, input),
+  setItemStatus: (input) => rpc(IPC.BOT_ITEM_SET_STATUS, input),
+  deleteItem: (input) => rpc(IPC.BOT_ITEM_DELETE, input),
+  stopWorker: (input) => rpc(IPC.BOT_WORKER_STOP, input),
+  stopDelegation: (input) => rpc(IPC.BOT_DELEGATION_STOP, input),
+  resetContext: (input) => rpc(IPC.BOT_RESET_CONTEXT, input),
+  switchSessionProvider: (input) => rpc(IPC.BOT_SWITCH_SESSION_PROVIDER, input),
+  getMemorySnapshot: (input) => rpc(IPC.BOT_GET_MEMORY_SNAPSHOT, input),
+  readMemoryTopic: (input) => rpc(IPC.BOT_READ_MEMORY_TOPIC, input),
+  saveMemoryTopic: (input) => rpc(IPC.BOT_SAVE_MEMORY_TOPIC, input),
+  listBlocklist: (input) => rpc(IPC.BOT_LIST_BLOCKLIST, input),
+  removeBlocklist: (input) => rpc(IPC.BOT_REMOVE_BLOCKLIST, input),
+  listSkills: (input) => rpc(IPC.BOT_LIST_SKILLS, input),
+  listGuardAudit: (input) => rpc(IPC.BOT_LIST_GUARD_AUDIT, input),
+  previewContext: (input) => rpc(IPC.BOT_PREVIEW_CONTEXT, input),
+  listDelegations: (input) => rpc(IPC.BOT_LIST_DELEGATIONS, input),
+  listChannels: (input) => rpc(IPC.BOT_LIST_CHANNELS, input),
+  saveChannel: (input) => rpc(IPC.BOT_SAVE_CHANNEL, input),
+  deleteChannel: (input) => rpc(IPC.BOT_DELETE_CHANNEL, input),
+  toggleChannel: (input) => rpc(IPC.BOT_TOGGLE_CHANNEL, input),
+  reconnectChannel: (input) => rpc(IPC.BOT_RECONNECT_CHANNEL, input),
+  testChannel: (input) => rpc(IPC.BOT_TEST_CHANNEL, input),
+  createChannelPairCode: (input) => rpc(IPC.BOT_CREATE_CHANNEL_PAIR_CODE, input),
+  addMember: (input) => rpc(IPC.BOT_ADD_MEMBER, input),
+  removeMember: (input) => rpc(IPC.BOT_REMOVE_MEMBER, input),
+  listRoutines: (input) => rpc(IPC.BOT_LIST_ROUTINES, input),
+  upsertRoutine: (input) => rpc(IPC.BOT_UPSERT_ROUTINE, input),
+  toggleRoutine: (input) => rpc(IPC.BOT_TOGGLE_ROUTINE, input),
+  runRoutineNow: (input) => rpc(IPC.BOT_RUN_ROUTINE_NOW, input),
+  deleteRoutine: (input) => rpc(IPC.BOT_DELETE_ROUTINE, input),
+  configureBuiltinLoop: (input) => rpc(IPC.BOT_CONFIGURE_BUILTIN_LOOP, input),
+  runBuiltinLoopNow: (input) => rpc(IPC.BOT_RUN_BUILTIN_LOOP_NOW, input),
+};
+
+/** Push-event surface. `claudeEvent` and `botEvent` ride the SSE stream; every
+ *  other channel is desktop-only and subscribes to nothing (the mobile shell
+ *  hides the UI that would consume them — theme is localStorage-managed, window
  *  focus is covered by visibilitychange in the hook itself). */
 const on: Api["on"] = {
   claudeEvent: (handler) =>
@@ -1297,8 +1385,8 @@ const on: Api["on"] = {
   antigravityLoginEvent: () => () => {},
   // Plugin Apps v2 is desktop-only.
   pluginAppsEvent: () => () => {},
-  // Bot management events are desktop-only for Phase 1.
-  botEvent: () => () => {},
+  // Bot lifecycle / files / items / channel / needs-you events ride SSE `event: bot`.
+  botEvent: (handler) => subscribeBot(handler),
 };
 
 /* ────────────────────────── assembly ────────────────────────── */
@@ -1329,6 +1417,7 @@ export function createWebApi(remoteConfig?: RemoteWebApiConfig): Api {
     file,
     git,
     claude,
+    bot,
     setting,
     theme,
     runtimes,

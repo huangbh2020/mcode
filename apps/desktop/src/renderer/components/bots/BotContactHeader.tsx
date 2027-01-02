@@ -390,6 +390,7 @@ export const BotContactHeader = memo(function BotContactHeader({
   const sessionsByBot = useBotStore((s) => s.sessionsByBot);
   const loadBotSessions = useBotStore((s) => s.loadBotSessions);
   const openBotDetail = useBotStore((s) => s.openBotDetail);
+  const openBotChatTab = useBotStore((s) => s.openBotChatTab);
 
   const projects = useSessionStore((s) => s.projects);
   const openTab = useSessionStore((s) => s.openTab);
@@ -427,33 +428,42 @@ export const BotContactHeader = memo(function BotContactHeader({
 
   const scopeLabel = formatBotScopeLabel(bot, projects, t);
 
+  const handleReturnToCaller = () => {
+    if (!delegatedParentInfo) return;
+    if (delegatedParentInfo.callerBot) {
+      void openBotChatTab(delegatedParentInfo.callerBot.id, delegatedParentInfo.parentSessionId);
+    } else {
+      void openTab(delegatedParentInfo.parentSessionId);
+    }
+  };
+
   if (variant === "mobile") {
     return (
       <div
-        className="bot-contact-hdr relative flex h-10 shrink-0 items-center border-b border-edge bg-surface px-3 transition-colors"
+        className="bot-contact-hdr relative flex h-10 shrink-0 items-center border-b border-edge bg-surface px-2.5 transition-colors sm:px-3"
         style={{
           backgroundImage: `radial-gradient(280px 80px at 36px 50%, color-mix(in srgb, ${bot.avatar.color} 10%, transparent), transparent 72%)`,
         }}
       >
         <div className="bot-contact-hdr-grid w-full min-w-0">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            {delegatedParentInfo && (
+              <button
+                type="button"
+                onClick={handleReturnToCaller}
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-1.5 text-[10.5px] font-medium leading-none text-indigo-400 transition-colors hover:bg-indigo-500/20 active:opacity-80"
+              >
+                <IconArrowLeft size={11} className="shrink-0" />
+                <span className="max-w-[76px] truncate">
+                  {t("bots.delegationHeader.backToCaller", {
+                    name: delegatedParentInfo.callerBot?.name ?? "Bot",
+                  })}
+                </span>
+              </button>
+            )}
             <BotAvatarView avatar={bot.avatar} name={bot.name} size={26} radius={8} />
             <div className="bot-contact-meta flex min-w-0 flex-col justify-center">
               <div className="flex min-w-0 items-center gap-1.5 leading-[15px]">
-                {delegatedParentInfo && (
-                  <button
-                    type="button"
-                    onClick={() => void openTab(delegatedParentInfo.parentSessionId)}
-                    className="inline-flex h-4 shrink-0 items-center gap-1 rounded border border-indigo-500/35 bg-indigo-500/10 px-1.5 text-[10px] font-medium leading-none text-indigo-400 transition-colors hover:bg-indigo-500/20"
-                  >
-                    <IconArrowLeft size={10} />
-                    <span>
-                      {t("bots.delegationHeader.backToCaller", {
-                        name: delegatedParentInfo.callerBot?.name ?? "Bot",
-                      })}
-                    </span>
-                  </button>
-                )}
                 <span className="truncate text-[12.5px] font-semibold leading-[15px] tracking-[-0.01em] text-content">
                   {bot.name}
                 </span>
@@ -494,7 +504,7 @@ export const BotContactHeader = memo(function BotContactHeader({
         {delegatedParentInfo && (
           <button
             type="button"
-            onClick={() => void openTab(delegatedParentInfo.parentSessionId)}
+            onClick={handleReturnToCaller}
             className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2 text-[10.5px] font-medium leading-none text-indigo-400 transition-colors hover:bg-indigo-500/20"
           >
             <IconArrowLeft size={11} />
@@ -596,31 +606,31 @@ export function BotWorkerHeader({
   };
 
   return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge/60 bg-surface-muted/25 px-3 py-1">
-      <div className="flex min-w-0 items-center gap-2">
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-edge/60 bg-surface-muted/25 px-2.5 py-1.5 sm:flex-nowrap sm:px-3 sm:py-1">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 sm:flex-nowrap sm:gap-2">
         <button
           type="button"
           onClick={() => void closeBotWorkerTab(botId, sessionId)}
           title={t("bots.workerTabs.closeView")}
-          className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md border border-edge/80 bg-surface px-2 text-[10.5px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content"
+          className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-md border border-edge/80 bg-surface px-2 text-[10.5px] font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content active:bg-surface-hover sm:h-[22px]"
         >
           <IconArrowLeft size={12} className="shrink-0" />
           <span>{t("bots.workerHeader.dismissView")}</span>
         </button>
-        <span className="h-3.5 w-px shrink-0 bg-edge/70" aria-hidden />
+        <span className="hidden h-3.5 w-px shrink-0 bg-edge/70 sm:inline-block" aria-hidden />
         <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-edge/80 bg-surface-card-well px-1.5 py-0.5 font-mono text-[9.5px] font-semibold tracking-wide text-content-subtle">
           <IconGitFork size={10.5} className="shrink-0" />
           <span>{t("bots.workerHeader.badge")}</span>
         </span>
-        <span className="min-w-0 truncate text-xs font-medium text-content" title={title}>
+        <span className="min-w-[80px] flex-1 truncate text-xs font-medium text-content" title={title}>
           {title}
         </span>
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-edge bg-surface-muted/60 px-2 py-0.5 text-[10px] text-content-muted">
+        <span className="inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded-full border border-edge bg-surface-muted/60 px-2 py-0.5 text-[10px] text-content-muted">
           <IconFolder size={10} className="shrink-0" />
-          <span>{projectName}</span>
+          <span className="truncate">{projectName}</span>
         </span>
         {engine.combined && (
-          <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent-strong">
+          <span className="max-w-[160px] shrink-0 truncate rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent-strong">
             {engine.combined}
           </span>
         )}
@@ -642,7 +652,7 @@ export function BotWorkerHeader({
           <button
             type="button"
             onClick={handleStop}
-            className="inline-flex h-[22px] items-center gap-1 rounded-md border border-danger/35 bg-danger/10 px-2 text-[10.5px] font-medium text-danger transition-colors hover:bg-danger/18"
+            className="inline-flex h-[24px] items-center gap-1 rounded-md border border-danger/35 bg-danger/10 px-2 text-[10.5px] font-medium text-danger transition-colors hover:bg-danger/18 active:opacity-80 sm:h-[22px]"
           >
             <IconPlayerStop size={10} />
             <span>{t("bots.workers.stop")}</span>

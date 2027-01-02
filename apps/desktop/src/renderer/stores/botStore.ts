@@ -17,7 +17,7 @@ import type {
   BotUpdateInput,
 } from "@contracts/bot";
 import type { Session } from "@contracts/session";
-import { api, isWebTransport } from "@renderer/lib/api.js";
+import { api } from "@renderer/lib/api.js";
 import { reportPerfMark } from "@renderer/lib/perfMonitor.js";
 import { registerBotWorkerTabBridge, useSessionStore } from "./sessionStore.js";
 import {
@@ -345,7 +345,6 @@ export const useBotStore = create<BotState>((set, get) => ({
   focusItemId: null,
 
   loadBots: async () => {
-    if (isWebTransport) return;
     if (inFlightLoadBots) return inFlightLoadBots;
     const task = (async () => {
       try {
@@ -375,7 +374,6 @@ export const useBotStore = create<BotState>((set, get) => ({
   },
 
   loadNeedsYouSummaries: async () => {
-    if (isWebTransport) return;
     if (inFlightLoadNeedsYouSummaries) return inFlightLoadNeedsYouSummaries;
     const task = (async () => {
       try {
@@ -401,7 +399,6 @@ export const useBotStore = create<BotState>((set, get) => ({
   },
 
   loadTemplates: async () => {
-    if (isWebTransport) return;
     if (get().templates.length > 0) return;
     try {
       const res = await api.bot.templates();
@@ -412,7 +409,6 @@ export const useBotStore = create<BotState>((set, get) => ({
   },
 
   loadBotSessions: async (botId) => {
-    if (isWebTransport) return EMPTY_BOT_SESSIONS;
     const existing = inFlightLoadSessionsByBot.get(botId);
     if (existing) return existing;
     const task = (async () => {
@@ -440,7 +436,6 @@ export const useBotStore = create<BotState>((set, get) => ({
   },
 
   loadBotItems: async (botId) => {
-    if (isWebTransport) return EMPTY_BOT_ITEMS;
     try {
       const res = await api.bot.listItems({ botId });
       set((s) => ({
@@ -1215,13 +1210,18 @@ export const useBotStore = create<BotState>((set, get) => ({
     }
 
     // "updated" / "channel": coalesce bursts into one roster refresh and one
-    // per-bot session refresh.
+    // per-bot session refresh. When `botId === null` (e.g. SSE reconnect sync),
+    // refresh every already-hydrated Bot's session list so missed chats/workers
+    // catch up cleanly.
     pendingReloadBots = true;
-    if (
-      botId &&
-      (get().sessionsByBot[botId] !== undefined ||
-        get().expandedBots[botId] ||
-        get().activeDetailBotId === botId)
+    if (botId === null) {
+      for (const bid of Object.keys(get().sessionsByBot)) {
+        pendingReloadSessionsForBots.add(bid);
+      }
+    } else if (
+      get().sessionsByBot[botId] !== undefined ||
+      get().expandedBots[botId] ||
+      get().activeDetailBotId === botId
     ) {
       pendingReloadSessionsForBots.add(botId);
     }

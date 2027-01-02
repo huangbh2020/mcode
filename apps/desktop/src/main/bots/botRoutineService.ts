@@ -12,7 +12,6 @@ import {
   type BotRoutineTriggerKind,
   type BotRoutineUpsertInput,
 } from "@contracts/bot";
-import { IPC } from "@contracts/ipc";
 import { BotRepo } from "@main/store/botRepositories.js";
 import { AutomationRepo, SessionRepo } from "@main/store/repositories.js";
 import {
@@ -21,8 +20,7 @@ import {
   registerTaskSession,
 } from "@main/automation/AutomationScheduler.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
-import { broadcastSessionDeleted } from "@main/lib/sessionSync.js";
-import { sendToRenderer } from "@main/window.js";
+import { broadcastBotEvent, broadcastSessionDeleted } from "@main/lib/sessionSync.js";
 import { uid } from "@main/utils.js";
 import { botManager } from "./BotManager.js";
 
@@ -50,11 +48,7 @@ function buildTidyPrompt(bot: Bot): string {
 }
 
 function emitBotUpdated(botId: string): void {
-  sendToRenderer(IPC.BOT_EVENT, {
-    channel: IPC.BOT_EVENT,
-    botId,
-    kind: "updated",
-  });
+  broadcastBotEvent(botId, "updated");
 }
 
 function toSummary(a: Automation): BotRoutineSummary {

@@ -596,7 +596,7 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
       <Dialog.Root open={!!botId} onOpenChange={(next) => { if (!next) closeBotDetail(); }}>
         <Dialog.Portal>
           <Dialog.Backdrop />
-          <Dialog.Popup className="flex h-[700px] max-h-[88vh] w-[920px] max-w-[94vw] flex-col p-5">
+          <Dialog.Popup className="flex h-[700px] max-h-[88dvh] w-[920px] max-w-[96vw] flex-col p-3.5 sm:max-w-[94vw] sm:p-5">
             {/* Header */}
             <div className="flex items-center justify-between gap-3 border-b border-edge pb-3">
               <div className="flex min-w-0 items-center gap-2.5">

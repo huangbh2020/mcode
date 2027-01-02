@@ -10,7 +10,7 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import type { GitWorktreeInfo } from "@contracts/ipc";
 import type { BotWorkerWorktreeState } from "@contracts/runtime";
-import { api } from "@renderer/lib/api.js";
+import { api, isWebTransport } from "@renderer/lib/api.js";
 import { cn } from "@renderer/lib/cn.js";
 import { IconCheck, IconGitMerge, IconLoader2 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
@@ -81,7 +81,7 @@ export function useWorkerWorktreeStatus(params: {
   const ensureWorktreeInfo = useSessionStore((s) => s.ensureWorktreeInfo);
 
   useEffect(() => {
-    if (!repoPath || !worktreePath) return;
+    if (isWebTransport || !repoPath || !worktreePath) return;
     void ensureWorktreeInfo(repoPath);
   }, [repoPath, worktreePath, gitVersion, ensureWorktreeInfo]);
 
@@ -245,7 +245,7 @@ export const BotWorktreeControls = memo(function BotWorktreeControls({
         <span>{stateLabel}</span>
       </span>
 
-      {canMerge && !hideMergeButton && (
+      {canMerge && !hideMergeButton && !isWebTransport && (
         <button
           type="button"
           disabled={merging || running}
