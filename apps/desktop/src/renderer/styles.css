@@ -2973,6 +2973,18 @@ html[data-shell="mobile"] [data-chat-root] .composer-card {
 .pb-safe-6 {
   padding-bottom: max(1.5rem, env(safe-area-inset-bottom, 0px));
 }
+/* Collapse home-indicator safe-area padding while the mobile soft keyboard is
+   open so composers, commit docks, and sheets hug the keyboard without a dead
+   34px gap on iOS Safari. */
+html[data-keyboard-open="true"] .pb-safe {
+  padding-bottom: 0px;
+}
+html[data-keyboard-open="true"] .pb-safe-2 {
+  padding-bottom: 0.5rem;
+}
+html[data-keyboard-open="true"] .pb-safe-3 {
+  padding-bottom: 0.75rem;
+}
 
 /* ───────────── Image lightbox ─────────────
  * Fullscreen image viewer opened by ImageWithPreview. Three parts: a scrim, the

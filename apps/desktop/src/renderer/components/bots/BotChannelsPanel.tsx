@@ -100,7 +100,7 @@ export function BotChannelsPanel({
 
   const openCreateForm = () => {
     setEditingId(null);
-    setChName(`${bot.name} 钉钉`);
+    setChName(t("bots.channels.defaultDingTalkName", { name: bot.name }));
     setClientId("");
     setClientSecret("");
     setRobotCode("");

@@ -1759,6 +1759,7 @@ export function MobileSessionDrawer({
                   ] as const
                 ).map(({ id, labelKey, Icon }) => {
                   const active = view === id;
+                  const showApprovalDot = id === "chat" && waitingSessionIds.size > 0;
                   const showNeedsDot = id === "bot" && totalBotNeedsYou > 0;
                   return (
                     <button
@@ -1766,14 +1767,20 @@ export function MobileSessionDrawer({
                       type="button"
                       onClick={() => onPickView(id)}
                       className={cn(
-                        "relative flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-[9px] px-1.5 text-xs font-medium transition-colors active:opacity-80",
+                        "relative flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-[9px] px-1 text-[11px] font-medium transition-colors active:opacity-80",
                         active
                           ? "bg-surface font-semibold text-accent-strong shadow-sm"
                           : "text-content-muted",
                       )}
                     >
-                      <Icon size={14} className="shrink-0" />
+                      <Icon size={13.5} className="shrink-0" />
                       <span className="truncate">{t(labelKey)}</span>
+                      {showApprovalDot && (
+                        <span
+                          aria-hidden
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
+                        />
+                      )}
                       {showNeedsDot && (
                         <span
                           aria-hidden

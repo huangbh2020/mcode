@@ -24,6 +24,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { basename, dirname, relativePath } from "@renderer/lib/path.js";
 import { useScrollMemory } from "@renderer/lib/scrollMemory.js";
 import { useMobileBackHandler } from "@renderer/hooks/useMobileBackStack.js";
+import { useActiveFilesWorkspace } from "@renderer/lib/activeFilesWorkspace.js";
 import { useSessionStore, selectActiveEnvPath } from "@renderer/stores/sessionStore.js";
 import {
   IconCheck,
@@ -91,18 +92,29 @@ function galleryRootFor(filePath: string, candidates: string[]): string | null {
 export function FileViewerOverlay({
   name,
   path,
+  line,
+  endLine,
   onClose,
   onNavigate,
 }: {
   name: string;
   path: string;
+  line?: number;
+  endLine?: number;
   onClose: () => void;
   onNavigate?: (entry: { name: string; path: string }) => void;
 }) {
   useMobileBackHandler(true, onClose);
   return (
     <div className="pt-safe fixed inset-0 z-50 flex flex-col bg-surface">
-      <FileViewerContent name={name} path={path} onClose={onClose} onNavigate={onNavigate} />
+      <FileViewerContent
+        name={name}
+        path={path}
+        line={line}
+        endLine={endLine}
+        onClose={onClose}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 }
@@ -110,11 +122,15 @@ export function FileViewerOverlay({
 export function FileViewerContent({
   name,
   path,
+  line,
+  endLine,
   onClose,
   onNavigate,
 }: {
   name: string;
   path: string;
+  line?: number;
+  endLine?: number;
   onClose?: () => void;
   onNavigate?: (entry: { name: string; path: string }) => void;
 }) {
@@ -125,9 +141,10 @@ export function FileViewerContent({
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [zoomed, setZoomed] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [sourceView, setSourceView] = useState(false);
+  const [sourceView, setSourceView] = useState(line != null);
   const [wrap, setWrap] = useState(false);
   const [copied, setCopied] = useState(false);
+  const targetLineRef = useRef<HTMLDivElement | null>(null);
   const ext = extOf(name);
   const isMd = MARKDOWN_EXT.has(ext);
   const isHtml = HTML_EXT.has(ext);
@@ -145,7 +162,7 @@ export function FileViewerContent({
     setImageUrl(null);
     setZoomed(false);
     setFailed(false);
-    setSourceView(false);
+    setSourceView(line != null);
     if (isVideo) {
       if (!videoUrl) setFailed(true);
       return;
@@ -208,9 +225,25 @@ export function FileViewerContent({
   }, [copied]);
 
   const rawLines = useMemo(() => (content === null ? [] : content.split("\n")), [content]);
+  const highlightStart = line != null && line > 0 ? line : null;
+  const highlightEnd =
+    highlightStart != null
+      ? endLine != null && endLine >= highlightStart
+        ? endLine
+        : highlightStart
+      : null;
+
+  useEffect(() => {
+    if (!showSource || content === null || highlightStart == null) return;
+    const raf = requestAnimationFrame(() => {
+      targetLineRef.current?.scrollIntoView({ block: "center" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [showSource, content, path, highlightStart]);
 
   /* ── sibling-image gallery ── */
   const envPath = useSessionStore(selectActiveEnvPath);
+  const activeFilesWs = useActiveFilesWorkspace();
   const projects = useSessionStore((s) => s.projects);
   const [siblings, setSiblings] = useState<string[] | null>(null);
   useEffect(() => {
@@ -220,7 +253,12 @@ export function FileViewerContent({
     }
     let cancelled = false;
     setSiblings(null);
-    const root = galleryRootFor(path, [envPath ?? "", ...projects.map((p) => p.path)]);
+    const root = galleryRootFor(path, [
+      activeFilesWs.path ?? "",
+      ...activeFilesWs.options.map((o) => o.path),
+      envPath ?? "",
+      ...projects.map((p) => p.path),
+    ]);
     if (!root) return;
     const rel = relativePath(dirname(path), root);
     api.file
@@ -237,7 +275,7 @@ export function FileViewerContent({
     return () => {
       cancelled = true;
     };
-  }, [path, ext, onNavigate, envPath, projects]);
+  }, [path, ext, onNavigate, envPath, activeFilesWs.path, activeFilesWs.options, projects]);
 
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const lastTapRef = useRef<number>(0);
@@ -483,17 +521,32 @@ export function FileViewerContent({
             className="pb-safe-6 absolute inset-0 overflow-auto bg-surface py-1.5 font-mono text-[11.5px] leading-[1.52]"
           >
             {rawLines.map((lineText, idx) => {
+              const lineNo = idx + 1;
+              const isTargetLine =
+                highlightStart != null &&
+                highlightEnd != null &&
+                lineNo >= highlightStart &&
+                lineNo <= highlightEnd;
               const lineTokens = tokens?.[idx];
               return (
                 <div
                   key={idx}
+                  ref={lineNo === highlightStart ? targetLineRef : undefined}
                   className={cn(
                     "flex items-start",
                     wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
+                    isTargetLine && "bg-accent/15",
                   )}
                 >
-                  <span className="sticky left-0 z-[1] w-7 shrink-0 select-none bg-surface pr-1.5 text-right text-[10px] tabular-nums text-content-subtle/60">
-                    {idx + 1}
+                  <span
+                    className={cn(
+                      "sticky left-0 z-[1] w-7 shrink-0 select-none pr-1.5 text-right text-[10px] tabular-nums",
+                      isTargetLine
+                        ? "bg-accent/15 font-semibold text-accent-strong"
+                        : "bg-surface text-content-subtle/60",
+                    )}
+                  >
+                    {lineNo}
                   </span>
                   <span className="min-w-0 flex-1 pr-2 text-content">
                     {lineTokens ? (
@@ -521,7 +574,7 @@ export function FileViewerContent({
             type="button"
             onClick={() => setSourceView((v) => !v)}
             title={sourceView ? t("ide.viewer.mdPreview") : t("ide.viewer.mdSource")}
-            className="absolute bottom-5 right-4 z-10 flex h-9 items-center gap-1.5 rounded-full border border-edge bg-surface-muted/95 px-3.5 text-xs font-medium text-content-muted shadow-lg backdrop-blur active:bg-surface-hover"
+            className="absolute bottom-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+0.75rem))] right-4 z-10 flex h-9 items-center gap-1.5 rounded-full border border-edge bg-surface-muted/95 px-3.5 text-xs font-medium text-content-muted shadow-lg backdrop-blur active:bg-surface-hover"
           >
             {sourceView ? <IconEye size={15} /> : <IconCode size={15} />}
             {sourceView ? t("ide.viewer.mdPreview") : t("ide.viewer.mdSource")}

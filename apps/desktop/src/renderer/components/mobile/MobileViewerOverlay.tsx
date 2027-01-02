@@ -43,6 +43,8 @@ export function MobileViewerOverlay() {
         <FileViewerContent
           name={target.name}
           path={target.path}
+          line={target.line}
+          endLine={target.endLine}
           onClose={close}
           onNavigate={navigateFile}
         />

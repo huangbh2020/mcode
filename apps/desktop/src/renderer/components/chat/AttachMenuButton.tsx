@@ -4,6 +4,7 @@ import { cn } from "@renderer/lib/cn.js";
 import { isElectron } from "@renderer/lib/platform.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import {
+  IconAt,
   IconCommand,
   IconFileText,
   IconMessages,
@@ -41,6 +42,8 @@ export function AttachMenuButton({
   onPickVideos,
   onPickLocalFiles,
   onPickSessions,
+  onMention,
+  mentionLabel,
   onSlashCommand,
 }: {
   disabled: boolean;
@@ -59,6 +62,10 @@ export function AttachMenuButton({
   onPickLocalFiles?: () => void;
   /** Open the historical-session reference picker. */
   onPickSessions?: () => void;
+  /** Insert an `@` trigger into the editor, opening the mention picker (Peer Bot / Project / File). */
+  onMention?: () => void;
+  /** Optional custom label for the `@` mention trigger row. */
+  mentionLabel?: string;
   /** Insert a `/` trigger into the editor, opening the command picker. */
   onSlashCommand: () => void;
 }) {
@@ -163,6 +170,19 @@ export function AttachMenuButton({
               </Menu.Item>
             )}
             <div className="my-1 border-t border-edge" />
+            {onMention && (
+              <Menu.Item
+                onClick={onMention}
+                className={cn(
+                  "flex w-full items-center gap-2 px-3 text-left text-[13px] outline-none select-none",
+                  isElectron ? "py-2" : "py-2.5",
+                  "text-content-muted data-[highlighted]:bg-surface-muted data-[highlighted]:text-content",
+                )}
+              >
+                <IconAt size={14} className="shrink-0 opacity-80" />
+                <span className="font-medium">{mentionLabel ?? t("chat.mentionMenu")}</span>
+              </Menu.Item>
+            )}
             <Menu.Item
               onClick={onSlashCommand}
               className={cn(

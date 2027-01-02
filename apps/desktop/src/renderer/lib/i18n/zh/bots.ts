@@ -404,6 +404,7 @@ export const zh = {
   "bots.channels.guideTitle": "钉钉 Stream 接入说明（个人免费可用）",
   "bots.channels.guideDesc": "无需企业认证或付费。个人手机号可免费创建一个钉钉团队/组织，在开放平台创建「企业内部应用」并启用机器人、消息接收模式选择「Stream 模式」即可（零公网 IP、无需域名或内网穿透）。",
   "bots.channels.addDingTalk": "接入钉钉机器人",
+  "bots.channels.defaultDingTalkName": "{name} 钉钉",
   "bots.channels.editChannel": "编辑通道",
   "bots.channels.empty": "暂未绑定外部 IM 通道。接入钉钉 Stream 后，可在手机或电脑钉钉中直接向此 Bot 发消息并接收回复。",
   "bots.channels.nameLabel": "通道名称",

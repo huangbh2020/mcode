@@ -181,12 +181,14 @@ function knownWorkspaceRoots(): string[] {
   for (const list of Object.values(s.sessionsByProject)) pushSessionRoots(list ?? []);
   pushSessionRoots(s.pinnedSessions);
   pushSessionRoots(s.streamSessions);
+  pushSessionRoots(Object.values(s.orchWorkersById));
   for (const info of Object.values(s.worktreeInfoByRepo)) {
     for (const wt of info.worktrees) {
       if (wt.path) roots.push(wt.path);
     }
   }
   const botState = useBotStore.getState();
+  for (const list of Object.values(botState.sessionsByBot)) pushSessionRoots(list ?? []);
   if (botState.botsRoot) {
     for (const bot of botState.bots) {
       const home = resolveBotHomePath(botState.botsRoot, bot.slug);

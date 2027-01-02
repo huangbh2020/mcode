@@ -806,7 +806,7 @@ function isSideChatSession(sid: string, s: Pick<SessionState, "sideChatsByParent
  *  - plan: plan markdown rendered read-only
  * Desktop never sets this (the Electron-only UIs consume those touchpoints). */
 export type MobileViewerTarget =
-  | { kind: "file"; name: string; path: string }
+  | { kind: "file"; name: string; path: string; line?: number; endLine?: number }
   | { kind: "diff"; name: string; path: string; /** Undefined only on cards
    * persisted by builds predating the snapshot field — the viewer degrades
    * to a plain file view then. */ before?: string }
@@ -2074,6 +2074,10 @@ export interface SessionState {
   /** Mobile-shell fullscreen viewer target (see {@link MobileViewerTarget}).
    *  null = closed. Ephemeral (not persisted). */
   mobileViewer: MobileViewerTarget | null;
+  /** Bumped on mobile when `revealRightFilesPanel()` is invoked (e.g. tapping
+   *  an `@project` chip in Bot chat or "open worktree files"), letting
+   *  `AppMobile` switch straight to the Files view. */
+  mobileFilesRevealNonce: number;
   /** Per-session subagent roster (REPLACE semantics from `subagent.update`).
    *  Empty array = no subagents active. Includes recently-completed ones
    *  until the next turn clears them. */
@@ -8201,6 +8205,7 @@ export function selectActiveEnvPath(s: {
   sessions: Session[];
   pinnedSessions: Session[];
   sessionsByProject: Record<string, Session[]>;
+  orchWorkersById?: Record<string, Session>;
   projects: { id: string; path: string }[];
 }): string | null {
   const pid = s.activeProjectId;
@@ -8209,6 +8214,7 @@ export function selectActiveEnvPath(s: {
   if (sid) {
     let sess = s.sessions.find((x) => x.id === sid);
     if (!sess) sess = s.pinnedSessions.find((x) => x.id === sid);
+    if (!sess && s.orchWorkersById) sess = s.orchWorkersById[sid];
     if (!sess) {
       for (const list of Object.values(s.sessionsByProject)) {
         const hit = list?.find((x) => x.id === sid);
@@ -8417,6 +8423,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   rightPanelMaximizedSnapshot: null,
   // Mobile-shell fullscreen viewer (file/diff/plan) - closed by default.
   mobileViewer: null,
+  mobileFilesRevealNonce: 0,
   browserTabCount: 0,
   agentBrowsingByProject: {},
   browserDeviceToolbarOpen: false,
@@ -19199,6 +19206,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   revealRightFilesPanel: () => {
+    if (!isElectron) {
+      set((s) => ({ mobileFilesRevealNonce: s.mobileFilesRevealNonce + 1 }));
+      return;
+    }
     const pre = get();
     const rightDrawerMode =
       !pre.rightOpen &&
@@ -19235,7 +19246,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       set({
         mobileViewer: opts?.diff
           ? { kind: "diff", name, path: filePath, before: opts.before }
-          : { kind: "file", name, path: filePath },
+          : {
+              kind: "file",
+              name,
+              path: filePath,
+              ...(opts?.line != null ? { line: opts.line } : {}),
+              ...(opts?.endLine != null ? { endLine: opts.endLine } : {}),
+            },
       });
       return;
     }

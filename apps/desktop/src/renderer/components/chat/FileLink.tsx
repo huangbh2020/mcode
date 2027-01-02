@@ -144,8 +144,9 @@ export function FileLink({
         openFileInBotRightPanel(c.path, { line, endLine, column, viewMode });
       }
     } else {
-      // Mobile viewer has no editor gutter to jump to.
-      store.openMobileViewer({ kind: "file", name: basename(c.path), path: c.path });
+      // Sync Bot file workspace selection (if applicable) and open directly
+      // in the fullscreen mobile preview with optional line highlight.
+      openFileInBotRightPanel(c.path, { line, endLine, column });
     }
   };
 
@@ -154,9 +155,28 @@ export function FileLink({
     setLoading(true);
     setCandidates(null);
     try {
-      const effectiveProjectPath =
-        projectPath ?? getActiveFilesWorkspaceSnapshot().path;
-      const result = await resolveFilePathToken(token, effectiveProjectPath);
+      const snap = getActiveFilesWorkspaceSnapshot();
+      const effectiveProjectPath = projectPath ?? snap.path;
+      let result = await resolveFilePathToken(token, effectiveProjectPath);
+      // In Bot chats, a relative/bare path (e.g. `SOUL.md` or a file inside
+      // another authorized project / Worker worktree) may live outside the
+      // currently active workspace option — check the remaining Bot workspaces
+      // when the primary root yields no match.
+      if (result.length === 0 && snap.isBotContext && snap.options.length > 0) {
+        const seen = new Set<string>();
+        const fallbackMatches: ResolvedCandidate[] = [];
+        for (const opt of snap.options) {
+          if (!opt.path || opt.path === effectiveProjectPath) continue;
+          const hits = await resolveFilePathToken(token, opt.path);
+          for (const h of hits) {
+            const key = h.path.replace(/\\/g, "/").toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            fallbackMatches.push(h);
+          }
+        }
+        result = fallbackMatches;
+      }
       setCandidates(result);
       if (result.length === 1) {
         // Unique match - open immediately, no menu.

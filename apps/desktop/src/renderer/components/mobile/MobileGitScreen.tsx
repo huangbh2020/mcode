@@ -1,23 +1,40 @@
 /**
- * MobileGitScreen — the mobile git panel (bottom-nav page of the web shell).
+ * MobileGitScreen — the mobile git panel (web/phone shell).
  *
- * A focused, mobile-first take on the desktop GitRepoCard: discover repos under
- * the active project, switch branches (bottom-sheet picker with search /
- * remote-tracking / new-branch flows), show changed/staged files with stage
- * toggles, edit a commit message (with AI generation), commit /
- * commit-and-push, and sync with the remote. Actions live in two contextual
- * zones instead of one button soup: the branch bar hosts the remote ops
- * (拉取 / 推送 / 同步, next to the ahead/behind counts they resolve), and the
- * commit box hosts the staging ops (提交 / 提交并推送). The operations map 1:1
- * to the `git:*` mobile RPC whitelist, which reuses the desktop git module's
- * helpers (same path guard, same simple-git loader, same LLM commit-message
- * core) — behavior is identical, only the transport differs.
+ * Mirrors desktop `GitPanel` + `GitRepoCard` with mobile-first ergonomics:
+ *  - Consumes `useActiveFilesWorkspace()` so Bot sessions support switching
+ *    across bound/authorized projects and materialized Worker worktrees
+ *    (excluding Bot home dir, which is never a git repo).
+ *  - Also recognizes active Bot Worker sessions (`kind === "bot-worker"`),
+ *    defaulting straight to that Worker's worktree checkout while allowing
+ *    switching across the owning Bot's git workspaces.
+ *  - Contextual Worktree banner + dedicated Worktrees sub-tab (`变更` /
+ *    `已暂存` / `历史` / `工作树`) with one-tap Merge Back and Clean Up via
+ *    the shared `WorktreeMergeBackDialog` / `WorktreeRemoveDialog`.
+ *  - Single-row branch cockpit (branch sheet, pull/push/sync, refresh),
+ *    inline + fullscreen diff viewer, commit history, and AI commit-message
+ *    generation. All labels and messages are fully bilingual (zh/en).
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "@renderer/lib/api.js";
 import { useSessionStore, selectActiveEnvPath } from "@renderer/stores/sessionStore.js";
+import { useBotStore } from "@renderer/stores/botStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { cn } from "@renderer/lib/cn.js";
+import { useActiveFilesWorkspace } from "@renderer/lib/activeFilesWorkspace.js";
+import {
+  buildBotFileWorkspaceOptions,
+  buildWorktreeBucketKey,
+  normalizeWorkspacePath,
+  resolveSelectedBotWorkspace,
+  type BotFileWorkspaceOption,
+} from "@renderer/lib/botFileWorkspaces.js";
+import { collectBotWorkerSessions } from "@renderer/components/bots/botPendingAttention.js";
+import { BotWorkspaceSwitcher } from "@renderer/components/ide/BotWorkspaceSwitcher.js";
+import {
+  WorktreeMergeBackDialog,
+  WorktreeRemoveDialog,
+} from "@renderer/components/chat/WorktreeMergeBack.js";
 import type {
   GitRepo,
   GitStatusResult,
@@ -26,10 +43,13 @@ import type {
   GitBranchListResult,
   GitCommitInfo,
   GitCommitDetail,
+  GitWorktreeInfo,
 } from "@contracts/ipc";
 import { basename, dirname } from "@renderer/lib/path.js";
 import {
   IconGitBranch,
+  IconGitFork,
+  IconGitMerge,
   IconRefresh,
   IconX,
   IconLoader2,
@@ -45,25 +65,27 @@ import {
   IconPlus,
   IconMinus,
   IconArrowsMaximize,
+  IconTrash,
+  IconSettings,
 } from "@renderer/lib/icons.js";
 import { copyText } from "@renderer/lib/clipboard.js";
 import { browserUuid } from "@renderer/lib/uuid.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import type { MessageId } from "@renderer/lib/i18n/core.js";
 import { useMobileBackHandler } from "@renderer/hooks/useMobileBackStack.js";
 import { formatRelativeTime } from "@renderer/lib/time.js";
 import { parsePatch, PatchRows, type PatchRow } from "./PatchView.js";
 
-/** Compact per-status glyphs for the file-list badges. */
-const STATUS_LABEL: Record<GitStatusCode, string> = {
-  modified: "改",
-  added: "增",
-  deleted: "删",
-  renamed: "重",
-  copied: "复",
-  unmerged: "冲",
-  untracked: "?",
-  ignored: "略",
-  unmodified: "",
+const EMPTY_OPTIONS: BotFileWorkspaceOption[] = [];
+
+const STATUS_LABEL_KEY: Partial<Record<GitStatusCode, MessageId>> = {
+  modified: "layout.mobile.gitStatusM",
+  added: "layout.mobile.gitStatusA",
+  deleted: "layout.mobile.gitStatusD",
+  renamed: "layout.mobile.gitStatusR",
+  copied: "layout.mobile.gitStatusC",
+  unmerged: "layout.mobile.gitStatusU",
+  ignored: "layout.mobile.gitStatusI",
 };
 
 const STATUS_COLOR: Record<string, string> = {
@@ -76,32 +98,147 @@ const STATUS_COLOR: Record<string, string> = {
   copied: "bg-surface-hover text-content-muted",
 };
 
+function worktreeStatusBadge(wt: GitWorktreeInfo): {
+  labelKey: MessageId;
+  className: string;
+} {
+  if (wt.missing) {
+    return {
+      labelKey: "ide.files.workspace.wtMissing",
+      className: "bg-danger/15 text-danger",
+    };
+  }
+  if (wt.dirty) {
+    return {
+      labelKey: "ide.files.workspace.wtDirty",
+      className: "bg-warning/15 text-warning",
+    };
+  }
+  if (wt.merged) {
+    return {
+      labelKey: "ide.files.workspace.wtMerged",
+      className: "bg-success/15 text-success",
+    };
+  }
+  return {
+    labelKey: "ide.files.workspace.wtUnmerged",
+    className: "bg-accent/15 text-accent-strong",
+  };
+}
+
 export function MobileGitScreen() {
   const { t } = useI18n();
   const commitGenModel = useSessionStore((s) => s.commitGenModel);
   const commitGenPrompt = useSessionStore((s) => s.commitGenPrompt);
-  // Repos are discovered under the ACTIVE SESSION's environment — its own
-  // worktree checkout for an isolated session, the project root otherwise
-  // (the rule the desktop GitPanel follows via selectActiveEnvPath). Without
-  // this the phone's Git tab showed the MAIN checkout's branch/status while
-  // the session worked in a worktree, and stage/commit/branch-switch from the
-  // phone landed on that main checkout.
-  const envPath = useSessionStore(selectActiveEnvPath);
+  const projects = useSessionStore((s) => s.projects);
+  const activeProjectId = useSessionStore((s) => s.activeProjectId);
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const activeSession = useSessionStore((s) =>
+    s.activeSessionId ? (s.getSessionById(s.activeSessionId) ?? null) : null,
+  );
+  const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
+  const worktreeInfoByRepo = useSessionStore((s) => s.worktreeInfoByRepo);
+  const setBotFileWorkspace = useSessionStore((s) => s.setBotFileWorkspace);
+  const ensureWorktreeInfo = useSessionStore((s) => s.ensureWorktreeInfo);
+  const regularEnvPath = useSessionStore(selectActiveEnvPath);
+
+  const bots = useBotStore((s) => s.bots);
+  const sessionsByBot = useBotStore((s) => s.sessionsByBot);
+  const openBotDetail = useBotStore((s) => s.openBotDetail);
+
+  const {
+    isBotContext,
+    bot: activeContextBot,
+    options: botWorkspaceOptions,
+    activeOption: activeBotOption,
+  } = useActiveFilesWorkspace();
+
+  const isBotWorkerSession =
+    !isBotContext && activeSession?.kind === "bot-worker" && Boolean(activeSession.botId);
+
+  const workerOwningBot = useMemo(
+    () =>
+      isBotWorkerSession && activeSession?.botId
+        ? (bots.find((b) => b.id === activeSession.botId) ?? null)
+        : null,
+    [isBotWorkerSession, activeSession?.botId, bots],
+  );
+
+  // For Bot Worker sessions, build the owning Bot's git workspace list (projects
+  // + Worker worktrees, excluding bot-home) so the user can inspect the active
+  // Worker's worktree by default OR switch to the parent project / sibling worktrees.
+  const workerGitWorkspaceOptions = useMemo<BotFileWorkspaceOption[]>(() => {
+    if (!workerOwningBot) return EMPTY_OPTIONS;
+    const workers = Array.from(
+      collectBotWorkerSessions(workerOwningBot.id, sessionsByBot, orchWorkersById).values(),
+    );
+    return buildBotFileWorkspaceOptions({
+      bot: workerOwningBot,
+      botHomePath: null,
+      projects,
+      workerSessions: workers,
+      worktreeInfoByRepo,
+    });
+  }, [workerOwningBot, sessionsByBot, orchWorkersById, projects, worktreeInfoByRepo]);
+
+  const [workerSelectedWsId, setWorkerSelectedWsId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isBotWorkerSession || !activeSession) {
+      setWorkerSelectedWsId(null);
+      return;
+    }
+    const preferred = activeSession.worktreePath
+      ? buildWorktreeBucketKey(activeSession.worktreePath)
+      : activeSession.projectId;
+    setWorkerSelectedWsId(preferred);
+  }, [isBotWorkerSession, activeSession?.id, activeSession?.worktreePath, activeSession?.projectId]);
+
+  // Bot home folders (`~/.mcode/bots/<slug>`) are never git repositories;
+  // exclude them from the Git switcher just like desktop `GitPanel`.
+  const effectiveBot = isBotContext ? activeContextBot : workerOwningBot;
+  const showBotSwitcher = Boolean(effectiveBot && (isBotContext || isBotWorkerSession));
+
+  const gitWorkspaceOptions = useMemo<BotFileWorkspaceOption[]>(() => {
+    if (isBotContext) {
+      return botWorkspaceOptions.filter((o) => o.kind !== "bot-home");
+    }
+    if (isBotWorkerSession) {
+      return workerGitWorkspaceOptions;
+    }
+    return EMPTY_OPTIONS;
+  }, [isBotContext, isBotWorkerSession, botWorkspaceOptions, workerGitWorkspaceOptions]);
+
+  const activeGitOption = useMemo(() => {
+    if (!showBotSwitcher) return null;
+    const selectedId = isBotContext ? (activeBotOption?.id ?? null) : workerSelectedWsId;
+    return resolveSelectedBotWorkspace(gitWorkspaceOptions, selectedId);
+  }, [showBotSwitcher, isBotContext, activeBotOption?.id, workerSelectedWsId, gitWorkspaceOptions]);
+
+  const envPath = showBotSwitcher
+    ? (activeGitOption?.path ?? (isBotWorkerSession ? regularEnvPath : null))
+    : regularEnvPath;
+
+  const handleSelectBotWorkspace = useCallback(
+    (opt: BotFileWorkspaceOption) => {
+      if (isBotContext && activeContextBot) {
+        setBotFileWorkspace(activeContextBot.id, opt.id);
+      } else if (isBotWorkerSession) {
+        setWorkerSelectedWsId(opt.id);
+      }
+    },
+    [isBotContext, activeContextBot, isBotWorkerSession, setBotFileWorkspace],
+  );
 
   const [repos, setRepos] = useState<GitRepo[]>([]);
   const [repoPath, setRepoPath] = useState<string | null>(null);
-  // True while repo discovery is in flight — distinguishes "still looking"
-  // from "looked and found none" (the latter shows the no-repo empty state).
   const [reposLoading, setReposLoading] = useState(true);
   const [status, setStatus] = useState<GitStatusResult | null>(null);
-  const [tab, setTab] = useState<"changes" | "staged" | "history">("changes");
+  const [tab, setTab] = useState<"changes" | "staged" | "history" | "worktrees">("changes");
   const [commits, setCommits] = useState<GitCommitInfo[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [expandedCommit, setExpandedCommit] = useState<string | null>(null);
   const [commitDetails, setCommitDetails] = useState<Record<string, GitCommitDetail | null>>({});
   const [message, setMessage] = useState("");
-  // Commit message textarea: 1 row by default, auto-grows with the content up
-  // to ~4 rows (keeps the bottom bar compact; mirrors the desktop CommitBox).
   const msgRef = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     const ta = msgRef.current;
@@ -110,48 +247,101 @@ export function MobileGitScreen() {
     const lineHeight = parseFloat(getComputedStyle(ta).lineHeight) || 18;
     ta.style.height = `${Math.max(Math.min(ta.scrollHeight, lineHeight * 4), 30)}px`;
   }, [message]);
+
   const [busy, setBusy] = useState<string | null>(null);
   const [genLoading, setGenLoading] = useState(false);
-  // Set when the user stops an in-flight generation: the aborted call's
-  // result/error must NOT overwrite the commit message box (mirrors the
-  // desktop GitRepoCard CommitBox).
   const genCancelledRef = useRef(false);
   const genRequestIdRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [diffPath, setDiffPath] = useState<{ path: string; staged: boolean } | null>(null);
   const [expandedDiffKey, setExpandedDiffKey] = useState<string | null>(null);
   const [inlineDiffCache, setInlineDiffCache] = useState<Record<string, PatchRow[] | null>>({});
-  // Branch-switcher bottom sheet (opened by tapping the branch in the status
-  // bar). The heavy lifting (list / search / checkout / create) lives in
-  // BranchSheet; the parent only refreshes after a successful switch.
   const [branchSheetOpen, setBranchSheetOpen] = useState(false);
 
-  // Discover repos when the environment changes (session switch → the
-  // worktree's own checkout).
+  // Worktree list & dialogs (shared across the active worktree strip and Worktrees tab).
+  const [worktrees, setWorktrees] = useState<GitWorktreeInfo[]>([]);
+  const [worktreesLoading, setWorktreesLoading] = useState(false);
+  const [mergeDialogTarget, setMergeDialogTarget] = useState<{
+    repoPath: string;
+    worktreePath: string;
+    sessionId: string | null;
+  } | null>(null);
+  const [removeDialogTarget, setRemoveDialogTarget] = useState<{
+    repoPath: string;
+    worktreePath: string;
+  } | null>(null);
+
+  const discoverSeqRef = useRef(0);
   const discover = useCallback(async () => {
+    const seq = ++discoverSeqRef.current;
     if (!envPath) {
+      setRepos([]);
+      setRepoPath(null);
       setReposLoading(false);
       return;
     }
     setReposLoading(true);
+    setError(null);
     try {
       const res = await api.git.discoverRepos({ projectPath: envPath });
+      if (discoverSeqRef.current !== seq) return;
       setRepos(res.repos);
-      if (res.repos.length > 0) setRepoPath(res.repos[0].path);
+      setRepoPath(res.repos.length > 0 ? res.repos[0].path : null);
     } catch (err) {
+      if (discoverSeqRef.current !== seq) return;
+      setRepos([]);
+      setRepoPath(null);
       setError((err as Error).message);
     } finally {
-      setReposLoading(false);
+      if (discoverSeqRef.current === seq) setReposLoading(false);
     }
   }, [envPath]);
 
   useEffect(() => {
     setRepoPath(null);
     setStatus(null);
+    setExpandedDiffKey(null);
+    setInlineDiffCache({});
     void discover();
   }, [discover]);
 
-  // Refresh status whenever repoPath changes (and expose a manual refresh).
+  // Identify the parent/host repository path for worktree listing & merge-back.
+  const activeWorktreeParentRepo = useMemo(() => {
+    if (activeGitOption?.kind === "worktree" && activeGitOption.projectId) {
+      return projects.find((p) => p.id === activeGitOption.projectId)?.path ?? null;
+    }
+    if (isBotWorkerSession && activeSession?.worktreePath && activeSession.projectId) {
+      return projects.find((p) => p.id === activeSession.projectId)?.path ?? null;
+    }
+    if (!showBotSwitcher && activeProjectId && envPath) {
+      const proj = projects.find((p) => p.id === activeProjectId);
+      if (proj && normalizeWorkspacePath(proj.path) !== normalizeWorkspacePath(envPath)) {
+        return proj.path;
+      }
+    }
+    return null;
+  }, [
+    activeGitOption,
+    isBotWorkerSession,
+    activeSession?.worktreePath,
+    activeSession?.projectId,
+    showBotSwitcher,
+    activeProjectId,
+    envPath,
+    projects,
+  ]);
+
+  const activeWorktreePath = useMemo(() => {
+    if (activeGitOption?.kind === "worktree") return activeGitOption.path;
+    if (isBotWorkerSession && activeSession?.worktreePath && !activeGitOption) {
+      return activeSession.worktreePath;
+    }
+    if (activeWorktreeParentRepo && envPath) return envPath;
+    return null;
+  }, [activeGitOption, isBotWorkerSession, activeSession?.worktreePath, activeWorktreeParentRepo, envPath]);
+
+  const worktreeHostRepoPath = activeWorktreeParentRepo ?? repoPath;
+
   const refresh = useCallback(async () => {
     if (!repoPath) return;
     try {
@@ -167,17 +357,50 @@ export function MobileGitScreen() {
     void refresh();
   }, [refresh]);
 
-  // Cross-client auto-refresh: the host broadcasts `git.changed` after ANY
-  // client's git mutation (desktop panel, another phone), which bumps this
-  // per-repo version in the store. Re-running status keeps this screen fresh
-  // when, say, the agent (or the PC) commits while the phone sits on the Git
-  // tab. Own mutations echo back too — idempotent extra refresh.
   const gitChangeVersion = useSessionStore(
     (s) => (repoPath ? s.gitChangeVersionByRepo[repoPath] ?? 0 : 0),
   );
+  const hostGitChangeVersion = useSessionStore(
+    (s) => (worktreeHostRepoPath ? s.gitChangeVersionByRepo[worktreeHostRepoPath] ?? 0 : 0),
+  );
+
   useEffect(() => {
     void refresh();
   }, [gitChangeVersion, refresh]);
+
+  // Keep worktrees hydrated for the active host repo (powers both the active
+  // worktree banner, the Worktrees tab, and BotWorkspaceSwitcher badges).
+  const loadWorktrees = useCallback(async () => {
+    if (!worktreeHostRepoPath) {
+      setWorktrees([]);
+      return;
+    }
+    setWorktreesLoading(true);
+    try {
+      const res = await api.git.worktreeList({ repoPath: worktreeHostRepoPath });
+      setWorktrees(res.worktrees);
+      void ensureWorktreeInfo(worktreeHostRepoPath);
+    } catch {
+      setWorktrees([]);
+    } finally {
+      setWorktreesLoading(false);
+    }
+  }, [worktreeHostRepoPath, ensureWorktreeInfo]);
+
+  useEffect(() => {
+    void loadWorktrees();
+  }, [loadWorktrees, hostGitChangeVersion]);
+
+  const linkedWorktrees = useMemo(
+    () => worktrees.filter((w) => !w.main),
+    [worktrees],
+  );
+
+  const activeWorktreeInfo = useMemo(() => {
+    if (!activeWorktreePath) return null;
+    const norm = normalizeWorkspacePath(activeWorktreePath);
+    return linkedWorktrees.find((w) => normalizeWorkspacePath(w.path) === norm) ?? null;
+  }, [activeWorktreePath, linkedWorktrees]);
 
   // Same staged/unstaged split as the desktop GitRepoCard.
   const staged = useMemo(
@@ -196,6 +419,7 @@ export function MobileGitScreen() {
     try {
       await fn();
       await refresh();
+      if (worktreeHostRepoPath) void loadWorktrees();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -203,8 +427,6 @@ export function MobileGitScreen() {
     }
   };
 
-  // Lightweight success feedback for remote/commit ops (3s toast). Errors
-  // still go through the inline ErrorBanner for full detail + copy.
   const toast = (title: string) =>
     useToastStore.getState().push({ kind: "info", title, duration: 3000 });
 
@@ -225,7 +447,6 @@ export function MobileGitScreen() {
     );
   };
 
-  // Load recent commit history whenever the History tab is opened or repo refreshes.
   useEffect(() => {
     if (tab !== "history" || !repoPath) return;
     let cancelled = false;
@@ -266,71 +487,59 @@ export function MobileGitScreen() {
   const commit = (andPush: boolean) =>
     run(andPush ? "commit+push" : "commit", async () => {
       if (!message.trim()) {
-        setError("请输入提交信息");
+        setError(t("layout.mobile.gitCommitNeedMsg"));
         setBusy(null);
         return;
       }
       const res = await api.git.commit({ repoPath: repoPath!, message: message.trim() });
-      if (!res.ok) throw new Error(res.error ?? "提交失败");
+      if (!res.ok) throw new Error(res.error ?? t("ide.git.commitFailed"));
       setMessage("");
-      toast("已提交");
+      toast(t("layout.mobile.gitCommitted"));
       if (andPush) {
         const pushRes = await api.git.push({ repoPath: repoPath! });
-        if (!pushRes.ok) throw new Error(pushRes.error ?? "推送失败");
-        toast("已推送至远端");
+        if (!pushRes.ok) throw new Error(pushRes.error ?? t("ide.git.pushFailed"));
+        toast(t("layout.mobile.gitPushed"));
       }
     });
 
-  /** Pull only — never pushes. A merge conflict surfaces as an error banner
-   *  and stops there (nothing is auto-committed past a conflict). */
   const pull = () =>
     run("pull", async () => {
       const res = await api.git.pull({ repoPath: repoPath! });
-      if (!res.ok) throw new Error(res.error ?? "拉取失败");
+      if (!res.ok) throw new Error(res.error ?? t("ide.git.pullFailed"));
       if (res.conflict) {
-        setError(`拉取后产生 ${res.conflictedFiles?.length ?? 0} 个冲突文件，请先解决冲突`);
+        setError(t("layout.mobile.gitPullConflict", { n: res.conflictedFiles?.length ?? 0 }));
         return;
       }
-      toast("拉取完成");
+      toast(t("layout.mobile.gitPulled"));
     });
 
-  /** Push only — local commits to the remote. */
   const push = () =>
     run("push", async () => {
       const res = await api.git.push({ repoPath: repoPath! });
-      if (!res.ok) throw new Error(res.error ?? "推送失败");
-      toast("推送完成");
+      if (!res.ok) throw new Error(res.error ?? t("ide.git.pushFailed"));
+      toast(t("layout.mobile.gitPushDone"));
     });
 
-  /** Pull then push (desktop's "sync"). Never pushes past a merge conflict. */
   const sync = () =>
     run("sync", async () => {
       const pullRes = await api.git.pull({ repoPath: repoPath! });
-      if (!pullRes.ok) throw new Error(pullRes.error ?? "拉取失败");
+      if (!pullRes.ok) throw new Error(pullRes.error ?? t("ide.git.pullFailed"));
       if (pullRes.conflict) {
-        setError(`拉取后产生 ${pullRes.conflictedFiles?.length ?? 0} 个冲突文件，请先解决冲突`);
+        setError(t("layout.mobile.gitPullConflict", { n: pullRes.conflictedFiles?.length ?? 0 }));
         return;
       }
       const pushRes = await api.git.push({ repoPath: repoPath! });
-      if (!pushRes.ok) throw new Error(pushRes.error ?? "推送失败");
-      toast("同步完成");
+      if (!pushRes.ok) throw new Error(pushRes.error ?? t("ide.git.pushFailed"));
+      toast(t("layout.mobile.gitSyncDone"));
     });
 
   const generate = async () => {
     setGenLoading(true);
     genCancelledRef.current = false;
     setError(null);
-    // browserUuid, not crypto.randomUUID: the mobile shell runs over plain
-    // HTTP on the LAN where crypto.randomUUID is undefined (non-secure
-    // context) and the direct call crashes with a TypeError.
     const requestId = browserUuid();
     genRequestIdRef.current = requestId;
     try {
-      // commitGenModel is stored as "configId:roleKey" — split it back, same as
-      // the desktop GitRepoCard. Null means no model is configured: the main-
-      // process core would fall back to the built-in Claude binary, which on a
-      // machine without a Claude login errors with "Not logged in · Please run
-      // login" — so guard here with an actionable message instead.
       let customModelId: string | null = null;
       let customModelRole: string | null = null;
       if (commitGenModel) {
@@ -343,7 +552,7 @@ export function MobileGitScreen() {
         }
       }
       if (!customModelId) {
-        setError("未配置提交信息生成模型，请在桌面端 设置 → Git 中选择");
+        setError(t("layout.mobile.gitNoGenModel"));
         return;
       }
       const res = await api.git.generateCommitMessage({
@@ -353,9 +562,9 @@ export function MobileGitScreen() {
         prompt: commitGenPrompt,
         requestId,
       });
-      if (genCancelledRef.current) return; // aborted by the user — keep the box as-is
+      if (genCancelledRef.current) return;
       if (res.ok && res.message) setMessage(res.message);
-      else if (!res.ok) setError(res.error ?? "生成失败");
+      else if (!res.ok) setError(res.error ?? t("ide.git.genFailed"));
     } catch (err) {
       if (!genCancelledRef.current) setError((err as Error).message);
     } finally {
@@ -364,7 +573,6 @@ export function MobileGitScreen() {
     }
   };
 
-  /** Stop the in-flight generation (hover affordance on the generate button). */
   const stopGenerate = () => {
     genCancelledRef.current = true;
     const id = genRequestIdRef.current;
@@ -390,14 +598,127 @@ export function MobileGitScreen() {
       });
   };
 
+  const statusBadgeText = (code: GitStatusCode): string => {
+    if (code === "untracked") return "?";
+    if (code === "unmodified") return "";
+    const key = STATUS_LABEL_KEY[code];
+    return key ? t(key) : "?";
+  };
+
+  const switcherBar = showBotSwitcher ? (
+    <BotWorkspaceSwitcher
+      options={gitWorkspaceOptions}
+      activeOption={activeGitOption}
+      onSelect={handleSelectBotWorkspace}
+    />
+  ) : null;
+
+  const canMergeActiveWorktree = Boolean(
+    activeWorktreeParentRepo &&
+      activeWorktreePath &&
+      activeWorktreeInfo &&
+      !activeWorktreeInfo.missing &&
+      (activeWorktreeInfo.dirty || !activeWorktreeInfo.merged),
+  );
+
+  const handleInspectWorktree = (wtPath: string) => {
+    if (!showBotSwitcher) return;
+    const norm = normalizeWorkspacePath(wtPath);
+    const match = gitWorkspaceOptions.find((o) => normalizeWorkspacePath(o.path) === norm);
+    if (match) {
+      handleSelectBotWorkspace(match);
+      setTab("changes");
+    }
+  };
+
+  const handleAfterWorktreeMutate = () => {
+    void refresh();
+    void loadWorktrees();
+    if (worktreeHostRepoPath) void ensureWorktreeInfo(worktreeHostRepoPath);
+  };
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-surface">
+      {switcherBar}
+
       {!envPath ? (
-        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-xs text-content-subtle">
-          {t("layout.mobile.filesNoProject")}
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          <IconGitBranch size={22} className="text-content-subtle" />
+          <p className="max-w-xs text-xs leading-relaxed text-content-subtle">
+            {showBotSwitcher
+              ? t("ide.files.workspace.emptyProjectsHint")
+              : t("layout.mobile.filesNoProject")}
+          </p>
+          {showBotSwitcher && effectiveBot && (
+            <button
+              type="button"
+              onClick={() => openBotDetail(effectiveBot.id, "settings")}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-edge bg-surface-card px-3 text-xs font-medium text-content active:bg-surface-hover"
+            >
+              <IconSettings size={13} />
+              <span>{t("layout.mobile.gitOpenBotSettings")}</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
+          {/* Active Worktree quick status + Merge Back / Clean up strip */}
+          {activeWorktreePath && activeWorktreeParentRepo && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge/75 bg-accent/[0.06] px-2.5 py-1.5">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <IconGitFork size={13} className="shrink-0 text-warning" />
+                <span className="truncate font-mono text-[11px] font-semibold text-content">
+                  {activeWorktreeInfo?.branch || basename(activeWorktreePath)}
+                </span>
+                {activeWorktreeInfo && (() => {
+                  const badge = worktreeStatusBadge(activeWorktreeInfo);
+                  return (
+                    <span
+                      className={cn(
+                        "shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-semibold leading-none",
+                        badge.className,
+                      )}
+                    >
+                      {t(badge.labelKey)}
+                    </span>
+                  );
+                })()}
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {canMergeActiveWorktree && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMergeDialogTarget({
+                        repoPath: activeWorktreeParentRepo,
+                        worktreePath: activeWorktreePath,
+                        sessionId: activeSessionId,
+                      })
+                    }
+                    className="inline-flex h-6 items-center gap-1 rounded-md border border-accent/40 bg-accent/14 px-2 text-[10.5px] font-semibold text-accent-strong active:opacity-80"
+                  >
+                    <IconGitMerge size={11.5} />
+                    <span>{t("layout.mobile.gitWorktreeMerge")}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRemoveDialogTarget({
+                      repoPath: activeWorktreeParentRepo,
+                      worktreePath: activeWorktreePath,
+                    })
+                  }
+                  aria-label={t("layout.mobile.gitWorktreeRemove")}
+                  title={t("layout.mobile.gitWorktreeRemove")}
+                  className="flex h-6 w-6 items-center justify-center rounded-md border border-edge bg-surface-card text-content-muted active:bg-surface-hover"
+                >
+                  <IconTrash size={12} />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Repo selector (only when multiple git repos live under this workspace) */}
           {repos.length > 1 && (
             <div className="shrink-0 border-b border-edge/70 px-2 py-1">
@@ -473,7 +794,10 @@ export function MobileGitScreen() {
               </button>
               <button
                 type="button"
-                onClick={() => void refresh()}
+                onClick={() => {
+                  void refresh();
+                  void loadWorktrees();
+                }}
                 disabled={!!busy}
                 aria-label={t("ide.git.refreshStatus")}
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover disabled:opacity-50"
@@ -488,19 +812,27 @@ export function MobileGitScreen() {
               <IconLoader2 size={18} className="animate-spin" />
             </div>
           ) : repos.length === 0 ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs text-content-subtle">
-              {t("layout.mobile.gitNoRepo")}
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-content-subtle">
+              <span>{t("layout.mobile.gitNoRepo")}</span>
+              <button
+                type="button"
+                onClick={() => void discover()}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-edge bg-surface-card px-2.5 text-[11px] font-medium text-content-muted active:bg-surface-hover"
+              >
+                <IconRefresh size={12} />
+                <span>{t("ide.git.rescan")}</span>
+              </button>
             </div>
           ) : (
             <>
               {/* Merged 34px segmented tabs + inline bulk stage/unstage */}
               <div className="flex h-[34px] shrink-0 items-center justify-between gap-2 border-b border-edge/70 bg-surface-muted/45 px-2">
-                <div className="flex items-center gap-1 text-[11px]">
+                <div className="no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto text-[11px]">
                   <button
                     type="button"
                     onClick={() => setTab("changes")}
                     className={cn(
-                      "h-6 rounded-md px-2 font-semibold transition-colors",
+                      "h-6 shrink-0 rounded-md px-2 font-semibold transition-colors",
                       tab === "changes" ? "bg-surface text-content shadow-xs" : "text-content-subtle",
                     )}
                   >
@@ -511,7 +843,7 @@ export function MobileGitScreen() {
                     type="button"
                     onClick={() => setTab("staged")}
                     className={cn(
-                      "h-6 rounded-md px-2 font-semibold transition-colors",
+                      "h-6 shrink-0 rounded-md px-2 font-semibold transition-colors",
                       tab === "staged" ? "bg-surface text-content shadow-xs" : "text-content-subtle",
                     )}
                   >
@@ -522,11 +854,24 @@ export function MobileGitScreen() {
                     type="button"
                     onClick={() => setTab("history")}
                     className={cn(
-                      "h-6 rounded-md px-2 font-semibold transition-colors",
+                      "h-6 shrink-0 rounded-md px-2 font-semibold transition-colors",
                       tab === "history" ? "bg-surface text-content shadow-xs" : "text-content-subtle",
                     )}
                   >
                     {t("layout.mobile.gitTabHistory")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab("worktrees")}
+                    className={cn(
+                      "h-6 shrink-0 rounded-md px-2 font-semibold transition-colors",
+                      tab === "worktrees" ? "bg-surface text-content shadow-xs" : "text-content-subtle",
+                    )}
+                  >
+                    {t("layout.mobile.gitTabWorktrees")}{" "}
+                    {linkedWorktrees.length > 0 && (
+                      <span className="tabular-nums">{linkedWorktrees.length}</span>
+                    )}
                   </button>
                 </div>
 
@@ -552,9 +897,114 @@ export function MobileGitScreen() {
                 )}
               </div>
 
-              {/* Body: dense file list with inline diff preview, or commit history */}
+              {/* Body: dense file list with inline diff preview, commit history, or linked worktrees */}
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-                {tab === "history" ? (
+                {tab === "worktrees" ? (
+                  worktreesLoading && linkedWorktrees.length === 0 ? (
+                    <div className="flex h-full items-center justify-center text-content-subtle">
+                      <IconLoader2 size={18} className="animate-spin" />
+                    </div>
+                  ) : linkedWorktrees.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-content-subtle">
+                      {t("layout.mobile.gitNoWorktrees")}
+                    </div>
+                  ) : (
+                    linkedWorktrees.map((wt) => {
+                      const normWt = normalizeWorkspacePath(wt.path);
+                      const isCurrent = Boolean(envPath && normalizeWorkspacePath(envPath) === normWt);
+                      const badge = worktreeStatusBadge(wt);
+                      const canInspect =
+                        showBotSwitcher &&
+                        !isCurrent &&
+                        gitWorkspaceOptions.some((o) => normalizeWorkspacePath(o.path) === normWt);
+                      const canMerge = !wt.missing && (wt.dirty || !wt.merged);
+                      return (
+                        <div
+                          key={wt.path}
+                          className={cn(
+                            "border-b border-edge/45 px-2.5 py-2",
+                            isCurrent && "bg-accent/[0.05]",
+                          )}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <IconGitFork size={13} className="shrink-0 text-warning" />
+                                <span className="truncate font-mono text-[12px] font-semibold text-content">
+                                  {wt.branch || basename(wt.path)}
+                                </span>
+                                <span
+                                  className={cn(
+                                    "shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-semibold leading-none",
+                                    badge.className,
+                                  )}
+                                >
+                                  {t(badge.labelKey)}
+                                </span>
+                                {isCurrent && (
+                                  <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-accent-strong">
+                                    {t("layout.mobile.gitWorktreeCurrent")}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 truncate font-mono text-[10px] text-content-subtle">
+                                {wt.path}
+                              </div>
+                              {wt.referencedBy > 0 && (
+                                <div className="mt-0.5 text-[10px] text-content-muted">
+                                  {t("layout.mobile.gitWorktreeSessions", { n: wt.referencedBy })}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            {canInspect && (
+                              <button
+                                type="button"
+                                onClick={() => handleInspectWorktree(wt.path)}
+                                className="inline-flex h-7 items-center gap-1 rounded-lg border border-edge bg-surface-card px-2.5 text-[11px] font-medium text-content active:bg-surface-hover"
+                              >
+                                <IconGitBranch size={12} />
+                                <span>{t("layout.mobile.gitWorktreeInspect")}</span>
+                              </button>
+                            )}
+                            {canMerge && worktreeHostRepoPath && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setMergeDialogTarget({
+                                    repoPath: worktreeHostRepoPath,
+                                    worktreePath: wt.path,
+                                    sessionId: activeSessionId,
+                                  })
+                                }
+                                className="inline-flex h-7 items-center gap-1 rounded-lg border border-accent/40 bg-accent/12 px-2.5 text-[11px] font-semibold text-accent-strong active:opacity-80"
+                              >
+                                <IconGitMerge size={12} />
+                                <span>{t("layout.mobile.gitWorktreeMerge")}</span>
+                              </button>
+                            )}
+                            {worktreeHostRepoPath && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRemoveDialogTarget({
+                                    repoPath: worktreeHostRepoPath,
+                                    worktreePath: wt.path,
+                                  })
+                                }
+                                className="inline-flex h-7 items-center gap-1 rounded-lg border border-edge bg-surface-card px-2.5 text-[11px] font-medium text-content-muted active:bg-surface-hover"
+                              >
+                                <IconTrash size={12} />
+                                <span>{t("layout.mobile.gitWorktreeRemove")}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )
+                ) : tab === "history" ? (
                   historyLoading ? (
                     <div className="flex h-full items-center justify-center text-content-subtle">
                       <IconLoader2 size={18} className="animate-spin" />
@@ -637,14 +1087,14 @@ export function MobileGitScreen() {
                     const dirLabel = dir && dir !== "." ? dir : "";
                     return (
                       <div key={f.path} className="border-b border-edge/45">
-                        <div className="flex min-h-[38px] items-center gap-1.5 px-2 py-1">
+                        <div className="flex min-h-[40px] items-center gap-1.5 px-2 py-1">
                           <span
                             className={cn(
                               "flex h-4 w-4 shrink-0 items-center justify-center rounded text-[9.5px] font-bold",
                               STATUS_COLOR[code] ?? "bg-surface-hover text-content-muted",
                             )}
                           >
-                            {STATUS_LABEL[code] ?? "?"}
+                            {statusBadgeText(code)}
                           </span>
                           <button
                             type="button"
@@ -730,8 +1180,8 @@ export function MobileGitScreen() {
                 )}
               </div>
 
-              {/* Compact single-row commit dock — hidden on History tab */}
-              {tab !== "history" && (
+              {/* Compact single-row commit dock — shown on Changes / Staged tabs */}
+              {(tab === "changes" || tab === "staged") && (
                 <div className="shrink-0 border-t border-edge bg-surface px-2 py-1.5">
                   {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
                   <div className="flex items-end gap-1.5">
@@ -793,19 +1243,45 @@ export function MobileGitScreen() {
       {diffPath && repoPath && (
         <DiffOverlay repoPath={repoPath} file={diffPath} onClose={() => setDiffPath(null)} />
       )}
+
+      {mergeDialogTarget && (
+        <WorktreeMergeBackDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) {
+              setMergeDialogTarget(null);
+              handleAfterWorktreeMutate();
+            }
+          }}
+          sessionId={mergeDialogTarget.sessionId}
+          worktreePath={mergeDialogTarget.worktreePath}
+          repoPath={mergeDialogTarget.repoPath}
+          onMerged={handleAfterWorktreeMutate}
+          onRemoved={handleAfterWorktreeMutate}
+        />
+      )}
+
+      {removeDialogTarget && (
+        <WorktreeRemoveDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) {
+              setRemoveDialogTarget(null);
+              handleAfterWorktreeMutate();
+            }
+          }}
+          repoPath={removeDialogTarget.repoPath}
+          worktreePath={removeDialogTarget.worktreePath}
+          onRemoved={handleAfterWorktreeMutate}
+        />
+      )}
     </div>
   );
 }
 
 /**
  * BranchSheet — the bottom-sheet branch switcher, opened from the branch chip
- * in the status bar. Lists local branches / remote branches / tags with a
- * search filter and a "new branch" flow, reusing the desktop picker's ref
- * semantics: local → `git checkout <name>`; remote → switch to the same-named
- * local branch when one exists, otherwise create a tracking branch; tag →
- * detached-HEAD checkout. Chrome follows the mobile shell's muted surface
- * (the same layer as the top bar / drawer / settings sheet), with wells and
- * press states inverted one step (surface / hover).
+ * in the status bar.
  */
 function BranchSheet({
   repoPath,
@@ -814,18 +1290,14 @@ function BranchSheet({
 }: {
   repoPath: string;
   onClose: () => void;
-  /** Called after a successful checkout so the parent refreshes its status. */
   onChanged: () => Promise<void> | void;
 }) {
   const { t } = useI18n();
   const [branches, setBranches] = useState<GitBranchListResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
-  // Display name of the ref with an in-flight checkout — drives the per-row
-  // spinner and disables the rest of the list while a switch is running.
   const [checkingOut, setCheckingOut] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // New-branch flow: collapsed "+" row ↔ expanded inline input (autofocus).
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
 
@@ -875,11 +1347,9 @@ function BranchSheet({
     }
   };
 
-  /** Same ref semantics as the desktop picker's BranchGroup. */
   const pick = (b: GitBranchInfo, localNames: Set<string>) => {
     if (b.current || checkingOut) return;
     if (b.type === "remote") {
-      // `origin/foo` -> short name `foo`. Track if no local branch yet.
       const shortName = b.name.includes("/") ? b.name.slice(b.name.indexOf("/") + 1) : b.name;
       if (localNames.has(shortName)) {
         void checkout(shortName);
@@ -899,7 +1369,6 @@ function BranchSheet({
     void checkout("HEAD", { newBranch: name });
   };
 
-  // Search filter (name + commit subject), same fields as the desktop picker.
   const filtered = useMemo(() => {
     if (!branches) return null;
     const q = query.trim().toLowerCase();
@@ -949,29 +1418,26 @@ function BranchSheet({
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={t("layout.mobile.close")}
             className="flex h-8 w-8 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
           >
             <IconX size={16} />
           </button>
         </div>
 
-        {/* Search — filters by branch/tag name and commit subject. */}
         <div className="shrink-0 px-4 pb-2 pt-1">
           <div className="flex h-10 items-center gap-2 rounded-xl border border-edge bg-surface/60 px-3">
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t("ide.git.searchBranches")}
-              // text-base: iOS Safari zooms on focus below 16px (same as the
-              // drawer's search box).
               className="min-w-0 flex-1 bg-transparent text-base text-content outline-none placeholder:text-content-subtle"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery("")}
-                aria-label="清除搜索"
+                aria-label={t("layout.mobile.clearSearch")}
                 className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-content-subtle active:bg-surface-hover"
               >
                 <IconX size={13} />
@@ -980,8 +1446,6 @@ function BranchSheet({
           </div>
         </div>
 
-        {/* New branch — a collapsed "+" row keeps the sheet calm for the
-            common switch flow; tapping expands an inline input. */}
         <div className="shrink-0 px-4 pb-2">
           {creating ? (
             <div className="flex items-center gap-2">
@@ -1007,7 +1471,7 @@ function BranchSheet({
                   setCreating(false);
                   setNewName("");
                 }}
-                aria-label="取消新建分支"
+                aria-label={t("layout.mobile.gitCancelNewBranch")}
                 className="flex h-10 w-9 shrink-0 items-center justify-center rounded-xl text-content-muted active:bg-surface-hover"
               >
                 <IconX size={15} />
@@ -1032,9 +1496,6 @@ function BranchSheet({
           </div>
         )}
 
-        {/* Grouped ref list — 44px rows for touch targets, two-line rows so
-            the commit subject survives narrow screens (the desktop picker
-            truncates it to the right; that doesn't fit a phone). */}
         <div className="min-h-0 flex-1 overflow-y-auto pb-4">
           {loading ? (
             <div className="flex items-center justify-center py-8">
@@ -1102,15 +1563,13 @@ function BranchSheet({
   );
 }
 
-/** Git-operation error banner: multi-line-friendly message with copy (for
- *  pasting the failure into a search / chat) and dismiss affordances. Copy
- *  uses the shared helper so it works over the mobile shell's plain-HTTP
- *  LAN transport, where navigator.clipboard is unavailable. */function ErrorBanner({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+function ErrorBanner({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
   }, [copied]);
 
   const copy = async () => {
@@ -1123,8 +1582,8 @@ function BranchSheet({
       <button
         type="button"
         onClick={() => void copy()}
-        aria-label={copied ? "已复制" : "复制错误信息"}
-        title={copied ? "已复制" : "复制错误信息"}
+        aria-label={copied ? t("layout.mobile.filesCopied") : t("layout.mobile.gitCopyError")}
+        title={copied ? t("layout.mobile.filesCopied") : t("layout.mobile.gitCopyError")}
         className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-danger/70 hover:bg-danger/10 hover:text-danger"
       >
         {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
@@ -1132,8 +1591,8 @@ function BranchSheet({
       <button
         type="button"
         onClick={onDismiss}
-        aria-label="关闭错误提示"
-        title="关闭错误提示"
+        aria-label={t("layout.mobile.gitDismissError")}
+        title={t("layout.mobile.gitDismissError")}
         className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-danger/70 hover:bg-danger/10 hover:text-danger"
       >
         <IconX size={13} />

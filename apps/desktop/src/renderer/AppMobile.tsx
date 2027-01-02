@@ -33,6 +33,7 @@ import { useClaudeEvents } from "./hooks/useClaudeEvents.js";
 import { useMobileViewport } from "./hooks/useMobileViewport.js";
 import { useMobileBackHandler } from "./hooks/useMobileBackStack.js";
 import { useSessionStore, selectActiveEnvPath } from "./stores/sessionStore.js";
+import { useActiveFilesWorkspace } from "./lib/activeFilesWorkspace.js";
 import { EMPTY_NEEDS_YOU_SUMMARIES, useBotStore } from "./stores/botStore.js";
 import { useToastStore } from "./stores/toastStore.js";
 import { useTheme } from "./lib/theme.js";
@@ -192,7 +193,9 @@ function MobileShell() {
   const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
   const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
   const mobileViewer = useSessionStore((s) => s.mobileViewer);
+  const mobileFilesRevealNonce = useSessionStore((s) => s.mobileFilesRevealNonce);
   const closeMobileViewer = useSessionStore((s) => s.closeMobileViewer);
+  const activeFilesWs = useActiveFilesWorkspace();
   const startSession = useSessionStore((s) => s.startSession);
   const openTab = useSessionStore((s) => s.openTab);
 
@@ -378,6 +381,19 @@ function MobileShell() {
     }
   }, [activeDetailBotId]);
 
+  // Route any `revealRightFilesPanel` / `openBotWorkspaceInFilesPanel` trigger
+  // (e.g. tapping an `@project` chip in Bot chat) straight into the Files view.
+  const prevFilesRevealNonceRef = useRef(mobileFilesRevealNonce);
+  useEffect(() => {
+    if (mobileFilesRevealNonce !== prevFilesRevealNonceRef.current) {
+      prevFilesRevealNonceRef.current = mobileFilesRevealNonce;
+      if (useBotStore.getState().activeDetailBotId) {
+        useBotStore.getState().closeBotDetail();
+      }
+      setView("files");
+    }
+  }, [mobileFilesRevealNonce]);
+
   const leaveBotWorkbenchTo = useCallback(
     (nextView: Exclude<MobileView, "bot">) => {
       if (activeDetailBotId) closeBotDetail();
@@ -521,17 +537,31 @@ function MobileShell() {
 
   const showConnBanner =
     conn.state === "reconnecting" || conn.state === "offline" || conn.state === "connecting";
-  const contextLabel = activeBot
-    ? isBotWorkerSession
-      ? `${t("bots.workerHeader.badge")} · ${activeBot.name}`
-      : isDelegatedBotSession
-        ? activeBot.name
-        : activeSession?.botRole === "home" || activeSession?.id === activeBot.homeSessionId
-          ? t("bots.tabs.home")
-          : activeBot.name
-    : worktree
-      ? worktree.name
-      : activeProject?.name ?? null;
+  const activeGitWorkspaceLabel = useMemo(() => {
+    if (!activeFilesWs.isBotContext) return null;
+    if (activeFilesWs.activeOption?.kind !== "bot-home") {
+      return activeFilesWs.activeOption?.name ?? null;
+    }
+    return (
+      activeFilesWs.options.find((o) => o.kind !== "bot-home")?.name ?? null
+    );
+  }, [activeFilesWs.isBotContext, activeFilesWs.activeOption, activeFilesWs.options]);
+  const contextLabel =
+    view === "files" && activeFilesWs.isBotContext
+      ? activeFilesWs.name ?? activeBot?.name ?? null
+      : view === "git" && activeFilesWs.isBotContext
+        ? activeGitWorkspaceLabel ?? activeBot?.name ?? null
+        : activeBot
+          ? isBotWorkerSession
+            ? `${t("bots.workerHeader.badge")} · ${activeBot.name}`
+            : isDelegatedBotSession
+              ? activeBot.name
+              : activeSession?.botRole === "home" || activeSession?.id === activeBot.homeSessionId
+                ? t("bots.tabs.home")
+                : activeBot.name
+          : worktree
+            ? worktree.name
+            : activeProject?.name ?? null;
   const connStatusLabel =
     conn.state === "connected"
       ? t("layout.mobile.connConnected")

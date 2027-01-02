@@ -80,6 +80,8 @@ export function ComposerToolbar({
   onPickVideos,
   onPickLocalFiles,
   onPickSessions,
+  onMention,
+  mentionLabel,
   onSlashCommand,
 }: {
   sessionId?: string;
@@ -107,6 +109,8 @@ export function ComposerToolbar({
   onPickVideos?: () => void;
   onPickLocalFiles?: () => void;
   onPickSessions?: () => void;
+  onMention?: () => void;
+  mentionLabel?: string;
   onSlashCommand?: () => void;
 }) {
   const { t } = useI18n();
@@ -198,6 +202,8 @@ export function ComposerToolbar({
             onPickVideos={onPickVideos}
             onPickLocalFiles={onPickLocalFiles}
             onPickSessions={onPickSessions}
+            onMention={onMention}
+            mentionLabel={mentionLabel}
             onSlashCommand={onSlashCommand}
           />
           <span className="composer-minipill-mid" aria-hidden />

@@ -18,6 +18,7 @@ import {
 } from "@renderer/lib/icons.js";
 import { api } from "@renderer/lib/api.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { copyText } from "@renderer/lib/clipboard.js";
 import { useBotStore } from "@renderer/stores/botStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { formatFullTime } from "@renderer/lib/time.js";
@@ -82,11 +83,8 @@ export function BotInspectPanel({ botId }: { botId: string }) {
 
   const handleCopy = async () => {
     if (!preview?.assembled) return;
-    try {
-      await navigator.clipboard.writeText(preview.assembled);
+    if (await copyText(preview.assembled)) {
       useToastStore.getState().push({ kind: "info", title: t("bots.inspect.copiedToast") });
-    } catch {
-      // ignore
     }
   };
 

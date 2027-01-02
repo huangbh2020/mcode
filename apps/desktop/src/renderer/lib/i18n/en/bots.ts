@@ -406,6 +406,7 @@ export const en: Record<keyof typeof zh, string> = {
   "bots.channels.guideTitle": "DingTalk Stream Setup (Free for Personal Use)",
   "bots.channels.guideDesc": "No paid or verified enterprise required. Any personal account can create a free DingTalk team/org, add an internal app with Robot enabled, and select Stream Mode (no public IP, domain, or tunneling needed).",
   "bots.channels.addDingTalk": "Add DingTalk Bot",
+  "bots.channels.defaultDingTalkName": "{name} DingTalk",
   "bots.channels.editChannel": "Edit Channel",
   "bots.channels.empty": "No IM channels connected yet. Bind a DingTalk Stream bot to chat with this Bot directly from DingTalk.",
   "bots.channels.nameLabel": "Channel name",

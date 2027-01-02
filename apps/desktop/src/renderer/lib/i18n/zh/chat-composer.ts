@@ -42,6 +42,8 @@ export const zh = {
   "chat.uploadFile": "上传附件",
   "chat.uploading": "上传中 {name}",
   "chat.attachMenu": "添加附件",
+  "chat.mentionMenu": "@ 引用",
+  "chat.mentionMenuBot": "@ 引用 Bot / 项目",
   "chat.slashMenu": "斜杠命令",
   "chat.stopGenerating": "停止生成",
   "chat.enqueue": "加入队列",

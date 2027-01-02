@@ -179,4 +179,28 @@ assert.equal(options[3]!.worktreeStatus, "missing");
   );
 }
 
+// 6. Git workspace filtering (exclude bot-home) & Worker worktree targeting
+{
+  const gitOptions = options.filter((o) => o.kind !== "bot-home");
+  assert.equal(gitOptions.some((o) => o.kind === "bot-home"), false);
+  // If Files is currently on bot-home, Git falls back to default bound project
+  const botHomeKey = buildBotHomeBucketKey("bot-dev");
+  assert.equal(resolveSelectedBotWorkspace(gitOptions, botHomeKey)?.id, "p-main");
+  // When targeting a Worker worktree directly, resolves to that worktree option
+  const workerWtKey = buildWorktreeBucketKey("D:\\repos\\mcode\\master-8", true);
+  assert.equal(resolveSelectedBotWorkspace(gitOptions, workerWtKey)?.name, "master-8");
+  // Bot with no bound/authorized projects and no worktrees yields empty git options
+  const homeOnly = buildBotFileWorkspaceOptions({
+    bot: { id: "b3", slug: "solo", name: "Solo", projectScope: "bound", defaultProjectId: null, allowedProjectIds: [] },
+    botHomePath: "C:\\Users\\me\\.mcode\\bots\\solo",
+    projects,
+    workerSessions: [],
+    worktreeInfoByRepo: {},
+    caseInsensitive: true,
+  });
+  const soloGitOptions = homeOnly.filter((o) => o.kind !== "bot-home");
+  assert.equal(soloGitOptions.length, 0);
+  assert.equal(resolveSelectedBotWorkspace(soloGitOptions, null), null);
+}
+
 console.log("bot-file-workspaces-smoke: ALL ASSERTIONS PASSED");

@@ -20,6 +20,7 @@ import {
   IconSearch,
 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
+import { isElectron } from "@renderer/lib/platform.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import type {
   BotFileWorkspaceGroup,
@@ -197,7 +198,7 @@ export function BotWorkspaceSwitcher({
             <Menu.Popup
               ref={popupRef}
               className={cn(
-                "flex max-h-[360px] w-[min(360px,calc(100vw-24px))] flex-col overflow-y-auto rounded-[10px] border border-edge bg-surface p-1.5 shadow-2xl outline-none",
+                "flex max-h-[min(360px,calc(100dvh-140px))] w-[min(360px,calc(100vw-16px))] flex-col overflow-y-auto overscroll-contain rounded-[10px] border border-edge bg-surface p-1.5 shadow-2xl outline-none",
               )}
             >
               {grouped.map((sec, idx) => (
@@ -215,7 +216,8 @@ export function BotWorkspaceSwitcher({
                         key={opt.id}
                         onClick={() => onSelect(opt)}
                         className={cn(
-                          "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none select-none transition-colors",
+                          "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left outline-none select-none transition-colors",
+                          isElectron ? "py-1.5" : "min-h-[42px] py-2 active:bg-surface-hover",
                           "hover:bg-surface-hover/70 data-[highlighted]:bg-surface-hover/70",
                           selected && "bg-accent/10",
                         )}

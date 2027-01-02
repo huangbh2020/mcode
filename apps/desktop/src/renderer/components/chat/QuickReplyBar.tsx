@@ -27,6 +27,7 @@ import type { QuickReplyAction, QuickReplyItem } from "@contracts/ipc";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { isElectron } from "@renderer/lib/platform.js";
+import { useMobileBackHandler } from "@renderer/hooks/useMobileBackStack.js";
 import { useSuppressBrowserView } from "@renderer/hooks/useSuppressBrowserView.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import {
@@ -40,6 +41,7 @@ import {
   IconAdjustmentsHorizontal,
   IconBolt,
   IconCheck,
+  IconChevronDown,
   IconChevronUp,
   IconDots,
   IconEdit,
@@ -144,6 +146,8 @@ export function QuickReplyBar({
       setDragOverId(null);
     }
   };
+
+  useMobileBackHandler(popoverOpen, () => handlePopoverOpenChange(false));
 
   // Safe pick wrapper with brief double-click guard for direct sends.
   const triggerPick = (item: QuickReplyItem, forceInsert: boolean) => {
@@ -310,6 +314,16 @@ export function QuickReplyBar({
     const next = [...items];
     const [moved] = next.splice(fromIdx, 1);
     next.splice(toIdx, 0, moved);
+    commitItems(next);
+  };
+
+  const handleMoveStep = (id: string, delta: -1 | 1) => {
+    const idx = items.findIndex((i) => i.id === id);
+    const target = idx + delta;
+    if (idx === -1 || target < 0 || target >= items.length) return;
+    const next = [...items];
+    const [moved] = next.splice(idx, 1);
+    next.splice(target, 0, moved);
     commitItems(next);
   };
 
@@ -546,7 +560,10 @@ export function QuickReplyBar({
                         handlePopoverOpenChange(false);
                       }}
                       title={buildTooltip(item, shortcutIdx)}
-                      className="group flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-surface-hover/80 active:scale-[0.99] disabled:cursor-wait disabled:opacity-60"
+                      className={cn(
+                        "group flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-surface-hover/80 active:scale-[0.99] disabled:cursor-wait disabled:opacity-60",
+                        isElectron ? "py-1.5" : "min-h-[40px] py-2",
+                      )}
                     >
                       {willSend ? (
                         <IconSend2
@@ -600,13 +617,13 @@ export function QuickReplyBar({
               </div>
             ) : (
               <div className="space-y-0.5">
-                {items.map((item) => {
+                {items.map((item, itemIdx) => {
                   const isDragging = draggedId === item.id;
                   const isDragOver = dragOverId === item.id && draggedId !== item.id;
                   return (
                     <div
                       key={item.id}
-                      draggable
+                      draggable={isElectron}
                       onDragStart={(e: DragEvent<HTMLDivElement>) => {
                         setDraggedId(item.id);
                         e.dataTransfer.effectAllowed = "move";
@@ -636,15 +653,41 @@ export function QuickReplyBar({
                         setDragOverId(null);
                       }}
                       className={cn(
-                        "group flex items-center gap-1 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-surface-hover/80",
+                        "group flex items-center gap-1 rounded-lg px-1.5 transition-colors hover:bg-surface-hover/80",
+                        isElectron ? "py-1.5" : "min-h-[40px] py-2",
                         isDragging && "opacity-40",
                         isDragOver && "bg-accent/8 ring-1 ring-accent/60",
                       )}
                     >
-                      <IconGripVertical
-                        size={12}
-                        className="shrink-0 cursor-grab text-content-subtle opacity-35 group-hover:opacity-75"
-                      />
+                      {isElectron ? (
+                        <IconGripVertical
+                          size={12}
+                          className="shrink-0 cursor-grab text-content-subtle opacity-35 group-hover:opacity-75"
+                        />
+                      ) : (
+                        <div className="flex shrink-0 flex-col">
+                          <button
+                            type="button"
+                            disabled={itemIdx === 0}
+                            onClick={() => handleMoveStep(item.id, -1)}
+                            title={t("chatStream.quickReply.moveUp")}
+                            aria-label={t("chatStream.quickReply.moveUp")}
+                            className="flex h-4 w-5 items-center justify-center rounded text-content-subtle active:bg-surface-hover disabled:opacity-25"
+                          >
+                            <IconChevronUp size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={itemIdx === items.length - 1}
+                            onClick={() => handleMoveStep(item.id, 1)}
+                            title={t("chatStream.quickReply.moveDown")}
+                            aria-label={t("chatStream.quickReply.moveDown")}
+                            className="flex h-4 w-5 items-center justify-center rounded text-content-subtle active:bg-surface-hover disabled:opacity-25"
+                          >
+                            <IconChevronDown size={11} />
+                          </button>
+                        </div>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -695,7 +738,8 @@ export function QuickReplyBar({
                         onClick={() => handleTogglePin(item.id)}
                         title={t("chatStream.quickReply.pinToggle")}
                         className={cn(
-                          "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors",
+                          "inline-flex shrink-0 items-center justify-center rounded-md transition-colors",
+                          isElectron ? "h-6 w-6" : "h-7 w-7",
                           item.pinned
                             ? "text-accent hover:bg-accent/12"
                             : "text-content-subtle opacity-50 hover:bg-surface-muted hover:text-content hover:opacity-100",
@@ -707,7 +751,12 @@ export function QuickReplyBar({
                         type="button"
                         onClick={() => handleStartEdit(item)}
                         title={t("common.edit")}
-                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-content-subtle opacity-0 transition-all hover:bg-surface-muted hover:text-content group-hover:opacity-100 focus:opacity-100"
+                        className={cn(
+                          "inline-flex shrink-0 items-center justify-center rounded-md text-content-subtle transition-all hover:bg-surface-muted hover:text-content focus:opacity-100",
+                          isElectron
+                            ? "h-6 w-6 opacity-0 group-hover:opacity-100"
+                            : "h-7 w-7 opacity-80 active:bg-surface-hover",
+                        )}
                       >
                         <IconEdit size={12} />
                       </button>
@@ -715,7 +764,12 @@ export function QuickReplyBar({
                         type="button"
                         onClick={() => handleDelete(item.id)}
                         title={t("common.delete")}
-                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-content-subtle opacity-0 transition-all hover:bg-danger/15 hover:text-danger group-hover:opacity-100 focus:opacity-100"
+                        className={cn(
+                          "inline-flex shrink-0 items-center justify-center rounded-md text-content-subtle transition-all hover:bg-danger/15 hover:text-danger focus:opacity-100",
+                          isElectron
+                            ? "h-6 w-6 opacity-0 group-hover:opacity-100"
+                            : "h-7 w-7 opacity-80 active:bg-danger/15",
+                        )}
                       >
                         <IconTrash size={12} />
                       </button>
@@ -729,7 +783,11 @@ export function QuickReplyBar({
 
         {/* Footer hint */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-edge/60 bg-surface-card/40 px-3 py-1.5 text-[10.5px] text-content-subtle">
-          <span className="min-w-0 truncate">{t("chatStream.quickReply.footerHint")}</span>
+          <span className="min-w-0 truncate">
+            {isElectron
+              ? t("chatStream.quickReply.footerHint")
+              : t("chatStream.quickReply.footerHintMobile")}
+          </span>
           {!isManageView && hasUnpinned && (
             <button
               type="button"
@@ -750,8 +808,8 @@ export function QuickReplyBar({
     return (
       <div
         className={cn(
-          "pointer-events-auto absolute -top-2.5 z-10",
-          isElectron ? "right-4" : "right-3",
+          "pointer-events-auto absolute z-10",
+          isElectron ? "-top-2.5 right-4" : "-top-3 right-3",
         )}
         data-testid="quick-reply-bar"
       >
@@ -800,25 +858,23 @@ export function QuickReplyBar({
               />
             }
             className={cn(
-              "inline-flex h-[22px] cursor-pointer select-none items-center justify-center gap-1 rounded-full border bg-surface text-[11px] font-medium shadow-sm transition-all duration-150 active:scale-[0.97]",
-              isElectron ? "px-2.5" : "w-7 px-0",
+              "inline-flex cursor-pointer select-none items-center justify-center gap-1 rounded-full border bg-surface text-[11px] font-medium shadow-sm transition-all duration-150 active:scale-[0.97]",
+              isElectron ? "h-[22px] px-2.5" : "h-[26px] px-2",
               popoverOpen || altHeld
                 ? "border-accent/60 text-accent-strong"
                 : "border-edge text-content-muted hover:border-accent/50 hover:text-accent-strong",
             )}
           >
             <IconBolt size={11} className="shrink-0" />
+            <span>{t("chatStream.quickReply.title")}</span>
             {isElectron && (
-              <>
-                <span>{t("chatStream.quickReply.title")}</span>
-                <IconChevronUp
-                  size={10}
-                  className={cn(
-                    "shrink-0 opacity-70 transition-transform duration-150",
-                    popoverOpen && "rotate-180",
-                  )}
-                />
-              </>
+              <IconChevronUp
+                size={10}
+                className={cn(
+                  "shrink-0 opacity-70 transition-transform duration-150",
+                  popoverOpen && "rotate-180",
+                )}
+              />
             )}
           </Popover.Trigger>
           <Popover.Portal>
@@ -866,7 +922,8 @@ export function QuickReplyBar({
               onClick={(e) => handlePillClick(item, e)}
               title={buildTooltip(item, shortcutIdx)}
               className={cn(
-                "sk-quick-pill group inline-flex h-7 max-w-full cursor-pointer select-none items-center gap-1.5 rounded-full border px-2.5 text-[12px] leading-none transition-all duration-150",
+                "sk-quick-pill group inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 rounded-full border px-2.5 text-[12px] leading-none transition-all duration-150",
+                isElectron ? "h-7" : "min-h-[32px] py-1",
                 "border-edge/70 bg-surface-card/70 text-content-muted",
                 "hover:border-accent/45 hover:bg-accent/8 hover:text-content active:scale-[0.97]",
                 "disabled:cursor-wait disabled:opacity-60",

@@ -36,6 +36,8 @@ export const en = {
   "chat.uploadFile": "Upload attachment",
   "chat.uploading": "Uploading {name}",
   "chat.attachMenu": "Add attachment",
+  "chat.mentionMenu": "@ Mention",
+  "chat.mentionMenuBot": "@ Mention Bot / Project",
   "chat.slashMenu": "Slash commands",
   "chat.stopGenerating": "Stop generating",
   "chat.enqueue": "Enqueue",

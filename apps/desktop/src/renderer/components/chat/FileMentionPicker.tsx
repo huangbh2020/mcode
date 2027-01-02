@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@renderer/lib/cn.js";
 import { isElectron } from "@renderer/lib/platform.js";
+import { useMobileBackHandler } from "@renderer/hooks/useMobileBackStack.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { getAuthorizedBotProjects } from "@renderer/lib/botFileWorkspaces.js";
 import { api } from "@renderer/lib/api.js";
@@ -25,6 +26,7 @@ import {
   IconSearch,
   IconSettings,
   IconUpload,
+  IconX,
 } from "@renderer/lib/icons.js";
 import { FileTypeIcon } from "@renderer/lib/fileIcon.js";
 import { useBotStore } from "@renderer/stores/botStore.js";
@@ -390,13 +392,20 @@ export function FileMentionPicker({
   const mentionTabs = useMemo<Array<{ key: MentionTabKey; label: string; count: number }>>(() => {
     if (mode !== "mention") return [];
     if (isBotMention) {
-      return [
+      const list: Array<{ key: MentionTabKey; label: string; count: number }> = [
         { key: "all", label: t("chat.mention.tabAll"), count: countAll },
         { key: "bot", label: t("bots.projectMention.tabBots"), count: countBot },
         { key: "project", label: t("bots.projectMention.tabProjects"), count: countProject },
-        { key: "plugin", label: t("chat.mention.tabPlugins"), count: countPlugin },
-        { key: "notify", label: t("chat.mention.tabNotify"), count: countNotify },
       ];
+      // On desktop expose all 4 sources for predictable Tab cycling; on mobile
+      // hide empty desktop-only plugin/notify tabs so the strip fits 360px cleanly.
+      if (isElectron || hasAnyPlugins || countPlugin > 0) {
+        list.push({ key: "plugin", label: t("chat.mention.tabPlugins"), count: countPlugin });
+      }
+      if (isElectron || hasAnyNotify || countNotify > 0) {
+        list.push({ key: "notify", label: t("chat.mention.tabNotify"), count: countNotify });
+      }
+      return list;
     }
     if (!hasAnyPlugins && !hasAnyNotify) return [];
     const list: Array<{ key: MentionTabKey; label: string; count: number }> = [
@@ -794,18 +803,22 @@ export function FileMentionPicker({
     onClose,
   ]);
 
-  // Click outside the picker to close. Mirrors the ModelDropdown / TagPopover
-  // pattern (document mousedown + ref.contains). Escape is already handled by
-  // the capturing keydown listener above, so this only covers pointer
-  // dismissal. Runs while open; cleaned up on close/unmount.
+  // Hardware/swipe Back dismisses the picker on mobile.
+  useMobileBackHandler(open, onClose);
+
+  // Click/tap outside the picker to close.
   useEffect(() => {
     if (!open) return;
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: Event) => {
       const t = e.target as Node;
       if (rootRef.current && !rootRef.current.contains(t)) onClose();
     };
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
+    document.addEventListener("pointerdown", onDown);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("pointerdown", onDown);
+    };
   }, [open, onClose]);
 
   if (!open || !anchorRect) return null;
@@ -929,6 +942,16 @@ export function FileMentionPicker({
               </span>
             </>
           )}
+          {!isElectron && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t("layout.mobile.close")}
+              className="ml-auto flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-content-subtle active:bg-surface-hover"
+            >
+              <IconX size={13} />
+            </button>
+          )}
         </div>
       )}
 
@@ -951,7 +974,8 @@ export function FileMentionPicker({
                   setActiveIdx(0);
                 }}
                 className={cn(
-                  "relative inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-t-md px-2 py-1.5 text-[11px] font-medium transition-colors",
+                  "relative inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-t-md text-[11px] font-medium transition-colors",
+                  isElectron ? "px-2 py-1.5" : "min-h-[34px] px-2.5 py-1.5",
                   isTabActive
                     ? "text-accent-strong"
                     : "text-content-subtle hover:text-content",
@@ -1160,7 +1184,8 @@ export function FileMentionPicker({
                       onMouseEnter={() => setActiveIdx(bIdx)}
                       onClick={() => onPickPeerBot?.(peer)}
                       className={cn(
-                        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+                        "flex w-full items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors",
+                        isElectron ? "py-1.5" : "min-h-[42px] py-2 active:bg-surface-hover",
                         isActive
                           ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
                           : "text-content hover:bg-surface-hover",
@@ -1241,7 +1266,8 @@ export function FileMentionPicker({
                         onMouseEnter={() => setActiveIdx(idx)}
                         onClick={() => onPickBotProject?.(proj)}
                         className={cn(
-                          "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+                          "flex w-full items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors",
+                          isElectron ? "py-1.5" : "min-h-[42px] py-2 active:bg-surface-hover",
                           isActive
                             ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
                             : "text-content hover:bg-surface-hover",
@@ -1456,7 +1482,8 @@ export function FileMentionPicker({
                       }
                     }}
                     className={cn(
-                      "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors",
+                      "flex w-full items-center gap-2 rounded-md px-2 text-left text-[12px] transition-colors",
+                      isElectron ? "py-1.5" : "min-h-[42px] py-2 active:bg-surface-hover",
                       isActive
                         ? "bg-accent/15 text-content ring-1 ring-inset ring-accent/40"
                         : "text-content hover:bg-surface-hover",

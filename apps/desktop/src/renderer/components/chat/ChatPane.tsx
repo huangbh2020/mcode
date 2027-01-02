@@ -7744,6 +7744,8 @@ function ChatPaneForSession({
                       onPickVideos={!isElectron ? () => void handlePickVideos() : undefined}
                       onPickLocalFiles={!isElectron ? () => void handlePickLocalFiles() : undefined}
                       onPickSessions={openSessionRefPicker}
+                      onMention={!isElectron || isBotContact ? () => insertTriggerChar("@") : undefined}
+                      mentionLabel={isBotContact ? t("chat.mentionMenuBot") : t("chat.mentionMenu")}
                       onSlashCommand={() => insertTriggerChar("/")}
                     />
                     <ComposerToolbarToggle sessionId={sessionId} />
@@ -7767,6 +7769,8 @@ function ChatPaneForSession({
                     onPickVideos={!isElectron ? () => void handlePickVideos() : undefined}
                     onPickLocalFiles={!isElectron ? () => void handlePickLocalFiles() : undefined}
                     onPickSessions={openSessionRefPicker}
+                    onMention={!isElectron || isBotContact ? () => insertTriggerChar("@") : undefined}
+                    mentionLabel={isBotContact ? t("chat.mentionMenuBot") : t("chat.mentionMenu")}
                     onSlashCommand={() => insertTriggerChar("/")}
                   />
                 )}
