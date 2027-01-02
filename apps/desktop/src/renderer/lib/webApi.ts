@@ -27,7 +27,7 @@
  * mobile shell hides the UI that would call it.
  */
 import type { Api } from "../../preload/index.js";
-import { IPC, type BotEventMessage } from "@contracts/ipc";
+import { IPC, type AutomationEventMessage, type BotEventMessage } from "@contracts/ipc";
 import type { Locale, PickedImage } from "@contracts/ipc";
 import type { RuntimeEvent } from "@contracts/runtime";
 import type { ThemeState } from "./theme.js";
@@ -595,14 +595,20 @@ export interface MobileConnectionSnapshot {
 
 type RuntimeSubscriber = (e: RuntimeEvent) => void;
 type BotSubscriber = (msg: BotEventMessage) => void;
+type AutomationSubscriber = (msg: AutomationEventMessage) => void;
 type ConnectionSubscriber = (snap: MobileConnectionSnapshot) => void;
 
 const runtimeSubscribers = new Set<RuntimeSubscriber>();
 const botSubscribers = new Set<BotSubscriber>();
+const automationSubscribers = new Set<AutomationSubscriber>();
 const connectionSubscribers = new Set<ConnectionSubscriber>();
 
 function hasSseSubscribers(): boolean {
-  return runtimeSubscribers.size > 0 || botSubscribers.size > 0;
+  return (
+    runtimeSubscribers.size > 0 ||
+    botSubscribers.size > 0 ||
+    automationSubscribers.size > 0
+  );
 }
 
 /** Server emits `event: ping` every 15s; 38s silence (~2.5 missed beats)
@@ -790,6 +796,24 @@ function ensureSse(): void {
     }
   });
 
+  es.addEventListener("automation", (ev) => {
+    if (sse !== es) return;
+    armWatchdog();
+    publishConnectionState({
+      state: "connected",
+      lastHeartbeatAt: Date.now(),
+      reconnectAttempt: 0,
+    });
+    try {
+      const parsed = JSON.parse((ev as MessageEvent).data as string) as AutomationEventMessage;
+      if (parsed && parsed.channel === IPC.AUTOMATION_EVENT) {
+        for (const fn of automationSubscribers) fn(parsed);
+      }
+    } catch {
+      // malformed frame — ignore
+    }
+  });
+
   es.onmessage = (ev) => {
     if (sse !== es) return;
     armWatchdog();
@@ -830,6 +854,17 @@ function subscribeBot(fn: BotSubscriber): () => void {
   ensureSse();
   return () => {
     botSubscribers.delete(fn);
+    if (!hasSseSubscribers()) {
+      closeSse("idle");
+    }
+  };
+}
+
+function subscribeAutomation(fn: AutomationSubscriber): () => void {
+  automationSubscribers.add(fn);
+  ensureSse();
+  return () => {
+    automationSubscribers.delete(fn);
     if (!hasSseSubscribers()) {
       closeSse("idle");
     }
@@ -1243,13 +1278,13 @@ const git: Api["git"] = {
   listBranches: (input) => rpc("git:listBranches", input),
   checkout: (input) => rpc("git:checkout", input),
   deleteBranch: () => webUnsupported("git.deleteBranch"),
-  mergePreview: () => webUnsupported("git.mergePreview"),
-  merge: () => webUnsupported("git.merge"),
-  mergeAbort: () => webUnsupported("git.mergeAbort"),
-  worktreeList: () => webUnsupported("git.worktreeList"),
-  worktreeStatus: () => webUnsupported("git.worktreeStatus"),
-  worktreeMergeBack: () => webUnsupported("git.worktreeMergeBack"),
-  worktreeRemove: () => webUnsupported("git.worktreeRemove"),
+  mergePreview: (input) => rpc("git:mergePreview", input),
+  merge: (input) => rpc("git:merge", input),
+  mergeAbort: (input) => rpc("git:mergeAbort", input),
+  worktreeList: (input) => rpc("git:worktreeList", input),
+  worktreeStatus: (input) => rpc("git:worktreeStatus", input),
+  worktreeMergeBack: (input) => rpc("git:worktreeMergeBack", input),
+  worktreeRemove: (input) => rpc("git:worktreeRemove", input),
 };
 
 const setting: Api["setting"] = {
@@ -1352,6 +1387,16 @@ const bot: Api["bot"] = {
   runBuiltinLoopNow: (input) => rpc(IPC.BOT_RUN_BUILTIN_LOOP_NOW, input),
 };
 
+const automation: Api["automation"] = {
+  list: () => rpc(IPC.AUTOMATION_LIST),
+  save: (input) => rpc(IPC.AUTOMATION_SAVE, input),
+  remove: (input) => rpc(IPC.AUTOMATION_DELETE, input),
+  restore: (input) => rpc(IPC.AUTOMATION_RESTORE, input),
+  setEnabled: (input) => rpc(IPC.AUTOMATION_SET_ENABLED, input),
+  runNow: (input) => rpc(IPC.AUTOMATION_RUN_NOW, input),
+  parseIntent: (input) => rpc(IPC.AUTOMATION_PARSE_INTENT, input),
+};
+
 /** Push-event surface. `claudeEvent` and `botEvent` ride the SSE stream; every
  *  other channel is desktop-only and subscribes to nothing (the mobile shell
  *  hides the UI that would consume them — theme is localStorage-managed, window
@@ -1375,8 +1420,8 @@ const on: Api["on"] = {
   notificationFocusSession: () => () => {},
   // Relay events are desktop-only (the phone doesn't manage SSH).
   relayEvent: () => () => {},
-  // Automation events are desktop-only (the phone has no automation page).
-  automationEvent: () => () => {},
+  // Automation lifecycle / run-status events ride SSE `event: automation`.
+  automationEvent: (handler) => subscribeAutomation(handler),
   // Quit interception is desktop-only (a browser tab just closes itself).
   appQuitRequest: () => () => {},
   // Desktop computer-use is desktop-only.
@@ -1418,6 +1463,7 @@ export function createWebApi(remoteConfig?: RemoteWebApiConfig): Api {
     git,
     claude,
     bot,
+    automation,
     setting,
     theme,
     runtimes,

@@ -28,7 +28,7 @@
 import { computeNextRun, RUN_HEADER_PREFIX, type Automation, type AutomationPluginRef, type AutomationRunEntry, type AutomationRunStatus } from "@contracts/automation";
 import type { Session } from "@contracts/session";
 import type { RuntimeEvent } from "@contracts/runtime";
-import { IPC, type PluginMentionRef } from "@contracts/ipc";
+import type { PluginMentionRef } from "@contracts/ipc";
 import { AutomationRepo, MessageRepo, ProjectRepo, SessionRepo } from "@main/store/repositories.js";
 import { BotRepo } from "@main/store/botRepositories.js";
 import { botManager } from "@main/bots/BotManager.js";
@@ -51,7 +51,7 @@ import {
 import { awaitDb } from "@main/store/db.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { resolveSessionCwd } from "@main/lib/sessionCwd.js";
-import { sendToRenderer } from "@main/window.js";
+import { broadcastAutomationEvent } from "@main/lib/sessionSync.js";
 import { log } from "@main/lib/logger.js";
 import { uid } from "@main/utils.js";
 import { getEnabledPluginApps } from "@main/pluginApp/store.js";
@@ -304,7 +304,7 @@ export function cancelActiveRun(automationId: string): void {
 }
 
 function notifyRenderer(automationId: string): void {
-  sendToRenderer(IPC.AUTOMATION_EVENT, { channel: IPC.AUTOMATION_EVENT, automationId });
+  broadcastAutomationEvent(automationId);
 }
 
 /* ── Run ledger (Automation.runLog, newest last) ────────────────────────

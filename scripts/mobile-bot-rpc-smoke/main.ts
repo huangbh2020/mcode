@@ -6,12 +6,16 @@
  *  4. `webApi.ts` `on.botEvent` SSE named `event: bot` subscription + lifecycle.
  */
 import assert from "node:assert/strict";
-import { IPC, type BotEventMessage } from "@contracts/ipc";
+import { IPC, type AutomationEventMessage, type BotEventMessage } from "@contracts/ipc";
 import { MobileEventBus } from "@main/mobile/MobileEventBus.js";
 import {
   MOBILE_BOT_RPC_HANDLERS,
   registerMobileBotRpc,
 } from "@main/mobile/mobileBotRpc.js";
+import {
+  MOBILE_AUTOMATION_RPC_HANDLERS,
+  registerMobileAutomationRpc,
+} from "@main/mobile/mobileAutomationRpc.js";
 import { calls, getRegisteredHandlers } from "./stubs.js";
 import { createWebApi } from "@renderer/lib/webApi.js";
 
@@ -46,6 +50,38 @@ async function main() {
     registerMobileBotRpc();
     const reg = Object.keys(getRegisteredHandlers()).sort();
     assert.deepEqual(reg, expectedBotRpcChannels);
+  });
+
+  // 1b. Collect every `automation:*` RPC channel (excluding push `automation:event`).
+  const expectedAutomationRpcChannels = Object.entries(IPC)
+    .filter(([k, v]) => k.startsWith("AUTOMATION_") && v !== IPC.AUTOMATION_EVENT)
+    .map(([, v]) => v)
+    .sort();
+
+  await check("MOBILE_AUTOMATION_RPC_HANDLERS matches all IPC automation:* RPC channels 1:1", () => {
+    assert.equal(expectedAutomationRpcChannels.length, 7);
+    const actual = Object.keys(MOBILE_AUTOMATION_RPC_HANDLERS).sort();
+    assert.deepEqual(actual, expectedAutomationRpcChannels);
+  });
+
+  await check("registerMobileAutomationRpc registers all handlers idempotently", async () => {
+    registerMobileAutomationRpc();
+    registerMobileAutomationRpc();
+    const reg = getRegisteredHandlers();
+    for (const ch of expectedAutomationRpcChannels) {
+      assert.equal(typeof reg[ch], "function", `missing handler for ${ch}`);
+    }
+    calls.length = 0;
+    await MOBILE_AUTOMATION_RPC_HANDLERS[IPC.AUTOMATION_LIST]!(undefined, {
+      device: { deviceId: "dev_1", name: "Phone", pairedAt: 1, lastSeenAt: 1 },
+    });
+    await MOBILE_AUTOMATION_RPC_HANDLERS[IPC.AUTOMATION_RUN_NOW]!(
+      { id: "auto_1" },
+      { device: { deviceId: "dev_1", name: "Phone", pairedAt: 1, lastSeenAt: 1 } },
+    );
+    const fnNames = calls.map((c) => c.fn);
+    assert.ok(fnNames.includes("automation.list"));
+    assert.ok(fnNames.includes("automation.runNow"));
   });
 
   const dummyCtx = {
@@ -142,6 +178,28 @@ async function main() {
     off1();
     off2();
     assert.equal(bus.botSize, 0);
+  });
+
+  await check("MobileEventBus fans out automation:event with error isolation and cleanup", () => {
+    const bus = new MobileEventBus();
+    const received: AutomationEventMessage[] = [];
+    const off1 = bus.subscribeAutomation(() => {
+      throw new Error("boom");
+    });
+    const off2 = bus.subscribeAutomation((m) => received.push(m));
+    assert.equal(bus.automationSize, 2);
+
+    const msg: AutomationEventMessage = {
+      channel: "automation:event",
+      automationId: "auto_42",
+    };
+    bus.broadcastAutomation(msg);
+    assert.equal(received.length, 1);
+    assert.deepEqual(received[0], msg);
+
+    off1();
+    off2();
+    assert.equal(bus.automationSize, 0);
   });
 
   // 2. Verify webApi.ts bot namespace + SSE `event: bot` listener in simulated browser globals.
@@ -246,6 +304,54 @@ async function main() {
 
     off();
     assert.equal(es.closed, true, "SSE closes cleanly once last subscriber unsubscribes");
+  });
+
+  await check("webApi.automation exposes all automation:* RPC channels and SSE listener", async () => {
+    const autoApi = webApi.automation as Record<string, (arg?: unknown) => Promise<unknown>>;
+    const keys = Object.keys(autoApi);
+    assert.equal(keys.length, expectedAutomationRpcChannels.length);
+
+    sentRpcMethods.length = 0;
+    for (const k of keys) {
+      await autoApi[k]!({});
+    }
+    assert.deepEqual([...sentRpcMethods].sort(), expectedAutomationRpcChannels);
+
+    const autoEvents: AutomationEventMessage[] = [];
+    const beforeCount = fakeEventSources.length;
+    const off = webApi.on.automationEvent((msg) => autoEvents.push(msg));
+    assert.equal(fakeEventSources.length, beforeCount + 1);
+    const es = fakeEventSources[fakeEventSources.length - 1]!;
+    const payload: AutomationEventMessage = {
+      channel: "automation:event",
+      automationId: "auto_99",
+    };
+    es.emitNamed("automation", JSON.stringify(payload));
+    es.emitNamed("automation", "bad-json");
+    assert.equal(autoEvents.length, 1);
+    assert.deepEqual(autoEvents[0], payload);
+    off();
+    assert.equal(es.closed, true);
+  });
+
+  await check("webApi.git exposes worktree and merge RPC methods for mobile Bot Workers", async () => {
+    sentRpcMethods.length = 0;
+    await webApi.git.worktreeList({ repoPath: "/repo" });
+    await webApi.git.worktreeStatus({ repoPath: "/repo", worktreePath: "/wt" });
+    await webApi.git.worktreeMergeBack({ repoPath: "/repo", worktreePath: "/wt" });
+    await webApi.git.worktreeRemove({ repoPath: "/repo", worktreePath: "/wt" });
+    await webApi.git.mergePreview({ repoPath: "/repo", source: "HEAD" });
+    await webApi.git.merge({ repoPath: "/repo", source: "HEAD" });
+    await webApi.git.mergeAbort({ repoPath: "/repo" });
+    assert.deepEqual(sentRpcMethods, [
+      "git:worktreeList",
+      "git:worktreeStatus",
+      "git:worktreeMergeBack",
+      "git:worktreeRemove",
+      "git:mergePreview",
+      "git:merge",
+      "git:mergeAbort",
+    ]);
   });
 
   console.log(`\nPASS: mobile-bot-rpc-smoke (${passed} checks)`);

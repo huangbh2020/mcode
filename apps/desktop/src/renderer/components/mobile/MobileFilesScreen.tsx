@@ -12,6 +12,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@renderer/lib/api.js";
+import { useActiveFilesWorkspace } from "@renderer/lib/activeFilesWorkspace.js";
 import { useSessionStore, selectActiveEnvPath } from "@renderer/stores/sessionStore.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { cn } from "@renderer/lib/cn.js";
@@ -35,7 +36,9 @@ export function MobileFilesScreen() {
     () => projects.find((p) => p.id === activeProjectId) ?? null,
     [projects, activeProjectId],
   );
-  const envPath = useSessionStore(selectActiveEnvPath);
+  const activeFilesWs = useActiveFilesWorkspace();
+  const regularEnvPath = useSessionStore(selectActiveEnvPath);
+  const envPath = activeFilesWs.isBotContext ? activeFilesWs.path : regularEnvPath;
   const worktreeNames = useSessionStore((s) => s.worktreeNames);
 
   const [stack, setStack] = useState<Array<{ name: string; path: string }>>([]);
@@ -93,9 +96,12 @@ export function MobileFilesScreen() {
 
   const rootLabel = useMemo(() => {
     if (!envPath) return "";
+    if (activeFilesWs.isBotContext) {
+      return activeFilesWs.name ?? envPath.split(/[\\/]/).pop() ?? "";
+    }
     if (!project || envPath === project.path) return project?.name ?? "";
     return worktreeDisplayName(envPath, worktreeNames);
-  }, [envPath, project, worktreeNames]);
+  }, [envPath, activeFilesWs.isBotContext, activeFilesWs.name, project, worktreeNames]);
 
   const shownStack = useMemo(
     () =>

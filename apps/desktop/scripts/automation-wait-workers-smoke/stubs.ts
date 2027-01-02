@@ -322,9 +322,14 @@ export function broadcastRuntimeEvent(e: RuntimeEvent): void {
 export function broadcastSessionChanged(): void {}
 export function broadcastBotEvent(): void {}
 export function broadcastBotUpdated(): void {}
+export function broadcastAutomationEvent(automationId: string | null): void {
+  if (automationId) state.notifications.push(automationId);
+}
 export function broadcastAutomationChanged(): void {}
 export function broadcastSessionDeleted(): void {}
 export async function resolveSessionCwd(_s: Session, p: Project): Promise<string> { return p.path; }
+export async function listWorktrees() { return []; }
+export async function worktreeStatus() { return null; }
 export async function removeWorktree() { return { ok: true }; }
 export const providerRegistry = { get: () => null };
 export function getEnabledPluginApps(): never[] { return []; }

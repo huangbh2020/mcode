@@ -163,6 +163,15 @@ export const wakeBotSession = record("wakeBotSession", Promise.resolve(undefined
 export const listAllDelegationsForBot = record("listAllDelegationsForBot", []);
 export const stopBotDelegation = record("stopBotDelegation", undefined);
 
+// Automation core stubs for mobileAutomationRpc parity test
+export const listAutomationsCore = record("automation.list", { automations: [] });
+export const saveAutomationCore = record("automation.save", { automation: { id: "auto_1" } });
+export const deleteAutomationCore = record("automation.delete", { permanent: false });
+export const restoreAutomationCore = record("automation.restore", { automation: { id: "auto_1" } });
+export const setAutomationEnabledCore = record("automation.setEnabled", { automation: { id: "auto_1", enabled: true } });
+export const runAutomationNowCore = record("automation.runNow", Promise.resolve({ session: sampleSession }));
+export const parseAutomationIntentCore = record("automation.parseIntent", Promise.resolve({ intent: null }));
+
 export const runtimeManager = {
   runningSessionIds: () => [] as string[],
   dispose: record("runtimeManager.dispose", undefined),

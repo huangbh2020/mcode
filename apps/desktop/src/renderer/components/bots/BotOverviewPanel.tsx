@@ -39,6 +39,7 @@ import { formatFullTime, formatRelativeTime } from "@renderer/lib/time.js";
 import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import {
   EMPTY_NEEDS_YOU_SUMMARIES,
+  type BotDetailTab,
   useBotStore,
 } from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
@@ -125,9 +126,20 @@ function workerStatusRank(
 export const BotOverviewPanel = memo(function BotOverviewPanel({
   botId,
   sessionId,
+  onSelectTab,
+  onOpenNeedsYou,
+  onAfterOpenSession,
+  hideOpenWorkbenchButton = false,
 }: {
   botId: string;
   sessionId: string | null;
+  /** Optional inline tab jump override (used by `MobileBotWorkbenchScreen`). */
+  onSelectTab?: (tab: BotDetailTab) => void;
+  /** Optional inline Needs-You item focus override (used by `MobileBotWorkbenchScreen`). */
+  onOpenNeedsYou?: (itemId?: string) => void;
+  /** Optional hook fired after opening a Worker or delegated parent session. */
+  onAfterOpenSession?: () => void;
+  hideOpenWorkbenchButton?: boolean;
 }) {
   const { t } = useI18n();
   const bots = useBotStore((s) => s.bots);
@@ -386,6 +398,22 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
     },
   ];
 
+  const jumpToTab = (tab: BotDetailTab) => {
+    if (onSelectTab) {
+      onSelectTab(tab);
+      return;
+    }
+    openBotDetail(bot.id, tab);
+  };
+
+  const jumpToNeedsYou = (itemId?: string) => {
+    if (onOpenNeedsYou) {
+      onOpenNeedsYou(itemId);
+      return;
+    }
+    void openBotNeedsYou(bot.id, itemId);
+  };
+
   const statusMeta =
     attention.workerPending > 0
       ? t("bots.approval.sidebarWaiting", { n: attention.workerPending })
@@ -405,7 +433,10 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
         {delegatedParentInfo && (
           <button
             type="button"
-            onClick={() => void openTab(delegatedParentInfo.parentSessionId)}
+            onClick={() => {
+              void openTab(delegatedParentInfo.parentSessionId);
+              onAfterOpenSession?.();
+            }}
             className="mb-2 inline-flex h-6 items-center gap-1 rounded-md bg-indigo-500/15 px-2 text-xs font-medium text-indigo-500 transition-colors hover:bg-indigo-500/25 dark:text-indigo-400"
           >
             <IconArrowLeft size={12} />
@@ -447,7 +478,7 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
             </div>
             <button
               type="button"
-              onClick={() => openBotDetail(bot.id, "settings")}
+              onClick={() => jumpToTab("settings")}
               title={bot.description ? `${bot.description} · ${scopeLabel}` : scopeLabel}
               className="mt-0.5 flex max-w-full items-center gap-1.5 truncate text-xs text-content-subtle transition-colors hover:text-content"
             >
@@ -485,15 +516,17 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
             >
               <IconRotateClockwise size={15} />
             </button>
-            <button
-              type="button"
-              onClick={() => openBotDetail(bot.id, "settings")}
-              title={t("bots.overview.openWorkbench")}
-              aria-label={t("bots.overview.openWorkbench")}
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-content-muted transition-colors hover:bg-surface-hover/80 hover:text-content"
-            >
-              <IconExternalLink size={15} />
-            </button>
+            {!hideOpenWorkbenchButton && (
+              <button
+                type="button"
+                onClick={() => jumpToTab("settings")}
+                title={t("bots.overview.openWorkbench")}
+                aria-label={t("bots.overview.openWorkbench")}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-content-muted transition-colors hover:bg-surface-hover/80 hover:text-content"
+              >
+                <IconExternalLink size={15} />
+              </button>
+            )}
           </div>
         </div>
 
@@ -503,7 +536,7 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
             <button
               key={key}
               type="button"
-              onClick={() => openBotDetail(bot.id, key)}
+              onClick={() => jumpToTab(key)}
               title={title}
               aria-label={title}
               className="group flex min-h-[64px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl bg-content/[0.035] px-2 py-2.5 ring-1 ring-inset ring-edge/45 transition-colors hover:bg-content/[0.075] hover:ring-edge/70"
@@ -534,7 +567,7 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
       <section className="shrink-0 px-3.5 pb-2 pt-0.5">
         <button
           type="button"
-          onClick={() => openBotDetail(bot.id, "items")}
+          onClick={() => jumpToTab("items")}
           className={cn(
             "flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left ring-1 ring-inset transition-colors",
             hasPendingItems
@@ -589,7 +622,7 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => void openBotNeedsYou(bot.id, item.id)}
+                onClick={() => jumpToNeedsYou(item.id)}
                 className="relative w-full overflow-hidden rounded-lg bg-amber-500/[0.07] py-2 pl-3 pr-2.5 text-left transition-colors hover:bg-amber-500/[0.13]"
               >
                 <span
@@ -631,7 +664,7 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
           </div>
           <button
             type="button"
-            onClick={() => openBotDetail(bot.id, "workers")}
+            onClick={() => jumpToTab("workers")}
             className="inline-flex items-center gap-0.5 text-xs font-medium text-content-subtle transition-colors hover:text-content"
           >
             <span>{t("bots.overview.viewAll")}</span>
@@ -662,13 +695,15 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
                       key={w.id}
                       role="button"
                       tabIndex={0}
-                      onClick={() =>
-                        void openBotWorkerTab(bot.id, w.id, { originSessionId: sessionId })
-                      }
+                      onClick={() => {
+                        void openBotWorkerTab(bot.id, w.id, { originSessionId: sessionId });
+                        onAfterOpenSession?.();
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           void openBotWorkerTab(bot.id, w.id, { originSessionId: sessionId });
+                          onAfterOpenSession?.();
                         }
                       }}
                       className={cn(

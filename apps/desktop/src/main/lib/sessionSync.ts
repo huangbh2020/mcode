@@ -17,7 +17,7 @@
  * the heavy per-session payloads (`turnFiles.before` can hold whole file
  * contents) must not ride a list-sync event.
  */
-import { IPC, type BotEventMessage } from "@contracts/ipc";
+import { IPC, type AutomationEventMessage, type BotEventMessage } from "@contracts/ipc";
 import type { BotNeedsYouSummary } from "@contracts/bot";
 import type { RuntimeEvent, SessionListEntry } from "@contracts/runtime";
 import type { Session } from "@contracts/session";
@@ -115,10 +115,19 @@ export function broadcastBotUpdated(botId: string): void {
   broadcastBotEvent(botId, "updated");
 }
 
-/** Notify the renderer that an Automation row changed out-of-band (e.g. account deletion cascade). */
-export function broadcastAutomationChanged(automationId: string): void {
-  sendToRenderer(IPC.AUTOMATION_EVENT, {
+/** Broadcast an Automation lifecycle/status event to BOTH the desktop renderer
+ *  (`IPC.AUTOMATION_EVENT`) and every connected remote/mobile client over SSE
+ *  (`event: automation`). */
+export function broadcastAutomationEvent(automationId: string | null): void {
+  const msg: AutomationEventMessage = {
     channel: IPC.AUTOMATION_EVENT,
     automationId,
-  });
+  };
+  sendToRenderer(IPC.AUTOMATION_EVENT, msg);
+  mobileEventBus.broadcastAutomation(msg);
+}
+
+/** Notify the renderer that an Automation row changed out-of-band (e.g. account deletion cascade). */
+export function broadcastAutomationChanged(automationId: string): void {
+  broadcastAutomationEvent(automationId);
 }

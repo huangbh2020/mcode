@@ -4,7 +4,11 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Bot, BotRoutineSummary } from "@contracts/bot";
-import type { AutomationSchedule } from "@contracts/automation";
+import type { Automation, AutomationSchedule } from "@contracts/automation";
+import {
+  EMPTY_AUTOMATIONS,
+  filterAutomationsForScope,
+} from "@renderer/components/automation/automationScope.js";
 import { Button, Input } from "@renderer/components/ui/index.js";
 import { cn } from "@renderer/lib/cn.js";
 import {
@@ -47,15 +51,79 @@ function statusBadgeTone(status: BotRoutineSummary["lastStatus"]): string {
   }
 }
 
-export function BotRoutinesPanel({ bot }: { bot: Bot }) {
+export function BotRoutinesPanel({
+  bot,
+  onAfterOpenSession,
+}: {
+  bot: Bot;
+  onAfterOpenSession?: () => void;
+}) {
   const { t, locale } = useI18n();
   const loadBots = useBotStore((s) => s.loadBots);
   const closeBotDetail = useBotStore((s) => s.closeBotDetail);
   const openTab = useSessionStore((s) => s.openTab);
+  const automations = useSessionStore((s) => s.automations);
+  const automationsLoaded = useSessionStore((s) => s.automationsLoaded);
+  const loadAutomations = useSessionStore((s) => s.loadAutomations);
 
   const [routines, setRoutines] = useState<BotRoutineSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!automationsLoaded) void loadAutomations();
+  }, [automationsLoaded, loadAutomations]);
+
+  const scopedAutomations = useMemo(() => {
+    const filtered = filterAutomationsForScope(automations, { botId: bot.id });
+    return filtered.length > 0 ? filtered : EMPTY_AUTOMATIONS;
+  }, [automations, bot.id]);
+
+  const scopedAutomationById = useMemo(() => {
+    const map = new Map<string, Automation>();
+    for (const a of scopedAutomations) map.set(a.id, a);
+    return map;
+  }, [scopedAutomations]);
+
+  const mergedRoutines = useMemo<BotRoutineSummary[]>(() => {
+    if (scopedAutomationById.size === 0) return routines;
+    const seen = new Set<string>();
+    const out = routines.map((r) => {
+      seen.add(r.id);
+      const live = scopedAutomationById.get(r.id);
+      if (!live) return r;
+      return {
+        ...r,
+        title: live.title,
+        prompt: live.prompt,
+        enabled: live.enabled,
+        schedule: live.schedule,
+        lastRunAt: live.lastRunAt,
+        nextRunAt: live.nextRunAt,
+        lastStatus: live.lastStatus,
+        updatedAt: live.updatedAt,
+      };
+    });
+    for (const live of scopedAutomations) {
+      if (seen.has(live.id)) continue;
+      out.push({
+        id: live.id,
+        botId: live.botId ?? bot.id,
+        triggerKind: live.triggerKind ?? "schedule",
+        title: live.title,
+        prompt: live.prompt,
+        taskSessionId: live.taskSessionId,
+        schedule: live.schedule,
+        enabled: live.enabled,
+        lastRunAt: live.lastRunAt,
+        nextRunAt: live.nextRunAt,
+        lastStatus: live.lastStatus,
+        keepRuns: live.keepRuns,
+        updatedAt: live.updatedAt,
+      });
+    }
+    return out;
+  }, [routines, scopedAutomationById, scopedAutomations, bot.id]);
 
   // Built-in loop time drafts
   const [lookTime, setLookTime] = useState("09:30");
@@ -132,25 +200,31 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
   useEffect(() => {
     setLoading(true);
     void refresh();
-    const unsub = api.on.botEvent((msg) => {
+    const unsubBot = api.on.botEvent((msg) => {
       if (msg.botId === bot.id && msg.kind === "updated") {
         void refresh();
       }
     });
-    return () => unsub();
+    const unsubAuto = api.on.automationEvent(() => {
+      void refresh();
+    });
+    return () => {
+      unsubBot();
+      unsubAuto();
+    };
   }, [bot.id, refresh]);
 
   const lookAround = useMemo(
-    () => routines.find((r) => r.triggerKind === "look-around") ?? null,
-    [routines],
+    () => mergedRoutines.find((r) => r.triggerKind === "look-around") ?? null,
+    [mergedRoutines],
   );
   const tidyUp = useMemo(
-    () => routines.find((r) => r.triggerKind === "tidy") ?? null,
-    [routines],
+    () => mergedRoutines.find((r) => r.triggerKind === "tidy") ?? null,
+    [mergedRoutines],
   );
   const customRoutines = useMemo(
-    () => routines.filter((r) => r.triggerKind === "schedule"),
-    [routines],
+    () => mergedRoutines.filter((r) => r.triggerKind === "schedule"),
+    [mergedRoutines],
   );
 
   const handleToggleBuiltin = async (kind: "look-around" | "tidy", enabled: boolean) => {
@@ -361,10 +435,10 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
         ).map(({ kind, title: loopTitle, desc, row, timeValue, setTimeValue }) => {
           const enabled = Boolean(row?.enabled);
           return (
-            <div key={kind} className="space-y-2 rounded-md border border-edge bg-surface p-3">
-              <div className="flex items-start justify-between gap-3">
+            <div key={kind} className="space-y-2 rounded-lg border border-edge bg-surface p-3">
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-semibold text-content">{loopTitle}</span>
                     {row && (
                       <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-content-muted">
@@ -385,16 +459,17 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
                     )}
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   <input
                     type="time"
                     value={timeValue}
                     onChange={(e) => setTimeValue(e.target.value)}
-                    className="h-7 rounded border border-edge bg-surface px-1.5 font-mono text-[11px] text-content outline-none"
+                    className="h-8 rounded border border-edge bg-surface px-1.5 font-mono text-xs text-content outline-none sm:h-7 sm:text-[11px]"
                   />
                   <Button
                     variant={enabled ? "secondary" : "primary"}
                     size="sm"
+                    className="min-h-[32px] sm:min-h-0"
                     disabled={busyId === kind}
                     onClick={() => void handleToggleBuiltin(kind, !enabled)}
                   >
@@ -403,6 +478,7 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
                   <Button
                     variant="ghost"
                     size="sm"
+                    className="min-h-[32px] sm:min-h-0"
                     disabled={busyId === `run:${kind}` || bot.paused}
                     onClick={() => void handleRunBuiltinNow(kind)}
                     title={t("bots.routines.runNow")}
@@ -413,9 +489,11 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
                     <Button
                       variant="ghost"
                       size="sm"
+                      className="min-h-[32px] sm:min-h-0"
                       onClick={() => {
-                        openTab(row.taskSessionId);
+                        void openTab(row.taskSessionId);
                         closeBotDetail();
+                        onAfterOpenSession?.();
                       }}
                     >
                       {t("bots.routines.openSession")}
@@ -467,7 +545,7 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
                 className="w-full rounded-md border border-edge bg-surface p-2 text-xs text-content outline-none focus:border-accent"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-[11px] text-content-muted">
                   {t("bots.routines.scheduleType")}
@@ -563,7 +641,7 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
                       type="button"
                       onClick={() => toggleWeekday(idx)}
                       className={cn(
-                        "h-7 w-8 rounded border text-[11px] font-medium transition-colors",
+                        "h-8 flex-1 rounded border text-[11px] font-medium transition-colors sm:h-7 sm:w-8 sm:flex-none",
                         weekdays.includes(idx)
                           ? "border-accent bg-accent/15 text-accent"
                           : "border-edge bg-surface text-content-muted",
@@ -603,11 +681,11 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
         ) : (
           <div className="space-y-2">
             {customRoutines.map((r) => (
-              <div key={r.id} className="rounded-md border border-edge bg-surface p-3">
-                <div className="flex items-start justify-between gap-2">
+              <div key={r.id} className="rounded-lg border border-edge bg-surface p-3">
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-xs font-semibold text-content">{r.title}</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="min-w-0 break-words text-xs font-semibold text-content">{r.title}</span>
                       <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-content-muted">
                         {formatScheduleBadge(r.schedule)}
                       </span>
@@ -630,10 +708,11 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
                       )}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex shrink-0 flex-wrap items-center gap-1">
                     <Button
                       variant="ghost"
                       size="sm"
+                      className="min-h-[32px] sm:min-h-0"
                       disabled={busyId === `run:${r.id}` || bot.paused}
                       onClick={() => void handleRunRoutineNow(r)}
                       title={t("bots.routines.runNow")}
@@ -643,6 +722,7 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
                     <Button
                       variant="ghost"
                       size="sm"
+                      className="min-h-[32px] sm:min-h-0"
                       disabled={busyId === r.id}
                       onClick={() => openEditForm(r)}
                       title={t("bots.routines.editTitle")}
@@ -652,6 +732,7 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
                     <Button
                       variant="ghost"
                       size="sm"
+                      className="min-h-[32px] sm:min-h-0"
                       disabled={busyId === r.id}
                       onClick={() => void handleToggleRoutine(r)}
                     >
@@ -661,9 +742,11 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
                       <Button
                         variant="ghost"
                         size="sm"
+                        className="min-h-[32px] sm:min-h-0"
                         onClick={() => {
-                          openTab(r.taskSessionId);
+                          void openTab(r.taskSessionId);
                           closeBotDetail();
+                          onAfterOpenSession?.();
                         }}
                       >
                         {t("bots.routines.openSession")}
@@ -672,6 +755,7 @@ export function BotRoutinesPanel({ bot }: { bot: Bot }) {
                     <Button
                       variant="danger"
                       size="sm"
+                      className="min-h-[32px] sm:min-h-0"
                       disabled={busyId === r.id}
                       onClick={() => void handleDeleteRoutine(r)}
                     >

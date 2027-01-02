@@ -73,8 +73,8 @@ import {
   IconStack2,
 } from "@renderer/lib/icons.js";
 
-/** The phone shell's three destinations. */
-export type MobileView = "chat" | "files" | "git";
+/** The phone shell's four destinations. */
+export type MobileView = "chat" | "bot" | "files" | "git";
 
 type DrawerTab = "recent" | "bots" | "projects";
 type SessionStatus = "waiting" | "failed" | "running" | "unread" | "idle";
@@ -169,6 +169,7 @@ export function MobileSessionDrawer({
   const setBotPinned = useBotStore((s) => s.setPinned);
   const openBotDetail = useBotStore((s) => s.openBotDetail);
   const openBotNeedsYou = useBotStore((s) => s.openBotNeedsYou);
+  const openCreateDialog = useBotStore((s) => s.openCreateDialog);
 
   const { mounted, entered } = useEnterExit(open, 200);
   const { t } = useI18n();
@@ -1112,13 +1113,36 @@ export function MobileSessionDrawer({
           ) : tab === "bots" ? (
             /* Flat Bots tab — rounded card per Bot with chats, archived chats, workers & independent badges */
             <>
-              <SectionHeader
-                label={t("layout.mobile.botsFlatHeader")}
-                count={orderedBots.length}
-              />
+              <div className="flex items-center justify-between px-3.5 pb-1 pt-2">
+                <span className="text-[11px] font-semibold tracking-[0.02em] text-content-subtle">
+                  {t("layout.mobile.botsFlatHeader")} · {orderedBots.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    openCreateDialog();
+                  }}
+                  className="inline-flex h-6 items-center gap-0.5 rounded-md bg-accent/14 px-2 text-[11px] font-semibold text-accent-strong active:opacity-75"
+                >
+                  <IconPlus size={12} />
+                  <span>{t("bots.newBot")}</span>
+                </button>
+              </div>
               {orderedBots.length === 0 ? (
-                <div className="px-5 py-9 text-center text-xs leading-relaxed text-content-subtle">
-                  {t("layout.mobile.noBotsHint")}
+                <div className="flex flex-col items-center gap-3 px-5 py-9 text-center text-xs leading-relaxed text-content-subtle">
+                  <p>{t("layout.mobile.noBotsWorkbenchHint")}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      openCreateDialog();
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-surface active:opacity-80"
+                  >
+                    <IconPlus size={14} />
+                    <span>{t("bots.newBot")}</span>
+                  </button>
                 </div>
               ) : (
                 <div className="flex flex-col gap-2 px-2">
@@ -1227,8 +1251,8 @@ export function MobileSessionDrawer({
                               type="button"
                               aria-label={t("layout.mobile.needsYouBadgeLabel", { n: botNeedsYou })}
                               onClick={() => {
+                                onClose();
                                 void openBotNeedsYou(bot.id, firstNeedsYou?.id);
-                                onPickSession();
                               }}
                               className="inline-flex h-[24px] shrink-0 items-center gap-0.5 rounded-full border border-rose-500/40 bg-rose-500/14 px-1.5 text-[10.5px] font-semibold tabular-nums text-rose-500 active:opacity-75"
                             >
@@ -1729,18 +1753,20 @@ export function MobileSessionDrawer({
                 {(
                   [
                     { id: "chat", labelKey: "layout.nav.chat", Icon: IconMessage },
+                    { id: "bot", labelKey: "layout.nav.bot", Icon: IconRobot },
                     { id: "files", labelKey: "layout.nav.files", Icon: IconFolder },
                     { id: "git", labelKey: "layout.nav.git", Icon: IconGitBranch },
                   ] as const
                 ).map(({ id, labelKey, Icon }) => {
                   const active = view === id;
+                  const showNeedsDot = id === "bot" && totalBotNeedsYou > 0;
                   return (
                     <button
                       key={id}
                       type="button"
                       onClick={() => onPickView(id)}
                       className={cn(
-                        "flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-[9px] px-2 text-xs font-medium transition-colors active:opacity-80",
+                        "relative flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-[9px] px-1.5 text-xs font-medium transition-colors active:opacity-80",
                         active
                           ? "bg-surface font-semibold text-accent-strong shadow-sm"
                           : "text-content-muted",
@@ -1748,6 +1774,12 @@ export function MobileSessionDrawer({
                     >
                       <Icon size={14} className="shrink-0" />
                       <span className="truncate">{t(labelKey)}</span>
+                      {showNeedsDot && (
+                        <span
+                          aria-hidden
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500"
+                        />
+                      )}
                     </button>
                   );
                 })}
@@ -1829,7 +1861,7 @@ export function MobileSessionDrawer({
           }}
           onOpenBotDetail={(b) => {
             setSheet(null);
-            openBotDetail(b.id);
+            openBotDetail(b.id, "overview");
             onClose();
           }}
           onRenameBotChat={(b, s) => {

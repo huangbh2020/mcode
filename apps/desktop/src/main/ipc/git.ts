@@ -722,7 +722,7 @@ function normalizeRepoRelPath(repoPath: string, filePath: string): string {
 /** True while a merge is in progress (MERGE_HEAD exists). simple-git's raw()
  *  rejects on non-zero exit, and `rev-parse --verify -q` exits 1 when the ref
  *  is missing — so the catch path IS the "no" answer. */
-async function mergeInProgress(git: import("simple-git").SimpleGit): Promise<boolean> {
+export async function mergeInProgress(git: import("simple-git").SimpleGit): Promise<boolean> {
   // simple-git RESOLVES instead of rejecting on exit-1-with-empty-stderr —
   // exactly the shape `--quiet` rev-parse of a missing MERGE_HEAD produces
   // (same lesson as the merge-base isAncestor probe in worktreeOps). A
@@ -741,7 +741,7 @@ async function mergeInProgress(git: import("simple-git").SimpleGit): Promise<boo
 /** Read-only preview of merging `source` into HEAD: one
  *  `git rev-list --left-right --count HEAD...source` gives both sides.
  *  left = commits only HEAD has, right = commits only `source` has. */
-async function mergePreview(
+export async function mergePreview(
   git: import("simple-git").SimpleGit,
   source: string,
 ): Promise<GitMergePreviewResult> {

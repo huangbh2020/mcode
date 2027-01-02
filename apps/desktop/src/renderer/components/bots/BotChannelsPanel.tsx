@@ -39,7 +39,13 @@ function statusTone(status: BotChannelStatusView["status"]): string {
   }
 }
 
-export function BotChannelsPanel({ bot }: { bot: Bot }) {
+export function BotChannelsPanel({
+  bot,
+  onAfterOpenSession,
+}: {
+  bot: Bot;
+  onAfterOpenSession?: () => void;
+}) {
   const { t } = useI18n();
   const loadBots = useBotStore((s) => s.loadBots);
   const openBotChatTab = useBotStore((s) => s.openBotChatTab);
@@ -282,7 +288,7 @@ export function BotChannelsPanel({ bot }: { bot: Bot }) {
           <div className="text-xs font-semibold text-content">
             {editingId ? t("bots.channels.editChannel") : t("bots.channels.addDingTalk")}
           </div>
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-[11px] text-content-muted">
                 {t("bots.channels.nameLabel")}
@@ -325,7 +331,7 @@ export function BotChannelsPanel({ bot }: { bot: Bot }) {
               placeholder={editingId ? t("bots.channels.clientSecretKeep") : "AppSecret"}
             />
           </div>
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-[11px] text-content-muted">
                 {t("bots.channels.ownerIdLabel")}
@@ -384,10 +390,10 @@ export function BotChannelsPanel({ bot }: { bot: Bot }) {
       ) : (
         <div className="space-y-2">
           {channels.map((ch) => (
-            <div key={ch.id} className="space-y-2 rounded-md border border-edge bg-surface p-3">
-              <div className="flex items-start justify-between gap-2">
+            <div key={ch.id} className="space-y-2 rounded-lg border border-edge bg-surface p-3">
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <IconPlugConnected size={13} className="shrink-0 text-accent" />
                     <span className="truncate text-xs font-semibold text-content">{ch.name}</span>
                     <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] uppercase text-content-muted">
@@ -489,11 +495,11 @@ export function BotChannelsPanel({ bot }: { bot: Bot }) {
           <span>{t("bots.channels.membersTitle")}</span>
         </div>
         <p className="text-[11px] text-content-subtle">{t("bots.channels.membersHint")}</p>
-        <div className="flex items-center gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
           <select
             value={memberSource}
             onChange={(e) => setMemberSource(e.target.value as "dingtalk" | "feishu" | "telegram")}
-            className="h-8 rounded-md border border-edge bg-surface px-2 text-xs text-content outline-none"
+            className="h-9 rounded-md border border-edge bg-surface px-2 text-xs text-content outline-none sm:h-8"
           >
             <option value="dingtalk">DingTalk</option>
             <option value="feishu">Feishu</option>
@@ -502,7 +508,7 @@ export function BotChannelsPanel({ bot }: { bot: Bot }) {
           <select
             value={memberKind}
             onChange={(e) => setMemberKind(e.target.value as "user" | "group")}
-            className="h-8 rounded-md border border-edge bg-surface px-2 text-xs text-content outline-none"
+            className="h-9 rounded-md border border-edge bg-surface px-2 text-xs text-content outline-none sm:h-8"
           >
             <option value="user">{t("bots.channels.memberKindUser")}</option>
             <option value="group">{t("bots.channels.memberKindGroup")}</option>
@@ -511,15 +517,21 @@ export function BotChannelsPanel({ bot }: { bot: Bot }) {
             value={memberId}
             onChange={(e) => setMemberId(e.target.value)}
             placeholder={t("bots.channels.memberIdPlaceholder")}
-            className="flex-1"
+            className="col-span-2 h-9 sm:col-span-1 sm:h-8 sm:flex-1"
           />
           <Input
             value={memberName}
             onChange={(e) => setMemberName(e.target.value)}
             placeholder={t("bots.channels.memberNamePlaceholder")}
-            className="w-36"
+            className="col-span-2 h-9 sm:col-span-1 sm:h-8 sm:w-36"
           />
-          <Button variant="secondary" size="sm" disabled={!memberId.trim()} onClick={() => void handleAddMember()}>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="col-span-2 min-h-[36px] sm:col-span-1 sm:min-h-0"
+            disabled={!memberId.trim()}
+            onClick={() => void handleAddMember()}
+          >
             {t("bots.channels.memberAdd")}
           </Button>
         </div>
@@ -579,9 +591,11 @@ export function BotChannelsPanel({ bot }: { bot: Bot }) {
                 <Button
                   variant="ghost"
                   size="sm"
+                  className="min-h-[32px] shrink-0 sm:min-h-0"
                   onClick={() => {
                     void openBotChatTab(bot.id, lk.sessionId);
                     closeBotDetail();
+                    onAfterOpenSession?.();
                   }}
                 >
                   {t("bots.channels.openChat")}

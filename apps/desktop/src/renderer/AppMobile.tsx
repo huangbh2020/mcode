@@ -24,9 +24,10 @@ import { MobileSettingsSheet } from "./components/mobile/MobileSettingsSheet.js"
 import { MobileSessionDrawer, type MobileView } from "./components/mobile/MobileSessionDrawer.js";
 import { MobileFilesScreen } from "./components/mobile/MobileFilesScreen.js";
 import { MobileGitScreen } from "./components/mobile/MobileGitScreen.js";
+import { MobileBotWorkbenchScreen } from "./components/mobile/MobileBotWorkbenchScreen.js";
 import { MobileViewerOverlay } from "./components/mobile/MobileViewerOverlay.js";
 import { BotAvatarView } from "./components/bots/BotAvatarView.js";
-import { BotDetailDialog } from "./components/bots/BotDetailDialog.js";
+import { BotCreateDialog } from "./components/bots/BotCreateDialog.js";
 import { resolveBotIdForSession } from "./components/bots/botWorkerTabsLayout.js";
 import { useClaudeEvents } from "./hooks/useClaudeEvents.js";
 import { useMobileViewport } from "./hooks/useMobileViewport.js";
@@ -67,6 +68,7 @@ import {
   IconCheck,
   IconRefresh,
   IconAlertCircle,
+  IconRobot,
   IconShieldLock,
   SpinnerIcon,
   type TablerIconProps,
@@ -82,6 +84,7 @@ const BOTTOM_TABS: ReadonlyArray<{
   icon: ComponentType<TablerIconProps>;
 }> = [
   { id: "chat", labelKey: "layout.nav.chat", icon: IconMessage },
+  { id: "bot", labelKey: "layout.nav.bot", icon: IconRobot },
   { id: "files", labelKey: "layout.nav.files", icon: IconFolder },
   { id: "git", labelKey: "layout.nav.git", icon: IconGitBranch },
 ];
@@ -199,12 +202,15 @@ function MobileShell() {
   const needsYouCounts = useBotStore((s) => s.needsYouCounts);
   const needsYouSummariesByBot = useBotStore((s) => s.needsYouSummariesByBot);
   const activeDetailBotId = useBotStore((s) => s.activeDetailBotId);
+  const createDialogOpen = useBotStore((s) => s.createDialogOpen);
   const loadBotSessions = useBotStore((s) => s.loadBotSessions);
   const startBotChat = useBotStore((s) => s.startBotChat);
   const openBotChatTab = useBotStore((s) => s.openBotChatTab);
   const closeBotWorkerTab = useBotStore((s) => s.closeBotWorkerTab);
+  const openBotDetail = useBotStore((s) => s.openBotDetail);
   const openBotNeedsYou = useBotStore((s) => s.openBotNeedsYou);
   const closeBotDetail = useBotStore((s) => s.closeBotDetail);
+  const closeCreateDialog = useBotStore((s) => s.closeCreateDialog);
 
   const activeProject = useSessionStore((s) =>
     s.activeProjectId ? s.projects.find((p) => p.id === s.activeProjectId) ?? null : null,
@@ -363,20 +369,78 @@ function MobileShell() {
 
   const canReturnFromSubSession = isBotWorkerSession || Boolean(delegatedCallerInfo);
 
+  // Route any `openBotDetail` / `openBotNeedsYou` trigger (topbar, drawer,
+  // `BotContactHeader`, `BotNeedsYouBanner`, or `needs-you` toast) straight
+  // into the full-screen Mobile Bot Workbench view.
+  useEffect(() => {
+    if (activeDetailBotId) {
+      setView("bot");
+    }
+  }, [activeDetailBotId]);
+
+  const leaveBotWorkbenchTo = useCallback(
+    (nextView: Exclude<MobileView, "bot">) => {
+      if (activeDetailBotId) closeBotDetail();
+      setView(nextView);
+    },
+    [activeDetailBotId, closeBotDetail],
+  );
+
+  const openBotWorkbench = useCallback(
+    (botIdOverride?: string | null) => {
+      const targetId = botIdOverride ?? activeBot?.id ?? activeDetailBotId ?? bots[0]?.id ?? null;
+      if (targetId) {
+        openBotDetail(targetId, "overview");
+      }
+      setView("bot");
+    },
+    [activeBot?.id, activeDetailBotId, bots, openBotDetail],
+  );
+
+  const handlePickView = useCallback(
+    (next: MobileView) => {
+      if (next === "bot") {
+        openBotWorkbench();
+      } else {
+        leaveBotWorkbenchTo(next);
+      }
+    },
+    [openBotWorkbench, leaveBotWorkbenchTo],
+  );
+
+  const handleOpenWorktreeFiles = useCallback(
+    (botId: string, worktreeBucketKey: string) => {
+      const store = useSessionStore.getState();
+      store.setBotFileWorkspace(botId, worktreeBucketKey);
+      const cur = store.activeSessionId ? store.getSessionById(store.activeSessionId) : null;
+      if (!cur || cur.kind !== "bot" || cur.botId !== botId) {
+        void useBotStore.getState().openBotLastChat(botId);
+      }
+      leaveBotWorkbenchTo("files");
+    },
+    [leaveBotWorkbenchTo],
+  );
+
   // Hardware/swipe Back button stack (registered from deepest layer to topmost overlay):
   // Worker/Delegated sub-session → return to originating Bot chat;
-  // Non-chat view → chat; Drawer / BotDetail / Settings / Viewer → dismiss overlay.
+  // Non-chat view (including Bot workbench) → chat; Drawer / CreateDialog / Settings / Viewer → dismiss overlay.
   useMobileBackHandler(
     view === "chat" && canReturnFromSubSession,
     handleReturnFromSubSession,
   );
-  useMobileBackHandler(view !== "chat", () => setView("chat"));
+  useMobileBackHandler(view !== "chat", () => leaveBotWorkbenchTo("chat"));
   useMobileBackHandler(drawerOpen, () => setDrawerOpen(false));
-  useMobileBackHandler(Boolean(activeDetailBotId), closeBotDetail);
+  useMobileBackHandler(createDialogOpen, closeCreateDialog);
   useMobileBackHandler(settingsOpen, () => setSettingsOpen(false));
   useMobileBackHandler(!!mobileViewer, () => closeMobileViewer());
 
   const title = useMemo(() => {
+    if (view === "bot") {
+      const detailBot = activeDetailBotId
+        ? (bots.find((b) => b.id === activeDetailBotId) ?? null)
+        : (activeBot ?? bots[0] ?? null);
+      return detailBot ? detailBot.name : t("layout.mobile.botWorkbenchTitle");
+    }
     if (!activeSessionId) return "Mcode";
     if (activeBot && activeSession) {
       if (isBotWorkerSession) {
@@ -393,13 +457,13 @@ function MobileShell() {
     if (activeBot) return activeBot.name;
     if (activeSession) return activeSession.title;
     return "Mcode";
-  }, [activeSessionId, activeBot, activeSession, isBotWorkerSession]);
+  }, [view, activeDetailBotId, bots, activeSessionId, activeBot, activeSession, isBotWorkerSession, t]);
 
   // Left-edge swipe-right gesture to open the session drawer.
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const onTouchStart = useCallback(
     (e: TouchEvent<HTMLDivElement>) => {
-      if (drawerOpen || settingsOpen || mobileViewer || activeDetailBotId || e.touches.length !== 1) return;
+      if (drawerOpen || settingsOpen || mobileViewer || createDialogOpen || e.touches.length !== 1) return;
       const touch = e.touches[0];
       if (touch.clientX <= 24) {
         swipeStartRef.current = { x: touch.clientX, y: touch.clientY };
@@ -407,7 +471,7 @@ function MobileShell() {
         swipeStartRef.current = null;
       }
     },
-    [drawerOpen, settingsOpen, mobileViewer, activeDetailBotId],
+    [drawerOpen, settingsOpen, mobileViewer, createDialogOpen],
   );
   const onTouchEnd = useCallback((e: TouchEvent<HTMLDivElement>) => {
     const start = swipeStartRef.current;
@@ -443,17 +507,17 @@ function MobileShell() {
       return;
     }
     void openTab(firstPendingApprovalSessionId);
-    setView("chat");
-  }, [firstPendingApprovalSessionId, openTab]);
+    leaveBotWorkbenchTo("chat");
+  }, [firstPendingApprovalSessionId, openTab, leaveBotWorkbenchTo]);
 
   const handleJumpFirstNeedsYou = useCallback(() => {
     if (!firstNeedsYouTarget) {
-      setDrawerOpen(true);
+      openBotWorkbench();
       return;
     }
-    setView("chat");
     void openBotNeedsYou(firstNeedsYouTarget.botId, firstNeedsYouTarget.itemId);
-  }, [firstNeedsYouTarget, openBotNeedsYou]);
+    setView("bot");
+  }, [firstNeedsYouTarget, openBotNeedsYou, openBotWorkbench]);
 
   const showConnBanner =
     conn.state === "reconnecting" || conn.state === "offline" || conn.state === "connecting";
@@ -548,8 +612,25 @@ function MobileShell() {
           className="flex min-w-0 flex-1 flex-col justify-center rounded-lg px-1 py-0.5 text-left active:bg-surface-hover/60"
         >
           <span className="flex min-w-0 items-center gap-1.5">
-            {running ? (
+            {running && view !== "bot" ? (
               <SpinnerIcon size={12} className="shrink-0 animate-spin text-accent" />
+            ) : view === "bot" ? (
+              (() => {
+                const wbBot = activeDetailBotId
+                  ? (bots.find((b) => b.id === activeDetailBotId) ?? null)
+                  : (activeBot ?? bots[0] ?? null);
+                return wbBot ? (
+                  <BotAvatarView
+                    avatar={wbBot.avatar}
+                    name={wbBot.name}
+                    size={16}
+                    radius={5}
+                    paused={wbBot.paused}
+                  />
+                ) : (
+                  <IconRobot size={15} className="shrink-0 text-accent" />
+                );
+              })()
             ) : activeBot ? (
               <BotAvatarView
                 avatar={activeBot.avatar}
@@ -570,12 +651,22 @@ function MobileShell() {
             >
               {view !== "chat" && (
                 <span className="shrink-0 font-medium text-accent">
-                  {t(view === "files" ? "layout.nav.files" : "layout.nav.git")}
+                  {t(
+                    view === "bot"
+                      ? "layout.mobile.botWorkbenchTitle"
+                      : view === "files"
+                        ? "layout.nav.files"
+                        : "layout.nav.git",
+                  )}
                 </span>
               )}
-              {view !== "chat" && contextLabel && <span aria-hidden>·</span>}
-              {!activeBot && worktree && <IconGitFork size={9} className="shrink-0 text-accent" />}
-              {contextLabel && <span className="min-w-0 truncate">{contextLabel}</span>}
+              {view !== "chat" && view !== "bot" && contextLabel && <span aria-hidden>·</span>}
+              {view !== "bot" && !activeBot && worktree && (
+                <IconGitFork size={9} className="shrink-0 text-accent" />
+              )}
+              {view !== "bot" && contextLabel && (
+                <span className="min-w-0 truncate">{contextLabel}</span>
+              )}
             </span>
           )}
         </button>
@@ -607,6 +698,18 @@ function MobileShell() {
             </button>
           )}
 
+          {view !== "bot" && (activeBot || bots.length > 0) && (
+            <button
+              type="button"
+              aria-label={t("layout.mobile.botWorkbenchTitle")}
+              title={t("layout.mobile.botWorkbenchTitle")}
+              onClick={() => openBotWorkbench()}
+              className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-content-muted active:bg-surface-hover"
+            >
+              <IconRobot size={18} />
+            </button>
+          )}
+
           {view === "chat" ? (
             ((activeBot && !isBotWorkerSession) || newSessionProjectId) && (
               <button
@@ -626,7 +729,7 @@ function MobileShell() {
             <button
               type="button"
               aria-label={t("layout.nav.chat")}
-              onClick={() => setView("chat")}
+              onClick={() => leaveBotWorkbenchTo("chat")}
               className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-accent active:bg-surface-hover"
             >
               <IconMessage size={18} />
@@ -663,7 +766,7 @@ function MobileShell() {
                     return (
                       <Menu.Item
                         key={id}
-                        onClick={() => setView(id)}
+                        onClick={() => handlePickView(id)}
                         className={cn(
                           "flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[13.5px] outline-none select-none",
                           "active:bg-surface-muted data-[highlighted]:bg-surface-muted",
@@ -679,7 +782,7 @@ function MobileShell() {
                               {totalPendingApprovals}
                             </span>
                           )}
-                          {id === "chat" && totalNeedsYou > 0 && (
+                          {id === "bot" && totalNeedsYou > 0 && (
                             <span className="inline-flex h-4 min-w-[16px] items-center justify-center gap-0.5 rounded-full bg-rose-500/18 px-1 text-[10px] font-bold leading-none text-rose-500">
                               <IconAlertCircle size={9.5} />
                               {totalNeedsYou}
@@ -753,11 +856,11 @@ function MobileShell() {
           onClose={() => setDrawerOpen(false)}
           onPickSession={(s) => {
             if (s) setPickedSessionHint(s);
-            setView("chat");
+            leaveBotWorkbenchTo("chat");
           }}
           view={view}
           onPickView={(v) => {
-            setView(v);
+            handlePickView(v);
             setDrawerOpen(false);
           }}
           connState={conn.state}
@@ -777,6 +880,13 @@ function MobileShell() {
               chipsMode="mobile"
             />
           </div>
+        ) : view === "bot" ? (
+          <MobileBotWorkbenchScreen
+            fallbackBotId={activeBot?.id ?? null}
+            activeSessionId={activeSessionId}
+            onNavigateToChat={() => leaveBotWorkbenchTo("chat")}
+            onOpenWorktreeFiles={handleOpenWorktreeFiles}
+          />
         ) : view === "files" ? (
           <MobileFilesScreen />
         ) : (
@@ -786,12 +896,12 @@ function MobileShell() {
 
       {/* Note: bottom tab bar removed — navigation lives in the 40px top pill.
           Reserve safe-area bottom padding on non-chat views when keyboard is closed. */}
-      {!keyboardOpen && !mobileViewer && view !== "chat" && (
+      {!keyboardOpen && !mobileViewer && view !== "chat" && view !== "bot" && (
         <div className="pb-safe shrink-0 bg-surface" />
       )}
 
       <ModelConfigPrompt />
-      <BotDetailDialog />
+      <BotCreateDialog onCreated={() => leaveBotWorkbenchTo("chat")} />
       <MobileSettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <MobileViewerOverlay />
       <Toaster />

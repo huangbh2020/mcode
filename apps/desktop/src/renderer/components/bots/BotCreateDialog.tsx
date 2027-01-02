@@ -18,6 +18,7 @@ import type { ProviderCapabilities } from "@contracts/provider";
 import { Dialog, Button, Input } from "@renderer/components/ui/index.js";
 import { ComposerToolbar } from "@renderer/components/chat/ComposerToolbar.js";
 import { ProviderDropdown } from "@renderer/components/chat/ProviderDropdown.js";
+import { isWebTransport } from "@renderer/lib/api.js";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconCheck,
@@ -75,13 +76,18 @@ function resolveFullAccessPermissionMode(capabilities: ProviderCapabilities | un
   return "bypassPermissions";
 }
 
-export function BotCreateDialog() {
+export function BotCreateDialog({
+  onCreated,
+}: {
+  /** Optional callback fired right after a new Bot is created (e.g. mobile flips to chat). */
+  onCreated?: (botId: string) => void;
+} = {}) {
   const open = useBotStore((s) => s.createDialogOpen);
   if (!open) return null;
-  return <BotCreateDialogContent />;
+  return <BotCreateDialogContent onCreated={onCreated} />;
 }
 
-function BotCreateDialogContent() {
+function BotCreateDialogContent({ onCreated }: { onCreated?: (botId: string) => void }) {
   const { t } = useI18n();
   const initialGroup = useBotStore((s) => s.createInitialGroup);
   const bots = useBotStore((s) => s.bots);
@@ -341,6 +347,7 @@ function BotCreateDialogContent() {
         kind: "info",
         title: t("bots.create.createdToast", { name: bot.name }),
       });
+      onCreated?.(bot.id);
     } catch (err) {
       useToastStore.getState().push({
         kind: "error",
@@ -377,7 +384,7 @@ function BotCreateDialogContent() {
     <Dialog.Root open onOpenChange={(next) => { if (!next) closeCreateDialog(); }}>
       <Dialog.Portal>
         <Dialog.Backdrop />
-        <Dialog.Popup className="flex max-h-[88vh] w-[800px] max-w-[94vw] flex-col overflow-hidden rounded-2xl p-0">
+        <Dialog.Popup className="flex h-[100dvh] max-h-[100dvh] w-full max-w-full flex-col overflow-hidden rounded-none p-0 sm:h-auto sm:max-h-[88vh] sm:w-[800px] sm:max-w-[94vw] sm:rounded-2xl">
           <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
             <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[268px_minmax(0,1fr)] md:overflow-hidden">
               {/* Left pane: Live preview + three-mode avatar editor (Presets / Default / Upload) */}
@@ -705,10 +712,12 @@ function BotCreateDialogContent() {
                         rows={4}
                         className="min-h-[112px] w-full resize-none bg-transparent px-4 pb-2 pt-3.5 text-[13.5px] leading-relaxed text-content placeholder:text-content-subtle/75 outline-none"
                       />
-                      <div className="composer-action-row flex flex-nowrap items-center justify-between gap-2 px-3 pb-2.5 pt-1">
-                        <div className="composer-chips flex min-w-0 flex-1 items-center gap-1">
+                      <div className="composer-action-row flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1 sm:flex-nowrap">
+                        <div className="composer-chips flex min-w-0 flex-1 flex-wrap items-center gap-1">
                           <ComposerToolbar
                             layout="pill"
+                            compact={isWebTransport}
+                            keepModelLabel={isWebTransport}
                             controller={{
                               providerId,
                               model,
@@ -738,7 +747,7 @@ function BotCreateDialogContent() {
                                 });
                                 setEffort((cur) => coerceEffortValue(cur, levels));
                               },
-                              allowManage: true,
+                              allowManage: !isWebTransport,
                               onPickModel: (nextCustomId, nextModelId) => {
                                 const accKey = antigravityAccountId ?? antigravityActiveAccountId ?? "default";
                                 const agyVariants =
@@ -792,7 +801,7 @@ function BotCreateDialogContent() {
             </div>
 
             {/* Footer */}
-            <div className="flex items-center justify-between gap-3 border-t border-edge/50 bg-surface-card-well/45 px-5 py-2.5">
+            <div className="pb-safe-2 flex items-center justify-between gap-3 border-t border-edge/50 bg-surface-card-well/45 px-4 pt-2.5 sm:px-5 sm:py-2.5">
               <span className="truncate font-mono text-[10.5px] text-content-subtle">
                 {t("bots.avatar.slugHint", { slug: slugPreview })}
               </span>

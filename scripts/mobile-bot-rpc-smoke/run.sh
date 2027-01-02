@@ -23,6 +23,7 @@ NODE_PATH=apps/desktop/node_modules "$ESBUILD" scripts/mobile-bot-rpc-smoke/main
   --alias:@main/bots/botWorkerDispatcher.js="$STUBS" \
   --alias:@main/bots/botDelegationDispatcher.js="$STUBS" \
   --alias:@main/claude/RuntimeManager.js="$STUBS" \
+  --alias:@main/ipc/automation.js="$STUBS" \
   --alias:@main/lib/logger.js="$STUBS" \
   --alias:@main/mobile/mobileRpc.js="$STUBS" \
   --outfile="$OUT/smoke.mjs" --log-level=error

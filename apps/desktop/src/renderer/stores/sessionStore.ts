@@ -9166,19 +9166,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // active project's .claude/skills).
     void get().reloadSkills();
 
+    if (!get()._orchSubscribed) {
+      set({ _orchSubscribed: true });
+      // 自动化生命周期推送:任务行变化(运行开始/结束/状态翻转/清理)。
+      // 桌面端走 Electron IPC，移动端/远程窗口走 SSE `event: automation`。
+      api.on.automationEvent((msg) => {
+        get().ingestAutomationEvent(msg.automationId);
+      });
+    }
+
     // Language server states (install/running) for the settings panel + Monaco.
     // Desktop-only: the web shim exposes no `api.lsp` surface (no editor /
     // settings panel on mobile), so skip it to avoid a spurious load error.
     if (isElectron) {
       void get().reloadLspLanguages();
-      if (!get()._orchSubscribed) {
-        set({ _orchSubscribed: true });
-        // 自动化生命周期推送:任务行变化(运行开始/结束/状态翻转/清理)。
-        // 订阅本身极轻;未打开自动化页时 ingest 只多两次廉价 IPC(表小)。
-        api.on.automationEvent((msg) => {
-          get().ingestAutomationEvent(msg.automationId);
-        });
-      }
       // Track the language-server lifecycle per (workspace, language) so the
       // editor toolbar can show a loading indicator while a server starts
       // (Java's jdtls can take minutes to import a project) and a failure

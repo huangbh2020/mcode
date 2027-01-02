@@ -133,18 +133,18 @@ function NeedsYouCard({
           <button
             type="button"
             onClick={() => onOpenSession(item.sourceSessionId)}
-            className="rounded px-1.5 py-0.5 text-[11px] text-content-subtle hover:bg-surface-hover hover:text-content"
+            className="flex h-8 w-8 items-center justify-center rounded text-[11px] text-content-subtle hover:bg-surface-hover hover:text-content sm:h-auto sm:w-auto sm:px-1.5 sm:py-0.5"
             title={t("bots.items.openChat")}
           >
-            <IconMessageChatbot size={13} />
+            <IconMessageChatbot size={14} />
           </button>
           <button
             type="button"
             onClick={() => void setItemStatus(botId, item.id, "done")}
-            className="rounded px-1.5 py-0.5 text-[11px] text-content-subtle hover:bg-surface-hover hover:text-content"
+            className="flex h-8 w-8 items-center justify-center rounded text-[11px] text-content-subtle hover:bg-surface-hover hover:text-content sm:h-auto sm:w-auto sm:px-1.5 sm:py-0.5"
             title={t("bots.items.markDone")}
           >
-            <IconCheck size={13} />
+            <IconCheck size={14} />
           </button>
         </div>
       </div>
@@ -166,7 +166,7 @@ function NeedsYouCard({
                       type="button"
                       onClick={() => toggleOption(ask.question, opt, ask.multi)}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
+                        "inline-flex min-h-[34px] items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs transition-colors sm:min-h-0 sm:px-2 sm:py-1 sm:text-[11px]",
                         isChosen
                           ? "border-accent bg-accent/15 font-medium text-accent"
                           : "border-edge bg-surface-muted/40 text-content-muted hover:text-content",
@@ -187,15 +187,21 @@ function NeedsYouCard({
         );
       })}
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <Input
           ref={noteInputRef}
           value={customNote}
           onChange={(e) => setCustomNote(e.target.value)}
           placeholder={t("bots.items.customAnswerPlaceholder")}
-          className="flex-1"
+          className="h-10 flex-1 text-base sm:h-8 sm:text-xs"
         />
-        <Button variant="primary" size="md" disabled={submitting} onClick={() => void handleSubmit()}>
+        <Button
+          variant="primary"
+          size="md"
+          className="min-h-[38px] w-full sm:min-h-0 sm:w-auto"
+          disabled={submitting}
+          onClick={() => void handleSubmit()}
+        >
           {t("bots.items.submitAnswer")}
         </Button>
       </div>
@@ -346,7 +352,18 @@ function StandardItemCard({
                 <button
                   key={`${link.kind}:${link.ref}`}
                   type="button"
-                  onClick={() => void api.shell.openPath({ path: link.ref })}
+                  onClick={() => {
+                    if (isWebTransport) {
+                      const fileName = link.label || link.ref.split(/[\\/]/).pop() || link.ref;
+                      useSessionStore.getState().openMobileViewer({
+                        kind: "file",
+                        name: fileName,
+                        path: link.ref,
+                      });
+                    } else {
+                      void api.shell.openPath({ path: link.ref });
+                    }
+                  }}
                   className="inline-flex items-center gap-1 rounded border border-edge bg-surface px-1.5 py-0.5 text-[10px] text-content-muted hover:bg-surface-hover hover:text-content"
                 >
                   <IconLink size={10} />
@@ -379,7 +396,13 @@ function StandardItemCard({
   );
 }
 
-export function BotItemsPanel({ botId }: { botId: string }) {
+export function BotItemsPanel({
+  botId,
+  onAfterOpenSession,
+}: {
+  botId: string;
+  onAfterOpenSession?: () => void;
+}) {
   const { t } = useI18n();
   const items = useBotStore((s) => s.itemsByBot[botId] ?? EMPTY_BOT_ITEMS);
   const focusItemId = useBotStore((s) => s.focusItemId);
@@ -408,6 +431,7 @@ export function BotItemsPanel({ botId }: { botId: string }) {
   const handleOpenSession = (sessionId: string) => {
     closeBotDetail();
     void openTab(sessionId);
+    onAfterOpenSession?.();
   };
 
   if (items.length === 0) {

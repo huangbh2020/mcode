@@ -189,6 +189,7 @@ export function resolveBotHomePath(botsRoot: string, slug: string): string | nul
 }
 
 export type BotDetailTab =
+  | "overview"
   | "items"
   | "workers"
   | "channels"

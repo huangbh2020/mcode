@@ -11,15 +11,17 @@
  * the mobile client re-fetches the session message snapshot via RPC to recover
  * the fully-aggregated state — cheaper and simpler than replaying a ring buffer.
  */
-import type { BotEventMessage } from "@contracts/ipc";
+import type { AutomationEventMessage, BotEventMessage } from "@contracts/ipc";
 import type { RuntimeEvent } from "@contracts/runtime";
 
 type Subscriber = (e: RuntimeEvent) => void;
 type BotSubscriber = (msg: BotEventMessage) => void;
+type AutomationSubscriber = (msg: AutomationEventMessage) => void;
 
 export class MobileEventBus {
   private subscribers = new Set<Subscriber>();
   private botSubscribers = new Set<BotSubscriber>();
+  private automationSubscribers = new Set<AutomationSubscriber>();
 
   /** Register a subscriber. Returns an unsubscribe function. */
   subscribe(fn: Subscriber): () => void {
@@ -34,6 +36,14 @@ export class MobileEventBus {
     this.botSubscribers.add(fn);
     return () => {
       this.botSubscribers.delete(fn);
+    };
+  }
+
+  /** Register an Automation push-event subscriber (`automation:event`). Returns an unsubscribe function. */
+  subscribeAutomation(fn: AutomationSubscriber): () => void {
+    this.automationSubscribers.add(fn);
+    return () => {
+      this.automationSubscribers.delete(fn);
     };
   }
 
@@ -61,6 +71,17 @@ export class MobileEventBus {
     }
   }
 
+  /** Fan an Automation lifecycle/run-status event out to every connected SSE client. */
+  broadcastAutomation(msg: AutomationEventMessage): void {
+    for (const fn of this.automationSubscribers) {
+      try {
+        fn(msg);
+      } catch {
+        // ignore — a throwing subscriber is dropped for this event only
+      }
+    }
+  }
+
   /** Number of currently-subscribed clients (for diagnostics / UI). */
   get size(): number {
     return this.subscribers.size;
@@ -69,6 +90,11 @@ export class MobileEventBus {
   /** Number of currently-subscribed Bot event clients. */
   get botSize(): number {
     return this.botSubscribers.size;
+  }
+
+  /** Number of currently-subscribed Automation event clients. */
+  get automationSize(): number {
+    return this.automationSubscribers.size;
   }
 }
 

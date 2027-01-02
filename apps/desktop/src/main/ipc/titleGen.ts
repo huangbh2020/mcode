@@ -30,7 +30,7 @@ import {
 import type { Session } from "@contracts/session";
 import { AutomationRepo, SessionRepo, SettingRepo } from "@main/store/repositories.js";
 import { sendToRenderer } from "@main/window.js";
-import { broadcastSessionChanged } from "@main/lib/sessionSync.js";
+import { broadcastAutomationEvent, broadcastSessionChanged } from "@main/lib/sessionSync.js";
 import { resolveModelForGitOp } from "@main/ipc/git.js";
 import { buildCustomEnv, resolveActiveModel, type ClaudeCliEnv } from "@main/providers/claude-sdk/customEnv.js";
 import { runClaudeOneShot } from "@main/providers/claude-sdk/claudeOneShot.js";
@@ -224,10 +224,7 @@ async function runTitleQuery(
     // 若该会话属于定时任务，联动同步定时任务的标题并通知前端刷新
     if (session.automationId) {
       AutomationRepo.update(session.automationId, { title });
-      sendToRenderer(IPC.AUTOMATION_EVENT, {
-        channel: IPC.AUTOMATION_EVENT,
-        automationId: session.automationId,
-      });
+      broadcastAutomationEvent(session.automationId);
       log.info(`titleGen: synced title for automation ${session.automationId}: "${title}"`);
     }
 

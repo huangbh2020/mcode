@@ -51,6 +51,7 @@ import { mobileEventBus } from "./MobileEventBus.js";
 import { encodeJsonBody } from "./httpJson.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { dispatchMobileRpc, RpcError, type DeviceContext } from "./mobileRpc.js";
+import { registerMobileAutomationRpc } from "./mobileAutomationRpc.js";
 import { registerMobileBotRpc } from "./mobileBotRpc.js";
 import { registerMobileGitRpc } from "./mobileGitRpc.js";
 import { serveMobileAsset } from "./serveMobileStatic.js";
@@ -483,13 +484,19 @@ function handleEvents(req: IncomingMessage, res: ServerResponse, device: PairedD
     writeFrame(`data: ${JSON.stringify({ sessionId: pendingEvent.sessionId, event: pendingEvent })}\n\n`);
   }
 
-  // 4. Signal a lightweight Bot roster/needs-you refresh on (re)connect so
-  //    phones/remote windows recover any Bot events missed while offline.
+  // 4. Signal lightweight Bot & Automation refreshes on (re)connect so
+  //    phones/remote windows recover any lifecycle events missed while offline.
   writeFrame(
     `event: bot\ndata: ${JSON.stringify({
       channel: "bot:event",
       botId: null,
       kind: "updated",
+    })}\n\n`,
+  );
+  writeFrame(
+    `event: automation\ndata: ${JSON.stringify({
+      channel: "automation:event",
+      automationId: null,
     })}\n\n`,
   );
 
@@ -513,6 +520,11 @@ function handleEvents(req: IncomingMessage, res: ServerResponse, device: PairedD
     writeFrame(`event: bot\ndata: ${JSON.stringify(msg)}\n\n`);
   });
 
+  const unsubscribeAutomation = mobileEventBus.subscribeAutomation((msg) => {
+    if (res.writableEnded || res.destroyed) return;
+    writeFrame(`event: automation\ndata: ${JSON.stringify(msg)}\n\n`);
+  });
+
   // Named SSE `ping` event (unlike `: ping` comments, EventSource dispatches
   // named events to client listeners so the phone can run a watchdog timer).
   const heartbeat = setInterval(() => {
@@ -523,6 +535,7 @@ function handleEvents(req: IncomingMessage, res: ServerResponse, device: PairedD
     untrack();
     unsubscribe();
     unsubscribeBot();
+    unsubscribeAutomation();
     clearInterval(heartbeat);
     try {
       res.end();
@@ -620,6 +633,11 @@ export async function startMobileServer(): Promise<MobileServerHandle> {
     registerMobileBotRpc();
   } catch (err) {
     log.warn(`mobile: bot RPC registration failed: ${(err as Error).message}`);
+  }
+  try {
+    registerMobileAutomationRpc();
+  } catch (err) {
+    log.warn(`mobile: automation RPC registration failed: ${(err as Error).message}`);
   }
 
   const port = await resolvePort();

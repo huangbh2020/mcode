@@ -24,6 +24,11 @@ import {
   GitGenerateCommitSchema,
   GitCancelGenerateCommitSchema,
   GitCheckoutSchema,
+  GitMergeSchema,
+  GitWorktreeListSchema,
+  GitWorktreeStatusSchema,
+  GitWorktreeMergeBackSchema,
+  GitWorktreeRemoveSchema,
   type GitRepo,
 } from "@contracts/ipc";
 import {
@@ -38,8 +43,16 @@ import {
   pushRepo,
   parseLogOutput,
   loadCommitDetail,
+  mergeInProgress,
+  mergePreview,
   MAX_SCAN_DEPTH,
 } from "@main/ipc/git.js";
+import {
+  listWorktrees,
+  mergeBackWorktree,
+  removeWorktree,
+  worktreeStatus,
+} from "@main/lib/worktreeOps.js";
 import { registerMobileRpcHandlers, type RpcHandler } from "./mobileRpc.js";
 import { broadcastGitChanged } from "@main/lib/sessionSync.js";
 import { log } from "@main/lib/logger.js";
@@ -216,6 +229,7 @@ const handlers: Record<string, RpcHandler> = {
       customModelId: input.customModelId ?? undefined,
       customModelRole: input.customModelRole ?? undefined,
       requestId: input.requestId,
+      scope: input.scope,
     });
   },
 
@@ -260,6 +274,133 @@ const handlers: Record<string, RpcHandler> = {
       log.warn(`mobile git.showCommit failed for ${input.repoPath}@${input.commitHash}: ${(err as Error).message}`);
       return null;
     }
+  },
+
+  "git:mergePreview": async (raw) => {
+    const input = GitMergeSchema.parse(raw);
+    if (!findContainingProject(input.repoPath)) {
+      return { ok: false, upToDate: false, fastForward: false, incomingCommits: 0, error: REFUSE };
+    }
+    try {
+      const git = await openGit(input.repoPath);
+      return await mergePreview(git, input.source);
+    } catch (err) {
+      const msg = (err as Error).message;
+      log.warn(`mobile git.mergePreview failed for ${input.repoPath}: ${msg}`);
+      return { ok: false, upToDate: false, fastForward: false, incomingCommits: 0, error: msg };
+    }
+  },
+
+  "git:merge": async (raw) => {
+    const input = GitMergeSchema.parse(raw);
+    if (!findContainingProject(input.repoPath)) return { ok: false, error: REFUSE };
+    try {
+      const res = await runGitOp(input.repoPath, async (): Promise<{
+        ok: boolean;
+        error?: string;
+        upToDate?: boolean;
+        conflict?: boolean;
+        conflictedFiles?: string[];
+        fastForward?: boolean;
+      }> => {
+        const git = await openGit(input.repoPath);
+        if (await mergeInProgress(git)) {
+          return { ok: false, error: "已有进行中的合并,请先解决冲突或放弃本次合并" };
+        }
+        const preview = await mergePreview(git, input.source);
+        if (!preview.ok) return { ok: false, error: preview.error };
+        if (preview.upToDate) return { ok: true, upToDate: true };
+
+        const sourceTip = (await git.revparse([input.source])).trim();
+        try {
+          await git.raw(["merge", "--no-edit", input.source]);
+        } catch (mergeErr) {
+          const st = await git.status().catch(() => null);
+          const conflicted = st?.conflicted ?? [];
+          if (conflicted.length > 0) {
+            return { ok: true, conflict: true, conflictedFiles: conflicted };
+          }
+          throw mergeErr;
+        }
+        const st = await git.status().catch(() => null);
+        const conflicted = st?.conflicted ?? [];
+        if (conflicted.length > 0) {
+          return { ok: true, conflict: true, conflictedFiles: conflicted };
+        }
+        const headAfter = (await git.revparse(["HEAD"])).trim();
+        return { ok: true, fastForward: headAfter === sourceTip };
+      });
+      if (res.ok !== false) broadcastGitChanged(input.repoPath);
+      return res;
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
+  },
+
+  "git:mergeAbort": async (raw) => {
+    const input = GitRepoPathSchema.parse(raw);
+    if (!findContainingProject(input.repoPath)) return { ok: false, error: REFUSE };
+    try {
+      const res = await runGitOp(input.repoPath, async () => {
+        const git = await openGit(input.repoPath);
+        if (!(await mergeInProgress(git))) {
+          return { ok: false as const, error: "当前没有进行中的合并" };
+        }
+        await git.raw(["merge", "--abort"]);
+        return { ok: true as const };
+      });
+      if (res.ok) broadcastGitChanged(input.repoPath);
+      return res;
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
+  },
+
+  "git:worktreeList": async (raw) => {
+    const input = GitWorktreeListSchema.parse(raw);
+    if (!findContainingProject(input.repoPath)) return { worktrees: [] };
+    try {
+      return { worktrees: await listWorktrees(input.repoPath) };
+    } catch (err) {
+      log.warn(`mobile git.worktreeList failed for ${input.repoPath}: ${(err as Error).message}`);
+      return { worktrees: [] };
+    }
+  },
+
+  "git:worktreeStatus": async (raw) => {
+    const input = GitWorktreeStatusSchema.parse(raw);
+    if (!findContainingProject(input.repoPath)) return { status: null };
+    try {
+      return { status: await worktreeStatus(input.repoPath, input.worktreePath) };
+    } catch (err) {
+      log.warn(`mobile git.worktreeStatus failed for ${input.repoPath}: ${(err as Error).message}`);
+      return { status: null };
+    }
+  },
+
+  "git:worktreeMergeBack": async (raw) => {
+    const input = GitWorktreeMergeBackSchema.parse(raw);
+    if (!findContainingProject(input.repoPath)) return { ok: false, error: REFUSE };
+    const res = await runGitOp(input.repoPath, () =>
+      mergeBackWorktree(input.repoPath, input.worktreePath, {
+        message: input.message,
+      }),
+    );
+    if (res.ok) broadcastGitChanged(input.repoPath);
+    return res;
+  },
+
+  "git:worktreeRemove": async (raw) => {
+    const input = GitWorktreeRemoveSchema.parse(raw);
+    if (!findContainingProject(input.repoPath)) return { ok: false, error: REFUSE };
+    const res = await runGitOp(input.repoPath, () =>
+      removeWorktree(input.repoPath, input.worktreePath, {
+        force: input.force,
+        exportPatch: input.exportPatch,
+      }),
+    );
+    if (res.ok) broadcastGitChanged(input.repoPath);
+    return res;
   },
 };
 

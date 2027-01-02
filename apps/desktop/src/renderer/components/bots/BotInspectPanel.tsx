@@ -94,14 +94,14 @@ export function BotInspectPanel({ botId }: { botId: string }) {
     <div className="space-y-4 pr-1">
       {/* Effective Context Preview */}
       <section className="rounded-md border border-edge bg-surface-muted/25 p-3">
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h4 className="text-xs font-semibold text-content">{t("bots.inspect.contextTitle")}</h4>
             <p className="mt-0.5 text-[11px] text-content-subtle">
               {t("bots.inspect.contextSubtitle")}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
               {loading ? <IconLoader2 size={12} className="animate-spin" /> : <IconRefresh size={12} />}
               {t("bots.inspect.refresh")}
