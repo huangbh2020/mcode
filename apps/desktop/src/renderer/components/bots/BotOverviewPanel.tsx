@@ -5,38 +5,30 @@
  *  - Soft bot-tinted header band with ghost utility buttons (New topic, Workbench)
  *  - 3×2 semantic-tinted card grid (Soul, Memory, Channels, Routines, Inspect, Settings)
  *  - Independent pending-items card row (subtle surface fill + right count badge, incl. 0 state)
- *  - Time-grouped Workers list (Last hour / Earlier today / Earlier) with wrapped balanced titles,
- *    bottom metadata row (project, WT, monospace timestamp), and progressive history expand/collapse
+ *  - Tabbed activity section (`BotOverviewActivityTabs`):
+ *      • Workers (time-grouped, with live Worktree status & one-click merge-back)
+ *      • Routines (scheduled task running status + clickable run history)
+ *      • Delegations (peer-Bot outgoing/incoming records + live running/approval status)
  */
 import { memo, useEffect, useMemo, useState } from "react";
 import type { Bot } from "@contracts/bot";
-import type { Project, Session } from "@contracts/session";
+import type { Project } from "@contracts/session";
 import { cn } from "@renderer/lib/cn.js";
 import {
   IconAlertCircle,
-  IconAlertTriangle,
   IconArrowLeft,
   IconBrain,
-  IconChevronDown,
   IconChevronRight,
-  IconChevronUp,
-  IconCircleCheck,
   IconClock,
   IconExternalLink,
   IconEye,
   IconFileText,
-  IconGitFork,
   IconListCheck,
-  IconLoader2,
-  IconPlayerStop,
   IconPlugConnected,
   IconRotateClockwise,
   IconSettings,
-  IconShieldLock,
 } from "@renderer/lib/icons.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
-import { formatFullTime, formatRelativeTime } from "@renderer/lib/time.js";
-import { projectDisplayColor } from "@renderer/lib/projectAvatar.js";
 import {
   EMPTY_NEEDS_YOU_SUMMARIES,
   type BotDetailTab,
@@ -45,56 +37,8 @@ import {
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
 import { useToastStore } from "@renderer/stores/toastStore.js";
 import { BotAvatarView } from "./BotAvatarView.js";
-import {
-  collectBotWorkerSessions,
-  getBotAttentionSummary,
-  getSessionPendingAttention,
-} from "./botPendingAttention.js";
-
-const ONE_HOUR_MS = 60 * 60 * 1000;
-const INITIAL_VISIBLE_WORKERS = 6;
-const EXPAND_STEP_WORKERS = 10;
-
-type WorkerTimeBucket = "recent" | "today" | "earlier";
-
-const WORKER_BUCKET_ORDER: readonly WorkerTimeBucket[] = ["recent", "today", "earlier"];
-
-interface WorkerEntry {
-  session: Session;
-  isRunning: boolean;
-  isLive: boolean;
-  hasPending: boolean;
-  rank: number;
-  timestamp: number;
-  bucket: WorkerTimeBucket;
-}
-
-function getWorkerTimeBucket(
-  timestamp: number,
-  isLive: boolean,
-  hasPending: boolean,
-  now: number,
-  startOfToday: number,
-): WorkerTimeBucket {
-  if (hasPending || isLive) return "recent";
-  if (now - timestamp < ONE_HOUR_MS) return "recent";
-  if (timestamp >= startOfToday) return "today";
-  return "earlier";
-}
-
-function workerBucketLabel(
-  bucket: WorkerTimeBucket,
-  t: ReturnType<typeof useI18n>["t"],
-): string {
-  switch (bucket) {
-    case "recent":
-      return t("bots.overview.workersGroupRecent");
-    case "today":
-      return t("bots.overview.workersGroupToday");
-    case "earlier":
-      return t("bots.overview.workersGroupEarlier");
-  }
-}
+import { BotOverviewActivityTabs } from "./BotOverviewActivityTabs.js";
+import { getBotAttentionSummary } from "./botPendingAttention.js";
 
 function formatScopeLabel(
   bot: Bot,
@@ -110,17 +54,6 @@ function formatScopeLabel(
     return t("bots.selectedProjectsTag", { n: bot.allowedProjectIds.length });
   }
   return t("bots.noProjectTag");
-}
-
-function workerStatusRank(
-  s: Session,
-  isLive: boolean,
-  hasPending: boolean,
-): number {
-  if (hasPending) return 0;
-  if (isLive) return 1;
-  if (s.status === "errored") return 2;
-  return 3;
 }
 
 export const BotOverviewPanel = memo(function BotOverviewPanel({
@@ -151,12 +84,9 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
   const loadBotSessions = useBotStore((s) => s.loadBotSessions);
   const openBotDetail = useBotStore((s) => s.openBotDetail);
   const openBotNeedsYou = useBotStore((s) => s.openBotNeedsYou);
-  const openBotWorkerTab = useBotStore((s) => s.openBotWorkerTab);
-  const stopWorker = useBotStore((s) => s.stopWorker);
   const resetBotContext = useBotStore((s) => s.resetBotContext);
 
   const projects = useSessionStore((s) => s.projects);
-  const projectColors = useSessionStore((s) => s.projectColors);
   const openTab = useSessionStore((s) => s.openTab);
   const orchWorkersById = useSessionStore((s) => s.orchWorkersById);
   const runningBySession = useSessionStore((s) => s.runningBySession);
@@ -176,13 +106,8 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
   });
 
   const [resetting, setResetting] = useState(false);
-  const [visibleWorkerLimit, setVisibleWorkerLimit] = useState(INITIAL_VISIBLE_WORKERS);
 
   const bot = useMemo(() => bots.find((b) => b.id === botId) ?? null, [bots, botId]);
-
-  useEffect(() => {
-    setVisibleWorkerLimit(INITIAL_VISIBLE_WORKERS);
-  }, [botId]);
 
   useEffect(() => {
     if (useBotStore.getState().sessionsByBot[botId] === undefined) {
@@ -236,86 +161,6 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
       pendingQuestionBySession,
     ],
   );
-
-  const workers = useMemo<WorkerEntry[]>(() => {
-    const now = Date.now();
-    const today = new Date(now);
-    const startOfToday = new Date(
-      today.getFullYear(),
-      today.getMonth(),
-      today.getDate(),
-    ).getTime();
-
-    const all = Array.from(
-      collectBotWorkerSessions(botId, sessionsByBot, orchWorkersById).values(),
-    );
-    const bucketRank: Record<WorkerTimeBucket, number> = {
-      recent: 0,
-      today: 1,
-      earlier: 2,
-    };
-
-    return all
-      .map((s): WorkerEntry => {
-        const isRunning = Boolean(runningBySession[s.id]);
-        const isLive = isRunning || s.status === "running" || s.status === "approving";
-        const hasPending = Boolean(
-          getSessionPendingAttention(
-            s.id,
-            pendingApprovals,
-            pendingPlanApprovalBySession,
-            pendingQuestionBySession,
-          ),
-        );
-        const timestamp = s.updatedAt ?? s.createdAt;
-        return {
-          session: s,
-          isRunning,
-          isLive,
-          hasPending,
-          rank: workerStatusRank(s, isLive, hasPending),
-          timestamp,
-          bucket: getWorkerTimeBucket(timestamp, isLive, hasPending, now, startOfToday),
-        };
-      })
-      .sort((a, b) => {
-        if (bucketRank[a.bucket] !== bucketRank[b.bucket]) {
-          return bucketRank[a.bucket] - bucketRank[b.bucket];
-        }
-        if (a.rank !== b.rank) return a.rank - b.rank;
-        return b.timestamp - a.timestamp;
-      });
-  }, [
-    botId,
-    sessionsByBot,
-    orchWorkersById,
-    runningBySession,
-    pendingApprovals,
-    pendingPlanApprovalBySession,
-    pendingQuestionBySession,
-  ]);
-
-  const { groupedWorkers, remainingWorkersCount, canCollapseWorkers } = useMemo(() => {
-    let activeCount = 0;
-    for (const w of workers) {
-      if (w.hasPending || w.isLive) activeCount += 1;
-    }
-    const baseLimit = Math.max(INITIAL_VISIBLE_WORKERS, activeCount);
-    const effectiveLimit = Math.max(visibleWorkerLimit, baseLimit);
-    const visible = workers.slice(0, effectiveLimit);
-    const groups: Array<{ key: WorkerTimeBucket; items: WorkerEntry[] }> = [];
-
-    for (const bucket of WORKER_BUCKET_ORDER) {
-      const items = visible.filter((w) => w.bucket === bucket);
-      if (items.length > 0) groups.push({ key: bucket, items });
-    }
-
-    return {
-      groupedWorkers: groups,
-      remainingWorkersCount: Math.max(0, workers.length - visible.length),
-      canCollapseWorkers: visibleWorkerLimit > INITIAL_VISIBLE_WORKERS && workers.length > baseLimit,
-    };
-  }, [workers, visibleWorkerLimit]);
 
   if (!bot) return null;
 
@@ -383,7 +228,7 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
     {
       key: "inspect" as const,
       label: t("bots.detail.tabInspect"),
-      title: t("bots.detail.tabInspect"),
+      title: t("bots.detail.tabInspectTitle"),
       Icon: IconEye,
       toneClass: "bg-sky-500/15 text-sky-600 ring-1 ring-inset ring-sky-500/25 dark:text-sky-400",
       dot: false,
@@ -648,212 +493,13 @@ export const BotOverviewPanel = memo(function BotOverviewPanel({
         )}
       </section>
 
-      {/* Workers — time-grouped rows with wrapped balanced titles and progressive history toggle */}
-      <section className="flex min-h-0 flex-1 flex-col px-2 pb-3 pt-2">
-        <div className="mb-1 flex shrink-0 items-center justify-between px-1.5">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-content-subtle">
-            <IconGitFork size={13} className="opacity-80" />
-            <span>{t("bots.detail.tabWorkers")}</span>
-            {workers.length > 0 && (
-              <span className="font-mono text-xs tabular-nums opacity-75">
-                {attention.runningWorkers > 0
-                  ? `${attention.runningWorkers}/${workers.length}`
-                  : workers.length}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => jumpToTab("workers")}
-            className="inline-flex items-center gap-0.5 text-xs font-medium text-content-subtle transition-colors hover:text-content"
-          >
-            <span>{t("bots.overview.viewAll")}</span>
-            <IconChevronRight size={13} />
-          </button>
-        </div>
-
-        {workers.length > 0 ? (
-          <div className="flex flex-col gap-2">
-            {groupedWorkers.map(({ key: bucketKey, items }) => (
-              <div key={bucketKey} className="space-y-0.5">
-                <div className="px-2 pb-0.5 pt-1 text-xs font-medium text-content-subtle">
-                  {workerBucketLabel(bucketKey, t)}
-                </div>
-
-                {items.map(({ session: w, isLive, hasPending, timestamp }) => {
-                  const isInspecting = w.id === sessionId;
-                  const proj = projects.find((p) => p.id === w.projectId);
-                  const projName =
-                    w.projectId === "__mcode_bots_home__"
-                      ? "SOUL.md"
-                      : (proj?.name ?? w.projectId);
-                  const projColor = proj ? projectDisplayColor(proj, projectColors) : "#94a3b8";
-                  const isWorktree = w.envMode === "worktree" && Boolean(w.worktreePath);
-
-                  return (
-                    <div
-                      key={w.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        void openBotWorkerTab(bot.id, w.id, { originSessionId: sessionId });
-                        onAfterOpenSession?.();
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          void openBotWorkerTab(bot.id, w.id, { originSessionId: sessionId });
-                          onAfterOpenSession?.();
-                        }
-                      }}
-                      className={cn(
-                        "group relative flex cursor-pointer items-start gap-2.5 rounded-lg px-2 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
-                        isInspecting
-                          ? "bg-accent/[0.12] text-content"
-                          : hasPending
-                            ? "bg-amber-500/[0.08] hover:bg-amber-500/[0.14]"
-                            : "hover:bg-surface-hover/60",
-                      )}
-                    >
-                      {isInspecting && (
-                        <span
-                          aria-hidden
-                          className="pointer-events-none absolute bottom-2 left-0 top-2 w-[2px] rounded-full bg-accent"
-                        />
-                      )}
-
-                      <span
-                        className={cn(
-                          "mt-0.5 flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[7px] ring-1 ring-inset",
-                          hasPending
-                            ? "bg-amber-500/15 text-amber-500 ring-amber-500/25"
-                            : isLive
-                              ? "bg-accent/15 text-accent ring-accent/25"
-                              : w.status === "errored"
-                                ? "bg-danger/15 text-danger ring-danger/25"
-                                : w.status === "interrupted"
-                                  ? "bg-surface-hover text-content-subtle ring-edge/80"
-                                  : "bg-emerald-500/15 text-emerald-500 ring-emerald-500/25 dark:text-emerald-400",
-                        )}
-                      >
-                        {hasPending ? (
-                          <IconShieldLock size={13} className="animate-pulse" />
-                        ) : isLive ? (
-                          <IconLoader2 size={13} className="animate-spin" />
-                        ) : w.status === "errored" ? (
-                          <IconAlertTriangle size={13} />
-                        ) : w.status === "interrupted" ? (
-                          <IconPlayerStop size={11.5} />
-                        ) : (
-                          <IconCircleCheck size={13.5} stroke={1.9} />
-                        )}
-                      </span>
-
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className={cn(
-                            "whitespace-normal break-words text-balance text-[12.5px] leading-[1.4] text-content",
-                            isLive || hasPending || isInspecting ? "font-semibold" : "font-medium",
-                          )}
-                        >
-                          {w.title?.trim() || "Worker"}
-                        </div>
-
-                        <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-content-subtle">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <span
-                              aria-hidden
-                              className="h-2 w-2 shrink-0 rounded-[2px] opacity-85"
-                              style={{ backgroundColor: projColor }}
-                            />
-                            <span className="truncate">{projName}</span>
-                            {isWorktree && (
-                              <span className="shrink-0 rounded bg-content/[0.06] px-1.5 py-px font-mono text-xs leading-tight text-content-subtle">
-                                WT
-                              </span>
-                            )}
-                          </div>
-
-                          {isLive ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void stopWorker(bot.id, w.id).then(() =>
-                                  useToastStore.getState().push({
-                                    kind: "info",
-                                    title: t("bots.workers.stoppedToast"),
-                                  }),
-                                );
-                              }}
-                              title={t("bots.workers.stop")}
-                              aria-label={t("bots.workers.stop")}
-                              className="flex h-5 shrink-0 items-center gap-1 rounded bg-danger/15 px-1.5 text-xs font-medium text-danger transition-colors hover:bg-danger/25"
-                            >
-                              <IconPlayerStop size={11} />
-                              <span>{t("bots.workers.stop")}</span>
-                            </button>
-                          ) : (
-                            <span
-                              title={formatFullTime(timestamp)}
-                              className="shrink-0 font-mono text-xs tabular-nums text-content-subtle/80"
-                            >
-                              {formatRelativeTime(timestamp)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
-
-            {(remainingWorkersCount > 0 || canCollapseWorkers) && (
-              <div className="flex items-center gap-1.5 px-1.5 pt-1">
-                {remainingWorkersCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setVisibleWorkerLimit((prev) => prev + EXPAND_STEP_WORKERS)
-                    }
-                    className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-content/[0.04] px-2.5 py-1.5 text-xs font-medium text-content-muted transition-colors hover:bg-content/[0.08] hover:text-content"
-                  >
-                    <IconChevronDown size={13} className="shrink-0" />
-                    <span className="truncate">
-                      {remainingWorkersCount > EXPAND_STEP_WORKERS
-                        ? t("bots.overview.workersShowMoreStep", {
-                            step: EXPAND_STEP_WORKERS,
-                            n: remainingWorkersCount,
-                          })
-                        : t("bots.overview.workersShowMore", {
-                            n: remainingWorkersCount,
-                          })}
-                    </span>
-                  </button>
-                )}
-                {canCollapseWorkers && (
-                  <button
-                    type="button"
-                    onClick={() => setVisibleWorkerLimit(INITIAL_VISIBLE_WORKERS)}
-                    className={cn(
-                      "flex items-center justify-center gap-1 rounded-lg bg-content/[0.04] px-2.5 py-1.5 text-xs font-medium text-content-muted transition-colors hover:bg-content/[0.08] hover:text-content",
-                      remainingWorkersCount === 0 && "flex-1",
-                    )}
-                  >
-                    <IconChevronUp size={13} className="shrink-0" />
-                    <span className="truncate">{t("bots.overview.workersCollapse")}</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="px-2 py-4 text-center text-xs text-content-subtle/80">
-            {t("bots.overview.noWorkers")}
-          </div>
-        )}
-      </section>
+      {/* Tabbed activity section: Workers / Routines / Delegations */}
+      <BotOverviewActivityTabs
+        bot={bot}
+        sessionId={sessionId}
+        onSelectTab={onSelectTab}
+        onAfterOpenSession={onAfterOpenSession}
+      />
     </div>
   );
 });

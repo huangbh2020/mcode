@@ -474,6 +474,53 @@ async function scenario7NotificationManagerSkipsBotRoutines(): Promise<void> {
   }
 }
 
+async function scenario8ManualFollowUpHoldsWhileChildWorkRunning(): Promise<void> {
+  // 8a. Manual follow-up inside a Bot routine session (not started via fireTask)
+  // sets lastStatus=running on turn.started, holds running while child work runs,
+  // settles to success with 0 webhooks once child work completes and summarizes.
+  resetAll();
+  const sess = makeSession("s_manual_followup", { status: "done" });
+  const auto = makeAuto("a_manual_followup", sess.id, { lastStatus: "success" });
+  state.sessions.set(sess.id, sess);
+  state.automations.set(auto.id, auto);
+  registerTaskSession(sess.id, auto.id);
+
+  emitEvent({ type: "turn.started", sessionId: sess.id });
+  check("S8a: manual follow-up turn.started marks automation running", state.automations.get(auto.id)?.lastStatus === "running");
+  check("S8a: manual follow-up turn.started marks session running", state.sessions.get(sess.id)?.status === "running");
+
+  state.activeDelegationsByParent.set(sess.id, 1);
+  emitEvent({ type: "turn.done", sessionId: sess.id, reason: "end_turn" });
+  check("S8a: holds automation running while child worker/delegation runs", state.automations.get(auto.id)?.lastStatus === "running");
+  check("S8a: holds session running while child worker/delegation runs", state.sessions.get(sess.id)?.status === "running");
+  check("S8a: emits zero webhooks on manual follow-up", state.webhooks.length === 0);
+
+  state.activeDelegationsByParent.delete(sess.id);
+  emitEvent({ type: "turn.done", sessionId: sess.id, reason: "end_turn" });
+  check("S8a: settles automation to success after child completes", state.automations.get(auto.id)?.lastStatus === "success");
+  check("S8a: settles session to done after child completes", state.sessions.get(sess.id)?.status === "done");
+  check("S8a: still emits zero webhooks for manual follow-up", state.webhooks.length === 0);
+
+  // 8b. Manual follow-up wakeup failure when no child remains settles failed so it never sticks running.
+  resetAll();
+  const sessFail = makeSession("s_manual_fail", { status: "done" });
+  const autoFail = makeAuto("a_manual_fail", sessFail.id, { lastStatus: "success" });
+  state.sessions.set(sessFail.id, sessFail);
+  state.automations.set(autoFail.id, autoFail);
+  registerTaskSession(sessFail.id, autoFail.id);
+
+  emitEvent({ type: "turn.started", sessionId: sessFail.id });
+  state.activeDelegationsByParent.set(sessFail.id, 1);
+  emitEvent({ type: "turn.done", sessionId: sessFail.id, reason: "end_turn" });
+  check("S8b: holding running before wakeup skip", state.automations.get(autoFail.id)?.lastStatus === "running");
+
+  state.activeDelegationsByParent.delete(sessFail.id);
+  state.bots.set("bot_1", makeBot("bot_1", true));
+  await wakeBotSession(sessFail.id, "Worker finished");
+  check("S8b: wakeup skip settles manual follow-up to failed", state.automations.get(autoFail.id)?.lastStatus === "failed");
+  check("S8b: wakeup skip emits zero webhooks for manual follow-up", state.webhooks.length === 0);
+}
+
 async function main(): Promise<void> {
   try {
     await scenario1ZeroWorkerFastPath();
@@ -483,6 +530,7 @@ async function main(): Promise<void> {
     await scenario5WakeupFailureAndTimeout();
     await scenario6DeleteWhileWaitingAndNonBotRegression();
     await scenario7NotificationManagerSkipsBotRoutines();
+    await scenario8ManualFollowUpHoldsWhileChildWorkRunning();
   } finally {
     disposeAutomationScheduler();
     disposeBotRuntimeObservers();

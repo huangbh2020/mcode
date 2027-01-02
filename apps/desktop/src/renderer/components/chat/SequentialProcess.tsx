@@ -12,7 +12,8 @@
  *   关键词搜索及「展开更早的 N 步」；筛选后仍保留真实原始序号（01, 02, ...）。
  * - 静谧稳态：无缩放弹跳、无旋转、无呼吸光晕、无飞入残影；等宽数字避免位数变化抖动。
  */
-import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { cn } from "@renderer/lib/cn.js";
 import { useI18n } from "@renderer/lib/i18n/index.js";
 import { toolDisplayName } from "@renderer/lib/toolNames.js";
@@ -324,6 +325,41 @@ export const TurnMetaHeader = memo(function TurnMetaHeader({
 
 /* ────────────────── 已执行 N 步 · 与回合头合并的无框顺序历史折叠行 ────────────────── */
 
+type SeqLegendBucket = "think" | "read" | "edit" | "bash" | "text" | "error" | "other";
+
+const SEQ_LEGEND_ORDER: readonly SeqLegendBucket[] = [
+  "think",
+  "read",
+  "edit",
+  "bash",
+  "text",
+  "error",
+  "other",
+];
+
+function toneToLegendBucket(tone: SeqTone): SeqLegendBucket {
+  return tone === "grep" ? "read" : tone;
+}
+
+function legendLabelKey(bucket: SeqLegendBucket) {
+  switch (bucket) {
+    case "think":
+      return "chatStream.seq.tone.think" as const;
+    case "read":
+      return "chatStream.seq.tone.read" as const;
+    case "edit":
+      return "chatStream.seq.tone.edit" as const;
+    case "bash":
+      return "chatStream.seq.tone.bash" as const;
+    case "text":
+      return "chatStream.seq.tone.text" as const;
+    case "error":
+      return "chatStream.seq.tone.error" as const;
+    case "other":
+      return "chatStream.seq.tone.other" as const;
+  }
+}
+
 export const SequentialHistoryRow = memo(function SequentialHistoryRow({
   blocks,
   completed,
@@ -361,6 +397,44 @@ export const SequentialHistoryRow = memo(function SequentialHistoryRow({
   const [search, setSearch] = useState("");
   const [showAll, setShowAll] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
+  const [dotsAnchor, setDotsAnchor] = useState<{
+    right: number;
+    top: number;
+    bottom: number;
+    placeBelow: boolean;
+  } | null>(null);
+  const [hoveredDotKey, setHoveredDotKey] = useState<string | null>(null);
+  const dotsRef = useRef<HTMLSpanElement>(null);
+
+  const openDotsPopover = () => {
+    const rect = dotsRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setDotsAnchor({
+      right: Math.max(8, window.innerWidth - rect.right),
+      top: rect.top,
+      bottom: rect.bottom,
+      placeBelow: rect.top < 110,
+    });
+  };
+
+  useEffect(() => {
+    if (!dotsAnchor) return;
+    if (open) {
+      setDotsAnchor(null);
+      setHoveredDotKey(null);
+      return;
+    }
+    const dismiss = () => {
+      setDotsAnchor(null);
+      setHoveredDotKey(null);
+    };
+    window.addEventListener("scroll", dismiss, true);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [dotsAnchor, open]);
 
   // Lazy unmount drawer contents after CSS collapse transition finishes, keeping
   // long settled conversations lightweight in the DOM.
@@ -408,6 +482,18 @@ export const SequentialHistoryRow = memo(function SequentialHistoryRow({
     });
   }, [classified, filter, search]);
 
+  const dotLegend = useMemo(() => {
+    const countsByBucket = new Map<SeqLegendBucket, number>();
+    for (const item of classified) {
+      const b = toneToLegendBucket(item.meta.tone);
+      countsByBucket.set(b, (countsByBucket.get(b) ?? 0) + 1);
+    }
+    return SEQ_LEGEND_ORDER.filter((b) => countsByBucket.has(b)).map((b) => ({
+      bucket: b,
+      count: countsByBucket.get(b)!,
+    }));
+  }, [classified]);
+
   if (blocks.length === 0) return null;
 
   const isWindowed = !showAll && filtered.length > WINDOW_LIMIT && !search.trim();
@@ -415,6 +501,9 @@ export const SequentialHistoryRow = memo(function SequentialHistoryRow({
   const hiddenCount = filtered.length - visibleRows.length;
   const lastItem = classified[classified.length - 1];
   const microDots = classified.slice(-MICRO_DOTS_MAX);
+  const hoveredDotItem = hoveredDotKey
+    ? (microDots.find((it) => it.key === hoveredDotKey) ?? null)
+    : null;
 
   const toggleDetail = (key: string) => {
     setExpandedKeys((prev) => {
@@ -523,13 +612,91 @@ export const SequentialHistoryRow = memo(function SequentialHistoryRow({
         <div className="seq-history-head-right">
           {!open && (
             <span
+              ref={dotsRef}
               className="seq-micro-dots"
-              title={t("chatStream.seq.dotHint")}
-              aria-hidden
+              onMouseEnter={openDotsPopover}
+              onMouseLeave={() => {
+                setDotsAnchor(null);
+                setHoveredDotKey(null);
+              }}
             >
               {microDots.map((it) => (
-                <span key={it.key} className={cn("seq-micro-dot", `is-${it.meta.tone}`)} />
+                <span
+                  key={it.key}
+                  className="seq-micro-dot-hit"
+                  onMouseEnter={() => {
+                    if (!dotsAnchor) openDotsPopover();
+                    setHoveredDotKey(it.key);
+                  }}
+                  onMouseLeave={() =>
+                    setHoveredDotKey((cur) => (cur === it.key ? null : cur))
+                  }
+                >
+                  <span className={cn("seq-micro-dot", `is-${it.meta.tone}`)} />
+                </span>
               ))}
+              {dotsAnchor &&
+                typeof document !== "undefined" &&
+                createPortal(
+                  <span
+                    className="seq-micro-popover"
+                    role="tooltip"
+                    style={
+                      dotsAnchor.placeBelow
+                        ? {
+                            position: "fixed",
+                            right: dotsAnchor.right,
+                            top: dotsAnchor.bottom + 6,
+                          }
+                        : {
+                            position: "fixed",
+                            right: dotsAnchor.right,
+                            bottom: window.innerHeight - dotsAnchor.top + 6,
+                          }
+                    }
+                  >
+                    {hoveredDotItem && (
+                      <span className="seq-micro-popover-step">
+                        <span
+                          className={cn(
+                            "seq-micro-dot shrink-0",
+                            `is-${hoveredDotItem.meta.tone}`,
+                          )}
+                        />
+                        <span className="shrink-0 font-mono text-[10.5px] text-content-subtle tabular-nums">
+                          #{String(hoveredDotItem.origIdx + 1).padStart(2, "0")}
+                        </span>
+                        <span className="min-w-0 truncate font-medium text-content">
+                          {hoveredDotItem.meta.target
+                            ? `${hoveredDotItem.meta.label} · ${hoveredDotItem.meta.target}`
+                            : hoveredDotItem.meta.label}
+                        </span>
+                      </span>
+                    )}
+                    <span className="seq-micro-popover-title block">
+                      {counts.total > microDots.length
+                        ? t("chatStream.seq.dotLegendTitle", {
+                            shown: microDots.length,
+                            total: counts.total,
+                          })
+                        : t("chatStream.seq.dotLegendTitleAll", {
+                            total: counts.total,
+                          })}
+                    </span>
+                    <span className="seq-micro-popover-grid">
+                      {dotLegend.map(({ bucket, count }) => (
+                        <span key={bucket} className="seq-micro-popover-item">
+                          <span className={cn("seq-micro-dot shrink-0", `is-${bucket}`)} />
+                          <span>{t(legendLabelKey(bucket))}</span>
+                          <span className="font-mono text-[10px] text-content-subtle tabular-nums">
+                            {count}
+                          </span>
+                        </span>
+                      ))}
+                    </span>
+                  </span>,
+                  document.body,
+                )}
             </span>
           )}
           <span className="shrink-0">

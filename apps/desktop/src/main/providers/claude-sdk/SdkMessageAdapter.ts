@@ -216,6 +216,10 @@ export interface AdapterTurnHooks {
    *  Called AFTER `onLogicalEnd`, so the provider's turn bookkeeping is
    *  already done. */
   onTurnStateRelease?: (carryover: AdapterCarryover) => void;
+  /** Optional predicate invoked before emitting an error `result` envelope.
+   *  Returning true suppresses the error card (used when the provider will
+   *  transparently recover, e.g. missing `--resume` conversation fallback). */
+  shouldSuppressErrorResult?: (message: string) => boolean;
 }
 
 /** Roster state carried from the previous logical turn's adapter into the
@@ -2591,15 +2595,30 @@ const costUsd = m.total_cost_usd ?? (muCost > 0 ? muCost : undefined);
       // reason through to flushFinal.
       this.state.lastResultReason = (m.stop_reason ?? "end_turn") as TurnDoneEvent["reason"];
     } else {
-      // Error result. Emit the error event so the frontend shows it, but defer
-      // turn.done to flushFinal() — same rationale as the success branch: an
-      // error result may still be intermediate when subagents are involved.
-      this.ctx.emit({
-        type: "error",
-        sessionId: this.sessionId,
-        message: (m as { result?: string }).result ?? "Unknown error",
-        code: "CLAUDE_ERROR",
-      } satisfies ErrorEvent);
+      // Error result. Prefer `m.result`, falling back to `m.errors` (the CLI
+      // writes `errors: [...]` without `result` for `error_during_execution`,
+      // e.g. "No conversation found with session ID: ..."). Defer turn.done to
+      // flushFinal() — same rationale as the success branch: an error result
+      // may still be intermediate when subagents are involved.
+      const resultText =
+        typeof (m as { result?: unknown }).result === "string"
+          ? (m as { result: string }).result.trim()
+          : "";
+      const errorsText = Array.isArray(m.errors)
+        ? m.errors
+            .map((line) => (typeof line === "string" ? line.trim() : ""))
+            .filter(Boolean)
+            .join("; ")
+        : "";
+      const errMessage = resultText || errorsText || "Unknown error";
+      if (!this.hooks?.shouldSuppressErrorResult?.(errMessage)) {
+        this.ctx.emit({
+          type: "error",
+          sessionId: this.sessionId,
+          message: errMessage,
+          code: "CLAUDE_ERROR",
+        } satisfies ErrorEvent);
+      }
       this.state.lastResultReason = "error";
     }
   }

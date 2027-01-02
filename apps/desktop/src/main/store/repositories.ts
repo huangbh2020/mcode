@@ -547,11 +547,12 @@ export const SessionRepo = {
 
   /** Slim variant of {@link listDelegationsByCallerBot} that skips the 8 heavy
    *  JSON columns (used by delegation summary lists). */
-  listDelegationsByCallerBotSlim(callerBotId: string): Session[] {
+  listDelegationsByCallerBotSlim(callerBotId: string, includeArchived = false): Session[] {
+    const archiveClause = includeArchived ? "" : "AND archived = 0 ";
     const rows = getDb()
       .prepare(
         `SELECT ${SLIM_SESSION_COLUMNS} FROM sessions
-         WHERE kind = 'bot' AND bot_role = 'delegated' AND archived = 0
+         WHERE kind = 'bot' AND bot_role = 'delegated' ${archiveClause}
            AND parent_session_id IN (SELECT id FROM sessions WHERE bot_id = ?)
          ORDER BY updated_at DESC, created_at DESC`,
       )

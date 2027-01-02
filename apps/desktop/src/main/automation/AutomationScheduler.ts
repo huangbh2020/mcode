@@ -267,7 +267,24 @@ function ensureWaitTimer(sessionId: string, run: ActiveRunCapture): void {
 
 function onWakeupFailure(sessionId: string, reason: string): void {
   const run = activeRuns.get(sessionId);
-  if (!run || !run.isBotRoutine) return;
+  if (!run) {
+    const automationId = watched.get(sessionId);
+    if (!automationId) return;
+    const task = AutomationRepo.get(automationId);
+    if (!task?.botId || task.lastStatus !== "running") return;
+    if (hasPendingChildWork(sessionId) || runtimeManager.isSessionBusy(sessionId)) return;
+    log.warn(
+      `automation ${automationId}: manual follow-up wakeup skipped/failed (${reason}) — settling failed`,
+    );
+    finalizeRun(sessionId, automationId, {
+      status: "failed",
+      sessionStatus: "errored",
+      emitWebhook: false,
+      prune: false,
+    });
+    return;
+  }
+  if (!run.isBotRoutine) return;
   if (run.phase !== "waiting_workers" && run.phase !== "summarizing") return;
   if (hasPendingChildWork(sessionId)) {
     run.lastErrorMessage = reason;
@@ -637,8 +654,19 @@ export async function fireTask(
     // next run, and what repairs rows created before the config was passed
     // at creation (they read claude-sdk/default and failed "Not logged in"
     // on custom-endpoint setups).
+    const nextProviderId = owningBot?.providerId ?? t.providerId;
+    const providerChanged = sess.providerId !== nextProviderId;
+    if (providerChanged) {
+      // Dispose while SQLite still holds the OLD providerId so the old
+      // transport closes cleanly, then drop the foreign provider's session id
+      // and context snapshot so the next turn carries over history instead of
+      // passing another provider's UUID to `--resume`.
+      runtimeManager.dispose(sess.id);
+      SessionRepo.updateClaudeSessionId(sess.id, null);
+      SessionRepo.updateSnapshot(sess.id, null);
+    }
     SessionRepo.updateSettings(sess.id, {
-      providerId: owningBot?.providerId ?? t.providerId,
+      providerId: nextProviderId,
       model: owningBot?.model ?? t.model,
       effort: owningBot?.effort ?? t.effort,
       permissionMode: owningBot?.permissionMode ?? t.permissionMode,
@@ -868,6 +896,18 @@ function onRuntimeEvent(e: RuntimeEvent): void {
   const automationId = watched.get(sessionId);
   if (!automationId) return;
 
+  if (e.type === "turn.started") {
+    const current = AutomationRepo.get(automationId);
+    if (current && current.deletedAt == null) {
+      SessionRepo.updateStatus(sessionId, "running");
+      if (current.lastStatus !== "running") {
+        AutomationRepo.update(automationId, { lastStatus: "running" });
+        notifyRenderer(automationId);
+      }
+    }
+    return;
+  }
+
   if (e.type === "text.delta") {
     const run = activeRuns.get(sessionId);
     if (run && e.text) {
@@ -908,6 +948,20 @@ function onRuntimeEvent(e: RuntimeEvent): void {
       );
       return;
     }
+    if (!run) {
+      const task = AutomationRepo.get(automationId);
+      if (task?.botId && hasPendingChildWork(sessionId)) {
+        SessionRepo.updateStatus(sessionId, "running");
+        if (task.lastStatus !== "running") {
+          AutomationRepo.update(automationId, { lastStatus: "running" });
+          notifyRenderer(automationId);
+        }
+        log.warn(
+          `automation ${automationId}: manual follow-up error while child work remains (${e.message}) — continuing wait`,
+        );
+        return;
+      }
+    }
     finalizeRun(sessionId, automationId, {
       status: "failed",
       sessionStatus: "errored",
@@ -946,6 +1000,21 @@ function onRuntimeEvent(e: RuntimeEvent): void {
         ensureWaitTimer(sessionId, run);
         log.warn(
           `automation ${automationId}: abnormal turn.done (${e.reason}) during ${run.phase} while child work remains — continuing wait`,
+        );
+        return;
+      }
+    }
+
+    if (!run && e.reason !== "interrupted") {
+      const task = AutomationRepo.get(automationId);
+      if (task?.botId && hasPendingChildWork(sessionId)) {
+        SessionRepo.updateStatus(sessionId, "running");
+        if (task.lastStatus !== "running") {
+          AutomationRepo.update(automationId, { lastStatus: "running" });
+          notifyRenderer(automationId);
+        }
+        log.info(
+          `automation ${automationId}: holding manual follow-up settlement for bot routine ${sessionId} (waiting for child work/wakeups)`,
         );
         return;
       }

@@ -25,7 +25,11 @@ import { BotRepo } from "@main/store/botRepositories.js";
 import { MessageRepo, SessionRepo } from "@main/store/repositories.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
 import { executeSendTurn } from "@main/claude/sessionActions.js";
-import { broadcastBotEvent, broadcastRuntimeEvent } from "@main/lib/sessionSync.js";
+import {
+  broadcastBotEvent,
+  broadcastRuntimeEvent,
+  broadcastSessionChanged,
+} from "@main/lib/sessionSync.js";
 import { uid } from "@main/utils.js";
 import { log } from "@main/lib/logger.js";
 import { botManager } from "./BotManager.js";
@@ -843,6 +847,14 @@ export async function sendMessageToBotDelegation(input: {
     throw new Error(`Peer Bot "${targetBot.name}" is currently paused.`);
   }
 
+  // If the owner previously archived/hid this finished delegation in the left
+  // panel, restore it so the live follow-up is visible while running.
+  if (delegation.archived) {
+    SessionRepo.setArchived(delegation.id, false);
+    const restored = SessionRepo.get(delegation.id);
+    if (restored) broadcastSessionChanged(restored);
+  }
+
   const itemNumber = delegation.botItemId
     ? botItemService.get(callerBot.id, delegation.botItemId)?.number
     : undefined;
@@ -973,7 +985,7 @@ export function listAllDelegationsForBot(botId: string): Array<{
 }> {
   const botsById = new Map(BotRepo.list().map((b) => [b.id, b]));
   const runningSet = new Set(runtimeManager.runningSessionIds());
-  const out = SessionRepo.listDelegationsByCallerBotSlim(botId).map((s) => {
+  const out = SessionRepo.listDelegationsByCallerBotSlim(botId, true).map((s) => {
     const targetBot = s.botId ? botsById.get(s.botId) : undefined;
     return {
       delegationSessionId: s.id,
@@ -991,7 +1003,7 @@ export function listAllDelegationsForBot(botId: string): Array<{
     };
   });
   const selfBot = botsById.get(botId);
-  const incoming = SessionRepo.listByBotSlim(botId, false)
+  const incoming = SessionRepo.listByBotSlim(botId, false, true)
     .filter((s) => s.botRole === "delegated")
     .map((s) => {
       const parentSess = s.parentSessionId ? SessionRepo.getSlim(s.parentSessionId) : null;

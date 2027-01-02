@@ -44,6 +44,7 @@ import {
   EMPTY_BOT_SESSIONS,
   getBotArchivedChatSessions,
   getBotChatSessions,
+  isArchivableBotSession,
   useBotStore,
 } from "@renderer/stores/botStore.js";
 import { useSessionStore } from "@renderer/stores/sessionStore.js";
@@ -396,15 +397,25 @@ export const BotChatTabs = memo(function BotChatTabs({
     [archiveBotChat, bot.id, getTabLabel, openBotChatTab, t],
   );
 
+  const isTabCloseableNow = useCallback(
+    (s: Session) => {
+      if (!isArchivableBotSession(s, bot.homeSessionId)) return false;
+      if (s.botRole === "chat") return true;
+      return !runningBySession[s.id];
+    },
+    [bot.homeSessionId, runningBySession],
+  );
+
   const requestCloseChat = useCallback(
     (s: Session) => {
       setCtxMenu(null);
-      if (s.botRole !== "chat" || s.id === bot.homeSessionId) return;
+      if (!isArchivableBotSession(s, bot.homeSessionId)) return;
       if (runningBySession[s.id]) {
+        if (s.botRole !== "chat") return;
         setConfirmArchiveRunning(s);
         return;
       }
-      if (!hasContentOrRunning(s)) {
+      if (s.botRole === "chat" && !hasContentOrRunning(s)) {
         // Empty untouched draft: delete silently instead of cluttering history.
         void deleteBotChat(bot.id, s.id).catch(() => undefined);
         return;
@@ -417,7 +428,7 @@ export const BotChatTabs = memo(function BotChatTabs({
   const executeCloseOthers = useCallback(
     async (keepSessionId: string) => {
       const targets = chatSessions.filter(
-        (s) => s.botRole === "chat" && s.id !== bot.homeSessionId && s.id !== keepSessionId,
+        (s) => isTabCloseableNow(s) && s.id !== keepSessionId,
       );
       if (targets.some((s) => s.id === activeSessionId)) {
         await openBotChatTab(bot.id, keepSessionId);
@@ -425,7 +436,7 @@ export const BotChatTabs = memo(function BotChatTabs({
       let archivedCount = 0;
       for (const s of targets) {
         try {
-          if (!runningBySession[s.id] && !hasContentOrRunning(s)) {
+          if (s.botRole === "chat" && !runningBySession[s.id] && !hasContentOrRunning(s)) {
             await deleteBotChat(bot.id, s.id);
           } else {
             await archiveBotChat(bot.id, s.id, true);
@@ -446,11 +457,11 @@ export const BotChatTabs = memo(function BotChatTabs({
     [
       activeSessionId,
       archiveBotChat,
-      bot.homeSessionId,
       bot.id,
       chatSessions,
       deleteBotChat,
       hasContentOrRunning,
+      isTabCloseableNow,
       openBotChatTab,
       runningBySession,
       t,
@@ -464,7 +475,7 @@ export const BotChatTabs = memo(function BotChatTabs({
     () =>
       chatSessions.map((s, idx) => {
         const isHome = s.botRole === "home" || s.id === bot.homeSessionId;
-        const isCloseable = !isHome && s.botRole === "chat";
+        const isCloseable = isTabCloseableNow(s);
         const label = getTabLabel(s, idx);
         const pending = Boolean(
           getSessionPendingAttention(
@@ -536,18 +547,15 @@ export const BotChatTabs = memo(function BotChatTabs({
     ? chatSessions.findIndex((s) => s.id === ctxMenu.sessionId)
     : -1;
   const ctxSession = ctxSessionIdx >= 0 ? chatSessions[ctxSessionIdx] : null;
-  const ctxCanClose =
+  const ctxCanClose = ctxSession != null && isTabCloseableNow(ctxSession);
+  const ctxCanDelete =
     ctxSession != null && ctxSession.botRole === "chat" && ctxSession.id !== bot.homeSessionId;
   const ctxOtherCloseableCount = ctxSession
-    ? chatSessions.filter(
-        (s) => s.botRole === "chat" && s.id !== bot.homeSessionId && s.id !== ctxSession.id,
-      ).length
+    ? chatSessions.filter((s) => isTabCloseableNow(s) && s.id !== ctxSession.id).length
     : 0;
 
   const closeOthersTargets = confirmCloseOthers
-    ? chatSessions.filter(
-        (s) => s.botRole === "chat" && s.id !== bot.homeSessionId && s.id !== confirmCloseOthers,
-      )
+    ? chatSessions.filter((s) => isTabCloseableNow(s) && s.id !== confirmCloseOthers)
     : [];
   const closeOthersRunningCount = closeOthersTargets.filter((s) => runningBySession[s.id]).length;
 
@@ -586,7 +594,7 @@ export const BotChatTabs = memo(function BotChatTabs({
           const idx = chatSessions.findIndex((c) => c.id === s.id);
           const isActive = s.id === activeSessionId;
           const isHome = s.botRole === "home" || s.id === bot.homeSessionId;
-          const isCloseable = !isHome && s.botRole === "chat";
+          const isCloseable = isTabCloseableNow(s);
           const isRunning = Boolean(runningBySession[s.id]);
           const unread = unreadBySession[s.id] ?? 0;
           const pending = Boolean(
@@ -849,19 +857,21 @@ export const BotChatTabs = memo(function BotChatTabs({
                   <IconArchive size={13} className="text-content-muted" />
                   <span>{t("bots.tabs.close")}</span>
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    const target = ctxSession;
-                    setCtxMenu(null);
-                    setConfirmDelete(target);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-red-500 transition-colors hover:bg-red-500/10"
-                >
-                  <IconTrash size={13} />
-                  <span>{t("bots.tabs.closePermanent")}</span>
-                </button>
+                {ctxCanDelete && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const target = ctxSession;
+                      setCtxMenu(null);
+                      setConfirmDelete(target);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-red-500 transition-colors hover:bg-red-500/10"
+                  >
+                    <IconTrash size={13} />
+                    <span>{t("bots.tabs.closePermanent")}</span>
+                  </button>
+                )}
               </>
             )}
           </div>,
@@ -1053,9 +1063,12 @@ function AllBotChatsPopover({
 
   const renderRow = (s: Session, isArchived: boolean) => {
     const isHome = s.botRole === "home" || s.id === bot.homeSessionId;
-    const canManage = !isHome && s.botRole === "chat";
-    const isActive = !isArchived && s.id === activeSessionId;
     const isRunning = Boolean(runningBySession[s.id]);
+    const canArchiveOrReopen =
+      isArchivableBotSession(s, bot.homeSessionId) &&
+      (isArchived || s.botRole === "chat" || !isRunning);
+    const canDelete = !isHome && s.botRole === "chat";
+    const isActive = !isArchived && s.id === activeSessionId;
     const hasPending = Boolean(
       getSessionPendingAttention(
         s.id,
@@ -1160,7 +1173,7 @@ function AllBotChatsPopover({
             >
               <IconLock size={12} />
             </span>
-          ) : canManage ? (
+          ) : canArchiveOrReopen ? (
             <>
               {isArchived ? (
                 <button
@@ -1190,22 +1203,24 @@ function AllBotChatsPopover({
                   <IconArchive size={13} />
                 </button>
               )}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenChange(false);
-                  onDelete(s);
-                }}
-                title={t("bots.tabs.closePermanent")}
-                aria-label={t("bots.tabs.closePermanent")}
-                className={cn(
-                  "flex h-6 w-6 items-center justify-center rounded-md text-content-subtle transition-all hover:bg-red-500/12 hover:text-red-500",
-                  !isArchived && "opacity-0 group-hover:opacity-100 focus:opacity-100",
-                )}
-              >
-                <IconTrash size={13} />
-              </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenChange(false);
+                    onDelete(s);
+                  }}
+                  title={t("bots.tabs.closePermanent")}
+                  aria-label={t("bots.tabs.closePermanent")}
+                  className={cn(
+                    "flex h-6 w-6 items-center justify-center rounded-md text-content-subtle transition-all hover:bg-red-500/12 hover:text-red-500",
+                    !isArchived && "opacity-0 group-hover:opacity-100 focus:opacity-100",
+                  )}
+                >
+                  <IconTrash size={13} />
+                </button>
+              )}
             </>
           ) : null}
         </div>

@@ -36,6 +36,7 @@ import {
 } from "./customEnv.js";
 import { buildShadowingSettingsEnv } from "@main/lib/claudeSettingsSync.js";
 import { buildOfficialShadowingSettingsEnv } from "@main/lib/claudeCliModels.js";
+import { buildCarryoverSection } from "@main/lib/historyCarryover.js";
 import type { ClaudeContextWindowTag } from "./claudeTokenUsage.js";
 import type { ClaudeMessage, ClaudeUserInputMessage } from "./claudeStreamTypes.js";
 import type { CanUseTool, OnUserDialog } from "./claudeProtocol.js";
@@ -375,19 +376,30 @@ function shouldAutoApprove(mode: PermissionMode | undefined, toolName: string): 
  *  the CLI's own retry loop doesn't cover. */
 const CLAUDE_MAX_TRANSPORT_RETRIES = 3;
 
+/** True when Claude CLI failed `--resume=<id>` because the referenced
+ *  conversation transcript no longer exists (e.g. a foreign provider's session
+ *  id leaked into `claude_session_id`, manual cleanup, or CLI retention). */
+function isMissingConversationError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no conversation found with session id/i.test(msg);
+}
+
 /** True for a thrown error that warrants a transport-level retry. Covers
  *  stream/stdio breaks, network failures, timeouts, and HTTP 429/5xx that
  *  escape the CLI's retry loop and surface as a thrown exception (possible on
  *  non-Anthropic gateways). AbortError is excluded (it's a user stop, handled
- *  separately). Auth/config errors are excluded (retrying won't help). The
- *  transport's errors aren't strongly typed, so this is a message-based
- *  heuristic — intentionally permissive on the side of retrying transient-
- *  sounding failures. */
+ *  separately). Auth/config errors and missing-conversation errors are excluded
+ *  (retrying the same request won't help). The transport's errors aren't
+ *  strongly typed, so this is a message-based heuristic — intentionally
+ *  permissive on the side of retrying transient-sounding failures. */
 function isRetryableTransportError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
   if (!msg) return false;
   // User-initiated stop — never retry.
   if (/abort/.test(msg)) return false;
+  // Missing resume target — handled by fresh-session fallback, never retry blindly
+  // (UUIDs can also contain digit runs like `513` that would false-match `5\d{2}`).
+  if (isMissingConversationError(err)) return false;
   // Stream / stdio / transport breaks.
   if (/stream closed|stream.*closed|connection|econnreset|socket|hang up|epipe|\bpipe\b|transport/.test(msg)) return true;
   // Timeouts.
@@ -397,7 +409,8 @@ function isRetryableTransportError(err: unknown): boolean {
   // EOF / premature close.
   if (/eof|premature|unexpected end|closed before/.test(msg)) return true;
   // HTTP 429 / 5xx that escaped the CLI's retry (rare; custom gateways).
-  if (/429|rate limit|overloaded|too many requests|5\d{2}|server error|service unavailable|bad gateway|gateway timeout/.test(msg)) return true;
+  // Require HTTP status context around 5xx so arbitrary IDs never trigger retries.
+  if (/\b429\b|rate limit|overloaded|too many requests|(?:http\s*|status(?:\s*code)?\s*:?\s*)5\d{2}\b|\b5\d{2}\s+(?:internal|bad gateway|service unavailable|gateway timeout|server error)|server error|service unavailable|bad gateway|gateway timeout/.test(msg)) return true;
   return false;
 }
 
@@ -1456,9 +1469,50 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
       cleanup: cleanupMcp,
       done: false,
     };
-    transport.adapter = this.createTurnAdapter(req, ctx, transport, turn, configured, snapshot);
+    const shouldSuppressMissingConversation = (
+      transportRef: LiveTransport,
+      optsRef: ClaudeCliOptions,
+      alreadyRecovered: boolean,
+      onSuppressed: (msg: string) => void,
+    ) => (message: string): boolean => {
+      if (
+        optsRef.resume &&
+        !alreadyRecovered &&
+        !transportRef.adapter.hasEmittedContent() &&
+        isMissingConversationError(message)
+      ) {
+        onSuppressed(message);
+        return true;
+      }
+      return false;
+    };
+    let suppressedMissingConversation: string | null = null;
+    transport.adapter = this.createTurnAdapter(
+      req,
+      ctx,
+      transport,
+      turn,
+      configured,
+      snapshot,
+      undefined,
+      shouldSuppressMissingConversation(transport, options, false, (msg) => {
+        suppressedMissingConversation = msg;
+      }),
+    );
     this.transports.set(req.sessionId, transport);
-    transport.drain = this.runDrain(req, ctx, transport, options, turn, configured, snapshot);
+    transport.drain = this.runDrain(
+      req,
+      ctx,
+      transport,
+      options,
+      turn,
+      configured,
+      snapshot,
+      () => suppressedMissingConversation,
+      () => {
+        suppressedMissingConversation = null;
+      },
+    );
     feed.push(buildTurnUserMessage(req));
     ctx.log.info(
       `claude turn start: session=${req.sessionId} uiMode=${req.permissionMode} cliMode=${options.permissionMode ?? "default"} transport=fresh`,
@@ -1515,6 +1569,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     configured: ClaudeContextWindowTag | undefined,
     snapshot: FileSnapshot,
     carryover?: AdapterCarryover,
+    shouldSuppressErrorResult?: (message: string) => boolean,
   ): SdkMessageAdapter {
     return new SdkMessageAdapter(
       ctx,
@@ -1540,6 +1595,7 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
           onTurnStateRelease: (c) => {
             transport.pendingCarryover = c;
           },
+          shouldSuppressErrorResult,
         },
       },
     );
@@ -1569,14 +1625,24 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
     turn: TurnTracker,
     configured: ClaudeContextWindowTag | undefined,
     snapshot: FileSnapshot,
+    getSuppressedMissingConversation?: () => string | null,
+    clearSuppressedMissingConversation?: () => void,
   ): Promise<void> {
     let activeQuery = transport.query;
+    let activeOptions = options;
+    let activeReq = req;
     let attempt = 0;
+    let resumeFallbackAttempted = false;
     try {
       while (true) {
         try {
           for await (const m of activeQuery) {
             await transport.adapter.dispatch(m);
+          }
+          const suppressed = getSuppressedMissingConversation?.() ?? null;
+          if (suppressed && !resumeFallbackAttempted) {
+            clearSuppressedMissingConversation?.();
+            throw new Error(suppressed);
           }
           // Generator closed — the CLI process is exiting (feed closed at
           // idle, abort, or crash). Finalize the current turn with the full
@@ -1591,6 +1657,63 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
           if (transport.ac.signal.aborted) {
             await transport.adapter.flushFinal();
             return;
+          }
+          // Stale or foreign `--resume` id (e.g. from a prior provider or
+          // deleted transcript): clear the dead id and retry ONCE as a fresh
+          // session with SQLite carryover so the turn recovers transparently.
+          if (
+            activeOptions.resume &&
+            !resumeFallbackAttempted &&
+            !transport.adapter.hasEmittedContent() &&
+            isMissingConversationError(err)
+          ) {
+            resumeFallbackAttempted = true;
+            clearSuppressedMissingConversation?.();
+            const staleId = activeOptions.resume;
+            ctx.log.warn(
+              `claude: resume target ${staleId} missing for session ${activeReq.sessionId}; clearing stale session id and starting fresh`,
+            );
+            ctx.clearProviderSessionId?.();
+            activeOptions = { ...activeOptions, resume: undefined };
+            if (!activeReq.historyCarryoverApplied) {
+              const prior = ctx.getPersistedMessages?.() ?? [];
+              const built =
+                prior.length > 0
+                  ? buildCarryoverSection(prior, {
+                      reason: "session-missing",
+                      sessionId: activeReq.sessionId,
+                    })
+                  : null;
+              if (built) {
+                activeReq = {
+                  ...activeReq,
+                  prompt: activeReq.prompt
+                    ? `${built.section}\n\n${activeReq.prompt}`
+                    : built.section,
+                  historyCarryoverApplied: true,
+                };
+              }
+            }
+            transport.feed.close();
+            const freshFeed = makePromptFeed();
+            activeQuery = await this.spawnQuery(freshFeed, activeOptions, ctx);
+            transport.feed = freshFeed;
+            transport.feedClosed = false;
+            transport.query = activeQuery;
+            const carryover = transport.pendingCarryover ?? transport.adapter.exportCarryover();
+            transport.pendingCarryover = undefined;
+            transport.adapter.detach();
+            transport.adapter = this.createTurnAdapter(
+              activeReq,
+              ctx,
+              transport,
+              transport.activeTurn,
+              configured,
+              snapshot,
+              carryover,
+            );
+            freshFeed.push(buildTurnUserMessage(activeReq));
+            continue;
           }
           // Retryable transport error before any content streamed → retry.
           if (
@@ -1614,32 +1737,28 @@ export class ClaudeAgentSdkProvider implements AgentProvider {
             }
             // Fresh feed + process + adapter for the retry.
             // options.abortController (the transport's ac) is shared, so a
-            // user stop still cancels the retried attempt. options.resume
-            // re-attaches to the same CLI session so the conversation context
-            // carries over. The retry re-sends the user message (the
-            // abandoned process never answered) and inherits the roster.
+            // user stop still cancels the retried attempt. activeOptions.resume
+            // re-attaches to the same CLI session (unless cleared by the
+            // missing-conversation fallback above) so context carries over.
             transport.feed.close();
             const retryFeed = makePromptFeed();
-            activeQuery = await this.spawnQuery(retryFeed, options, ctx);
+            activeQuery = await this.spawnQuery(retryFeed, activeOptions, ctx);
             transport.feed = retryFeed;
             transport.feedClosed = false;
             transport.query = activeQuery;
-            transport.adapter?.detach();
+            const carryover = transport.pendingCarryover ?? transport.adapter.exportCarryover();
+            transport.pendingCarryover = undefined;
+            transport.adapter.detach();
             transport.adapter = this.createTurnAdapter(
-        req,
-        ctx,
-        transport,
-        transport.activeTurn,
-        configured,
-        snapshot,
-        // The roster the finished turn handed over (preferred — the
-        // previous adapter already released it), falling back to a live
-        // export when the turn is still running (the retry path reuses the
-        // SAME adapter).
-        transport.pendingCarryover ?? transport.adapter.exportCarryover(),
-      );
-      transport.pendingCarryover = undefined;
-            retryFeed.push(buildTurnUserMessage(req));
+              activeReq,
+              ctx,
+              transport,
+              transport.activeTurn,
+              configured,
+              snapshot,
+              carryover,
+            );
+            retryFeed.push(buildTurnUserMessage(activeReq));
             continue;
           }
           // Non-retryable, content already started, or retries exhausted.

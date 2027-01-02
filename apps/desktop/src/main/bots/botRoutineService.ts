@@ -20,7 +20,11 @@ import {
   registerTaskSession,
 } from "@main/automation/AutomationScheduler.js";
 import { runtimeManager } from "@main/claude/RuntimeManager.js";
-import { broadcastBotEvent, broadcastSessionDeleted } from "@main/lib/sessionSync.js";
+import {
+  broadcastAutomationEvent,
+  broadcastBotEvent,
+  broadcastSessionDeleted,
+} from "@main/lib/sessionSync.js";
 import { uid } from "@main/utils.js";
 import { botManager } from "./BotManager.js";
 
@@ -49,6 +53,10 @@ function buildTidyPrompt(bot: Bot): string {
 
 function emitBotUpdated(botId: string): void {
   broadcastBotEvent(botId, "updated");
+}
+
+function emitAutomationUpdated(automationId: string | null): void {
+  broadcastAutomationEvent(automationId);
 }
 
 function toSummary(a: Automation): BotRoutineSummary {
@@ -139,7 +147,10 @@ export function upsertBotRoutine(
       nextRunAt,
     });
     if (!updated) throw new Error(`Routine update failed: ${existing.id}`);
-    if (!opts?.silent) emitBotUpdated(bot.id);
+    if (!opts?.silent) {
+      emitBotUpdated(bot.id);
+      emitAutomationUpdated(updated.id);
+    }
     return toSummary(updated);
   }
 
@@ -178,7 +189,10 @@ export function upsertBotRoutine(
   };
   AutomationRepo.create(created);
   registerTaskSession(taskSessionId, id);
-  if (!opts?.silent) emitBotUpdated(bot.id);
+  if (!opts?.silent) {
+    emitBotUpdated(bot.id);
+    emitAutomationUpdated(created.id);
+  }
   return toSummary(created);
 }
 
@@ -203,6 +217,7 @@ export function toggleBotRoutine(
     BotRepo.update(bot.id, { prefs: { ...bot.prefs, tidyUpEnabled: enabled } });
   }
   emitBotUpdated(bot.id);
+  emitAutomationUpdated(updated.id);
   return toSummary(updated);
 }
 
@@ -226,6 +241,7 @@ export function deleteBotRoutine(botId: string, routineId: string): { ok: true }
     }
   }
   emitBotUpdated(botId);
+  emitAutomationUpdated(null);
   return { ok: true };
 }
 
@@ -294,7 +310,10 @@ export function configureBuiltinBotLoop(
     prefs: { ...bot.prefs, ...prefPatch },
   });
   if (!updatedBot) throw new Error(`Bot update failed: ${bot.id}`);
-  if (!opts?.silent) emitBotUpdated(bot.id);
+  if (!opts?.silent) {
+    emitBotUpdated(bot.id);
+    emitAutomationUpdated(routine.id);
+  }
   return { routine, bot: updatedBot };
 }
 
@@ -329,5 +348,8 @@ export function cleanupRoutinesForBot(botId: string): void {
       broadcastSessionDeleted(r.taskSessionId);
     }
     AutomationRepo.delete(r.id);
+  }
+  if (routines.length > 0) {
+    emitAutomationUpdated(null);
   }
 }

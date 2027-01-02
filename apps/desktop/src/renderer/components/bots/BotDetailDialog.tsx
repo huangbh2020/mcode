@@ -131,7 +131,7 @@ function BotDetailDialogContent({ botId }: { botId: string }) {
                 { id: "routines", labelKey: "bots.overview.routinesShort", titleKey: "bots.detail.tabRoutines", Icon: IconClock, badge: 0, sepBefore: false },
                 { id: "soul", labelKey: "bots.contact.soulShort", titleKey: "bots.detail.tabSoul", Icon: IconFileText, badge: 0, sepBefore: true },
                 { id: "memory", labelKey: "bots.contact.memoryShort", titleKey: "bots.detail.tabMemory", Icon: IconBrain, badge: 0, sepBefore: false },
-                { id: "inspect", labelKey: "bots.detail.tabInspect", titleKey: "bots.detail.tabInspect", Icon: IconEye, badge: 0, sepBefore: false },
+                { id: "inspect", labelKey: "bots.detail.tabInspect", titleKey: "bots.detail.tabInspectTitle", Icon: IconEye, badge: 0, sepBefore: false },
                 { id: "settings", labelKey: "bots.overview.openSettings", titleKey: "bots.detail.tabSettings", Icon: IconSettings, badge: 0, sepBefore: true },
               ] as const
             ).map(({ id, labelKey, titleKey, Icon, badge, sepBefore }) => (

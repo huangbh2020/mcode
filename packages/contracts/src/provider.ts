@@ -318,6 +318,11 @@ export interface ProviderContext {
    * so the host can persist it and the next turn can resume. */
   onProviderSessionId?(id: string): void;
 
+  /** Clear any persisted provider session id (e.g. when resuming a stale or
+   *  deleted backend conversation failed and the provider falls back to a
+   *  fresh session). */
+  clearProviderSessionId?(): void;
+
   /** Read persisted prior messages for this session (excluding any in-flight
    *  user turn). Used by providers as a context-carryover fallback when
    *  resuming a backend session fails and falls back to a fresh session. */

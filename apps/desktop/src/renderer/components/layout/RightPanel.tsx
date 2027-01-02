@@ -84,6 +84,7 @@ export function RightPanel() {
   const selectRightPluginPanel = useSessionStore((s) => s.selectRightPluginPanel);
   const openPluginPanelTabs = useSessionStore((s) => s.openPluginPanelTabs);
   const openPluginPanelTab = useSessionStore((s) => s.openPluginPanelTab);
+  const setActivePluginPanelTab = useSessionStore((s) => s.setActivePluginPanelTab);
   const setPluginPanelPlacement = useSessionStore((s) => s.setPluginPanelPlacement);
   const pluginPanelPlacementOverrides = useSessionStore((s) => s.pluginPanelPlacementOverrides);
   const rightOpen = useSessionStore((s) => s.rightOpen);
@@ -362,10 +363,12 @@ export function RightPanel() {
     });
 
     // 2. Enabled plugin panels (Electron only).
-    // Panels currently open in the main editor area are omitted from the right
-    // rail and return here when their main editor tab is closed.
+    // Keep icons visible even when a panel is open in the main editor tab;
+    // clicking an already-open main-tab icon focuses it in the editor instead
+    // of switching the right panel to an empty placeholder state.
     if (isElectron) {
-      for (const item of sidebarPluginPanels) {
+      for (const item of enabledPluginPanels) {
+        const inMainTab = openPluginPanelTabs.includes(item.tabKey);
         const subtitle =
           item.pluginDisplayName !== item.title ? item.pluginDisplayName : undefined;
         list.push({
@@ -376,9 +379,14 @@ export function RightPanel() {
           subtitle,
           searchText: `${item.pluginKey} ${item.panel.id} ${item.pluginDisplayName}`,
           defaultColor: defaultPluginTintColor(item.tabKey),
+          attention: inMainTab,
           allowMainTab: item.panel.allowMainTab,
           icon: <PluginIcon icon={item.icon} size={16} />,
           onSelect: () => {
+            if (inMainTab) {
+              setActivePluginPanelTab(item.tabKey);
+              return;
+            }
             const preferredPlacement =
               pluginPanelPlacementOverrides[item.tabKey] ??
               item.panel.defaultPlacement ??
@@ -390,12 +398,13 @@ export function RightPanel() {
             selectRightPluginPanel(item.tabKey);
           },
           onCloseEphemeral: selectFallbackGlobalTab,
-          onOpenInMainTab: item.panel.allowMainTab
-            ? () => {
-                setPluginPanelPlacement(item.tabKey, "mainTab");
-                openPluginPanelTab(item.pluginKey, item.panel.id);
-              }
-            : undefined,
+          onOpenInMainTab:
+            item.panel.allowMainTab && !inMainTab
+              ? () => {
+                  setPluginPanelPlacement(item.tabKey, "mainTab");
+                  openPluginPanelTab(item.pluginKey, item.panel.id);
+                }
+              : undefined,
         });
       }
     }
@@ -447,7 +456,8 @@ export function RightPanel() {
     terminalPosition,
     agentBrowsingIds.length,
     browserTabCount,
-    sidebarPluginPanels,
+    enabledPluginPanels,
+    openPluginPanelTabs,
     pluginPanelPlacementOverrides,
     activeBot,
     activeBotBadge.count,
@@ -459,6 +469,7 @@ export function RightPanel() {
     selectFallbackGlobalTab,
     selectRightPluginPanel,
     openPluginPanelTab,
+    setActivePluginPanelTab,
     setPluginPanelPlacement,
     openSessionTab,
     closeSessionTab,

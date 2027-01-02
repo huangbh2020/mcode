@@ -42,13 +42,20 @@ import { useToastStore } from "@renderer/stores/toastStore.js";
 import { BotAvatarView, type BotAvatarStatus } from "./BotAvatarView.js";
 import { BotCreateDialog } from "./BotCreateDialog.js";
 import { BotDetailDialog } from "./BotDetailDialog.js";
-import { BotArchivedChatsPopover, BotSidebarChats } from "./BotSidebarChats.js";
+import {
+  BotArchivedChatsPopover,
+  BotSidebarChats,
+  EMPTY_SIDEBAR_ROUTINES,
+  type SidebarRoutineItem,
+} from "./BotSidebarChats.js";
 import {
   buildBotSessionIndex,
   getBotAttentionSummaryFromIndex,
+  getSessionSubtreeActivityFromIndex,
 } from "./botPendingAttention.js";
 
 const UNGROUPED_DROP_KEY = "__mcode_ungrouped__";
+const FINISHED_ROUTINE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export const BotsSidebarSection = memo(function BotsSidebarSection() {
   const { t } = useI18n();
@@ -58,6 +65,7 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
   const customGroups = useBotStore((s) => s.customGroups);
   const collapsedGroups = useBotStore((s) => s.collapsedGroups);
   const expandedBots = useBotStore((s) => s.expandedBots);
+  const dismissedRoutineRuns = useBotStore((s) => s.dismissedRoutineRuns);
   const sessionsByBot = useBotStore((s) => s.sessionsByBot);
   const needsYouCounts = useBotStore((s) => s.needsYouCounts);
   const needsYouSummariesByBot = useBotStore((s) => s.needsYouSummariesByBot);
@@ -91,6 +99,9 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
   const pendingApprovals = useSessionStore((s) => s.pendingApprovals);
   const pendingPlanApprovalBySession = useSessionStore((s) => s.pendingPlanApprovalBySession);
   const pendingQuestionBySession = useSessionStore((s) => s.pendingQuestionBySession);
+  const automations = useSessionStore((s) => s.automations);
+  const automationsLoaded = useSessionStore((s) => s.automationsLoaded);
+  const loadAutomations = useSessionStore((s) => s.loadAutomations);
 
   const [addingGroup, setAddingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
@@ -108,6 +119,12 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
       void loadBots();
     }
   }, [loaded, loadBots]);
+
+  useEffect(() => {
+    if (sectionOpen && !automationsLoaded) {
+      void loadAutomations();
+    }
+  }, [sectionOpen, automationsLoaded, loadAutomations]);
 
   // Hydrate each Bot's session list once so we know whether it has >= 2
   // unarchived chats (chevron visibility) and its archived chat count.
@@ -146,6 +163,8 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
         isContactActive: boolean;
         isHomeActive: boolean;
         runningWorkerCount: number;
+        runningRoutines: ReadonlyArray<SidebarRoutineItem>;
+        sidebarRoutines: ReadonlyArray<SidebarRoutineItem>;
         pendingApprovalCount: number;
         isAnyRunning: boolean;
         unreadCount: number;
@@ -159,6 +178,71 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
         hasChildChats: boolean;
       }
     >();
+    const now = Date.now();
+    const sidebarRoutinesByBot = new Map<string, SidebarRoutineItem[]>();
+    const runningRoutinesByBot = new Map<string, SidebarRoutineItem[]>();
+    for (const a of automations) {
+      if (!a.botId || a.deletedAt != null) continue;
+      const subtree = a.taskSessionId
+        ? getSessionSubtreeActivityFromIndex(
+            a.taskSessionId,
+            index,
+            runningBySession,
+            pendingApprovals,
+            pendingPlanApprovalBySession,
+            pendingQuestionBySession,
+          )
+        : null;
+      const waitingApproval = Boolean(subtree?.hasPending || a.lastStatus === "waiting-approval");
+      const isRunning = Boolean(
+        waitingApproval || subtree?.isRunning || a.lastStatus === "running",
+      );
+
+      let resolvedStatus: SidebarRoutineItem["status"] | null = null;
+      if (waitingApproval) {
+        resolvedStatus = "waiting-approval";
+      } else if (isRunning) {
+        resolvedStatus = "running";
+      } else if (
+        a.lastRunAt != null &&
+        (a.lastStatus === "success" || a.lastStatus === "failed")
+      ) {
+        const dismissedAt = dismissedRoutineRuns[a.id] ?? 0;
+        const isCurrentlyActive = Boolean(a.taskSessionId && activeSessionId === a.taskSessionId);
+        const isRecent = now - a.lastRunAt < FINISHED_ROUTINE_WINDOW_MS;
+        if (a.lastRunAt > dismissedAt && (isRecent || isCurrentlyActive)) {
+          resolvedStatus = a.lastStatus;
+        }
+      }
+
+      if (!resolvedStatus) continue;
+      const entry: SidebarRoutineItem = { task: a, status: resolvedStatus };
+      const allList = sidebarRoutinesByBot.get(a.botId);
+      if (allList) allList.push(entry);
+      else sidebarRoutinesByBot.set(a.botId, [entry]);
+
+      if (resolvedStatus === "running" || resolvedStatus === "waiting-approval") {
+        const runList = runningRoutinesByBot.get(a.botId);
+        if (runList) runList.push(entry);
+        else runningRoutinesByBot.set(a.botId, [entry]);
+      }
+    }
+    const routineRank = (s: SidebarRoutineItem["status"]): number => {
+      if (s === "waiting-approval") return 0;
+      if (s === "running") return 1;
+      if (s === "failed") return 2;
+      return 3;
+    };
+    const sortRoutines = (list: SidebarRoutineItem[]) => {
+      list.sort((a, b) => {
+        const d = routineRank(a.status) - routineRank(b.status);
+        if (d !== 0) return d;
+        return (b.task.lastRunAt ?? b.task.updatedAt) - (a.task.lastRunAt ?? a.task.updatedAt);
+      });
+    };
+    for (const list of sidebarRoutinesByBot.values()) sortRoutines(list);
+    for (const list of runningRoutinesByBot.values()) sortRoutines(list);
+
     let pendingSum = 0;
     let needsSum = 0;
     for (const bot of bots) {
@@ -171,7 +255,9 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
         pendingPlanApprovalBySession,
         pendingQuestionBySession,
       );
-      pendingSum += attention.totalPending;
+      const sidebarRoutines = sidebarRoutinesByBot.get(bot.id) ?? EMPTY_SIDEBAR_ROUTINES;
+      const runningRoutines = runningRoutinesByBot.get(bot.id) ?? EMPTY_SIDEBAR_ROUTINES;
+      const hasWaitingRoutine = runningRoutines.some((r) => r.status === "waiting-approval");
       const chatSessions = getBotChatSessions(bot, sessionsByBot[bot.id], orchWorkersById);
       const archivedSessions = getBotArchivedChatSessions(
         bot,
@@ -200,8 +286,10 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
       const isHomeActive = homeSessionId != null && effectiveActiveId === homeSessionId;
       const isHomeRunning = ownChatIds.some((sid) => !!runningBySession[sid]);
       const runningWorkerCount = attention.runningWorkers;
-      const pendingApprovalCount = attention.totalPending;
-      const isAnyRunning = isHomeRunning || runningWorkerCount > 0;
+      const pendingApprovalCount =
+        attention.totalPending > 0 ? attention.totalPending : hasWaitingRoutine ? 1 : 0;
+      pendingSum += pendingApprovalCount;
+      const isAnyRunning = isHomeRunning || runningWorkerCount > 0 || runningRoutines.length > 0;
       const unreadCount = ownChatIds.reduce((sum, sid) => sum + (unreadBySession[sid] ?? 0), 0);
       const homeUnreadCount = homeSessionId ? (unreadBySession[homeSessionId] ?? 0) : 0;
       const needsYouSummaries = needsYouSummariesByBot[bot.id] ?? EMPTY_NEEDS_YOU_SUMMARIES;
@@ -219,6 +307,8 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
         isContactActive,
         isHomeActive,
         runningWorkerCount,
+        runningRoutines,
+        sidebarRoutines,
         pendingApprovalCount,
         isAnyRunning,
         unreadCount,
@@ -246,6 +336,8 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
     pendingApprovals,
     pendingPlanApprovalBySession,
     pendingQuestionBySession,
+    automations,
+    dismissedRoutineRuns,
   ]);
 
   const allGroups = useMemo(() => {
@@ -274,6 +366,8 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
       isContactActive: false,
       isHomeActive: false,
       runningWorkerCount: 0,
+      runningRoutines: EMPTY_SIDEBAR_ROUTINES,
+      sidebarRoutines: EMPTY_SIDEBAR_ROUTINES,
       pendingApprovalCount: 0,
       isAnyRunning: false,
       unreadCount: 0,
@@ -346,8 +440,11 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
   const renderBotRow = (bot: Bot) => {
     const m = getBotMeta(bot);
     const hasChildChats = m.hasChildChats;
+    const hasRunningRoutines = m.runningRoutines.length > 0;
+    const hasSidebarRoutines = m.sidebarRoutines.length > 0;
     const isExpanded = Boolean(expandedBots[bot.id]);
     const showChildren = isExpanded && hasChildChats;
+    const showNestedTree = showChildren || hasSidebarRoutines;
     // The Bot row itself represents the primary home chat: when expanded,
     // highlight it only when the home chat is active so a secondary child
     // doesn't double-highlight with its parent.
@@ -463,7 +560,9 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
                     ? "font-medium text-amber-500"
                     : m.runningWorkerCount > 0
                       ? "text-accent-strong"
-                      : "text-content-subtle",
+                      : hasRunningRoutines
+                        ? "text-teal-600 dark:text-teal-400"
+                        : "text-content-subtle",
                 )}
               >
                 {m.pendingApprovalCount > 0
@@ -474,7 +573,15 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
                       : t("bots.needsYou.sidebarCount", { n: m.botNeedsYou })
                     : m.runningWorkerCount > 0
                       ? t("bots.contact.workersActive", { n: m.runningWorkerCount })
-                      : describeSubtitle(bot)}
+                      : hasRunningRoutines
+                        ? m.runningRoutines.length === 1
+                          ? t("bots.routines.sidebarRunningSingle", {
+                              title: m.runningRoutines[0]!.task.title,
+                            })
+                          : t("bots.routines.sidebarRunningMulti", {
+                              n: m.runningRoutines.length,
+                            })
+                        : describeSubtitle(bot)}
               </div>
             </div>
           </button>
@@ -610,7 +717,14 @@ export const BotsSidebarSection = memo(function BotsSidebarSection() {
           </div>
         </div>
 
-        {showChildren && <BotSidebarChats bot={bot} activeSessionId={activeSessionId} />}
+        {showNestedTree && (
+          <BotSidebarChats
+            bot={bot}
+            activeSessionId={activeSessionId}
+            showSecondaryChats={showChildren}
+            sidebarRoutines={m.sidebarRoutines}
+          />
+        )}
       </div>
     );
   };

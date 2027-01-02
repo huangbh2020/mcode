@@ -56,6 +56,11 @@ export interface BotAttentionSummary {
   firstToolName?: string;
 }
 
+export interface SessionSubtreeActivity {
+  hasPending: boolean;
+  isRunning: boolean;
+}
+
 export const EMPTY_BOT_PENDING_PROMPTS: BotPendingPromptItem[] = [];
 
 /** Fast O(1) check for whether ANY approval / plan / question prompt is
@@ -293,6 +298,57 @@ export function getSessionPendingAttention(
     return { kind: "question", count: 1 };
   }
   return null;
+}
+
+/** Inspect a session AND all of its descendant sessions (Workers, delegated
+ *  peer-Bot sessions, and their nested Workers / sub-delegations) using a
+ *  pre-built `BotSessionIndex`. Returns whether any session in the subtree is
+ *  currently blocked on approval/plan/question or actively running. */
+export function getSessionSubtreeActivityFromIndex(
+  rootSessionId: string,
+  index: BotSessionIndex,
+  runningBySession: Record<string, boolean>,
+  pendingApprovals: ReadonlyArray<ApprovalRequestEvent>,
+  pendingPlanApprovalBySession: PendingPlanMap,
+  pendingQuestionBySession: PendingQuestionMap,
+): SessionSubtreeActivity {
+  const anyPending = hasAnyPendingAttention(
+    pendingApprovals,
+    pendingPlanApprovalBySession,
+    pendingQuestionBySession,
+  );
+  const checkPending = (sid: string): boolean =>
+    anyPending &&
+    Boolean(
+      getSessionPendingAttention(
+        sid,
+        pendingApprovals,
+        pendingPlanApprovalBySession,
+        pendingQuestionBySession,
+      ),
+    );
+
+  let hasPending = checkPending(rootSessionId);
+  let isRunning = hasPending || Boolean(runningBySession[rootSessionId]);
+
+  if (!hasPending || !isRunning) {
+    const descendants = collectDescendantSessionsFromIndex(
+      new Set([rootSessionId]),
+      index.childrenByParent,
+    );
+    for (const sid of descendants.keys()) {
+      if (!hasPending && checkPending(sid)) {
+        hasPending = true;
+        isRunning = true;
+        break;
+      }
+      if (!isRunning && runningBySession[sid]) {
+        isRunning = true;
+      }
+    }
+  }
+
+  return { hasPending, isRunning };
 }
 
 /** Ordered queue of pending interactive prompts belonging to `botId`'s

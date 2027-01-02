@@ -36,6 +36,7 @@ export const EMPTY_BOT_GROUPS: string[] = [];
 const BOT_GROUPS_KEY = "mcode.bots.customGroups.v1";
 const BOT_COLLAPSED_GROUPS_KEY = "mcode.bots.collapsedGroups.v1";
 const BOT_EXPANDED_BOTS_KEY = "mcode.bots.expandedBots.v1";
+const BOT_DISMISSED_ROUTINES_KEY = "mcode.bots.dismissedRoutineRuns.v1";
 const BOT_EVENT_DEBOUNCE_MS = 120;
 
 let inFlightLoadBots: Promise<void> | null = null;
@@ -94,12 +95,39 @@ function readRecordBool(key: string): Record<string, boolean> {
   }
 }
 
+function readRecordNum(key: string): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 function writeJson(key: string, value: unknown): void {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // ignore storage quota errors
   }
+}
+
+/** True when a Bot child session can be closed/archived from the left sidebar
+ *  and tab strip (secondary topic chats, delegated peer-Bot threads, and
+ *  external channel threads — never the pinned Home chat). */
+export function isArchivableBotSession(
+  s: Pick<Session, "id" | "botRole"> | null | undefined,
+  homeSessionId: string | null | undefined,
+): boolean {
+  if (!s || s.id === homeSessionId || s.botRole === "home") return false;
+  return s.botRole === "chat" || s.botRole === "delegated" || s.botRole === "channel";
 }
 
 /** Return a Bot's user-facing chat windows (`home`, `chat`, `channel`, and `delegated`)
@@ -224,6 +252,9 @@ interface BotState {
   openWorkerTabsByBot: Record<string, string[]>;
   /** Chat session id to return to when closing a given Worker inspection chip. */
   workerOriginsById: Record<string, string>;
+  /** Persisted map of `automationId -> dismissedAt` so finished routine rows
+   *  closed in the left Bot panel stay hidden until that routine fires again. */
+  dismissedRoutineRuns: Record<string, number>;
   expandedBots: Record<string, boolean>;
   sectionOpen: boolean;
   /** User-created empty/ordered sidebar groups persisted in localStorage;
@@ -287,6 +318,8 @@ interface BotState {
   renameBotChat: (botId: string, sessionId: string, title: string) => Promise<void>;
   archiveBotChat: (botId: string, sessionId: string, archived: boolean) => Promise<Session | null>;
   deleteBotChat: (botId: string, sessionId: string) => Promise<void>;
+  dismissSidebarRoutine: (automationId: string, runAt?: number | null) => void;
+  restoreSidebarRoutine: (automationId: string) => void;
   loadHomeFiles: (botId: string) => Promise<BotHomeFiles>;
   saveHomeFile: (botId: string, file: "soul" | "memory", content: string) => Promise<BotHomeFiles>;
   restoreMemory: (botId: string, snapshotId: string) => Promise<BotHomeFiles>;
@@ -335,6 +368,8 @@ export const useBotStore = create<BotState>((set, get) => ({
   lastActiveChatByBot: {},
   openWorkerTabsByBot: {},
   workerOriginsById: {},
+  dismissedRoutineRuns:
+    typeof window !== "undefined" ? readRecordNum(BOT_DISMISSED_ROUTINES_KEY) : {},
   expandedBots: typeof window !== "undefined" ? readRecordBool(BOT_EXPANDED_BOTS_KEY) : {},
   sectionOpen: true,
   customGroups: typeof window !== "undefined" ? readStringArray(BOT_GROUPS_KEY) : EMPTY_BOT_GROUPS,
@@ -926,7 +961,7 @@ export const useBotStore = create<BotState>((set, get) => ({
     const target = listedTarget
       ? (sessionState.orchWorkersById[sessionId] ?? listedTarget)
       : sessionState.orchWorkersById[sessionId];
-    if (!target || target.botRole !== "chat" || target.id === bot.homeSessionId) return null;
+    if (!target || !isArchivableBotSession(target, bot.homeSessionId)) return null;
 
     const openChats = getBotChatSessions(bot, rawList, sessionState.orchWorkersById);
     const openIdx = openChats.findIndex((c) => c.id === sessionId);
@@ -1016,6 +1051,21 @@ export const useBotStore = create<BotState>((set, get) => ({
         lastActiveChatByBot: nextLastActive,
       };
     });
+  },
+
+  dismissSidebarRoutine: (automationId, runAt) => {
+    const stamp = Math.max(Date.now(), runAt ?? 0);
+    const next = { ...get().dismissedRoutineRuns, [automationId]: stamp };
+    set({ dismissedRoutineRuns: next });
+    writeJson(BOT_DISMISSED_ROUTINES_KEY, next);
+  },
+
+  restoreSidebarRoutine: (automationId) => {
+    if (!(automationId in get().dismissedRoutineRuns)) return;
+    const next = { ...get().dismissedRoutineRuns };
+    delete next[automationId];
+    set({ dismissedRoutineRuns: next });
+    writeJson(BOT_DISMISSED_ROUTINES_KEY, next);
   },
 
   loadHomeFiles: async (botId) => {

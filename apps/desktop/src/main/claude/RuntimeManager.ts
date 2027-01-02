@@ -664,9 +664,20 @@ class RuntimeManager {
       }
     };
 
+    const clearProviderSessionId = () => {
+      const rt = this.sessions.get(session.id);
+      if (rt) rt.providerSessionId = null;
+      try {
+        SessionRepo.updateClaudeSessionId(session.id, null);
+      } catch (err) {
+        log.error(`failed to clear provider session id: ${(err as Error).message}`);
+      }
+    };
+
     const ctx: ProviderContext = {
       emit,
       onProviderSessionId,
+      clearProviderSessionId,
       getPersistedMessages: () => {
         const rt = this.sessions.get(session.id);
         const excludeId = rt?.activeUserMessageId;

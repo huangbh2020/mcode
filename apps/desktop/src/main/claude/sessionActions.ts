@@ -231,6 +231,14 @@ export function executeUpdateSessionSettings(raw: unknown): void {
       SessionRepo.updateSettings(input.sessionId, { projectId: input.projectId });
     }
   }
+  const prevSess = input.providerId !== undefined ? SessionRepo.get(input.sessionId) : null;
+  if (prevSess && prevSess.providerId !== input.providerId) {
+    // Dispose while SQLite still holds the OLD providerId so the old transport
+    // closes cleanly, then clear the foreign provider's session id and snapshot.
+    runtimeManager.dispose(input.sessionId);
+    SessionRepo.updateClaudeSessionId(input.sessionId, null);
+    SessionRepo.updateSnapshot(input.sessionId, null);
+  }
   SessionRepo.updateSettings(input.sessionId, {
     model: input.model,
     effort: input.effort,
